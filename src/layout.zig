@@ -1210,14 +1210,7 @@ fn Pass(
                     // content so.
                     .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
                 };
-                axis.extent(rect).* = if (has_flexbox) pass.ownExtent(axis, i, extent) else extent;
-                if (has_flexbox) {
-                    const flexbox = columns.rareLayoutOf(i);
-                    if (isLateLimit(axis.minimum(flexbox)) or isLateLimit(axis.maximum(flexbox))) {
-                        @branchHint(.unlikely);
-                        axis.extent(rect).* = try pass.noteLateLimits(axis, i, padded, axis.extent(rect).*);
-                    }
-                }
+                axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, extent, padded) else extent;
                 if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, axis.extent(rect).*);
             }
             // What a root that grows or is a percent takes where the space
@@ -1235,6 +1228,8 @@ fn Pass(
             if (axis == .vertical and pass.hasSharedLimit(i)) pass.scratch.has_height_share = true;
             if (!isContentLimit(axis.minimum(flexbox)) and !isContentLimit(axis.maximum(flexbox))) return extent;
             pass.scratch.has_content_limit = true;
+            // What measures the element reads its extent.
+            axis.extent(&pass.columns.rect[i]).* = extent;
             return try pass.clampContent(axis, i, null, padded, extent);
         }
 
@@ -1268,7 +1263,29 @@ fn Pass(
             const flexbox = columns.rareLayoutOf(i);
             const layout = &columns.layout[i];
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
-            const sized = switch (axis.sizing(layout)) {
+            return columns.clampLimits(axis, flexbox, extra, null, pass.sizedExtent(axis, i, extra, extent));
+        }
+
+        /// `ownExtent` for the pass going up, which also holds the element
+        /// to a limit that is a size of content: `padded` is its content and
+        /// padding. Most boxes have no limit, and ask no more than that.
+        inline fn heldExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32, padded: f32) Error!f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(i);
+            const layout = &columns.layout[i];
+            const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
+            const sized = pass.sizedExtent(axis, i, extra, extent);
+            const held = columns.clampLimits(axis, flexbox, extra, null, sized);
+            if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return held;
+            return if (isLateLimit(axis.minimum(flexbox)) or isLateLimit(axis.maximum(flexbox))) try pass.noteLateLimits(axis, i, padded, held) else held;
+        }
+
+        /// The extent of element `i` from `extent`, as `ownExtent` gives it
+        /// before the limits. `extra` is the padding that a `content_box`
+        /// length leaves out.
+        inline fn sizedExtent(pass: Self, comptime axis: Axis, i: usize, extra: f32, extent: f32) f32 {
+            const flexbox = pass.columns.rareLayoutOf(i);
+            return switch (axis.sizing(&pass.columns.layout[i])) {
                 .fixed => extent + extra,
                 .fit => if (flexbox.aspect_ratio > 0) pass.ratioExtent(axis, i, extent) else extent,
                 .grow, .percent => extent,
@@ -1276,7 +1293,6 @@ fn Pass(
                 // from its other size (css-sizing-4 §5.1).
                 .min_content, .max_content, .fit_content => if (flexbox.aspect_ratio > 0) pass.ratioIntrinsic(axis, i, extent) else extent,
             };
-            return columns.clampLimits(axis, flexbox, extra, null, sized);
         }
 
         /// The extent along `axis` of element `i`, which has an aspect ratio and a
