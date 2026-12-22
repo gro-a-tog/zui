@@ -1,27 +1,16 @@
-//! Opens one window styled by a sheet that the program reads while it runs:
-//! `examples/sheet.css`, or the file named on the command line. Every
-//! quarter of a second it looks at when the file last changed, and when it
-//! did, it reads the file again and gives the window the new sheet, which
-//! restyles every view, lays out and paints what changed, and runs no body.
-//! An error in the sheet drops the declaration or the rule that CSS drops for
-//! it, which is logged with its line and column, and the rest of the sheet
-//! styles the window. The view declares only classes, ids and
-//! texts, so everything the window shows past the texts' sizes comes from
-//! the sheet.
+//! A window styled by a sheet that the program reads again whenever the
+//! file changes: `examples/sheet.css`, or the file named on the command
+//! line. A new sheet restyles every view and runs no body, and an error in
+//! it drops what CSS drops and is logged with its line and column. The view
+//! declares only classes, ids and texts, so the look comes from the sheet.
 //!
-//! With `ZUI_INSPECT=1` the inspector watches the file in the program's
-//! place, the file `ZUI_INSPECT_SHEET` names if it is set, and F12 opens
-//! its panel, which lists each error of the sheet with its line and column.
+//! With `ZUI_INSPECT=1` the inspector watches the file, or the one
+//! `ZUI_INSPECT_SHEET` names, and F12 opens its panel.
 //!
-//! With `--time <rounds> <a.css> <b.css>` it opens no window. It builds a
-//! window of 10,101 elements on the testing backend, a page of 100 views,
-//! each a row of 100 cells, and prints for each round how long it takes to
-//! style the unstyled window with the first sheet, to change to the second,
-//! each with the frame after it, and to restyle every element with the
-//! sheet it has. Build it in a release mode for that.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew, how many times a view's body ran, and how many sheets it read.
+//! `--time <rounds> <a.css> <b.css>` opens no window: on the testing
+//! backend it prints how long each round takes to style a page of 10,101
+//! elements with the first sheet, to change to the second, and to restyle
+//! with the same. Build it in a release mode for that.
 
 const std = @import("std");
 const Io = std.Io;
@@ -148,8 +137,7 @@ const Page = struct {
 };
 
 /// The page of the timing: 100 rows, each a slot with the class `row` and
-/// an attribute `id` that mounts a view of a `.cells` box with 99 cells, as
-/// the page of `.audit/probes/css-cascade/page.py` nests its `div`s.
+/// an attribute `id` that mounts a view of a `.cells` box with 99 cells.
 const Grid = struct {
     pub const Props = struct {};
 

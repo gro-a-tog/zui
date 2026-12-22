@@ -1,19 +1,8 @@
-//! Opens a window that shows one of two rooms at a time, as a chat client
-//! does: `Notes`, a long list of notes that reads from its top, and `Chat`,
-//! messages that stand at the bottom and follow their end. Each room is a
-//! view mounted under a key of its own, so the button of the other room
-//! destroys the view of the one shown, and its button mounts a new one.
-//!
-//! A room shown again stands where it was left: its measured list keeps the
-//! row at its top, and the window puts it back before the first frame that
-//! shows it. `Add to chat`, or the A key, adds a message to the chat,
-//! shown or not, and the chat shown again at its end shows the messages
-//! that came while it was gone. `Older notes` puts a page of twenty older
-//! notes in front of the notes, as a chat client puts a page of older
-//! messages, and no view tells the list: each row's id is its note's
-//! number, and the notes shown again find the note they left at their top.
-//! When the window closes it logs how many times a view's body ran, and how
-//! many notes and messages there were.
+//! A window that shows one of two rooms at a time, as a chat client does: a
+//! list of notes read from its top, and a chat that stands at the bottom
+//! and follows its end. Each room is a view under a key of its own, so a
+//! switch destroys one and mounts the other, and a room shown again stands
+//! where it was left, even after older notes came in front of its rows.
 
 const std = @import("std");
 const zui = @import("zui");

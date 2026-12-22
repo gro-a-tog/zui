@@ -1,24 +1,8 @@
-//! Opens one window that shows how a scroll moves by itself, styled by
-//! `examples/scrolling.css`.
-//!
-//! On the left, a virtual list of five hundred rows. Two fingers that lift
-//! from a touchpad while they move leave it coasting, and it slows to rest;
-//! a press, a wheel or a page key stops it. A wheel never coasts. Under the
-//! list, "Glide to the end" scrolls to the last row and lets the sheet's
-//! `scroll-behavior: smooth` make it a glide, and "Jump to the top" asks
-//! for the first row at once, which a call can.
-//!
-//! On the right, a strip of cards that snaps: wherever a flick or a wheel
-//! leaves it, it comes to rest with a card at its left edge. Under it, a
-//! page that scrolls two lists of its own. A scroll that reaches the end of
-//! the first stays there, since the sheet gives it `overscroll-behavior:
-//! contain`, and one that reaches the end of the second moves the page.
-//!
-//! None of it runs app code: zui moves the rows and composes the frame
-//! again, and a window at rest draws nothing. When the window closes it
-//! logs how often the app woke, how many frames it drew, and how many
-//! times a view's body ran. The virtual list runs its body as rows come
-//! into view, and nothing else runs one.
+//! A window that shows how a scroll moves by itself, styled by
+//! `examples/scrolling.css`: a list that coasts after a flick and glides by
+//! `scroll-behavior: smooth`, a strip of cards that snaps, and two nested
+//! lists, one with `overscroll-behavior: contain`. None of it runs app code
+//! but the virtual list's body as rows come into view.
 
 const std = @import("std");
 const zui = @import("zui");
