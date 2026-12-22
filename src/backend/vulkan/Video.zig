@@ -279,6 +279,10 @@ pub const Options = struct {
     /// The lock the renderer holds while it submits to the device's queue,
     /// which a decoder on the device takes too. It outlives every player.
     queue_lock: *std.Io.Mutex,
+    /// The renderer's counts of textures and staging buffers to refuse, as
+    /// `Renderer.image_failures` and `Renderer.buffer_failures` say.
+    image_failures: ?*std.atomic.Value(u32) = null,
+    buffer_failures: ?*std.atomic.Value(u32) = null,
 };
 
 /// Finds each video record that an item of `drawn` draws, and lists in
@@ -368,7 +372,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
         }
-        const texture = video.textureFor(gpa, device, pipeline, options.sampler, @intCast(index), entry.generation, picture) catch |err| switch (err) {
+        const texture = video.textureFor(gpa, device, pipeline, options.sampler, @intCast(index), entry.generation, picture, options.image_failures) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
             else => |e| {
                 log.warn("no texture for a video, which draws nothing: {t}", .{e});
@@ -407,6 +411,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     if (frame.staging == null or frame.staging.?.bytes.len < staged) {
         if (frame.staging) |*staging| staging.deinit(device);
         frame.staging = null;
+        if (vk.takeRefusal(options.buffer_failures)) return error.OutOfDeviceMemory;
         frame.staging = try .init(device, staged, .transfer_source);
     }
     // The one copy the renderer makes of a picture in memory.
@@ -545,7 +550,7 @@ fn borrow(video: *Video, gpa: Allocator, frame: *Frame, device: vk.Device, pipel
 /// The texture of entry `index`, laid out as `picture` is, which it makes
 /// when the entry has none or one of another size, depth or kind: a file
 /// may change the size of its pictures as it plays.
-fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pipeline, sampler: vk.Sampler, index: u32, generation: u32, picture: *const Player.Picture) (vk.Error || Allocator.Error)!*Texture {
+fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pipeline, sampler: vk.Sampler, index: u32, generation: u32, picture: *const Player.Picture, refusals: ?*std.atomic.Value(u32)) (vk.Error || Allocator.Error)!*Texture {
     const layout: Texture.Layout = .of(picture);
     if (video.find(index, generation)) |texture| {
         if (std.meta.eql(texture.source.own.layout, layout)) return texture;
@@ -553,6 +558,7 @@ fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pi
         video.retire(at);
     }
     try video.reserve(gpa);
+    if (vk.takeRefusal(refusals)) return error.OutOfDeviceMemory;
     var luma: vk.Image = try .init(device, .{
         .format = switch (layout.samples) {
             .bytes => .r8_unorm,

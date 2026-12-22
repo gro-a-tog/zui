@@ -198,28 +198,34 @@ pub const Context = struct {
         /// no room for, so that a window holds its frames until a try has
         /// room.
         images: u32 = 0,
+        /// The same for the buffers that they grow as they draw, and for
+        /// the swapchains they make again once they took a window over.
+        buffers: u32 = 0,
+        swapchains: u32 = 0,
         /// What each of them fails with.
         err: BuildError = error.OutOfDeviceMemory,
     };
 
     /// Makes the next builds of a window's Vulkan renderer, and the next
     /// first draws at a taking over, fail with `failures.err`, and the next
-    /// images its draws make fail with `error.OutOfDeviceMemory`, as
-    /// `std.testing.FailingAllocator` (std/testing/FailingAllocator.zig)
-    /// fails allocations, so that a test shows what a window does when the
-    /// GPU has no memory for it. A program built with `-Dgpu-failures`,
-    /// `-Dgpu-draw-failures` or `-Dgpu-image-failures` starts with those
-    /// counts. Only a test or such a program can call it: any other build
+    /// images, buffers and swapchains its draws make fail with
+    /// `error.OutOfDeviceMemory`, as `std.testing.FailingAllocator`
+    /// (std/testing/FailingAllocator.zig) fails allocations, so that a test
+    /// shows what a window does when the GPU has no memory for it. A
+    /// program built with one of the `-Dgpu-*-failures` options starts with
+    /// those counts. Only a test or such a program can call it: any other build
     /// holds no count and checks none. Call it with another `err` only
     /// while no build runs.
     pub fn injectFailures(context: *Context, failures: Failures) void {
-        comptime if (!Injected.is_compiled) @compileError("only a test, or a build with -Dgpu-failures, -Dgpu-draw-failures or -Dgpu-image-failures, injects failures");
+        comptime if (!Injected.is_compiled) @compileError("only a test, or a build with one of the -Dgpu-*-failures options, injects failures");
         const injected = &context.shared.injected;
         // A build may read it, so it changes only when asked to.
         if (injected.err != failures.err) injected.err = failures.err;
         injected.builds.store(failures.builds, .release);
         injected.first_draws.store(failures.first_draws, .release);
         injected.images.store(failures.images, .release);
+        injected.buffers.store(failures.buffers, .release);
+        injected.swapchains.store(failures.swapchains, .release);
     }
 
     pub fn init(gpa: Allocator, io: Io) Allocator.Error!Context {
@@ -323,7 +329,10 @@ fn buildVulkan(gpa: Allocator, io: Io, shared: *Context.Shared, surface: zui.bac
     const context = if (shared.vulkan) |*made| made else |err| return err;
     if (shared.injected.take(.builds)) |err| return err;
     var vulkan: Vulkan = try .init(gpa, io, context, surface, size);
-    if (Injected.is_compiled) vulkan.image_failures = &shared.injected.images;
+    if (Injected.is_compiled) {
+        vulkan.image_failures = &shared.injected.images;
+        vulkan.buffer_failures = &shared.injected.buffers;
+    }
     return vulkan;
 }
 
@@ -334,13 +343,16 @@ const Injected = struct {
     builds: Count = .init(options.gpu_failures),
     first_draws: Count = .init(options.gpu_draw_failures),
     /// The Vulkan renderers count these down themselves, through
-    /// `image_failures`.
+    /// `image_failures`, `buffer_failures` and `swapchain_failures`.
     images: Count = .init(options.gpu_image_failures),
+    buffers: Count = .init(options.gpu_buffer_failures),
+    swapchains: Count = .init(options.gpu_swapchain_failures),
     err: if (is_compiled) Context.BuildError else void = if (is_compiled) error.OutOfDeviceMemory else {},
 
     /// Whether the build can inject a failure: a test, or a program built
     /// with one of the options. Any other holds no count and checks none.
-    const is_compiled = builtin.is_test or options.gpu_failures != 0 or options.gpu_draw_failures != 0 or options.gpu_image_failures != 0;
+    const is_compiled = builtin.is_test or options.gpu_failures != 0 or options.gpu_draw_failures != 0 or
+        options.gpu_image_failures != 0 or options.gpu_buffer_failures != 0 or options.gpu_swapchain_failures != 0;
 
     const Count = if (is_compiled) std.atomic.Value(u32) else struct {
         fn init(_: u32) @This() {
@@ -683,6 +695,9 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !bool {
         return renderer.fallBack(err);
     };
     renderer.stats = vulkan.stats;
+    // From here on, so that the first swapchain, whose refusal a failed
+    // first draw covers, counts none.
+    if (Injected.is_compiled) vulkan.swapchain_failures = &renderer.context.shared.injected.swapchains;
     if (renderer.failures != 0) log.info("the GPU took a window over after {d} tries that it had no memory for", .{renderer.failures});
     if (renderer.stand_in.?.wake) |wake| vulkan.setWake(wake);
     renderer.stand_in.?.deinit(renderer.gpa);

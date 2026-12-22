@@ -57,6 +57,16 @@ fn check(result: c.VkResult) Error!void {
     }
 }
 
+/// Takes one from `refusals`, a count of the next objects that a test
+/// refuses as a GPU with no room left would, and returns whether it took
+/// one. Null counts none. Threadsafe.
+pub fn takeRefusal(refusals: ?*std.atomic.Value(u32)) bool {
+    const count = refusals orelse return false;
+    var left = count.load(.monotonic);
+    while (left != 0) left = count.cmpxchgWeak(left, left - 1, .acquire, .monotonic) orelse return true;
+    return false;
+}
+
 pub const Format = enum(c.VkFormat) {
     r8_unorm = c.VK_FORMAT_R8_UNORM,
     r8_uint = c.VK_FORMAT_R8_UINT,

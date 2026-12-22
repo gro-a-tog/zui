@@ -73,6 +73,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const builtin = @import("builtin");
 const ffmpeg = @import("ffmpeg");
 const Player = @import("Player.zig");
 const QueueLock = @import("ffi/QueueLock.zig");
@@ -219,6 +220,10 @@ pub const Options = struct {
     /// path is titled with its name unless this says a title. The strings
     /// are copied.
     label: Sound.Label = .{},
+    /// How many of the next pictures a decoder on the GPU fails to give,
+    /// as FFmpeg does when the GPU has no memory for one. Only a test has
+    /// it.
+    decode_failures: if (builtin.is_test) ?*std.atomic.Value(u32) else void = if (builtin.is_test) null else {},
 };
 
 /// The decoder's frame of a picture that the GPU decoded, which names the
@@ -868,7 +873,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     const decoder = &file.decoder.?;
     const frame = &file.frame.?;
     const packet = &file.packet.?;
-    while (!(decoder.receive(frame) catch |err| damaged: {
+    while (!(file.receive(frame) catch |err| damaged: {
         try file.leaveOut(err);
         break :damaged false;
     })) {
@@ -981,6 +986,16 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
         },
     }, .tight(.rgba, bytes, picture.width, picture.height));
     return true;
+}
+
+/// The decoder's next picture, or the failure that
+/// `Options.decode_failures` injects into a decoder on the GPU.
+fn receive(file: *File, frame: *ffmpeg.Frame) ffmpeg.Error!bool {
+    if (builtin.is_test and file.is_shared) if (file.options.decode_failures) |count| {
+        var left = count.load(.monotonic);
+        while (left != 0) left = count.cmpxchgWeak(left, left - 1, .acquire, .monotonic) orelse return error.OutOfMemory;
+    };
+    return file.decoder.?.receive(frame);
 }
 
 /// Counts a packet or a picture that the decoder refused with `err` as

@@ -32,6 +32,8 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .imports = &imports,
     });
     tests_module.addImport("build_options", options.createModule());
+    // The tests of a window open one with the Wayland platform.
+    tests_module.addImport("wayland", @import("wayland.zig").module(b, zui));
     addShaders(b, tests_module);
 
     const tests = b.addTest(.{ .name = "vulkan", .root_module = tests_module });
