@@ -255,6 +255,10 @@ buffer_failures: ?*std.atomic.Value(u32) = null,
 /// How many of the next acquires of a swapchain image find the surface out
 /// of date. Only a test has it.
 acquire_failures: if (builtin.is_test) ?*std.atomic.Value(u32) else void = if (builtin.is_test) null else {},
+/// Set by the worker when the GPU had no room for the swapchain that it
+/// made again for a surface out of date, so that the next draw makes the
+/// window's swapchain on the caller's thread, which may hold the frame.
+is_window_lost: std.atomic.Value(bool) = .init(false),
 /// The draws that the GPU had no room for, which the renderer holds until
 /// a try draws them.
 held: Held = .{},
@@ -1068,9 +1072,12 @@ fn resizeEffects(renderer: *Renderer) !void {
 
 /// Makes the target `size` device pixels large. What it showed is gone until
 /// the next draw. Waits for the worker to finish the frames it was handed,
-/// since it draws into the target.
+/// since it draws into the target. A window whose GPU has no room for the
+/// new swapchain or canvas holds its draws, as `draw` does, and shows its
+/// last frame until a try makes them at the last size asked for.
 pub fn resize(renderer: *Renderer, size: [2]u32) !void {
     try renderer.waitForWorker(0);
+    try renderer.takeLostWindow();
     const device = renderer.device;
     switch (renderer.target) {
         .headless => |*headless| {
@@ -1084,7 +1091,15 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
         },
         .window => |*window| {
             if (std.mem.eql(u32, &window.swapchain.size, &size)) return;
-            try renderer.replaceSwapchain(window, size);
+            renderer.replaceSwapchain(window, size) catch |err| switch (err) {
+                error.OutOfDeviceMemory => {
+                    try renderer.loseWindow(size);
+                    // A draw held already tries again on its own wait.
+                    if (renderer.held.tries == 0) renderer.noteNoRoom();
+                    return;
+                },
+                else => |other| return other,
+            };
             renderer.must_present = true;
         },
         .unshown => |*unshown| {
@@ -1116,6 +1131,31 @@ fn makeSwapchain(renderer: *Renderer) !void {
     zui.trace.mark("gpu/swapchain");
     const window = &renderer.target.window;
     if (window.swapchain.format != unshown.format or !std.mem.eql(u32, &window.swapchain.size, &unshown.size)) try renderer.resizeEffects();
+}
+
+/// Destroys the window's swapchain, which a refusal to make another retired,
+/// with its canvas, so that the GPU has their room back, and leaves the
+/// target unshown at `size` for a draw to make them again. The surface shows
+/// the last frame presented until then. The GPU must have finished every
+/// frame.
+fn loseWindow(renderer: *Renderer, size: [2]u32) !void {
+    const window = &renderer.target.window;
+    const format = window.swapchain.format;
+    const is_resized = !std.mem.eql(u32, &window.swapchain.size, &size);
+    window.deinit(renderer.gpa, renderer.device);
+    renderer.target = .{ .unshown = .{ .format = format, .size = size } };
+    renderer.is_kept = false;
+    renderer.must_present = true;
+    if (is_resized) try renderer.resizeEffects();
+}
+
+/// Loses the window whose swapchain the worker could not make again, once
+/// the worker and the GPU are done with it.
+fn takeLostWindow(renderer: *Renderer) !void {
+    if (!renderer.is_window_lost.load(.acquire)) return;
+    try renderer.waitIdle();
+    try renderer.loseWindow(renderer.target.size());
+    renderer.is_window_lost.store(false, .monotonic);
 }
 
 /// Makes the swapchain again, from the worker when the surface says it is out
@@ -1157,8 +1197,9 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
 /// tells the caller. A present commits the window's surface, so it carries
 /// what the platform asked of the next commit before the draw.
 ///
-/// When the GPU has no room for an atlas or a layer that the frame needs,
-/// `draw` holds the frame, presents nothing, and returns, so that the
+/// When the GPU has no room for what the frame needs, the window's
+/// swapchain, an image, a buffer or a video's picture among it, `draw`
+/// holds the frame, presents nothing, and returns, so that the
 /// window keeps the last frame it showed and goes on taking input. The
 /// draws after it hold theirs too until the wait for a try is over, which
 /// `needsRedraw` says and the wake of `setWake` asks for. A try draws every
@@ -1171,12 +1212,16 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 }
 
 /// Draws `drawn` as `draw` says, or returns false, having handed the
-/// worker nothing, when the GPU has no room for an atlas or a layer that
-/// it needs. A draw that returned false changed nothing that the next one
-/// does not set right.
+/// worker nothing, when the GPU has no room for the window's swapchain or
+/// canvas, or for an image or a buffer that the frame needs. A draw that
+/// returned false changed nothing that the next one does not set right.
 fn drawFrame(renderer: *Renderer, drawn: *const scene.Scene) !bool {
     const device = renderer.device;
-    if (renderer.target == .unshown) try renderer.makeSwapchain();
+    try renderer.takeLostWindow();
+    if (renderer.target == .unshown) renderer.makeSwapchain() catch |err| switch (err) {
+        error.OutOfDeviceMemory => return false,
+        else => |other| return other,
+    };
     try renderer.waitForWorker(frame_count - 1);
     if (renderer.is_effects_stale.load(.acquire)) {
         try renderer.waitIdle();
@@ -1186,31 +1231,37 @@ fn drawFrame(renderer: *Renderer, drawn: *const scene.Scene) !bool {
     const frame = &renderer.frames[renderer.handed % frame_count];
     try device.waitForFence(frame.finished);
     frame.releaseRetired(device);
+    renderer.fillFrame(frame, drawn) catch |err| switch (err) {
+        error.OutOfDeviceMemory => return false,
+        else => |other| return other,
+    };
+    frame.snapshot.presents = renderer.decidePresent(drawn);
+    try renderer.handOff(frame);
+    return true;
+}
 
+/// Fills `frame` with what the worker reads to draw `drawn`, and makes what
+/// it needs on the GPU, which fails with `error.OutOfDeviceMemory` when the
+/// GPU has no room. A failure leaves nothing that the next fill of the
+/// frame does not set right.
+fn fillFrame(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     // Everything that can fail for want of memory happens before an image
     // is acquired, since an acquired image has to be presented. A scene
     // with no 3D context, drawn into a frame that kept none, has none to
     // place.
     if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
-    if (Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle())) try renderer.placeVideos(frame, drawn);
-    if (drawn.uploads.items.len != 0) renderer.growAtlases(frame, drawn) catch |err| switch (err) {
-        error.OutOfDeviceMemory => return false,
-        else => |other| return other,
-    };
+    const has_videos = Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle());
+    if (has_videos) try renderer.placeVideos(frame, drawn);
+    errdefer if (has_videos) renderer.video.unplace(&frame.video);
+    if (drawn.uploads.items.len != 0) try renderer.growAtlases(frame, drawn);
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
     try renderer.ensureCapacity(&frame.staging, staged_size, .transfer_source);
     stageUploads(frame, drawn);
     try frame.snapshot.copy(renderer.gpa, drawn);
-    renderer.planGroups(frame, drawn) catch |err| switch (err) {
-        error.OutOfDeviceMemory => return false,
-        else => |other| return other,
-    };
+    try renderer.planGroups(frame, drawn);
     if (drawn.curves.items.len != 0 or frame.snapshot.placement_cuts.items.len != 0) try renderer.placeCurves(frame, drawn);
-    frame.snapshot.presents = renderer.decidePresent(drawn);
-    try renderer.handOff(frame);
-    return true;
 }
 
 /// Holds `drawn`, which the GPU had no room to draw, and starts the wait
@@ -1288,9 +1339,10 @@ fn isRetryDue(renderer: *const Renderer) bool {
 }
 
 /// Whether the renderer holds frames that the GPU had no room for and the
-/// wait for a try is over, so that `redraw` tries. It does not wait.
+/// wait for a try is over, or lost its window's swapchain, so that `redraw`
+/// tries. It does not wait.
 pub fn needsRedraw(renderer: *const Renderer) bool {
-    return renderer.held.tries != 0 and renderer.isRetryDue();
+    return (renderer.held.tries != 0 and renderer.isRetryDue()) or renderer.is_window_lost.load(.acquire);
 }
 
 /// Tries to draw the frames held, with `drawn`, the window's scene as the
@@ -1558,6 +1610,7 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
         .image_failures = renderer.image_failures,
         .buffer_failures = renderer.buffer_failures,
     }, &frame.video, drawn);
+    errdefer renderer.video.unplace(&frame.video);
     const contexts = &frame.snapshot.contexts;
     try contexts.ensureUnusedCapacity(renderer.gpa, frame.video.draws.items.len);
     for (frame.video.draws.items, 0..) |shown, index| {
@@ -1872,8 +1925,9 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     const is_drawn = switch (renderer.target) {
         .headless => !renderer.areasToDraw(drawn).isEmpty(),
         // The caller's thread commits the surface itself when no present
-        // will, so a frame it was told presents nothing must not.
-        .window => drawn.presents,
+        // will, so a frame it was told presents nothing must not. A lost
+        // window has only a retired swapchain, which acquires nothing.
+        .window => drawn.presents and !renderer.is_window_lost.load(.monotonic),
         // `draw` made the swapchain before it handed the frame over.
         .unshown => unreachable,
     };
@@ -1884,7 +1938,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     const acquired: ?u32 = switch (renderer.target) {
         .headless => null,
         .window => |*window| try renderer.acquire(window, frame) orelse index: {
-            try renderer.replaceSwapchain(window, window.swapchain.size);
+            if (!try renderer.replaceOutOfDate(window)) return renderer.recordUnseen(frame);
             break :index try renderer.acquire(window, frame) orelse {
                 log.warn("the swapchain was out of date twice in a row, so one frame was not drawn", .{});
                 // Its damage never reached the image, so the next frame
@@ -1958,7 +2012,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
             var changed: [scene.Damage.capacity]vk.Area = undefined;
             for (changed[0..drawing.rects().len], drawing.rects()) |*area, rect| area.* = areaOf(rect);
             if (try renderer.context.present(renderer.io, &window.swapchain, index, rendered, changed[0..drawing.rects().len])) return true;
-            try renderer.replaceSwapchain(window, window.swapchain.size);
+            _ = try renderer.replaceOutOfDate(window);
             return false;
         },
         .unshown => unreachable,
@@ -1971,6 +2025,24 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
 fn acquire(renderer: *Renderer, window: *const Window, frame: *const Frame) vk.Error!?u32 {
     if (builtin.is_test and vk.takeRefusal(renderer.acquire_failures)) return null;
     return window.swapchain.acquire(renderer.device, frame.acquired);
+}
+
+/// Makes the swapchain again on the worker for a surface out of date, and
+/// returns whether the GPU had room for it. Without room the window is
+/// lost: its frames present nothing until the next draw makes the
+/// swapchain on the caller's thread, which the wake asks for.
+fn replaceOutOfDate(renderer: *Renderer, window: *Window) vk.Error!bool {
+    renderer.replaceSwapchain(window, window.swapchain.size) catch |err| switch (err) {
+        error.OutOfDeviceMemory => {
+            log.warn("the GPU has no room for the swapchain of a surface out of date, so the window keeps its last frame until a draw makes one", .{});
+            renderer.is_kept = false;
+            renderer.is_window_lost.store(true, .release);
+            if (renderer.wake) |wake| wake.notifyFn(wake, renderer.io);
+            return false;
+        },
+        else => |other| return other,
+    };
+    return true;
 }
 
 /// Records and submits what a frame that shows no pixel still owes the

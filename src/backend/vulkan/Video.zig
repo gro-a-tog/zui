@@ -290,7 +290,9 @@ pub const Options = struct {
 /// not hold, the picture's upload, whose bytes it copies to the frame's
 /// staging buffer. A player that no renderer drew before starts to decode.
 /// The caller's thread calls this, after the GPU has finished the frame
-/// that `frame` held before.
+/// that `frame` held before. When the GPU has no room for a texture, the
+/// staging buffer or the pipeline, it fails with `error.OutOfDeviceMemory`
+/// as though it had not been called.
 pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, drawn: *const scene.Scene) (vk.Error || Allocator.Error)!void {
     if (!is_enabled) return;
     const device = options.device;
@@ -298,6 +300,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     frame.draws.clearRetainingCapacity();
     frame.timelines.clearRetainingCapacity();
     video.placed += 1;
+    errdefer video.unplace(frame);
     if (!video.has_looked) {
         video.has_looked = true;
         if (device.decoding) |*decoding| video.gpu = decoding.gpu(options.instance, device, options.queue_lock);
@@ -373,7 +376,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
             continue;
         }
         const texture = video.textureFor(gpa, device, pipeline, options.sampler, @intCast(index), entry.generation, picture, options.image_failures) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
+            error.OutOfMemory, error.OutOfDeviceMemory => |e| return e,
             else => |e| {
                 log.warn("no texture for a video, which draws nothing: {t}", .{e});
                 frame.draws.shrinkRetainingCapacity(first_draw);
@@ -420,6 +423,20 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         video.stats.uploads += 1;
         video.stats.upload_bytes += upload.planes[0].len + upload.planes[1].len;
     }
+}
+
+/// Undoes the last `place` of `frame`, whose frame is not drawn: each
+/// texture forgets the picture it was to take, so that the next `place`
+/// uploads it, and a texture retired then waits for the next.
+pub fn unplace(video: *Video, frame: *Frame) void {
+    if (!is_enabled) return;
+    video.placed -= 1;
+    for (frame.uploads.items) |upload| {
+        for (video.textures.items) |*texture| {
+            if (texture.source == .own and texture.source.own.luma.view.handle == upload.luma.handle) texture.stamp = 0;
+        }
+    }
+    frame.uploads.clearRetainingCapacity();
 }
 
 /// Appends to the draws of `frame` each item of `drawn` that holds the

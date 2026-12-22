@@ -198,8 +198,8 @@ pub const Context = struct {
         /// no room for, so that a window holds its frames until a try has
         /// room.
         images: u32 = 0,
-        /// The same for the buffers that they grow as they draw, and for
-        /// the swapchains they make again once they took a window over.
+        /// The same for the buffers that they grow and the swapchains that
+        /// they make again once they took a window over.
         buffers: u32 = 0,
         swapchains: u32 = 0,
         /// What each of them fails with.
@@ -329,10 +329,7 @@ fn buildVulkan(gpa: Allocator, io: Io, shared: *Context.Shared, surface: zui.bac
     const context = if (shared.vulkan) |*made| made else |err| return err;
     if (shared.injected.take(.builds)) |err| return err;
     var vulkan: Vulkan = try .init(gpa, io, context, surface, size);
-    if (Injected.is_compiled) {
-        vulkan.image_failures = &shared.injected.images;
-        vulkan.buffer_failures = &shared.injected.buffers;
-    }
+    if (Injected.is_compiled) vulkan.image_failures = &shared.injected.images;
     return vulkan;
 }
 
@@ -695,9 +692,12 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !bool {
         return renderer.fallBack(err);
     };
     renderer.stats = vulkan.stats;
-    // From here on, so that the first swapchain, whose refusal a failed
-    // first draw covers, counts none.
-    if (Injected.is_compiled) vulkan.swapchain_failures = &renderer.context.shared.injected.swapchains;
+    // From here on, so that what the first draw makes, whose refusal a
+    // failed first draw covers, counts none.
+    if (Injected.is_compiled) {
+        vulkan.buffer_failures = &renderer.context.shared.injected.buffers;
+        vulkan.swapchain_failures = &renderer.context.shared.injected.swapchains;
+    }
     if (renderer.failures != 0) log.info("the GPU took a window over after {d} tries that it had no memory for", .{renderer.failures});
     if (renderer.stand_in.?.wake) |wake| vulkan.setWake(wake);
     renderer.stand_in.?.deinit(renderer.gpa);
