@@ -1,17 +1,8 @@
-//! Opens one window that follows the desktop through the XDG desktop
-//! portal. Its colors are the custom properties that `zui.theme.Schemes`
-//! writes, so the window turns dark or light with the desktop's color
-//! scheme, and a badge for each preference shows while a `prefers-*` rule
-//! of its sheet holds, all with no body run. A new accent color writes the
-//! sheet again, which restyles every view and runs no body either. One
-//! button asks the portal for a file and shows the path it gets, and
-//! another opens a link.
-//!
-//! Each time the window's preferences change, it logs them with the frames
-//! drawn and the bodies run so far. It logs each answer of a dialog, and
-//! the totals when it closes.
-//! Run it on a private bus with the fake portal that `fake.zig` serves, as
-//! `.audit/probes/portal/session.sh` does, and never on the desktop's own.
+//! Opens one window that follows the desktop's color scheme, accent color
+//! and preferences through the XDG desktop portal with no body run, and has
+//! buttons that open a file dialog and a link. It logs each change of the
+//! preferences with the frames drawn and the bodies run so far. Run it on a
+//! private bus with the fake portal of `fake.zig`, never on the desktop's.
 
 const std = @import("std");
 const zui = @import("zui");

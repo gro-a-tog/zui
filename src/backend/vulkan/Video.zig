@@ -1,42 +1,8 @@
-//! How the Vulkan renderer draws a video: the textures a picture's planes
-//! are in, the frame's copies into them, and the draw of each video record.
-//!
-//! A record of the scene that stands for a video (`scene.Record.video`)
-//! draws nothing through the record pipeline. `place` finds each one among
-//! the frame's items on the caller's thread, and `record` draws it in its
-//! place among the records, with a pipeline of its own that samples a plane
-//! of luma and a plane of color differences and turns them into colors by
-//! the matrix of the file.
-//!
-//! A picture reaches its planes one of two ways.
-//!
-//! A picture in memory, which a software decoder made, is NV12 in the
-//! player's slot. `place` copies its bytes once into the frame's staging
-//! buffer, and the frame's commands copy them from there into the two
-//! textures of the video, once for each new picture: a frame that draws
-//! the picture it drew before copies nothing.
-//!
-//! The renderer asks a player for NV12, so that a picture is uploaded at
-//! twelve bits a texel and not at thirty-two.
-//!
-//! A picture that the GPU decoded is in an image of this device already,
-//! which FFmpeg's decoder made and wrote: the renderer hands its device to
-//! the player (`ffi.Decoding.gpu`) with the lock it holds on its queue,
-//! which FFmpeg takes for each submission of its own. `place` makes a view
-//! of each plane of that image the first time a picture is in it, and the
-//! frame samples the image where it is. No byte of the picture is copied.
-//! The frame's submission waits for the decoder by the image's semaphore
-//! and signals it, so that the decoder, which may read the image again as
-//! a reference for later pictures, waits for the frame in turn. The player
-//! keeps the picture from being decoded over until the GPU has finished
-//! the frame (`Player.hold`).
-//!
-//! Only a build with `-Dvideo` compiles any of this, since only it has the
-//! shaders. Without, `is_enabled` is false and each function returns at
-//! once.
-//!
-//! The types follow `Effects.zig` beside it: what the renderer keeps for
-//! as long as it lives, and what one frame in flight holds.
+//! How the Vulkan renderer draws a video record with a pipeline of its own.
+//! A picture in memory is NV12, 12 bits a texel, copied once into the
+//! video's textures. A picture the GPU decoded is sampled in FFmpeg's image,
+//! and the frame's submission waits for the decoder by its semaphore. Without
+//! `-Dvideo`, `is_enabled` is false and each function returns at once.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -281,12 +247,10 @@ pub const Options = struct {
     queue_lock: *std.Io.Mutex,
 };
 
-/// Finds each video record that an item of `drawn` draws, and lists in
-/// `frame` its draw and, when the player shows a picture its texture does
-/// not hold, the picture's upload, whose bytes it copies to the frame's
-/// staging buffer. A player that no renderer drew before starts to decode.
-/// The caller's thread calls this, after the GPU has finished the frame
-/// that `frame` held before.
+/// Finds each video record that `drawn` draws and lists its draw in
+/// `frame`, with an upload into the staging buffer when the player shows a
+/// picture its texture does not hold. A player no renderer drew before
+/// starts to decode. The GPU must have finished what `frame` held before.
 pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, drawn: *const scene.Scene) (vk.Error || Allocator.Error)!void {
     if (!is_enabled) return;
     const device = options.device;
@@ -357,13 +321,11 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
         }
-        // A picture in red, green and blue that shows while the player
-        // waits for its first picture for this renderer was decoded for
-        // the renderer this one took the window over from. Copying it
-        // would leave a staging buffer and a texture of four bytes a
-        // texel behind, for the few frames until a picture in planes
-        // comes, so it draws nothing, unless a texture already holds it:
-        // then the file is one of red, green and blue after a seek.
+        // An RGB picture shown while the player waits for its first picture
+        // for this renderer was decoded for the renderer before. Copying it
+        // would leave an RGBA staging buffer and texture behind, so it draws
+        // nothing unless a texture already holds it, as after a seek in an RGB
+        // file.
         if (picture.format == .rgba and player.awaits_picture and video.find(@intCast(index), entry.generation) == null) {
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
@@ -581,12 +543,10 @@ fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pi
     return &video.textures.items[video.textures.items.len - 1];
 }
 
-/// Records the copies of the frame's pictures into their textures, and
-/// for each picture it samples from a decoder's image the move of that
-/// image to the layout a shader samples, whose semaphore it lists for the
-/// frame's submission. Called outside a render pass, on the thread that
-/// submits the commands, which it must do once this was called: the
-/// decoder is told here that the submission comes, and waits for it.
+/// Records the copies of the frame's pictures into their textures, and the
+/// move of each decoder's image it samples to the sampled layout. Call it
+/// outside a render pass on the thread that submits, which must then
+/// submit: the decoder now waits for that submission.
 pub fn recordUploads(commands: vk.CommandBuffer, frame: *Frame) void {
     if (!is_enabled) return;
     frame.timelines.clearRetainingCapacity();

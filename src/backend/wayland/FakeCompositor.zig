@@ -1,30 +1,8 @@
-//! A compositor that a test serves on a socket of its own: it offers
-//! `wl_compositor`, `xdg_wm_base`, and whichever of
-//! `ext_background_effect_manager_v1`, `org_kde_kwin_blur_manager`,
-//! `zwp_idle_inhibit_manager_v1`, `xdg_system_bell_v1` and
-//! `xdg_toplevel_icon_manager_v1` the test asks for, with `wl_shm` beside
-//! the last, and writes a line for each request of a window's backdrop,
-//! inhibitor, bell and icon that a client sends. A test of the platform
-//! sees what it asks of a compositor that offers what no compositor on the
-//! machine need offer, and no window reaches any screen.
-//!
-//! It speaks the protocol's wire format itself, as "Wire Format" in the
-//! protocol's documentation gives it: each message a header of two words,
-//! the object's id and then the message's size and opcode, and its
-//! arguments in words in the host's byte order. It knows the requests a
-//! window of the platform makes, answers `wl_display.sync`, configures
-//! each toplevel once after its first commit, with no size and the states
-//! of `Offers`, answers a request for a frame at the next commit when
-//! `Offers.answers_frames` says so, and serves one client. A file that a
-//! message carries, as `wl_shm.create_pool` does, goes with the socket's
-//! ancillary data, which the fake does not read, so it sees the size of a
-//! buffer and none of its pixels. It ends the connection, as a compositor
-//! does with a protocol error, when the client destroys a buffer that an
-//! icon still holds.
-//!
-//! A value that a test makes, serves from a task of its own with
-//! `io.concurrent`, and reads the log of, as the fake portal of
-//! `src/backend/linux/portal/testing.zig` is.
+//! A compositor that a test serves on a socket of its own, offering what no
+//! compositor on the machine need offer, and logging each request of a
+//! window's backdrop, inhibitor, bell and icon. It speaks the Wayland wire
+//! format itself and serves one client. It reads no ancillary data, so it
+//! sees the size of a buffer and none of its pixels.
 
 const FakeCompositor = @This();
 

@@ -1,13 +1,7 @@
-//! Pixel tests for the shaders that draw a `scene.Record`.
-//!
-//! Each test draws one scene of a few records into a small image on a GPU
-//! and checks single pixels against what the geometry says they hold. A
-//! pixel's center is half a pixel past its coordinates, so the pixel at 10
-//! lies between 10 and 11. Every image is also saved as a PNG, eight times
-//! its size, for a person to look at.
-//!
-//! Modelled on the tests in `std/compress/flate/Compress.zig`, which push
-//! bytes through the real compressor and check what comes out.
+//! Pixel tests for the shaders that draw a `scene.Record`. Each test draws
+//! a few records into a small image on a GPU and checks single pixels
+//! against the geometry. A pixel's center is half a pixel past its
+//! coordinates. Every image is also saved as a PNG, eight times its size.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -98,12 +92,9 @@ comptime {
 /// target holds them, premultiplied.
 const Pixel = struct { u32, u32, [4]u8 };
 
-/// One host for every test in the binary, as std/testing.zig keeps one
-/// `io_instance`, and as `test_context.zig` keeps one context for the
-/// renderer's tests. Each host loads the driver and unloads it again, and
-/// without a display the NVIDIA driver also loads EGL, whose static TLS
-/// runs out after about twenty loads in one process. So the first test that
-/// draws makes the host, and it lives to the end of the process.
+/// One host for every test in the binary: each host loads the driver, and
+/// without a display NVIDIA's driver also loads EGL, whose static TLS runs
+/// out after about twenty loads in a process. It lives to the end.
 var host_instance: ?Host = null;
 
 /// The shared host. It outlives every test, so it takes the page allocator
@@ -1301,7 +1292,6 @@ test "the Zig shader draws every scene as the GLSL shader does" {
     const path = try std.mem.print(&path_buffer, "{s}/zig-vs-glsl.txt", .{build_options.images_dir});
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = report.written() });
 
-    // The owner decided that the two differ in no channel of any pixel.
     try std.testing.expectEqual(0, largest);
 }
 

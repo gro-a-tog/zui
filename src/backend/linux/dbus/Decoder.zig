@@ -1,14 +1,8 @@
-//! Unmarshals the values of a message, in the byte order the message names.
-//! The D-Bus Specification 0.43, "Marshaling (Wire Format)", read from the
-//! receiving side: padding must be zero, a boolean is 0 or 1, a string is
-//! UTF-8 with no NUL and one after it, an object path and a signature
-//! follow their rules, and an array is no longer than 64 MiB. A value that
-//! breaks one of those is `error.InvalidValue`, and reading past the end is
-//! `error.EndOfMessage`.
-//!
-//! The calls are named as `std.Io.Reader` (std/Io/Reader.zig) names its
-//! own: each `read` takes one value and moves past it. Strings point into
-//! the bytes, which the caller keeps alive.
+//! Unmarshals the values of a message in the byte order it names, per the
+//! D-Bus Specification 0.43, "Marshaling (Wire Format)". A value that breaks
+//! its rules is `error.InvalidValue`, and reading past the end is
+//! `error.EndOfMessage`. Strings point into the bytes, which the caller keeps
+//! alive.
 
 const Decoder = @This();
 
@@ -222,28 +216,21 @@ test "the specification's big-endian variant that holds a 64-bit integer" {
 }
 
 test "what a receiver must refuse" {
-    // A boolean that is neither 0 nor 1.
     var boolean: Decoder = .init(&.{ 2, 0, 0, 0 }, .little);
     try testing.expectError(error.InvalidValue, boolean.readBoolean());
-    // Padding that is not zero.
     var padding: Decoder = .init(&.{ 7, 1, 0, 0, 5, 0, 0, 0 }, .little);
     _ = try padding.readByte();
     try testing.expectError(error.InvalidValue, padding.readInt(u32));
-    // A string with no NUL after it, and one with a NUL inside.
     var unterminated: Decoder = .init(&.{ 1, 0, 0, 0, 'a', 'b' }, .little);
     try testing.expectError(error.InvalidValue, unterminated.readString());
     var inner_nul: Decoder = .init(&.{ 2, 0, 0, 0, 'a', 0, 0 }, .little);
     try testing.expectError(error.InvalidValue, inner_nul.readString());
-    // Bytes that are not UTF-8.
     var not_utf8: Decoder = .init(&.{ 1, 0, 0, 0, 0xff, 0 }, .little);
     try testing.expectError(error.InvalidValue, not_utf8.readString());
-    // An object path with a trailing slash.
     var path: Decoder = .init(&.{ 3, 0, 0, 0, '/', 'a', '/', 0 }, .little);
     try testing.expectError(error.InvalidValue, path.readObjectPath());
-    // A variant that holds two types.
     var two: Decoder = .init(&.{ 2, 'i', 'i', 0 }, .little);
     try testing.expectError(error.InvalidValue, two.readVariant());
-    // A length that runs past the end.
     var short: Decoder = .init(&.{ 9, 0, 0, 0, 'a', 0 }, .little);
     try testing.expectError(error.EndOfMessage, short.readString());
 }

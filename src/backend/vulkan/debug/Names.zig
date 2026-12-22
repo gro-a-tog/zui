@@ -1,11 +1,7 @@
-//! Names for Vulkan's objects and labels for the passes of a frame,
-//! through `VK_EXT_debug_utils`, so that a RenderDoc capture and a message
-//! of the validation layer say which of zui's pipelines, images and passes
-//! they are about. An instance enables the extension in a debug build, and
-//! when RenderDoc captures, as `Context.zig` asks. Without it every call
-//! here returns at once. The entry points come from the instance by name,
-//! as `vk.Instance.init` takes the messenger's, since the loader exports
-//! no extension's.
+//! Names for Vulkan's objects and labels for a frame's passes through
+//! `VK_EXT_debug_utils`, for RenderDoc and the validation layer. Without the
+//! extension, enabled in a debug build and under RenderDoc, every call
+//! returns at once. The entry points come from the instance by name.
 
 const Names = @This();
 

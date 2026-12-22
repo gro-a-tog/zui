@@ -1,21 +1,8 @@
-//! The portal's calls that show something to the user, and the answers
-//! they bring: `org.freedesktop.portal.FileChooser` with `OpenFile` and
-//! `SaveFile`, version 4 of the interface, `org.freedesktop.portal.OpenURI`
-//! with `OpenURI`, version 5, and the signal `Response` of
-//! `org.freedesktop.portal.Request`, which ends each. Also
-//! `org.freedesktop.portal.Inhibit` with `Inhibit`, whose request holds
-//! until `Request.Close` ends it.
-//!
-//! A call returns at once with the object path of its request, and the
-//! answer comes later in `Response` from that path. Since version 0.9 the
-//! portal builds the path from the caller's unique name and the
-//! `handle_token` the call gives, so a caller knows it, and listens for
-//! it, before it calls, as the documentation of `Request` advises.
-//!
-//! `writeCall` writes a whole message into the connection's encoder, as
-//! the calls of `dbus.Connection` do, and `readResponse` reads the answer
-//! of a file dialog into the paths of a `zui.desktop.Answer`, as
-//! `std.Uri.Component.formatRaw` (std/Uri.zig) decodes them.
+//! The portal's calls that show something to the user, each ended by the
+//! `Response` of `org.freedesktop.portal.Request`: `FileChooser` version 4,
+//! `OpenURI` version 5, and `Inhibit`, which holds until `Request.Close`.
+//! Since portal 0.9 a request's path comes from the caller's unique name and
+//! `handle_token`, so a caller listens for the answer before it calls.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,16 +1,8 @@
 //! The Wayland platform as an app sees it, with one thing added: when the
-//! compositor goes away, every open window is asked to close.
-//!
-//! A compositor that ends a session closes its socket and asks no window
-//! for anything. The Wayland platform reports that as the error
-//! `ConnectionLost`, which would end an app's run with a failure although
-//! nothing failed. The windows are gone, so this says of each that it was
-//! asked to close, and an app ends the way it does when the user closes its
-//! last window.
-//!
-//! A wrapper that forwards to the value it holds and changes the outcome of
-//! one call, as `std.testing.FailingAllocator` wraps its
-//! `internal_allocator` (std/testing/FailingAllocator.zig).
+//! compositor goes away, every open window is asked to close. A compositor
+//! that ends a session just closes its socket, which the Wayland platform
+//! reports as `error.ConnectionLost`, and that would end an app's run with a
+//! failure although nothing failed.
 
 const Platform = @This();
 

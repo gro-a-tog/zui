@@ -1,18 +1,8 @@
-//! Background layers that a transform turns and that rounded corners
-//! clip, drawn by this renderer and by `zui.software.Renderer`, and
-//! compared pixel by pixel: a radial gradient in a box turned flat, skewed
-//! and turned about its vertical axis, and the layers of rounded boxes with
-//! a border, clipped to each box that `background-clip` names. The core
-//! lays out and paints each scene on the testing backend, as a window
-//! would.
-//!
-//! A flat record differs by at most one step of a channel between the two,
-//! as `software_test.zig` holds them, and one drawn through a plane by two,
-//! as `space_test.zig` does. Each comparison saves three pictures under
-//! `.verify/vulkan`, as those do.
-//!
-//! Modelled on `space_test.zig`, which compares the two renderers on the
-//! planes of a laid out scene.
+//! Background layers that a transform turns and rounded corners clip, drawn
+//! by this renderer and by `zui.software.Renderer` and compared pixel by
+//! pixel: a radial gradient in turned, skewed and 3D-turned boxes, and the
+//! layers of rounded boxes with a border, clipped to each `background-clip`
+//! box. Each comparison saves three pictures under `.verify/vulkan`.
 
 const std = @import("std");
 const testing = std.testing;

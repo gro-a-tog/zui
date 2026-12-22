@@ -1,12 +1,6 @@
-//! How the platform hears a Wayland object's events.
-//!
-//! zig-wayland hands a listener the object, the event and the listener's
-//! data, in that order. The platform's handlers take the data first and no
-//! object, so that they read as methods of what they change, and so that a
-//! test can hand one an event without a live object to go with it.
-//!
-//! The parameters follow `std.mem.sort`: a context of any type, and a
-//! function known at compile time whose first parameter has that type.
+//! How the platform hears a Wayland object's events. The handlers take
+//! their data first and no object, so that they read as methods of what
+//! they change and a test can hand one an event without a live object.
 
 /// Sets `handler` as the listener of `object`, a pointer to one of
 /// zig-wayland's objects. Each event of the object calls `handler` with

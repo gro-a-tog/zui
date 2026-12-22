@@ -1,33 +1,8 @@
-//! A window's icon, through `xdg_toplevel_icon_manager_v1` of the
-//! xdg-toplevel-icon protocol: an `xdg_toplevel_icon_v1` with a name of the
-//! desktop's icon theme, or with a square buffer of `wl_shm` memory for each
-//! size the compositor asks for, which `set_icon` gives the window's
-//! toplevel. A compositor without the global shows the icon of the
-//! program's desktop file, and the window sends nothing.
-//!
-//! The manager says the sizes it wants in `icon_size` events that `done`
-//! ends, once it is bound and again whenever they change. The connection
-//! keeps the last list, and a window keeps a copy of its icon, so that a
-//! picture goes again at the sizes of a new list, and at a new scale of the
-//! window. With no size asked for, a picture goes at its own larger side,
-//! `max_unasked` at most.
-//!
-//! A picture is fitted into each square with its sides in proportion and
-//! centred, and each pixel of the square takes the average of the pixels of
-//! the picture it covers, weighed by how much of each it covers, with the
-//! colours multiplied by their alpha first, as Wayland's formats with alpha
-//! take them. std has no scaler of pictures, and neither has zigimg, the
-//! forge's codecs, so this one is zui's.
-//!
-//! `set_icon` is state of the surface, which its next commit applies: the
-//! commit that asks for the first configure of a window that opens with an
-//! icon, and the next frame's of a later one.
-//!
-//! A window's part with a copy of what it asked for and an `apply` that
-//! sends it, as `Backdrop.zig` is, and a global bound with a listener on the
-//! connection, as `Presentation.zig` binds `wp_presentation`. The copy is
-//! an `std.ArrayList` of bytes, the allocator handed to each call that
-//! needs one (std/array_list.zig).
+//! A window's icon through `xdg_toplevel_icon_manager_v1`: a theme name, or
+//! a square `wl_shm` buffer for each size the compositor asks for, sent
+//! again when the sizes or the scale change. Without the global, the
+//! compositor shows the desktop file's icon. Neither std nor zigimg scales
+//! a picture, so `fit` is zui's own.
 
 const Icon = @This();
 
@@ -373,7 +348,6 @@ test "a window's icon by picture goes in a buffer for each size the compositor a
     var session: display_test.Session = undefined;
     try session.start(.{ .icon_sizes = &.{ 16, 48 } });
     defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
-    // A picture wider than high, which each square fits in.
     const pixels: [4 * 2 * 4]u8 = @splat(0xff);
     const window = try session.platform.openWindow(.{ .title = "pictured", .size = .{ .w = 320, .h = 200 }, .icon = .{ .picture = .{ .width = 4, .height = 2, .pixels = &pixels } } });
     defer session.platform.closeWindow(window);

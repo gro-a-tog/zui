@@ -1,23 +1,8 @@
-//! Rounded clips inside effect groups and effect groups inside rounded
-//! clips, drawn by this renderer and by `zui.software.Renderer`, and
-//! compared pixel by pixel, in the first frame and in each frame after it
-//! that a look, a scroll, a view's body or a resize draws.
-//!
-//! The Matrix client's window is a group, since its shell blurs what is
-//! behind it, and its room is a rounded sheet that clips. The software
-//! renderer drew its first frame with the sheet's corners round, and this
-//! one every frame after with them square: it drew a group's records into
-//! the group's texture with no curve, and composited the texture with none
-//! (`.audit/probes/round-clip-repaint/README.md`).
-//!
-//! The two are held to the tolerance of `effects_test.zig`, two steps of
-//! 255, as a group's texture is kept in bytes here and in floats there. As
-//! there, the root's padding keeps what a backdrop blur reads inside the
-//! window, since this renderer blurs in nothing from past the window's
-//! edge, and the software renderer blurs in the edge's pixels.
-//!
-//! Modelled on `effects_test.zig`, which draws a window's scene with both
-//! renderers and saves the pictures and their difference.
+//! Rounded clips and effect groups nested in each other, drawn by this
+//! renderer and by `zui.software.Renderer` and compared pixel by pixel in
+//! the first frame and each frame after. They are held to two steps of 255,
+//! since a group's texture is bytes here and floats there. The root's
+//! padding keeps what a backdrop blur reads inside the window.
 
 const std = @import("std");
 const testing = std.testing;

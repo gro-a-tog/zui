@@ -1,36 +1,8 @@
-//! The shader that draws a `scene.Record`, written in Zig for the
-//! self-hosted SPIR-V backend, target `spirv32-vulkan`. It holds both
-//! stages: `vertex` and `fragment` are the entry points.
-//!
-//! This is `record.vert` and `record.frag` again, on the same interface and
-//! with the same math, so that the two can be drawn side by side and
-//! compared. Those files say why each step is there.
-//!
-//! An `@extern` whose name is that of a SPIR-V built-in, such as `position`
-//! or `frag_coord`, becomes that built-in. `layer` is one too, which is why
-//! the variables that pass between the stages end in `_out` and `_in`.
-//!
-//! Modelled on the compiler's own test of this backend,
-//! `test/compiler/image_sampling_spirv` in the Zig repository, and its
-//! storage buffer on `test/compiler/storage_buffer_opengl`. std has no
-//! shader, and gives the specialization constant, `std.spirv.specConst`.
-//!
-//! It draws everything the GLSL shader draws: quads, glyphs, images,
-//! shadows and gradients, the ramps of gradients of many stops, borders
-//! whose sides have styles, and the passes of an effect group, which
-//! `Effects.zig` writes. Where GLSL compiles a function to an instruction
-//! of GLSL.std.450 that no Zig builtin becomes, such as `atan`, `mix` and
-//! `length`, or to `OpFMod`, which `@mod` spells out in other steps, inline
-//! assembly emits that instruction, so that the driver rounds both alike.
-//!
-//! One step of the projective path differs in form from the GLSL shader
-//! and not in what it draws. The backend has no way to end an invocation,
-//! so a pixel outside a half-plane ends with `OpKill` from inline assembly
-//! where GLSL writes `terminateInvocation`. Both end the invocation. The
-//! `OpKill` comes after the loop over the half-planes, as in GLSL: inside
-//! the loop, NVIDIA's compiler in driver 595.104.02 crashed while it made
-//! the pipeline. The screen derivatives are `std.spirv.dPdx` and `dPdy`,
-//! the same `OpDPdx` and `OpDPdy` that GLSL's `dFdx` and `dFdy` become.
+//! `record.vert` and `record.frag` again, both stages in Zig for
+//! `spirv32-vulkan`, on the same interface and math so the two can be
+//! compared. An `@extern` named like a SPIR-V built-in becomes it, so stage
+//! variables end in `_out` and `_in`. `OpKill` follows the half-plane loop:
+//! inside it, NVIDIA's driver 595.104.02 crashed making the pipeline.
 
 const std = @import("std");
 
@@ -38,10 +10,8 @@ const Vec2 = @Vector(2, f32);
 const Vec3 = @Vector(3, f32);
 const Vec4 = @Vector(4, f32);
 
-/// The values of `scene.Record.Kind` the stages tell apart, and the kinds
-/// past them that only the stages and `Effects.zig` know: a ramp and a
-/// styled quad, which `record.vert` tells apart from a gradient and a quad,
-/// and the passes of an effect group.
+/// The values of `scene.Record.Kind`, then the kinds only the stages and
+/// `Effects.zig` know: a ramp, a styled quad, and an effect group's passes.
 const kind_quad = 0;
 const kind_glyph = 1;
 const kind_image = 2;

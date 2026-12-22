@@ -5,13 +5,9 @@
 //!     vulkan-demo window
 //!     vulkan-demo cube
 //!
-//! `window` connects to the compositor that `WAYLAND_DISPLAY` names, and so
-//! does `cube`, which opens a zui app whose window shows CSS's 3D planes:
-//! a cube and two panels that pass through each other. Run both only
-//! inside the isolated compositor of the `verify-zui` skill.
-//!
-//! Modelled on `src/backend/wayland/demo.zig`, the platform's own demo, for
-//! the loop over the platform's events.
+//! `window` and `cube` connect to the compositor that `WAYLAND_DISPLAY`
+//! names, and `cube` shows CSS's 3D planes. Run both only inside an
+//! isolated compositor, never on the desktop.
 
 const std = @import("std");
 const zui = @import("zui");
