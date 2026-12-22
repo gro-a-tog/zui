@@ -3,55 +3,31 @@
 //!
 //! A task that `std.Io` runs apart from the window's loop takes pictures
 //! from the source into a short queue, each with its time in the file, and
-//! sleeps while the queue is full. The window's loop never decodes: at a
-//! frame it takes from the queue the pictures whose time has come on the
-//! player's clock, shows the last of them and drops the others. So a
-//! player that is paused, or that shows nowhere, fills its queue once and
-//! then decodes nothing and wakes nothing.
+//! sleeps while the queue is full. At a frame the window's loop takes the
+//! pictures whose time has come on the player's clock, shows the last and
+//! drops the others. So a player that is paused, or that shows nowhere,
+//! fills its queue once and then decodes nothing and wakes nothing.
 //!
-//! The app holds the player and commands it from the window's thread:
-//! `play`, `pause`, `seek`, `setRate`, `setLooping`. A command takes effect
-//! at the window's next frame, on the window's clock, which is why none
-//! takes a time. A body shows the player with `Ui.video`, and nothing of a
-//! playing video runs a body: `Table.step` moves it. The one thing a view
-//! hears is the end, which runs its body once, with `Ui.wasWoken` true.
+//! The app commands the player from the window's thread, and a command
+//! takes effect at the window's next frame, which is why none takes a
+//! time. Nothing of a playing video runs a body: `Table.step` moves it.
+//! The end alone runs the view's body, once, with `Ui.wasWoken` true.
 //!
-//! A picture lives in a slot of the player. A slot's bytes are allocated
-//! the first time it holds a picture and kept, so that a video that plays
-//! allocates nothing here once each slot was used. A picture decoded on
-//! the GPU has no bytes: its slot holds the decoder's frame, whose images
-//! the renderer draws.
+//! A slot's bytes are allocated the first time it holds a picture and
+//! kept, so a video that plays allocates nothing once each slot was used.
+//! The allocator must be threadsafe, since the decoding task allocates
+//! them.
 //!
-//! A file opened with `File.Options.sound` has its sound decoded into the
-//! player's `Sound`, and the player plays it: the first time the sound
-//! flows it makes an output, PipeWire's in a build with `-Dvideo` on
-//! Linux, and tells it of each change. Sound flows while the player plays
-//! at a rate at which sound plays and shows the picture of its place. The
-//! output says when what it took is heard, and the player's clock follows
-//! that, so the pictures follow the sound. When the flow starts, the
-//! pictures wait for the output's first word of it, `hold_limit` at most.
-//! With no output to be had the video plays in silence by the window's
-//! clock, and `soundFailed` says why.
+//! The sound of a file opened with `File.Options.sound` goes into the
+//! player's `Sound`, and the clock follows what the output says it heard,
+//! so the pictures follow the sound. At another rate the decoding task
+//! stretches the sound to keep its pitch. Sound decoded before a change of
+//! rate plays out as it is, so the clock takes the new rate when the
+//! stretched sound reaches the speaker.
 //!
-//! At another rate than the file's the decoding task stretches the sound
-//! on its way to the `Sound`, so that it keeps its pitch, from a quarter
-//! of the file's rate to four times it. Sound that was decoded before the
-//! rate changed plays out as it is. So while sound flows the clock runs
-//! at the rate of the sound at the speaker, which each word of the output
-//! names, and takes the rate the app set at the moment the sound does
-//! (`.audit/probes/sound-rate/README.md`).
-//!
-//! The allocator must be threadsafe, since the decoding task allocates the
-//! bytes of a slot, as `image.Store.load` asks for its loads.
-//!
-//! The queue and its locks follow std/Io.zig's `Queue`: a ring of a fixed
-//! length behind an `Io.Mutex`, with an `Io.Condition` for the side that
-//! waits. The task is an `Io.Future`, canceled by `destroy`, as
-//! std/Io.zig's `Future.cancel` describes, before `destroy` returns, also
-//! while a frame in flight holds a picture: the picture alone waits for
-//! the frame. `create` and `destroy` are as
-//! `std.heap.ArenaAllocator` and `std.Thread.Pool` name what allocates
-//! itself.
+//! The queue follows std/Io.zig's `Queue`: a ring behind an `Io.Mutex`,
+//! with an `Io.Condition` for the side that waits. The task is an
+//! `Io.Future` that `destroy` cancels.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -104,8 +80,7 @@ asked: Target = .{},
 /// The decoding task, once `begin` started it.
 task: ?Io.Future(Io.Cancelable!void) = null,
 /// The sound of a file opened with `File.Options.sound`, which an output
-/// reads and the file owns. Null for a file with no sound, and for one
-/// whose sound nothing asked for, which decodes none.
+/// reads and the file owns.
 sound: ?*Sound = null,
 /// What plays the sound, from the first time the sound flows.
 output: ?*Output = null,
@@ -189,10 +164,8 @@ pub const slot_count = queue_len + 2 + 3;
 pub const lag_limit: Io.Duration = .fromMilliseconds(250);
 
 /// How long the pictures wait, when sound starts to flow, for the output
-/// to say when it is heard. A stream of PipeWire's starts within a few
-/// hundredths of a second, and one that takes longer is not waited for:
-/// the pictures go on by the window's clock, and step to the sound once
-/// the output speaks.
+/// to say when it is heard, after which they go by the window's clock. A
+/// PipeWire stream starts within a few hundredths of a second.
 pub const hold_limit: Io.Duration = .fromMilliseconds(200);
 
 /// How long the decoding task waits at most before it has a file bring
@@ -352,12 +325,10 @@ pub const State = enum {
 pub const Format = enum {
     /// Four bytes a texel, red first, with straight alpha, row by row.
     rgba,
-    /// A sample of luma for each texel, row by row, and then rows of
-    /// pairs of samples, the blue difference and the red one. The picture
-    /// says how many pairs it has, `Picture.chromaSize`, and its color
-    /// says how deep a sample is: a byte, or two bytes with the low one
-    /// first and the sample in their top bits. A file of 8 bits and 4:2:0
-    /// decodes to what FFmpeg calls NV12.
+    /// A sample of luma for each texel, row by row, then rows of pairs of
+    /// samples, the blue difference and the red one. A sample is a byte, or
+    /// two bytes, low first, with the sample in their top bits. A file of 8
+    /// bits and 4:2:0 decodes to what FFmpeg calls NV12.
     planes,
     /// In images of the GPU that the decoder wrote, which the picture's
     /// `held` names.
@@ -463,11 +434,9 @@ pub const Picture = struct {
     /// picture it has uploaded.
     stamp: u64 = 0,
 
-    /// Makes `bytes` `len` long and returns it, with whatever it held. A
-    /// slot keeps memory for the pictures it takes now and no more: after
-    /// a renderer that draws NV12 took the window over from one that
-    /// draws RGBA, a slot that kept the larger buffer would hold a third
-    /// of it for nothing, 5 MB of a 1080p picture.
+    /// Makes `bytes` `len` long and returns it, with whatever it held. A slot
+    /// keeps no more than its picture needs: one that kept RGBA's buffer for
+    /// NV12 would hold a third of it for nothing, 5 MB at 1080p.
     pub fn reserve(picture: *Picture, gpa: Allocator, len: usize) Allocator.Error![]u8 {
         if (picture.buffer.len != len) {
             picture.clearAndFree(gpa);
@@ -579,10 +548,9 @@ pub const Stats = struct {
     words: u64 = 0,
     moved: Io.Duration = .zero,
     moved_max: Io.Duration = .zero,
-    /// Times the clock took another rate from the sound, at the place
-    /// where the sound turned to it, and how far the clock was from that
-    /// place when the sound reached it, added up without its direction,
-    /// and the furthest.
+    /// Times the clock took another rate from the sound, and how far the
+    /// clock was from the place where the sound turned, added up without its
+    /// direction, and the furthest.
     turns: u64 = 0,
     turned: Io.Duration = .zero,
     turned_max: Io.Duration = .zero,
@@ -653,12 +621,10 @@ pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, file_options: File
 }
 
 /// Makes a player of the video whose bytes are `bytes`, which must stay
-/// until `destroy` returns and may be freed once it has, also while a
-/// frame in flight still draws one of the player's pictures. It seeks as a
-/// player of a file does, and the bytes go only to the decoder: a program
-/// that holds a video decrypted in memory plays it so, and writes none of
-/// it to a file. The start of the video is read before this returns, as
-/// `openPath` reads a file's.
+/// until `destroy` returns, though a frame in flight may still draw one of
+/// its pictures. It seeks as a player of a file does, and the bytes go
+/// only to the decoder, so a video decrypted in memory never reaches a
+/// file. The start of the video is read before this returns.
 pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, file_options: File.Options) OpenError!*Player {
     if (!has_files) @compileError("a player of a file needs zui built with -Dvideo");
     var file = try File.openBytes(gpa, io, bytes, file_options);
@@ -668,19 +634,14 @@ pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, file_options: File.O
     return player;
 }
 
-/// Stops the decoding and the sound, closes the file or lets go of the
-/// bytes the player was opened from, and frees the player and its
-/// pictures. Once it returns nothing of the player reads the file or the
-/// bytes, and nothing decodes. The window that showed it draws nothing in
-/// its place from then on.
-///
-/// A picture that a frame in flight still draws, which a renderer keeps
-/// with `hold`, stays as it is until the renderer's `release`, and the
-/// release of the last such picture frees what is left of the player.
+/// Stops the decoding and the sound, closes the source, and frees the
+/// player and its pictures. Once it returns nothing reads the file or the
+/// bytes, and the window draws nothing in its place. A picture that a
+/// renderer holds with `hold` stays until its `release`, and the last
+/// release frees what is left of the player.
 ///
 /// The last player of a window that decoded a file gives back to the
-/// system what glibc keeps free once the decoder's threads end, which
-/// they leave in arenas of their own.
+/// system what glibc keeps free once the decoder's threads end.
 pub fn destroy(player: *Player) void {
     const table = if (player.attachment) |attachment| attachment.table else null;
     if (table) |shown| shown.detach(player);
@@ -849,17 +810,12 @@ pub fn seek(player: *Player, place: Io.Duration) void {
 
 /// Plays `seconds` of the file in each second: 1 as the file says, 2
 /// twice as fast, and 0 holds the picture while the player counts as
-/// playing.
+/// playing. The sound keeps its pitch from `Sound.min_rate` to
+/// `Sound.max_rate`, and outside them the video plays in silence.
 ///
-/// The sound plays with the pictures, at the pitch it has, from a quarter
-/// of the file's rate to four times it, `Sound.min_rate` to
-/// `Sound.max_rate`. Under a quarter and over four the video plays in
-/// silence, and so at zero.
-///
-/// `rate` says the new rate at once. Sound that is already decoded plays
-/// out at the rate it was decoded for, some tenths of a second, so that
-/// the ear meets no gap and no jump, and the pictures change their rate
-/// at the moment the sound does.
+/// Sound already decoded plays out at its old rate, some tenths of a
+/// second, so that the ear meets no gap or jump, and the pictures change
+/// their rate when the sound does.
 pub fn setRate(player: *Player, seconds: f32) void {
     const wanted: f32 = @max(seconds, 0);
     player.wanted_rate = wanted;
@@ -880,11 +836,9 @@ pub fn setLooping(player: *Player, is_looping: bool) void {
     player.is_looping = is_looping;
 }
 
-/// Sets how loud the sound is, from 0, which is silent, to 1, which is
-/// the file's own level. The number scales the samples, as the `volume`
-/// of HTML's media elements does, and the system's mixer has a volume of
-/// its own for the program. It takes effect at once, over a hundredth of
-/// a second of sound.
+/// Sets how loud the sound is, from 0, silent, to 1, the file's own level.
+/// The number scales the samples, as the `volume` of HTML's media elements
+/// does, and takes effect over a hundredth of a second.
 pub fn setVolume(player: *Player, loudness: f32) void {
     player.level = std.math.clamp(loudness, 0, 1);
     player.applyGain();
@@ -982,12 +936,10 @@ pub fn release(player: *Player, index: u8) void {
 }
 
 /// Starts the decoding, for a renderer that draws pictures from `target`.
-/// A renderer calls this each time it draws the player, so that a player
-/// no window shows decodes nothing. A call with the target of the call
-/// before does nothing. A call with another, as the first frame of a
-/// renderer that takes a window over from another makes, has the task
-/// decode for it from the place the player is at, and until its first
-/// picture the player shows the one it had.
+/// A renderer calls this each time it draws the player, so a player no
+/// window shows decodes nothing. A new target has the task decode for it
+/// from the player's place, and the old picture shows until the first new
+/// one.
 pub fn begin(player: *Player, target: Target) void {
     if (player.task != null) {
         if (player.asked.format == target.format and (player.asked.gpu == null) == (target.gpu == null)) return;
@@ -1027,11 +979,9 @@ pub fn isActive(player: *const Player) bool {
 }
 
 /// Brings the clock to what the app commanded since the last call, at
-/// `now` on the window's clock, and the sound's output with it. A player
-/// whose sound an output plays then puts the clock where the output said
-/// the sound is, so the sound is the master and the pictures follow it.
-/// Sound flows only while the player plays at a rate at which sound plays
-/// and shows the picture of its place.
+/// `now` on the window's clock, and the sound's output with it. While an
+/// output plays the sound, the clock goes where the output says the sound
+/// is, so the pictures follow the sound.
 pub fn sync(player: *Player, now: Io.Timestamp) void {
     player.now = now;
     var is_heard = false;
@@ -1123,14 +1073,11 @@ fn keepPace(player: *Player, now: Io.Timestamp) void {
     if (player.clock.rate != player.pace) player.clock.setRate(player.pace, now);
 }
 
-/// Brings the clock to what the output said of the sound it played, if it
-/// said anything since the last call, while sound flows.
-///
-/// A word at the clock's rate puts the clock where the sound is. A word at
-/// another rate is the sound's turn to that rate, and the clock takes its
-/// place and its rate when its time has come. When the output says nothing
-/// for `hold_limit` while the app wants another rate than the clock's, the
-/// file's sound has ended or failed, and the clock takes the app's rate.
+/// Brings the clock to what the output said of the sound since the last
+/// call. A word at another rate is the sound's turn to it, which the clock
+/// takes when its time comes. When the output says nothing for
+/// `hold_limit` while the app wants another rate, the sound has ended or
+/// failed, and the clock takes the app's rate.
 fn hear(player: *Player, heard: ?Sound.Heard, now: Io.Timestamp) void {
     if (heard) |word| {
         player.heard_at = now;
@@ -1612,12 +1559,10 @@ test "a player shows each picture when its time comes and drops the ones a late 
     defer player.destroy();
     try testing.expectEqual(null, player.showing());
 
-    // Nothing is decoded before a renderer draws it.
     try testing.expect(!player.step(at(0)));
     player.begin(.{});
     player.waitQueued(queue_len);
 
-    // Paused, it shows the first picture and no other.
     try testing.expect(player.step(at(0)));
     try testing.expectEqual(Io.Duration.zero, player.showing().?.time);
     player.waitQueued(queue_len);
@@ -1630,8 +1575,6 @@ test "a player shows each picture when its time comes and drops the ones a late 
     try testing.expect(player.step(at(1040)));
     try testing.expectEqual(Io.Duration.fromMilliseconds(40), player.showing().?.time);
 
-    // A frame that comes late shows the picture of its time, and the one
-    // between is dropped.
     player.waitQueued(queue_len);
     try testing.expect(player.step(at(1125)));
     try testing.expectEqual(Io.Duration.fromMilliseconds(120), player.showing().?.time);
@@ -1653,7 +1596,6 @@ test "a seek shows the picture at the place sought, also while paused" {
     try testing.expect(player.step(at(5)));
     try testing.expectEqual(Io.Duration.fromMilliseconds(240), player.showing().?.time);
     try testing.expectEqual(.paused, player.state);
-    // It stays there.
     player.waitQueued(queue_len);
     try testing.expect(!player.step(at(900)));
     try testing.expectEqual(Io.Duration.fromMilliseconds(250), player.position());
@@ -1673,7 +1615,6 @@ test "a renderer that takes the window over gets pictures in its own format from
     try testing.expectEqual(Io.Duration.fromMilliseconds(120), player.showing().?.time);
     try testing.expectEqual(.rgba, player.showing().?.format);
 
-    // The same target again changes nothing.
     player.waitQueued(queue_len);
     const decoded = player.decoded;
     player.begin(.{ .format = .rgba });
@@ -1681,7 +1622,6 @@ test "a renderer that takes the window over gets pictures in its own format from
     try testing.expectEqual(decoded, player.decoded);
 
     player.begin(.{ .format = .planes });
-    // Until the first picture for the new renderer, the old one shows.
     try testing.expectEqual(.rgba, player.showing().?.format);
     player.waitQueued(1);
     try testing.expect(player.step(at(125)));
@@ -1710,13 +1650,11 @@ test "a player ends once at the end of its file, and one that loops starts again
     try testing.expectEqual(Io.Duration.fromMilliseconds(120), player.position());
     try testing.expectEqual(null, player.nextDue(at(now)));
 
-    // Played again, it starts from the first picture.
     player.setLooping(true);
     player.play();
     player.waitQueued(1);
     try testing.expect(player.step(at(now)));
     try testing.expectEqual(Io.Duration.zero, player.showing().?.time);
-    // And at the end it goes round.
     var turns: usize = 0;
     while (turns < 12) : (turns += 1) {
         now += 20;
@@ -1755,24 +1693,18 @@ test "a player's pictures wait for the first word of its sound, and its clock fo
     player.begin(.{});
     player.play();
     player.waitQueued(1);
-    // Until the picture of its place shows, a player has no output.
     try testing.expect(player.step(at(0)));
     try testing.expectEqual(null, player.output);
-    // The frame asks when the next picture is due. The sound flows from
-    // then on, and the pictures wait for the output's word of it.
     try testing.expectEqual(at(200), player.nextDue(at(0)).?);
     try testing.expectEqual(.held, player.flow);
     try testing.expectEqual(.playing, player.output.?.mode);
     player.waitQueued(queue_len);
     try testing.expect(!player.step(at(50)));
     try testing.expectEqual(0, player.position().toMilliseconds());
-    // What the decoder posted for its pictures is not the sound's.
     _ = drained(&queue, &tokens);
 
-    // The decoder wrote a second of sound, and the output took the first
-    // 100 ms and says that the speaker plays their start at 60 ms: the
-    // output runs 60 ms behind the window's clock. Its word wakes the
-    // window, and no view.
+    // The output took the first 100 ms and says that the speaker plays their
+    // start at 60 ms.
     sound.write(io, .zero, &places(0));
     var out: [100]f32 = undefined;
     const taken = sound.read(io, &out);
@@ -1786,7 +1718,6 @@ test "a player's pictures wait for the first word of its sound, and its clock fo
     try testing.expectEqual(.flowing, player.flow);
     try testing.expectEqual(40, player.position().toMilliseconds());
     try testing.expectEqual(40, player.showing().?.time.toMilliseconds());
-    // A later word moves the clock and wakes nothing.
     try testing.expectEqual(null, sound.waker);
     const next = sound.read(io, &out);
     sound.noteHeard(io, next.serial, next.place, at(165));
@@ -1816,7 +1747,6 @@ test "pictures go on by the window's clock when the output says nothing within t
     try testing.expect(player.step(at(240)));
     try testing.expectEqual(40, player.showing().?.time.toMilliseconds());
 
-    // The output speaks at last, and the clock steps to the sound.
     sound.write(io, .zero, &places(0));
     var out: [100]f32 = undefined;
     const taken = sound.read(io, &out);
@@ -1838,8 +1768,6 @@ test "a player gives its output sound while it plays, none while it is paused, a
     sound.write(io, .zero, &places(0));
     var out: [50]f32 = undefined;
 
-    // A player that shows its first picture and never played has no
-    // output, and its sound stays in the ring.
     try testing.expectEqual(null, player.nextDue(at(0)));
     try testing.expectEqual(null, player.output);
     try testing.expectEqual(0, sound.read(io, &out).moments);
@@ -1855,16 +1783,12 @@ test "a player gives its output sound while it plays, none while it is paused, a
     _ = player.step(at(20));
     try testing.expectEqual(10, player.position().toMilliseconds());
 
-    // Paused, the output asks for nothing, gets nothing, and keeps what
-    // it took.
     player.pause();
     try testing.expectEqual(null, player.nextDue(at(30)));
     try testing.expectEqual(.silent, output.mode);
     try testing.expectEqual(0, sound.read(io, &out).moments);
     try testing.expectEqual(20, player.position().toMilliseconds());
 
-    // Played again, the sound goes on after what the output took, and the
-    // output drops nothing.
     player.play();
     try testing.expectEqual(at(700), player.nextDue(at(500)).?);
     try testing.expectEqual(.playing, output.mode);
@@ -1877,8 +1801,6 @@ test "a player gives its output sound while it plays, none while it is paused, a
     _ = player.step(at(520));
     try testing.expectEqual(60, player.position().toMilliseconds());
 
-    // A seek: the output gets nothing until the picture of the place
-    // shows, and word of the sound from before moves no clock.
     player.seek(.fromMilliseconds(1000));
     try testing.expectEqual(0, sound.read(io, &out).moments);
     sound.noteHeard(io, taken.serial, .fromMilliseconds(100), at(525));
@@ -1890,8 +1812,6 @@ test "a player gives its output sound while it plays, none while it is paused, a
     player.waitQueued(1);
     try testing.expect(player.step(at(540)));
     try testing.expectEqual(1000, player.showing().?.time.toMilliseconds());
-    // The sound flows again from where the clock is by then, and the
-    // output drops what it held of the place left.
     _ = player.nextDue(at(540));
     try testing.expectEqual(.playing, output.mode);
     try testing.expectEqual(1, output.flushes);
@@ -1902,9 +1822,6 @@ test "a player gives its output sound while it plays, none while it is paused, a
     _ = player.step(at(550));
     try testing.expectEqual(1015, player.position().toMilliseconds());
 
-    // At a rate at which no sound plays the sound stops and the pictures
-    // go by the window's clock, and at the file's rate again the sound
-    // starts where the pictures have gone to.
     player.setRate(8);
     player.waitQueued(queue_len);
     try testing.expect(player.nextDue(at(560)) != null);
@@ -1947,9 +1864,7 @@ test "a player's sound flows at twice and at half the file's rate, and its clock
         try testing.expectEqual(.playing, output.mode);
         try testing.expectEqual(.held, player.flow);
 
-        // The decoder wrote half a second of sound, stretched for the
-        // rate. The output took a tenth of a second of it, which stands
-        // for a tenth of a second of the file times the rate, and says
+        // The output took a tenth of a second of the stretched sound and says
         // that the speaker plays its start at 60 ms.
         sound.writeStretched(io, .zero, pace, &stretchedPlaces(0, pace));
         var out: [100]f32 = undefined;
@@ -1968,8 +1883,6 @@ test "a player's sound flows at twice and at half the file's rate, and its clock
         try testing.expectEqual(@as(i64, @intFromFloat(40 * pace)), player.position().toMilliseconds());
         try testing.expectEqual(@as(i64, if (pace == 2) 80 else 0), player.showing().?.time.toMilliseconds());
 
-        // The next read starts at the place in the file where the first
-        // ended, and a word of it moves the clock at the rate too.
         taken = sound.read(io, &out);
         try testing.expectEqual(@as(i64, @intFromFloat(100 * pace)), taken.place.toMilliseconds());
         try testing.expectEqual(100 * pace, out[0]);
@@ -2003,8 +1916,6 @@ test "a rate set while a player plays is heard and seen once the sound decoded b
     _ = player.step(at(20));
     try testing.expectEqual(10, player.position().toMilliseconds());
 
-    // The app sets twice the rate. The player says so at once, the output
-    // plays on, and the clock keeps the rate of the sound at the speaker.
     player.setRate(2);
     try testing.expectEqual(2, player.rate());
     _ = player.step(at(40));
@@ -2012,10 +1923,8 @@ test "a rate set while a player plays is heard and seen once the sound decoded b
     try testing.expectEqual(1, player.clock.rate);
     try testing.expectEqual(30, player.position().toMilliseconds());
 
-    // The decoder stretches what it decodes from then on, which follows
-    // the plain sound in the file. The output takes the rest of the plain
-    // sound and the first of the stretched in one read, and says when the
-    // start of what it took is heard: 100 ms of the file at 110 ms.
+    // The output takes the rest of the plain sound and the first of the
+    // stretched in one read: 100 ms of the file is heard at 110 ms.
     sound.writeStretched(io, .fromMilliseconds(200), 2, &stretchedPlaces(200, 2));
     taken = sound.read(io, &out);
     try testing.expectEqual(150, taken.moments);
@@ -2033,7 +1942,6 @@ test "a rate set while a player plays is heard and seen once the sound decoded b
     _ = player.step(at(200));
     try testing.expectEqual(190, player.position().toMilliseconds());
     try testing.expectEqual(0, player.stats.turns);
-    // A frame is due at the turn, whatever picture is due after it.
     try testing.expect(player.nextDue(at(200)).?.nanoseconds <= at(210).nanoseconds);
 
     // From 210 ms on it runs twice as fast, from the place where the
@@ -2045,14 +1953,12 @@ test "a rate set while a player plays is heard and seen once the sound decoded b
     try testing.expectEqual(1, player.stats.turns);
     try testing.expectEqual(Io.Duration.zero, player.stats.turned_max);
 
-    // A word of the stretched sound moves the clock as before.
     taken = sound.read(io, out[0..100]);
     try testing.expectEqual(300, taken.place.toMilliseconds());
     sound.noteHeard(io, taken.serial, taken.place, at(260));
     player.waitQueued(queue_len);
     _ = player.step(at(270));
     try testing.expectEqual(320, player.position().toMilliseconds());
-    // Nothing of the sound was dropped, and the output never stopped.
     try testing.expectEqual(0, output.flushes);
     try testing.expectEqual(.playing, output.mode);
     try testing.expectEqual(0, sound.dropped);
@@ -2079,7 +1985,6 @@ test "a seek at another rate gives the output the sound of the place sought, str
     _ = player.step(at(20));
     try testing.expectEqual(20, player.position().toMilliseconds());
 
-    // The seek stops the sound until the picture of the place shows.
     player.seek(.fromMilliseconds(1000));
     try testing.expectEqual(0, sound.read(io, &out).moments);
     try testing.expectEqual(null, player.nextDue(at(30)));
@@ -2092,9 +1997,6 @@ test "a seek at another rate gives the output the sound of the place sought, str
     player.waitQueued(1);
     try testing.expect(player.step(at(40)));
     try testing.expectEqual(1000, player.showing().?.time.toMilliseconds());
-    // The sound flows again from where the clock is by then, which went
-    // on at twice the rate while the picture was sought, and the output
-    // drops what it held of the place left.
     _ = player.nextDue(at(40));
     try testing.expectEqual(.playing, output.mode);
     try testing.expectEqual(1, output.flushes);
@@ -2136,14 +2038,11 @@ test "a player is silent under a quarter of the file's rate and over four times 
         try testing.expectEqual(case.rate, player.rate());
         try testing.expectEqual(case.sounds, player.output.?.mode == .playing);
         try testing.expectEqual(case.sounds, player.flow == .held);
-        // In silence the clock takes the rate at once, and the pictures
-        // go by the window's clock.
         if (!case.sounds) try testing.expectEqual(case.rate, player.clock.rate);
         sound.writeStretched(io, player.position(), if (case.sounds) case.rate else 1, &.{ 1, 1, 1, 1 });
         var out: [2]f32 = undefined;
         try testing.expectEqual(@as(usize, if (case.sounds) 2 else 0), sound.read(io, &out).moments);
     }
-    // At a rate of zero the picture holds.
     const held = player.position();
     _ = player.step(at(now + 500));
     try testing.expectEqual(held, player.position());
@@ -2170,14 +2069,11 @@ test "a clock whose sound says nothing more takes the rate the app set" {
     _ = player.step(at(20));
     try testing.expectEqual(.flowing, player.flow);
 
-    // No sound follows that could say the new rate. The clock waits for
-    // it as long as the pictures wait for a first word, and no longer.
     player.setRate(2);
     player.waitQueued(queue_len);
     _ = player.step(at(100));
     try testing.expectEqual(1, player.clock.rate);
     try testing.expectEqual(90, player.position().toMilliseconds());
-    // A frame is due by then, though no picture were.
     try testing.expect(player.nextDue(at(100)).?.nanoseconds <= at(220).nanoseconds);
     try testing.expectEqual(at(220), player.turnDue().?);
     player.waitQueued(queue_len);
@@ -2214,15 +2110,12 @@ test "at its end a player lets the last of its sound out, and played again it st
         _ = player.step(at(now));
     }
     try testing.expectEqual(120, now);
-    // The output plays what is left and then falls silent by itself.
     try testing.expectEqual(.ending, output.mode);
     try testing.expectEqual(null, player.nextDue(at(130)));
     try testing.expectEqual(.ending, output.mode);
     try testing.expectEqual(80, sound.read(io, &out).moments);
     try testing.expectEqual(40, out[0]);
 
-    // Played again, it starts from the first picture, and the output
-    // drops what it held of the end.
     player.play();
     try testing.expectEqual(null, player.nextDue(at(300)));
     try testing.expectEqual(.silent, output.mode);
@@ -2237,7 +2130,6 @@ test "at its end a player lets the last of its sound out, and played again it st
 
 test "a player with no sound daemon plays in silence by the window's clock and tells its view once" {
     const io = testing.io;
-    // The player says in the log that it plays without its sound.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
@@ -2258,11 +2150,8 @@ test "a player with no sound daemon plays in silence by the window's clock and t
     sound.write(io, .zero, &places(0));
     try testing.expectEqual(null, player.soundFailed());
     player.waitQueued(queue_len);
-    // What the decoder posted for its pictures is not the sound's.
     _ = drained(&queue, &tokens);
 
-    // No wait for a word that cannot come: the next picture is due by
-    // the window's clock.
     try testing.expectEqual(at(40), player.nextDue(at(0)).?);
     try testing.expectEqual(error.ConnectionRefused, player.soundFailed().?);
     try testing.expectEqual(null, player.output);
@@ -2272,8 +2161,6 @@ test "a player with no sound daemon plays in silence by the window's clock and t
     player.waitQueued(queue_len);
     try testing.expect(player.step(at(40)));
     try testing.expectEqual(40, player.showing().?.time.toMilliseconds());
-    // It asks no daemon again while it plays on, and wakes no view again
-    // when the next play finds none either.
     _ = player.nextDue(at(50));
     player.pause();
     _ = player.nextDue(at(60));
@@ -2285,7 +2172,6 @@ test "a player with no sound daemon plays in silence by the window's clock and t
 
 test "a player whose sound daemon goes away plays on in silence, and tries the sound again at the next play" {
     const io = testing.io;
-    // The player says in the log that it plays without its sound.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
@@ -2309,9 +2195,6 @@ test "a player whose sound daemon goes away plays on in silence, and tries the s
     sound.noteHeard(io, taken.serial, taken.place, at(10));
     _ = player.step(at(20));
     try testing.expectEqual(.flowing, player.flow);
-    // A step that found no picture queued has the decoder wake the window
-    // when it queues the next, which it has done once the queue is full.
-    // What the decoder posted for its pictures is not the sound's.
     player.waitQueued(queue_len);
     _ = drained(&queue, &tokens);
 
@@ -2320,14 +2203,12 @@ test "a player whose sound daemon goes away plays on in silence, and tries the s
     try testing.expectEqual(null, player.output);
     try testing.expectEqual(error.ConnectionLost, player.soundFailed().?);
     try testing.expectEqualSlices(Wake.Token, &.{view}, drained(&queue, &tokens));
-    // The clock goes on from where the sound had put it.
     try testing.expectEqual(40, player.showing().?.time.toMilliseconds());
     try testing.expectEqual(0, sound.read(io, &out).moments);
     player.waitQueued(queue_len);
     try testing.expect(player.step(at(90)));
     try testing.expectEqual(80, player.showing().?.time.toMilliseconds());
 
-    // The next play finds a daemon again.
     player.pause();
     _ = player.nextDue(at(100));
     player.play();

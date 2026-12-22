@@ -1,11 +1,6 @@
 //! zui's own look of a video player's controls, twice: as CSS for a window
 //! that has a sheet, and as the fields of each part for a window that has
-//! none, for the reason `slider/look.zig` gives. The test "controls in a
-//! window with no sheet look as zui's sheet draws them" holds the two
-//! together, but for the focus look, as `slider/look.zig` says.
-//!
-//! The functions return a `style.Box` as `style.Box.with` does, for the
-//! caller to add what the part is to it.
+//! none, as `slider/look.zig` keeps a slider's and for its reason.
 
 const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");

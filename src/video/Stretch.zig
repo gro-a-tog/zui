@@ -1,34 +1,19 @@
 //! The time stretch of a video's sound: what a file's decoding task runs
 //! its resampled sound through when the player plays faster or slower than
 //! the file says, so that the sound lasts as long as the pictures do and
-//! keeps the pitch it has.
+//! keeps its pitch.
 //!
 //! A stretch is FFmpeg's filter `atempo`, through `Tempo` of the Zig
 //! bindings, which only a build with `-Dvideo` has. One filter plays from
-//! half the file's rate to twice it. Over twice the rate a filter skips
-//! part of its input, and under a half it plays nothing, so a rate outside
-//! takes two filters in a row, each at the square root of the rate. Two
-//! cover a quarter to four times the file's rate, which are the rates
-//! `Sound.isPlayable` names.
+//! half the file's rate to twice it, so a rate outside takes two in a row,
+//! each at the square root of the rate, for a quarter to four times.
 //!
-//! A stretch is made for one rate and for sound that starts at one place
-//! of the file, `Options.origin`. A moment that comes out of it stands for
-//! the rate's worth of the file, so the place of what `read` gives next,
-//! `place`, is counted from what came out. It is not the place of what was
-//! written last: a filter holds a few hundredths of a second of its input
-//! back, and two in a row up to a quarter of a second
-//! (`.audit/probes/sound-rate/README.md`).
-//!
-//! The first samples a stretch gives are the first written to it and the
-//! last it gives after `finish` are the last written, so sound that goes
-//! from one stretch into another at the place the first ended, or into
-//! sound that was never stretched, has no step in its wave. A player
-//! therefore makes a new stretch for each rate, and for the sound after
-//! each seek.
-//!
-//! Its shape follows std/compress/flate/Compress.zig: a struct that is
-//! made with its options, takes what is written to it, and gives the last
-//! of what it holds after `finish`.
+//! A moment that comes out stands for the rate's worth of the file, so
+//! `place` is counted from what came out, not from what was written last:
+//! a filter holds up to 80 ms of its input back, and two in a row up to
+//! 240 ms. The first and the last samples out are the first and the last
+//! written, so a new stretch for each rate and each seek joins with no step
+//! in the wave.
 
 const std = @import("std");
 const Io = std.Io;
@@ -225,10 +210,8 @@ test "a stretch plays sound for as long as its rate says, at the pitch it has, a
         // filter takes to join two stretches.
         const turn = @as(f64, @floatFromInt(turnOf(out).?)) * rate / sample_rate;
         try testing.expectApproxEqAbs(1.0, turn, 0.025);
-        // Each tone keeps its pitch: 440 waves for each second of the
-        // first and 550 of the second, however long a second of the file
-        // lasts. A sound played faster by dropping samples would have as
-        // many waves in less time, and so a higher pitch.
+        // Each tone keeps its pitch: 440 and 550 waves for each second of the
+        // file, however long that second lasts.
         const middle = turnOf(out).?;
         const first = risesOf(out[0..middle]) * sample_rate / @as(f64, @floatFromInt(middle));
         const second = risesOf(out[middle..]) * sample_rate / @as(f64, @floatFromInt(out.len - middle));
@@ -247,17 +230,14 @@ test "a stretch starts and ends on the samples it was given, so that it joins th
     const half = sample_rate / 2;
     for ([_]f32{ 0.25, 0.5, 2, 4 }) |rate| {
         errdefer std.debug.print("at a rate of {d}\n", .{rate});
-        // Plain sound, then a stretch that starts where it ends.
         const after = try stretched(gpa, tone[half..], rate, .zero);
         defer gpa.free(after);
         // The filter weighs its first samples with a window, whose sum is
         // one but for the rounding of a float.
         try testing.expectApproxEqAbs(tone[half], after[0], 1e-6);
-        // A stretch, then plain sound that starts where it ends.
         const before = try stretched(gpa, tone[0..half], rate, .zero);
         defer gpa.free(before);
         try testing.expect(@abs(tone[half] - before[before.len - 1]) <= step * 1.5);
-        // And no step inside.
         for (after[0 .. after.len - 1], after[1..]) |one, next| try testing.expect(@abs(next - one) <= step * 1.5);
     }
 }

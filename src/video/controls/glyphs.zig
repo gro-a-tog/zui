@@ -3,11 +3,9 @@
 //! TinyVG document that `Ui.icon` draws in the text color of the button
 //! around it, so a sheet's `color` colors it.
 //!
-//! The shapes are zui's own, drawn on a grid of 24 by 24 as the icons of
-//! `zui.icon.set` are, from polygons, rectangles and lines. The compiler
-//! writes each document with the builder of the forge's svg2tvg, into a
-//! `std.Io.Writer` over a buffer, as std/Io/Writer.zig's `fixed` gives one,
-//! so a program carries the bytes and makes nothing at run time.
+//! The shapes are zui's own, on a grid of 24 by 24 as the icons of
+//! `zui.icon.set` are. The compiler writes each document with the builder
+//! of svg2tvg, so a program carries the bytes and makes nothing at run time.
 
 const std = @import("std");
 const tvg = @import("svg2tvg").tvg;

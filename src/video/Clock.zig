@@ -10,10 +10,6 @@
 //! with `follow`, so that the picture follows the sound and not the other
 //! way about: an ear hears a sound that stretches or skips, and an eye
 //! does not see a picture that shows a few milliseconds early or late.
-//!
-//! Its shape, a small struct of values with no allocation, follows
-//! `std.Io.Timestamp` and `std.Io.Duration` (std/Io.zig), whose arithmetic
-//! it is written in.
 
 const std = @import("std");
 const Io = std.Io;
@@ -121,10 +117,8 @@ test "a clock that runs is where its start and its rate put it" {
     try testing.expectEqual(Io.Duration.fromMilliseconds(250), clock.placeAt(at(1250)));
     try testing.expectEqual(at(1040), clock.timeOf(.fromMilliseconds(40)).?);
 
-    // Stopped, it holds its place however late it is asked.
     clock.stop(at(1300));
     try testing.expectEqual(Io.Duration.fromMilliseconds(300), clock.placeAt(at(9000)));
-    // And goes on from it.
     clock.start(at(9000));
     try testing.expectEqual(Io.Duration.fromMilliseconds(400), clock.placeAt(at(9100)));
 }

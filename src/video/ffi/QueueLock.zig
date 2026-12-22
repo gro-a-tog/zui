@@ -5,9 +5,6 @@
 //! The renderer keeps an `Io.Mutex` for its queue. FFmpeg takes that mutex
 //! for every queue of the device, the one that decodes included, so that
 //! two players on one device do not submit to it at once either.
-//!
-//! It hands out its own pointer with its functions as
-//! `FixedBufferAllocator.allocator` does (std/heap/FixedBufferAllocator.zig).
 
 const std = @import("std");
 const Io = std.Io;
