@@ -240,3 +240,39 @@ test "moving the pointer over a sheet's hover rules allocates nothing once warm"
         try testing.expectEqual(3, runs);
     }
 }
+
+/// A card with a title and a note inside it in the same view.
+const Cover = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Cover, ui: *Ui, _: Props) !void {
+        const card = ui.open(.{ .classes = &.{.named("card")}, .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .cursor = .pointer });
+        defer ui.close(card);
+        ui.close(ui.open(.{ .classes = &.{.named("title")}, .width = .{ .fixed = 20 }, .height = .{ .fixed = 5 } }));
+        ui.close(ui.open(.{ .classes = &.{.named("note")}, .width = .{ .fixed = 20 }, .height = .{ .fixed = 5 } }));
+    }
+};
+
+test "hover restyles every element it reaches when the first takes a new text color" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cover, .{}, .{
+        .sheet = ".note { background-color: #202020 } .card:hover .title { color: #ff0000 } .card:hover .note { background-color: #ffff00 }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(1, try colorCount(&window, .rgb(0x202020)));
+    try moveTo(&window, 5, 5);
+    try testing.expectEqual(1, try colorCount(&window, .rgb(0xffff00)));
+    try moveTo(&window, 400, 400);
+    try testing.expectEqual(1, try colorCount(&window, .rgb(0x202020)));
+}
+
+test "a hover inside :not() that changes an inherited property restyles what other rules reach from it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cover, .{}, .{
+        .sheet = ".note { background-color: #ffff00 } .card:not(:hover) { color: #ff0000 } .card:not(:hover) .note { background-color: #202020 }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(1, try colorCount(&window, .rgb(0x202020)));
+    try moveTo(&window, 5, 5);
+    try testing.expectEqual(1, try colorCount(&window, .rgb(0xffff00)));
+}
