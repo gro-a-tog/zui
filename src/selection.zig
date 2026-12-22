@@ -1,14 +1,8 @@
-//! The text a person selects in a window: a drag across texts that stand in
-//! no field, a double click for a word and a triple click for a paragraph,
-//! Shift with a click, and the copy key.
-//!
-//! A selection is two places, each the key of a text or a paragraph and a
-//! byte in what it shows. It runs across texts, views and the rows of a
-//! `Ui.measuredList` in the order the bodies declared them. Nothing here
-//! runs a body or costs a window in which nothing is selected: input leaves
-//! a gesture and asks for a frame, whose `finish` takes it to a place after
-//! paint and hands the scene the highlight. A copy across rows that a list
-//! no longer declares asks its body for them with `Ui.rowsToCopy`.
+//! The text a person selects in a window: a drag across texts outside any
+//! field, a double click for a word, a triple click for a paragraph, Shift
+//! with a click, and the copy key. A selection runs across texts, views and
+//! a `Ui.measuredList`'s rows in declaration order and runs no body. A copy
+//! across rows a list no longer declares asks for them with `Ui.rowsToCopy`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

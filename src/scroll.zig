@@ -1,16 +1,8 @@
-//! Scrolls that move by themselves: a flick on a touchpad that coasts and
-//! slows to rest, a scroll that a program asks for and that glides there,
-//! and a scroll container that rests where its sheet says it snaps.
-//!
-//! The three are one motion: a distance along each axis and a `Curve`, the
-//! share of the way gone by a time. A snap moves the end before the motion
-//! starts. Each frame, `step` puts each moving container where its curve has
-//! it on the window's clock, through `Window.scrollTo`, so a motion runs no
-//! body and rests at the same place at any frame rate.
-//!
-//! The cascade hands the window the scrolling properties of an element that
-//! sets one, by the element's key. A window whose sheet sets none, and a
-//! window at rest, pay one test of a length for a scroll and one for a frame.
+//! Scrolls that move by themselves: a touchpad flick that coasts to rest, a
+//! scroll a program asks for that glides there, and a scroll container that
+//! rests where its sheet says it snaps. Each is a distance along each axis
+//! and a `Curve`, which `step` follows on the window's clock, so a motion
+//! runs no body and rests at the same place at any frame rate.
 
 const std = @import("std");
 const Io = std.Io;

@@ -1,11 +1,7 @@
-//! Looks: what an element paints differently while the pointer is on it.
-//!
-//! A look is data. Paint leaves every element at rest and tells each target
-//! where its record is. When the pointer comes, presses or goes, `apply`
-//! rewrites that one record in the segment of the element's view, and the
-//! glyph records of the texts and icons that take their color from it. No
-//! body runs and nothing is laid out. The look of a disabled element is the
-//! one a body changes, so `resolveDeclared` puts it on as the body declares.
+//! Looks: what an element paints differently while the pointer is on it or
+//! presses it. When the pointer comes, presses or goes, `apply` rewrites the
+//! element's one record in its view's segment, and the glyphs that take their
+//! color from it, so no body runs and nothing is laid out.
 
 const std = @import("std");
 const animation = @import("animation.zig");

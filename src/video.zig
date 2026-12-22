@@ -1,19 +1,8 @@
 //! Video: a player that decodes a file apart from the window's loop, and the
-//! element that shows its picture.
-//!
-//! An app opens a `Player` with `Player.openPath`, shows it with `Ui.video`,
-//! and commands it with `play`, `pause`, `seek`, `setRate` and `setLooping`.
-//! The element is sized as `Ui.image` sizes a picture. A playing video runs
-//! no body: the window's clock picks each frame's picture (`Table.step`), and
-//! a new picture damages only the element's box.
-//!
-//! A file opened with `Player.File.Options.sound` plays its sound through
-//! PipeWire, and the player's clock follows what the speaker played. Without
-//! PipeWire or with `-Dvideo-sound=false` it plays silent by the window's
-//! clock, and `Player.soundFailed` says why.
-//!
-//! Only a build with `-Dvideo` links FFmpeg and decodes files
-//! (`Player.has_files`). Without it a player plays only made-up pictures (`Made`).
+//! element that shows its picture. An app opens a `Player` with
+//! `Player.openPath`, shows it with `Ui.video`, and commands it with `play`,
+//! `pause`, `seek`, `setRate` and `setLooping`. Only a build with `-Dvideo`
+//! links FFmpeg and decodes files, and sound plays through PipeWire.
 
 const image = @import("image.zig");
 

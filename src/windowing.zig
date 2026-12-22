@@ -1,13 +1,8 @@
 //! What an app controls of its windows beyond what they show: their state,
-//! their title, whether a close goes through, the displays they are on, and
-//! the title bar zui draws where the compositor draws none.
-//!
-//! The window keeps what the compositor reports in its `Status`. A body that
-//! reads any of it runs again when any of it changes, under one mark, since
-//! each changes rarely. A body's requests wait in `Status.asked` until the
-//! window's owner hands them to the platform after the event, and a later
-//! request of a kind replaces an earlier one. A close request runs the root's
-//! body with `wasCloseRequested`, and `keepOpen` there keeps the window open.
+//! title and displays, whether a close goes through, and the title bar zui
+//! draws where the compositor draws none. A body that reads `Status` runs
+//! again when it changes, and its requests wait in `Status.asked`. A close
+//! runs the root's body with `wasCloseRequested`, where `keepOpen` refuses it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

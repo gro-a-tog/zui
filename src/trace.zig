@@ -1,14 +1,8 @@
 //! When each stage of a frame ran, for Tracy's viewer and for start-up
 //! measurements. Every call compiles to nothing in a build that asks for
-//! neither, so a frame costs what it cost without them.
-//!
-//! With `-Dtracy` the program links Tracy's client and serves a viewer on
-//! port 8086. The viewer must be Tracy 0.13.1, the client's release.
-//!
-//! With `-Dtrace-marks` each `mark` also writes a line such as
-//! `zui-stage gpu/takeover-end 1764700000123456789` to stderr, in nanoseconds
-//! of the wall clock. Lines are written as `std.log.defaultLog` writes, with
-//! stderr locked through `std.Options.debug_io`, so a mark needs no `io`.
+//! neither. `-Dtracy` links Tracy's client, which serves Tracy 0.13.1's viewer
+//! on port 8086, and `-Dtrace-marks` makes each `mark` write a line such as
+//! `zui-stage gpu/takeover-end 1764700000123456789` to stderr, in wall-clock ns.
 
 const std = @import("std");
 const hang = @import("debug/hang.zig");

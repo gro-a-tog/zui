@@ -1,10 +1,8 @@
-//! zui is a GPU-accelerated user interface library.
-//!
-//! This module is the core: the frame pipeline from a view's `render` to the
-//! scene a renderer draws, and the contracts a platform, a renderer and a
-//! text stack meet. It links nothing. `docs/design.md` has the shape.
-//!
-//! Names follow `std.zig`'s order: types, then namespaces, each by the alphabet.
+//! zui is a GPU-accelerated user interface library. This module is the
+//! core: the frame pipeline from a view's `render` to the scene a renderer
+//! draws, and the contracts a platform, a renderer and a text stack meet. It
+//! links nothing. Names follow `std.zig`'s order: types, then namespaces,
+//! each by the alphabet.
 
 const std = @import("std");
 

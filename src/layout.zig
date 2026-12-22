@@ -1,33 +1,8 @@
-//! Box layout over one view's tape: CSS Flexible Box Layout Level 1, of
-//! which rows and columns that size with fit, grow, fixed and percent are
-//! the part a box with no flexbox field uses.
-//!
-//! `run` makes four linear passes over the tape's columns, in the order Clay
-//! uses, so that a leaf which wraps has its width before anything needs its
-//! height:
-//!
-//!   1. widths from content, children before parents
-//!   2. widths and horizontal positions from parents, parents before children
-//!   3. heights from content, children before parents
-//!   4. heights and vertical positions from parents, parents before children
-//!
-//! A pass going up leaves each element's content size in its `rect`, and the
-//! pass going down turns it into the final edge, so layout keeps no memory of
-//! its own. Every edge snaps to a device pixel by itself, and children are
-//! placed from their parent's edges before snapping, so an error never adds
-//! up along a row.
-//!
-//! A flexbox container follows section 9 of the specification: `prepare`
-//! (9.2), `flexMain` (9.3), `resolve` (9.7), `place` (9.5), `flexCross` and
-//! `alignLine` (9.4, 9.6), and `flexContent` (9.9). Rows and columns give
-//! the same rectangles as flexbox, which the tests check by laying out every
-//! tape both ways. A `grid` template lays out by CSS Grid Layout Level 2 in
-//! `grid`, and a tape that positions an element by `layout/position.zig`.
-//!
-//! Where zui departs from CSS: a box does not shrink and aligns to the start
-//! by default, alignment is always safe, a child that fits its content or
-//! grows is never smaller than its content across the direction, and a
-//! column that wraps fits its width to its widest child, as WebKit does.
+//! Box layout over one view's tape, by CSS Flexible Box Layout Level 1, in
+//! four linear passes in Clay's order: widths up, widths and x down, heights
+//! up, heights and y down, so a leaf that wraps has its width before its
+//! height. Unlike CSS, a box does not shrink and aligns to the start by
+//! default, and alignment is always safe.
 
 const std = @import("std");
 const assert = std.lang.assert;

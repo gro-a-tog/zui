@@ -1,19 +1,8 @@
-//! Views: the unit zui keeps, skips, and runs again.
-//!
-//! A view type `V` is a struct whose fields all have defaults, which is the
-//! state zui keeps for it. It declares `pub const Props`, what its parent
-//! hands it, and `pub fn render(self: *V, ui: *Ui, props: Props) !void`,
-//! whose errors coerce to `Allocator.Error`. It may declare
-//! `pub fn deinit(self: *V, io: Io) void`. zui keeps one instance for each
-//! mounted view, at a stable address, until a render of its parent stops
-//! mounting it.
-//!
-//! Destroying a view is untyped, so each instance starts with a `Header`
-//! whose function pointers recover the typed instance with
-//! `@fieldParentPtr`, as `Allocating` does in std/Io/Writer.zig. A destroyed
-//! view's memory waits for the next view of its type, as
-//! std/heap/memory_pool.zig keeps a destroyed item for the next `create`, so
-//! the rows that scroll into a virtual list allocate nothing.
+//! Views: the unit zui keeps, skips and runs again. A view type is a struct
+//! whose fields all have defaults, with `pub const Props` and
+//! `pub fn render(self: *V, ui: *Ui, props: Props) !void`, whose errors
+//! coerce to `Allocator.Error`, and maybe `pub fn deinit(self: *V, io: Io) void`.
+//! zui keeps each mounted view at a stable address until its parent drops it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

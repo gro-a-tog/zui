@@ -1,19 +1,8 @@
-//! A virtual list whose rows have different heights, as gpui's `list()`
-//! has them: a chat, a log, a list of mail or of search results.
-//!
-//! A body declares one with `Ui.measuredList` and, inside it, only the rows
-//! the result names. Paint measures the rows it laid out, and a row no frame
-//! laid out counts as the mean of those it did. The scroll position is an
-//! anchor, a row and a distance into it, which paint puts back after layout,
-//! so a row above it whose height becomes known moves nothing on screen.
-//!
-//! zui keeps the heights, the anchor and where the rows stood by the list's
-//! key, and the places of the `most_gone` lists that went last for the next
-//! list declared under each key. A body that changes rows other than at the
-//! end says so with `Ui.replaceRows`. The heights are a Fenwick tree, so the
-//! height above a row and the row at a height cost a step for each bit of
-//! the count. A scroll runs nothing of the list's: `Tape.List.covers` says
-//! when the rows declared fall short.
+//! A virtual list whose rows have different heights, as gpui's `list()`. A
+//! body declares one with `Ui.measuredList`, and inside it only the rows the
+//! result names, and says with `Ui.replaceRows` when rows change other than
+//! at the end. The scroll position is a row and a distance into it, so a row
+//! above it whose height becomes known moves nothing on screen.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

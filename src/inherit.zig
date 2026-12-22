@@ -1,15 +1,8 @@
 //! Inheritance: how the font, font size, line height and color an element
 //! declares reach the texts and icons inside it, at any depth and across
-//! views.
-//!
-//! A text copies what it does not set itself from its parent's group as it
-//! is declared, so layout and paint read only the text's own row. `Ui` keeps
-//! the groups of the open elements in `scopes`, beside the open stack rather
-//! than in it, which saves every element nine instructions.
-//!
-//! A slot hands its view a group (`Handed`). A change of it runs no body: the
-//! view is restyled from the group and what its tape keeps of each element's
-//! own values. A body that called `Ui.inherited` runs again instead.
+//! views. A text copies what it does not set from its parent's group as it
+//! is declared. A change of what a slot hands its view runs no body, unless
+//! the body called `Ui.inherited`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

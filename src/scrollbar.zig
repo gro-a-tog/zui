@@ -1,14 +1,8 @@
 //! Overlay scrollbars, as GTK 4 draws them over a scroll container: a thin
-//! bar along the edge the container scrolls toward, which shows while the
-//! container scrolls or the pointer moves over it, widens with its track
-//! when the pointer comes near the edge, and fades once both stop. A press
-//! on the track pages, and a drag of the thumb scrolls.
-//!
-//! A bar is the window's: no body declares it, and showing, fading,
-//! widening and dragging one run no body and lay out nothing. The window
-//! keeps a bar only while it shows. `place` writes the bars' records into a
-//! segment of their own, which `scene.compose` draws right after each
-//! container's run, cut by its padding box.
+//! bar along the far edge that shows while the container scrolls or the
+//! pointer moves over it, widens near the edge, and fades once both stop. A
+//! press on the track pages, and a drag of the thumb scrolls. Bars are the
+//! window's: no body declares one, and none runs or lays out for them.
 
 const std = @import("std");
 const Io = std.Io;

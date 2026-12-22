@@ -1,16 +1,8 @@
-//! View transitions (css-view-transitions-1) for one window: a body marks a
-//! change of its view as one to transition with `Ui.startViewTransition`,
-//! and zui shows the change as the specification's tree of pseudo-elements,
-//! with its cross-fade and its move, or what the sheet's rules give instead.
-//!
-//! A transition takes three frames to start. The first runs no body, and
-//! `afterPaint` paints each named element between the marks of an effect
-//! group. The second copies the old state into the transition's own segment
-//! and runs the bodies. The third copies the new state and starts the
-//! pictures. The segment hangs under the root view's segment as its last
-//! child, and `step` moves only its pictures, so a frame of a transition runs
-//! no body and lays out and paints nothing. A window that starts none keeps
-//! a null pointer and a clear bit of `Window.AfterPaint`.
+//! View transitions (css-view-transitions-1) for one window. A body marks a
+//! change of its view with `Ui.startViewTransition`, and zui shows it as the
+//! specification's tree of pseudo-elements, with its cross-fade and move or
+//! what the sheet's rules give. A transition takes three frames to start, and
+//! after that a frame of it runs no body and lays out and paints nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

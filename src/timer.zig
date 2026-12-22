@@ -1,15 +1,8 @@
-//! Timers: how a view asks to run again later, or on the next frame.
-//!
-//! A body declares a timer while it renders, with `Ui.runAfter`,
-//! `Ui.runEvery` or `Ui.runNextFrame`. The render that declares it keeps it,
-//! and the first render that does not drops it. A timer the view already has
-//! keeps its deadline. A due timer runs its view, and the path to it as a
-//! click does, in an event pass where `Ui.isDue` names it, and then renders.
-//! A repeating timer keeps the beat of its first deadline, and a loop that
-//! woke late runs it once, not once for each period it missed.
-//!
-//! Time is the window's clock, which whoever drives the window sets. The
-//! queue is a `std.PriorityQueue` ordered by deadline.
+//! Timers: how a view asks to run again later, or on the next frame. A body
+//! declares one with `Ui.runAfter`, `Ui.runEvery` or `Ui.runNextFrame` each
+//! time it renders, and drops it by not declaring it. A due timer runs its
+//! view in an event pass where `Ui.isDue` names it. Time is the window's
+//! clock, which whoever drives the window sets.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

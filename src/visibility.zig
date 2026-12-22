@@ -1,19 +1,8 @@
-//! CSS's `visibility`: a hidden element keeps its place in layout, paints
-//! nothing of its own, takes no pointer, and leaves the focus order and the
-//! accessibility tree, and a visible descendant shows (CSS 2.2 §11.2,
-//! css-display-3 §4).
-//!
-//! The property inherits, so an element declares it only where it changes,
-//! in its record of `Tape.Inherited`. A tape that declares one also has a
-//! list of transforms, so paint, hit testing, focus and accessibility test
-//! for it only behind their test for transforms.
-//!
-//! `mute` clears the hidden elements' own paint before the paint walk, and
-//! `unmute` puts it back and turns their texts and icons into empty quads.
-//! `mute` reserves what `unmute` fills, since `unmute` runs in a `defer`. A
-//! view mounted in a hidden element hides from the visibility its slot hands
-//! it, noted in `Scratch.inherits`, and a change of it paints the view again
-//! in the same frame with no body run.
+//! CSS's `visibility` (CSS 2.2 §11.2): a hidden element keeps its place in
+//! layout, paints nothing of its own, takes no pointer, and leaves the focus
+//! order and the accessibility tree, while a visible descendant shows. An
+//! element declares it only where it changes, and a tape that declares none
+//! pays nothing for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

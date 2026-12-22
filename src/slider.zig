@@ -1,20 +1,8 @@
-//! A slider: a value between two ends that a person sets by a drag of its
-//! thumb, a click on its track, and the keys HTML's range input takes.
-//!
-//! The author keeps the value and hands it to `Ui.slider` each time its body
-//! runs, and `Result` says what the event changed it to. A slider is four
-//! elements, each with a class a sheet styles it by:
-//!
-//!     .slider            takes the focus, the pointer and the keys
-//!       .slider-track    a row, or a column that fills from its foot
-//!         .slider-fill   as long as the value's share of the track
-//!         .slider-thumb  the row's next child, so it stands at the fill's end
-//!
-//! zui sets only the fill's length, which a sheet's rules do not move. The
-//! pointer and the keys find the value from where the last layout placed the
-//! parts, so the thumb's middle comes under the pointer whatever a sheet made
-//! of them. A window takes the keys with
-//! `zui.input.default_keymap ++ zui.slider.keymap`.
+//! A slider: a value between two ends, set by a drag of its thumb, a click
+//! on its track, or the keys of HTML's range input. The author keeps the
+//! value and hands it to `Ui.slider`, whose `Result` gives the new one. A
+//! sheet styles `.slider`, `.slider-track`, `.slider-fill` and `.slider-thumb`,
+//! and a window takes the keys with `zui.slider.keymap`.
 
 const std = @import("std");
 const Io = std.Io;

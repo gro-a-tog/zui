@@ -1,12 +1,8 @@
-//! A theme: the colors, text sizes, spacing steps and radii that an app's
+//! A theme: the colors, text sizes, spacing steps and radii an app's
 //! components share, derived from a few seeds, and the classes of the common
-//! elements, built from them.
-//!
-//! A `Theme` is a plain value, and zui keeps no current one. An app holds it
-//! in its state or hands it down in props, where it hashes like any prop.
-//! `Theme.init` runs at compile time, so a constant theme costs nothing in a
-//! frame. `Schemes` holds a theme for each color scheme, and its `format`
-//! writes both as custom properties that a sheet follows with no body run.
+//! elements. A `Theme` is a plain value that an app holds in its state or
+//! hands down in props, and zui keeps no current one. `Schemes` holds one for
+//! each color scheme and formats both as custom properties for a sheet.
 
 const std = @import("std");
 const color = @import("color.zig");

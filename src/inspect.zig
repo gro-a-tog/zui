@@ -1,11 +1,8 @@
 //! What a window holds, printed as a tree: each view with its row, key and
 //! size, and under it each element of its tape by depth, with its kind, key,
-//! rectangle in window coordinates, sizing and paint. A slot is followed by
-//! the view it mounts. The same window prints the same text.
-//!
-//! `Tree` is a formatter shaped like `std.json.Formatter`: its `format`
-//! writes straight to the writer and allocates nothing. Rectangles are those
-//! of the last layout, moved by the scroll offsets the last paint left.
+//! rectangle in window coordinates, sizing and paint. `Tree.format` writes
+//! straight to the writer and allocates nothing, and the same window prints
+//! the same text.
 
 const std = @import("std");
 const Writer = std.Io.Writer;

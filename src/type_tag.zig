@@ -1,10 +1,7 @@
-//! A type's name at run time, for a header in front of a value whose type
-//! its holder cannot name, as `view.Header` and `element_state.Header` are.
-//!
-//! The name is the address of a byte kept for that type alone. A function
-//! pointer cannot serve: a release build folds functions with the same code,
-//! such as the `free` of two types of one size, into one. The build runs
-//! these tests in the fast mode too, which folds what a debug build keeps apart.
+//! A type's name at run time, for a header in front of a value whose type its
+//! holder cannot name, such as `view.Header`. The name is the address of a
+//! byte kept for that type alone: a release build folds functions with the
+//! same code into one, so a function pointer cannot serve.
 
 const std = @import("std");
 

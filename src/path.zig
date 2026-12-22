@@ -1,15 +1,8 @@
 //! Vector paths that a view's code builds: lines and curves, filled or
-//! stroked, drawn at any size.
-//!
-//! A body fills a `Builder` and hands its `Path` to `Ui.path`, which copies it
-//! into the view's tape. A path draws as a glyph does: rasterized on an atlas
-//! miss at its exact device size into the `a8` atlas, and drawn as one glyph
-//! record in its color. `Cache` keeps the rasters. The core maps a path to
-//! device pixels and cuts its dashes, and a backend fills it, as
-//! `src/backend/freetype/Paths.zig` does, so the core holds no rasterizer.
-//!
-//! `Builder` follows `std.ArrayList`: `.empty`, the allocator on each call
-//! that grows it, and `toOwnedPath` as `toOwnedSlice`.
+//! stroked, at any size. A body fills a `Builder` and hands its `Path` to
+//! `Ui.path`. A path draws as a glyph does, rasterized by the backend into
+//! the `a8` atlas at its device size on a miss. `Builder` follows
+//! `std.ArrayList`: `.empty`, and the allocator on each call that grows it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

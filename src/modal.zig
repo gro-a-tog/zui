@@ -1,17 +1,8 @@
-//! A modal dialog that holds whatever a body declares inside it: HTML's
-//! `<dialog>` opened with `showModal()`.
-//!
-//! A body opens one with `Ui.openModal` and closes it with `Ui.close`, and
-//! it is open while the body declares it. The views under it stay mounted,
-//! and none runs while it shows, since no input reaches them.
-//!
-//! `declare` puts the backdrop and then the dialog in the window's top
-//! layer, fixed against the window (css-position-4 §2), the dialog with the
-//! user agent's look of a modal `dialog` (HTML §15.3.4), which centers it.
-//! The focus, Tab, the keymap and a tool that reads the window stay inside
-//! it, as src/overlay/Layer.zig keeps a modal layer. A sheet styles it as
-//! `dialog` and `:modal`, and the backdrop as `::backdrop`; unstyled, the
-//! backdrop is transparent.
+//! A modal dialog that holds whatever a body declares inside it, as HTML's
+//! `<dialog>` opened with `showModal()`. A body opens one with
+//! `Ui.openModal` and closes it with `Ui.close`, and it is open while
+//! declared. Focus and input stay inside it, and the views under it do not
+//! run. A sheet styles it as `dialog` and `:modal`, its backdrop as `::backdrop`.
 
 const std = @import("std");
 const input = @import("input.zig");

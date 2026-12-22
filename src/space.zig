@@ -1,15 +1,8 @@
 //! CSS's shared 3D space: the vectors and 4x4 matrices of 3D transforms, the
-//! map between a plane and the screen, and the back-to-front order of the
-//! planes of a 3D rendering context, split where they cross.
-//!
-//! `Vec3`, `Vec4` and `Mat4` come from the `geom` package at `51d6102`, cut
-//! to what zui calls, with `@mulAdd` for geom's `tween.mulAdd`. They are value
-//! types whose methods return new values, as `std.math.Complex` is.
-//!
-//! A `Mat4` applies to a column vector and its fourth column translates, as
-//! css-transforms-2's matrices do, so `a.times(b)` applies `b` first. The
-//! constructors after `times` follow "Mathematical Description of Transform
-//! Functions" in css-transforms-2.
+//! map between a plane and the screen, and the back-to-front order of a 3D
+//! rendering context's planes, split where they cross. A `Mat4` applies to a
+//! column vector, as css-transforms-2's do, so `a.times(b)` applies `b` first.
+//! `Vec3`, `Vec4` and `Mat4` come from the `geom` package at `51d6102`.
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
