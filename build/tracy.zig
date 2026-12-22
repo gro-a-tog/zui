@@ -1,9 +1,8 @@
-//! The build steps of profiling: `-Dtracy`, which links Tracy's client into
-//! zui, `-Dtrace-marks`, which makes `zui.trace`'s marks print, Tracy's
-//! tools that record and read a capture without the viewer, and the tests
-//! of the Vulkan renderer's RenderDoc hook. Tracy is upstream v0.13.1, a
-//! lazy dependency that only `-Dtracy` fetches: `public/tracy/TracyC.h` is
-//! translated and `public/TracyClient.cpp` compiled into the module.
+//! The build steps of profiling: `-Dtracy` links Tracy's client, upstream
+//! v0.13.1, which only that option fetches; `-Dtrace-marks` makes
+//! `zui.trace`'s marks print; and Tracy's tools record and read a capture
+//! without the viewer. The tests of the Vulkan renderer's RenderDoc hook
+//! are here too.
 
 const std = @import("std");
 const Translator = @import("translate_c").Translator;
