@@ -1430,28 +1430,36 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
     if (width) |length| if (box.width != .fixed) {
         sized.width = .{ .fixed = across.hold(length) + extra_w };
     };
-    if (!is_height_left) return sized;
-    if (width) |length| if (isKnownLimit(box.min_width) and isKnownLimit(box.max_width)) {
-        sized.height = .{ .fixed = down.hold(inProportion(across.hold(length), w, h)) + extra_h };
-        return sized;
-    };
-    if (width != null) {
+    // Whether layout finds the height that a width left to the picture goes
+    // with.
+    const is_held = width != null and box.width != .fixed and (box.height == .percent or
+        (box.height != .grow and !(isKnownLimit(box.min_height) and isKnownLimit(box.max_height))));
+    const is_known = !is_held and (!is_height_left or (width != null and isKnownLimit(box.min_width) and isKnownLimit(box.max_width)));
+    if (is_known) {
+        if (is_height_left) sized.height = .{ .fixed = down.hold(inProportion(across.hold(width.?), w, h)) + extra_h };
+        const was_held = if (box.lengths) |own| own.is_width_natural else false;
+        if (!was_held) return sized;
+    } else if (is_height_left and width != null) {
         // Not `fit`, which a flex row would stretch.
         sized.height = .max_content;
         if (box.height == .fit) {
-            if (box.height.fit.min > 0) sized.min_height = .{ .fixed = down.least + extra_h };
-            if (box.height.fit.max < std.math.inf(f32)) sized.max_height = .{ .fixed = down.most + extra_h };
+            if (box.height.fit.min > 0 and isKnownLimit(box.min_height)) sized.min_height = .{ .fixed = down.least + extra_h };
+            if (box.height.fit.max < std.math.inf(f32) and isKnownLimit(box.max_height)) sized.max_height = .{ .fixed = down.most + extra_h };
         }
     }
-    if (box.aspect_ratio == 0) {
+    const own: style.Lengths = if (box.lengths) |found| found.* else .{};
+    lengths.* = own;
+    lengths.is_width_natural = is_held;
+    if (is_held and box.width == .fit) {
+        if (box.width.fit.min > 0 and isKnownLimit(box.min_width)) sized.min_width = .{ .fixed = across.least + extra_w };
+        if (box.width.fit.max < std.math.inf(f32) and isKnownLimit(box.max_width)) sized.max_width = .{ .fixed = across.most + extra_w };
+    }
+    if (!is_known and box.aspect_ratio == 0) {
         sized.aspect_ratio = w / h;
         // The ratio is of the content box, whatever the box sizing.
-        if (!is_content_box) {
-            lengths.* = if (box.lengths) |own| own.* else .{};
-            lengths.is_ratio_auto = true;
-            sized.lengths = lengths;
-        }
+        if (!is_content_box) lengths.is_ratio_auto = true;
     }
+    if (!std.meta.eql(lengths.*, own)) sized.lengths = lengths;
     return sized;
 }
 
