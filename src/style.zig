@@ -430,14 +430,11 @@ pub fn Mixed(comptime T: type) type {
     };
 }
 
-/// What an element's lengths hold past what their own fields have room
-/// for: the length that each percentage adds, as css-values-4 §10.9 keeps
-/// `calc(50% - 20px)` as a length and a percentage that layout adds once it
-/// knows the box, and the share of the padding that is a percentage. Few
-/// elements declare any of it, so a box holds it out of line, behind
-/// `Box.lengths`, as "How zui stores them" in
-/// `docs/research/css-engine.md` designs, and an element that declares
-/// none carries eight bytes for it.
+/// What an element's lengths hold past their own fields: the length each
+/// percentage adds, as css-values-4 §10.9 keeps `calc(50% - 20px)` as a
+/// length and a percentage that layout adds once it knows the box, and the
+/// share of the padding that is a percentage. Few elements declare any, so
+/// a box holds it out of line, behind `Box.lengths`.
 ///
 /// Each offset adds to a field that is a `percent` and to nothing else, and
 /// a sum is never below zero where the field's own length cannot be.
@@ -536,9 +533,6 @@ pub const Margin = struct {
 /// kind but `static` makes the element positioned, which paints it over the
 /// elements in flow around it and makes it the containing block of the
 /// absolutely positioned elements inside it.
-///
-/// A tagged union, as `Term` is in std/process/Child.zig, since one kind
-/// carries what it is placed against.
 pub const Position = union(enum) {
     /// In flow, where its parent's layout puts it. Its insets do nothing.
     static,
@@ -747,13 +741,11 @@ pub const Border = struct {
 pub const Shadow = struct {
     /// How far the shadow is moved from the element, in logical pixels.
     offset: geometry.Point = .{},
-    /// How far the shadow fades past its edge, in logical pixels. The blur
-    /// is a Gaussian whose standard deviation is half of this, as in CSS.
-    /// Half a float, as `spread` is, so that the shadow with its `inset`
-    /// takes the 20 bytes it took before it had one: every box and every
-    /// style of the cascade carries a shadow, and four bytes more cost a
-    /// restyle of a sheet 0.14% more instructions. A half keeps a length
-    /// to a thirty-second of a pixel up to 64 pixels.
+    /// How far the shadow fades past its edge, in logical pixels. The blur is a
+    /// Gaussian whose standard deviation is half of this, as in CSS. Half a
+    /// float, as `spread` is, so that the shadow takes 20 bytes in every box and
+    /// every style of the cascade. A half keeps a length to a thirty-second of a
+    /// pixel up to 64 pixels.
     blur: f16 = 0,
     /// How far the shadow's rectangle reaches past the element's on every
     /// side before the blur, in logical pixels. A rounded corner grows by
@@ -1025,16 +1017,11 @@ pub const Transforms = struct {
 
 /// A transform as a sheet declares it, a list of transform functions, which
 /// `Box.transform` holds only as their matrix: the functions as `Transforms`
-/// holds them, and the kind of each function of the list in its order. A
-/// transition between two lists whose kinds pair up moves the functions one
-/// by one, as css-transforms-1 §interpolation-of-transforms does, so that
-/// from `rotate(0deg)` to `rotate(360deg)` turns once. A sheet keeps each
-/// list out of line, as long as it stands, and hands one only to an element
-/// whose transition moves its transform, so that no other element pays for
-/// it.
-///
-/// A fixed buffer and its length, as `std.Io.Writer` keeps `buffer` and
-/// `end`.
+/// holds them, and the kind of each function in order. A transition between
+/// two lists whose kinds pair up moves the functions one by one
+/// (css-transforms-1 §interpolation-of-transforms), so that `rotate(0deg)`
+/// to `rotate(360deg)` turns once. A sheet hands one only to an element
+/// whose transition moves its transform, so no other element pays for it.
 pub const TransformList = struct {
     functions: Transforms = .identity,
     kinds: [max_len]Kind = undefined,
@@ -1670,10 +1657,9 @@ pub const Box = struct {
     /// unless it declares a `cursor`.
     states: Tape.Selectable.States = .empty,
 
-    /// What box it makes and how its children lay out: CSS's `display`.
-    /// It comes last, though layout reads it: among the layout fields it
-    /// moved the small fields beside it, and the text scene of the
-    /// benchmark cost 0.4% more instructions a frame for that.
+    /// What box it makes and how its children lay out: CSS's `display`. It
+    /// comes last, though layout reads it, since among the layout fields it
+    /// moves the small fields beside it, which costs every frame.
     display: Display = .flex,
 
     /// How it is placed: in flow, moved from there, or out of flow against
@@ -1851,10 +1837,9 @@ pub const Box = struct {
     /// as the record's `is_clipping` says. A size of content is laid out by
     /// flexbox's code, though the record holds no size.
     pub inline fn hasRareLayout(box: Box) bool {
-        // `Ui.open` compares a box known at compile time there, where each
-        // field the loop visits counts against the caller's quota of
-        // backward branches: about a hundred for each element, which a
-        // body of a dozen elements took past the default of 1000.
+        // `Ui.open` runs this at compile time for a box known then, where each
+        // field the loop visits costs about a hundred backward branches of the
+        // caller's quota.
         @setEvalBranchQuota(1_000_000);
         const default: Box = .{};
         inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
@@ -1862,13 +1847,9 @@ pub const Box = struct {
             if (!isSame(@field(box, name), @field(default, name))) return true;
         }
         return box.clip or
-            // A size of content in either size: its tag is 4 to 6, as
-            // `Sizing.Kind` says, and every other tag is below 4, so the two
-            // tags together reach 4 exactly when one does. One test, where a
-            // test of each made a frame of the benchmark's grid cost more,
-            // and no call, since `Ui.open` runs this at compile time for a
-            // box known then, and each call there counts against the
-            // caller's branch quota.
+            // A size of content in either size: its tag is 4 to 6, as `Sizing.Kind`
+            // says, and every other tag is below 4, so one test of the two tags
+            // together finds it, for less than a test of each.
             (@backingInt(@as(Sizing.Kind, box.width)) | @backingInt(@as(Sizing.Kind, box.height))) >= @backingInt(Sizing.Kind.min_content) or
             box.align_cross == .baseline or box.align_cross == .last_baseline;
     }
@@ -1976,16 +1957,12 @@ pub const Box = struct {
     }
 };
 
-/// How many bytes a `Box` holds. Every element's declaration copies a whole
-/// box and a class merges into one field by field, so a field kept inline
-/// costs every element, whether it sets the field or not. Lanes added their
-/// groups inline until the box reached 888 bytes, each landing under the
-/// benchmark's tolerance of 0.1% or with a raise of its baseline. A group
-/// that most elements leave unset goes out of line, behind a pointer to a
-/// constant as `transition` is, as "How zui stores them" in
-/// `docs/research/css-engine.md` designs. A change of the size sets this
-/// number in the commit that makes it, and the commit says why. The number
-/// holds on a 64-bit target, where a pointer takes 8 bytes.
+/// How many bytes a `Box` holds on a 64-bit target. Every element's
+/// declaration copies a whole box, so a field kept inline costs every
+/// element whether it sets the field or not. A group that most elements
+/// leave unset goes out of line, behind a pointer to a constant as
+/// `transition` is. A change of the size sets this number in the commit that
+/// makes it, and the commit says why.
 const box_size = 768;
 
 comptime {
@@ -2078,21 +2055,14 @@ inline fn overlay(comptime T: type, value: T, partial: Partial(T)) T {
 }
 
 /// Where a text may start a new row besides its hard line breaks. A text
-/// wraps by default, as CSS's `white-space: normal` and gpui's default
-/// style wrap a text. The `text-wrap-mode` of the `wrapping` of a
-/// `TextSpacing` around the text, which a sheet's `white-space`,
-/// `text-wrap` and `text-wrap-mode` set and the elements inside inherit,
-/// decides for a text that leaves this at `auto`. A text that sets `none`
-/// or `words` itself ranks over a sheet's normal declarations, as the
-/// cascade ranks every field an element sets, and under an important one
-/// on the element that holds the text, as `text_wrap.Wrapping`'s
-/// `is_mode_important` says.
+/// wraps by default, as CSS's `white-space: normal` wraps one. A text that
+/// leaves this at `auto` takes the `text-wrap-mode` of the `TextSpacing`
+/// around it, which a sheet sets. One that sets `none` or `words` itself
+/// ranks over a sheet's normal declarations and under an important one on
+/// its element, as `text_wrap.Wrapping`'s `is_mode_important` says.
 ///
-/// An enum with a default of its own, as `text_wrap.Mode` has `auto`, and
-/// not an optional as `std.json.ParseOptions` in std/json/static.zig leaves
-/// its defaults null: a text whose look is known only at run time copies
-/// it with no unwrap, which cost the benchmark's paragraph scenes 0.3% as
-/// an optional.
+/// An enum with a default of its own and not an optional, so that a text
+/// whose look is known only at run time copies it with no unwrap.
 pub const Wrap = enum(u2) {
     /// As `words`, unless a sheet's `text-wrap-mode` that the text inherits
     /// says otherwise. The default, which counts as unset: the program
@@ -2387,12 +2357,10 @@ test {
     _ = text_spacing;
 }
 
-/// Whether `a` holds what `b` holds, as `std.meta.eql` of std/meta.zig
-/// says, but inlined into its caller at every level, so that comparing a
-/// box the compiler knows with a default folds to a constant. Where the
-/// optimizer declines to inline `std.meta.eql`, each nested or union field
-/// is a call: comparing each field of the box by it cost the benchmark's
-/// table 0.32% more (.audit/probes/isflexbox/).
+/// Whether `a` holds what `b` holds, as `std.meta.eql` of std/meta.zig says,
+/// but inlined into its caller at every level, so that comparing a box the
+/// compiler knows with a default folds to a constant. Where the optimizer
+/// declines to inline `std.meta.eql`, each nested or union field is a call.
 inline fn isSame(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
     switch (@typeInfo(T)) {
