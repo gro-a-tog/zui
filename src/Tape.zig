@@ -1785,6 +1785,10 @@ pub const LayoutScratch = struct {
     /// takes a size from its aspect ratio, so that a flex container looks
     /// for the sizes a ratio gives its items only on a tape that has one.
     has_ratio: bool = false,
+    /// Written by layout: whether an element measured in this layout has a
+    /// minimum or a maximum height that is a share of its containing block's,
+    /// which a block container holds its children to only on a tape that has one.
+    has_height_share: bool = false,
     /// Whether a rare layout record is of a picture whose
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
     /// looks only on a tape that has one.

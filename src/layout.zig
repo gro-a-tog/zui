@@ -375,6 +375,7 @@ fn runAs(
         scratch.has_padding_share = has_share;
         scratch.has_content_limit = false;
         scratch.has_ratio = false;
+        scratch.has_height_share = false;
         scratch.has_parents = false;
         if (has_share) resetPadding(tape, scratch.padding_basis orelse space.width);
     }
@@ -973,6 +974,15 @@ fn isContentLimit(length: style.Length) bool {
     };
 }
 
+/// Whether `length` is a limit that an element's own lengths do not
+/// resolve: a share of its containing block's size or a size of content.
+fn isLateLimit(length: style.Length) bool {
+    return switch (length) {
+        .percent, .min_content, .max_content, .fit_content => true,
+        .auto, .fixed => false,
+    };
+}
+
 /// `value` between the minimum and the maximum that `flexbox` declares
 /// along `axis`. The minimum wins where they disagree, as CSS 2.1 section
 /// 10.4 has it.
@@ -1203,10 +1213,9 @@ fn Pass(
                 axis.extent(rect).* = if (has_flexbox) pass.ownExtent(axis, i, extent) else extent;
                 if (has_flexbox) {
                     const flexbox = columns.rareLayoutOf(i);
-                    if (isContentLimit(axis.minimum(flexbox)) or isContentLimit(axis.maximum(flexbox))) {
+                    if (isLateLimit(axis.minimum(flexbox)) or isLateLimit(axis.maximum(flexbox))) {
                         @branchHint(.unlikely);
-                        pass.scratch.has_content_limit = true;
-                        axis.extent(rect).* = try pass.clampContent(axis, i, null, padded, axis.extent(rect).*);
+                        axis.extent(rect).* = try pass.noteLateLimits(axis, i, padded, axis.extent(rect).*);
                     }
                 }
                 if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, axis.extent(rect).*);
@@ -1216,6 +1225,17 @@ fn Pass(
             const root = &columns.layout[begin];
             if (axis.scrolls(root.scroll) and axis.sizing(root) != .fit) return axis.leading(root.padding) + axis.trailing(root.padding);
             return padded;
+        }
+
+        /// `extent`, what the pass going up gives element `i` along `axis`,
+        /// whose limits there `isLateLimit` names, held to those that are
+        /// sizes of content. Notes both kinds in the scratch.
+        fn noteLateLimits(pass: Self, comptime axis: Axis, i: usize, padded: f32, extent: f32) Error!f32 {
+            const flexbox = pass.columns.rareLayoutOf(i);
+            if (axis == .vertical and pass.hasSharedLimit(i)) pass.scratch.has_height_share = true;
+            if (!isContentLimit(axis.minimum(flexbox)) and !isContentLimit(axis.maximum(flexbox))) return extent;
+            pass.scratch.has_content_limit = true;
+            return try pass.clampContent(axis, i, null, padded, extent);
         }
 
         /// What a leaf needs along `axis` inside its padding.
@@ -1526,12 +1546,15 @@ fn Pass(
             // The height an aspect ratio gives is definite, and a percent
             // inside is of it (css-sizing-4 §5.1).
             const known = definite orelse if (joins.has_ratio) pass.ratioHeight(n) else null;
+            if (pass.scratch.has_height_share) {
+                @branchHint(.unlikely);
+                if (known) |inner| pass.holdHeights(n, inner);
+            }
             var stack: block.Stack = .init(joins.top, .empty);
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (floats != null and pass.isFloat(c)) continue;
                 if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, known);
-                if (known) |inner| pass.holdHeight(c, inner);
                 if (columns.kind[c] == .text) try pass.cutExactly(c);
                 _ = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
             }
@@ -1569,6 +1592,15 @@ fn Pass(
         fn hasSharedLimit(pass: Self, n: usize) bool {
             const flexbox = pass.columns.rareLayoutOf(n);
             return flexbox.min_height == .percent or flexbox.max_height == .percent;
+        }
+
+        /// Holds each child of block container `n` to its limits as
+        /// `holdHeight` does, before the children stack. Out of line, for a
+        /// tape that `LayoutScratch.has_height_share` says has such a limit.
+        noinline fn holdHeights(pass: Self, n: usize, inner: f32) void {
+            const end = pass.columns.end;
+            var c = n + 1;
+            while (c < end[n]) : (c = end[c]) pass.holdHeight(c, inner);
         }
 
         /// Holds child `c` of a block container to the shares of `inner`,
@@ -1736,7 +1768,7 @@ fn Pass(
             return switch (pass.columns.layout[n].height) {
                 .percent, .fit => entry.has_definite_height,
                 .grow => if (n == 0) entry.has_definite_height else !entry.is_in_flow,
-                .fixed => pass.hasSharedLimit(n),
+                .fixed => pass.scratch.has_height_share and pass.hasSharedLimit(n),
                 .min_content, .max_content, .fit_content => false,
             };
         }
@@ -1759,9 +1791,10 @@ fn Pass(
         /// the content box of `n`, before the children stack.
         fn resolvePercentHeights(pass: Self, n: usize, inner: f32) Error!void {
             const columns = pass.columns;
+            if (pass.scratch.has_height_share) pass.holdHeights(n, inner);
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
-                try pass.takeShares(c, inner);
+                if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, inner);
             }
         }
 
@@ -2040,6 +2073,9 @@ fn Pass(
             const left = columns.rect[n].x + layout.padding.left;
             const definite = pass.fixedHeight(n);
             const joins = pass.blockJoins(n);
+            // The limits of the children that are shares of its height.
+            const held = if (pass.scratch.has_height_share) definite else null;
+            if (held) |inner| pass.holdHeights(n, inner);
             var stack: block.Stack = .init(joins.top, .empty);
             // Whether the margins that wait at the end are those of a box
             // with clearance that they collapse through, which collapse
@@ -2049,7 +2085,6 @@ fn Pass(
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const flexbox = columns.rareLayoutOf(c);
-                if (definite) |inner| pass.holdHeight(c, inner);
                 if (flexbox.float != .none) {
                     var probe = stack;
                     const at = probe.place(.{ .is_through = true }, 0);
@@ -2067,7 +2102,7 @@ fn Pass(
                 if (pass.continuesContext(c)) {
                     const content = try pass.walkBlocks(c, inner_top, floats);
                     if (columns.layout[c].height != .percent) columns.rect[c].h = pass.flowExtent(c, content);
-                    if (definite) |inner| pass.holdHeight(c, inner);
+                    if (held) |inner| pass.holdHeight(c, inner);
                 } else if (columns.kind[c] == .text) {
                     const lines = try pass.linesAround(c, inner_top, floats);
                     if (floats.is_heard) {
@@ -4141,7 +4176,11 @@ fn Pass(
                 // below its content, as in CSS.
                 const is_floored = axis.minimum(flexbox) == .auto;
                 const size = switch (axis.sizing(layout)) {
-                    .fixed, .percent, .min_content, .max_content => measured,
+                    .fixed, .min_content, .max_content => measured,
+                    .percent => share: {
+                        pass.markDefinite(axis, c);
+                        break :share measured;
+                    },
                     // The pass going up measured it at max-content: across
                     // a column it fits the container's content box less
                     // its margins (css-sizing-3 §3.2).
@@ -4150,10 +4189,10 @@ fn Pass(
                         measured
                     else
                         @max(if (is_floored) measured else 0, columns.clampLimits(axis, flexbox, extra, bounds.inner, stretched)),
-                    .fit => |fit| if (alignment == .stretch and !has_auto)
-                        @max(if (is_floored) measured else fit.min, columns.clampLimits(axis, flexbox, extra, bounds.inner, @min(stretched, fit.max)))
-                    else
-                        measured,
+                    .fit => |fit| if (alignment == .stretch and !has_auto) stretch: {
+                        pass.markDefinite(axis, c);
+                        break :stretch @max(if (is_floored) measured else fit.min, columns.clampLimits(axis, flexbox, extra, bounds.inner, @min(stretched, fit.max)));
+                    } else measured,
                 };
                 const free = line_size - size - before - after;
                 var offset: f32 = 0;
@@ -4182,13 +4221,16 @@ fn Pass(
                 const at = line_start + before + offset;
                 axis.extent(rect).* = size;
                 axis.position(rect).* = if (mirror) bounds.start + bounds.start + bounds.inner - at - size else at;
-                // css-flexbox-1 section 9.8: a stretched item's height is
-                // definite, which a percent height inside it is of.
-                if (axis == .vertical and (axis.sizing(layout) == .percent or (alignment == .stretch and axis.sizing(layout) == .fit and !has_auto))) {
-                    const entries = pass.scratch.block.entries.items;
-                    if (c < entries.len) entries[c].has_definite_height = true;
-                }
             }
+        }
+
+        /// Marks item `c` of a flex line as of a definite height where
+        /// `axis` runs down: one that its line stretches, or whose height
+        /// is a share of the line's (css-flexbox-1 §9.8).
+        inline fn markDefinite(pass: Self, comptime axis: Axis, c: usize) void {
+            if (axis == .horizontal) return;
+            const entries = pass.scratch.block.entries.items;
+            if (c < entries.len) entries[c].has_definite_height = true;
         }
 
         /// The width of child `c` of a column, which fits its content and
