@@ -3318,8 +3318,9 @@ fn Pass(
         /// sizes of content, which `contentLimit` measures. `padded` is its
         /// content and padding at max-content where the pass going up knows
         /// them, which stand for its content down and its max-content width
-        /// across, or null to measure them.
-        fn clampContent(pass: Self, comptime axis: Axis, c: usize, basis: ?f32, padded: ?f32, value: f32) Error!f32 {
+        /// across, or null to measure them. Out of line, as few boxes have
+        /// such a limit.
+        noinline fn clampContent(pass: Self, comptime axis: Axis, c: usize, basis: ?f32, padded: ?f32, value: f32) Error!f32 {
             const flexbox = pass.columns.rareLayoutOf(c);
             const padding = pass.columns.layout[c].padding;
             const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
