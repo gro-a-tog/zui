@@ -1,16 +1,8 @@
-//! Tests of a background clipped to the area its element's border paints,
-//! as css-backgrounds-4 §background-clip's `border-area` cuts it, from a
-//! window on the software renderer: the layer and the background color show
-//! where the border's widths and styles draw and nowhere else in the box,
-//! whatever the border's color, and with `text` beside it, inside the
-//! glyphs too.
-//!
-//! The testing text stack draws each glyph as a solid box half the font
-//! size wide and three quarters of it tall, standing on the baseline, as
-//! `text_clip_test.zig` says.
-//!
-//! Modelled on `text_clip_test.zig`, which declares an element and reads
-//! the pixels the renderer drew.
+//! Tests of a background clipped to the area its border paints
+//! (css-backgrounds-4 §background-clip `border-area`): the layer and the color
+//! show where the border's widths and styles draw, and with `text`, inside the
+//! glyphs too. The testing text stack draws each glyph as a solid box half the
+//! font size wide and three quarters of it tall, standing on the baseline.
 
 const std = @import("std");
 const testing = std.testing;
@@ -70,7 +62,6 @@ test "a layer clipped to the border's area shows under a transparent border and 
         \\  background-image: linear-gradient(#0000ff, #0000ff); background-clip: border-area; }
     );
     defer window.deinit();
-    // Each side of the border, and then the padding box and the page.
     try expectPixel(&window, 30, 5, blue);
     try expectPixel(&window, 55, 20, blue);
     try expectPixel(&window, 30, 35, blue);
@@ -98,7 +89,6 @@ test "the sides beside a side with no style end square" {
     // the end of the top side and at the end of the bottom one.
     try expectPixel(&window, 58, 8, blue);
     try expectPixel(&window, 58, 31, blue);
-    // The right side itself draws nothing.
     try expectPixel(&window, 58, 20, white);
 }
 
@@ -108,7 +98,6 @@ test "a double border's area is its two lines, and a side with no style has none
         \\  background: #0000ff border-area; }
     );
     defer window.deinit();
-    // The outer line, the gap, and the inner line of the top side.
     try expectPixel(&window, 30, 1, blue);
     try expectPixel(&window, 30, 4, white);
     try expectPixel(&window, 30, 7, blue);

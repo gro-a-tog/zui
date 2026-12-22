@@ -1,13 +1,8 @@
-//! Tests of a rounded clip after its first frame: what it holds stays cut
-//! by its curve through a repaint of a look, of a view's body, a scroll, a
-//! resize and a change of the window's focus, with and without an effect
-//! group around it, as css-backgrounds-3 §corner-clipping asks of every
-//! frame and not only of the first. The Matrix client's room is such a
-//! sheet, inside a shell that blurs what is behind it, and
-//! `.audit/probes/round-clip-repaint/README.md` says what lost its curve.
-//!
-//! Modelled on `round_clip_test.zig`, which declares a rounded clip and
-//! reads the pixels the software renderer drew.
+//! Tests of a rounded clip after its first frame: what it holds stays cut by
+//! its curve through a repaint of a look or a body, a scroll, a resize and a
+//! change of the window's focus, with and without an effect group around it,
+//! since css-backgrounds-3 §corner-clipping holds for every frame. A shell
+//! that blurs what is behind it makes such a group.
 
 const std = @import("std");
 const testing = std.testing;
@@ -33,8 +28,7 @@ const frost = [_]style.Filter{.{ .blur = 2 }};
 /// `Room` again.
 var foot_color: Color = paper;
 
-/// A list that scrolls, in a positioned frame, painted to its edges, as
-/// the client's timeline is.
+/// A list that scrolls, in a positioned frame, painted to its edges.
 const Timeline = struct {
     pub const Props = struct {};
 
@@ -48,10 +42,9 @@ const Timeline = struct {
     }
 };
 
-/// A sheet rounded by 16 that clips the timeline and a foot, 10 in from
-/// the window's edges and as large as the window leaves it, inside a shell
-/// that, with `glass`, blurs what is behind it, as the client's does. With
-/// `nested`, the foot is a clip of its own rounded by 8 at its top-left
+/// A sheet rounded by 16 that clips the timeline and a foot, 10 in from the
+/// window's edges, inside a shell that blurs what is behind it with `glass`.
+/// With `nested`, the foot is a clip of its own rounded by 8 at its top-left
 /// corner, which a green child fills.
 const Room = struct {
     pub const Props = struct { glass: bool = false, nested: bool = false };
