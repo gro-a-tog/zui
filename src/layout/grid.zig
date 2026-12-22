@@ -1,58 +1,16 @@
-//! CSS Grid Layout Module Level 2 for one grid container: where its items
-//! go in the grid, how large its tracks are, and where the tracks and the
-//! items sit in the container. Each part names the section it follows by the
-//! id the section has in the specification's source, so §algo-content is
-//! https://drafts.csswg.org/css-grid-2/#algo-content.
-//!
-//! The module knows nothing of the tape. A caller describes the container in
-//! a `Template` and each item in an `Item`, and a `Layout` keeps what the
-//! algorithm finds. The steps go one axis at a time, in the order of zui's
-//! layout passes:
-//!
-//!   1. `place` puts every item in the grid (§auto-placement-algo).
-//!   2. `measure` asks a context for the items' widths, `sizeTracks` sizes
-//!      the columns (§algo-track-sizing), and `arrange` aligns the columns
-//!      and the items in them (§grid-align, §row-align).
-//!   3. The same for the rows, from the items' heights at their widths.
-//!
-//! `layOut` does all of it for a container whose size is known or fits its
-//! content, with the second round of §algo-grid-sizing when the rows change
-//! an item's width.
-//!
-//! A subgrid's items follow it in the items (§subgrids). The root layout
-//! keeps a layout for each subgrid, which places its items in the tracks it
-//! spans, and sizes its own tracks along an axis it does not take from its
-//! parent. Along an axis it takes, its items size the tracks of the first
-//! grid up that sizes its own. `itemRect` gives every item's border box from
-//! the start of the root's content box, the subgrids' items among them.
-//!
-//! A context gives the sizes of an item's content, as std.sort's
-//! `insertionContext` takes `lessThan` and `swap` from its context, and each
-//! call names the item by its index in the items:
+//! CSS Grid Layout Module Level 2 for one grid container, citing sections by
+//! their ids, so §algo-content is
+//! https://drafts.csswg.org/css-grid-2/#algo-content. From a `Template` and
+//! `Item`s, a `Layout` keeps what `place`, `measure`, `sizeTracks` and
+//! `arrange` find, or `layOut` for all of it. A context names items by index:
 //!
 //!     fn width(context, item: usize, size: Intrinsic, height: ?f32) !f32
 //!     fn height(context, item: usize, width: f32) !f32
-//!
-//! `width` is the width of the item's border box at its min-content or
-//! max-content size, given the height of its border box when that is known.
-//! `height` is the height of its border box at a border-box width.
-//!
-//! A context may also say where an item's baselines lie, once it has its
-//! height, for the items that align by them down a row:
-//!
 //!     fn baseline(context, item: usize) Baseline
 //!
-//! An item of a context without it has its first baseline at its bottom
-//! edge and its last there too, as css-align-3 §9.1 synthesizes them.
-//!
-//! A `Layout` starts `.empty`, takes an allocator on each call that may grow
-//! its lists, and keeps their capacity, as std's unmanaged lists do, so that
-//! laying the same grid out again allocates nothing. Placement keeps its
-//! result while what it reads is unchanged.
-//!
-//! Modelled on std/sort.zig for the context, and on std/array_list.zig for
-//! lists that start empty, keep their capacity and take the allocator on
-//! each call. std has no layout code.
+//! `width` is the border box's width, given its height when known, and
+//! `height` its height at a border-box width. `baseline` is optional, and
+//! without it both baselines lie at the bottom edge (css-align-3 §9.1).
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -123,11 +81,9 @@ pub const Length = union(enum) {
         return length == .percent or length == .mixed;
     }
 
-    /// What a size of content comes to for an item whose min-content and
-    /// max-content sizes are `content`, in an area `area` long, or null
-    /// where it is not known, that leaves it `room`, or null for any other
-    /// length. `fit-content(L)` puts its limit where the room would be,
-    /// and a limit with a fraction of an area not yet known is the room.
+    /// The size `min_content`, `max_content` or `fit_content` gives an item
+    /// whose content sizes are `content`, in an area `area` long, or null when
+    /// that is not known, that leaves it `room`; null for any other length.
     fn ofContent(length: Length, content: [2]f32, area: ?f32, room: f32) ?f32 {
         return switch (length) {
             .min_content => content[0],
@@ -1996,13 +1952,11 @@ pub const Layout = struct {
         return true;
     }
 
-    /// §algo-grid-sizing step 3 for a caller that sizes the columns before
-    /// it knows any height, as zui's passes do: once the rows are arranged,
-    /// asks each item that `is_height_dependent` for its widths again at
-    /// the height its rows gave it, and returns whether one changed, after
-    /// taking the new widths. The caller then sizes and arranges the
-    /// columns again, and measures and sizes the rows again for step 4, as
-    /// `layOut` does.
+    /// §algo-grid-sizing step 3 for a caller that sizes the columns before it
+    /// knows any height: once the rows are arranged, asks each item that
+    /// `is_height_dependent` for its widths at the height its rows gave it, and
+    /// returns whether one changed. The caller then sizes the columns and the
+    /// rows again, as `layOut` does.
     pub fn remeasureDependent(layout: *Layout, items: []const Item, context: anytype) !bool {
         if (!layout.has_height_dependent) return false;
         var is_changed = false;
@@ -2130,14 +2084,12 @@ pub const Layout = struct {
         if (axis == .vertical and layout.has_baselines) try layout.shimBaselines(gpa, template, items);
     }
 
-    /// §algo-baseline-shims: gives each item that aligns by a baseline down
-    /// its row the space before it, or after it for a last baseline, that
-    /// lines its baseline up with those of the other items of its row's
-    /// baseline-sharing group, and counts that space in what it contributes
-    /// to the rows. The items that start in a row share its first baseline,
-    /// and those that end in it its last, as css-align-3 §9.2 groups them.
-    /// An item with an `auto` margin down the row aligns by its margins and
-    /// shares no baseline.
+    /// §algo-baseline-shims: gives each item that aligns by a baseline down its
+    /// row the space that lines that baseline up with the rest of its row's
+    /// baseline-sharing group, and counts it in what the item contributes to the
+    /// rows. Items that start in a row share its first baseline, and those that
+    /// end in it its last (css-align-3 §9.2). An item with an `auto` margin down
+    /// the row shares no baseline.
     fn shimBaselines(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item) Allocator.Error!void {
         const rows = &layout.row_baselines;
         try rows.resize(gpa, layout.tracks[1].items.len);
@@ -2907,12 +2859,10 @@ fn subgridCount(items: []const Item, index: usize) u32 {
 /// Where the first track starts and what space goes between two tracks.
 const Spread = struct { offset: f32 = 0, between: f32 = 0 };
 
-/// The offset of the first of `count` tracks and the space between two of
-/// them that `alignment` gives with `free` space (css-align-3
-/// §distribution-values). A distribution that cannot spread the space
-/// falls back as css-align-3 says: `space-between` to `start`, and
-/// `space-around` and `space-evenly` to a center that never pushes the
-/// tracks before the start.
+/// The offset of the first of `count` tracks and the space between two that
+/// `alignment` gives with `free` space (css-align-3 §distribution-values).
+/// With no room to spread, `space-between` falls back to `start`, and
+/// `space-around` and `space-evenly` to a center that never starts before 0.
 fn distributeContent(alignment: ContentAlignment, free: f32, count: u32) Spread {
     const tracks: f32 = @floatFromInt(count);
     return switch (alignment) {
