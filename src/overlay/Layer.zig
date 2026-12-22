@@ -278,6 +278,15 @@ fn firstFocusable(core: *const Core, entry: *const Open) ?Pointer.Ref {
     return focus.firstInside(core, entry.view, entry.node);
 }
 
+/// The element that takes the focus of one that went while a modal element
+/// is open: the innermost modal element, or the first focusable element
+/// inside it when it takes no focus itself. Null where no modal element is
+/// open.
+pub fn heirOf(core: *const Core) ?Pointer.Ref {
+    const entry = modalOf(core) orelse return null;
+    return focus.firstInside(core, entry.view, entry.node);
+}
+
 /// The open element with `key` in the view with `view_key`, as an index
 /// into `open`.
 fn find(layer: *const Layer, view_key: Tape.Key, key: Tape.Key) ?usize {
