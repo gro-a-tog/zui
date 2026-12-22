@@ -31,11 +31,11 @@
 # after its first frame, so that its memory is the memory after them. Its
 # idle round opens `notes`.
 #
-# Every window opens inside the isolated compositor of the verify-zui
-# skill, one compositor to a run, and never on the desktop. What each
-# session leaves, its log, what the app printed and a screenshot of each
-# scene the startup runs bring up, is under WEB_BENCH_STATE, which defaults
-# to .verify/web-bench/<time>.
+# Every window opens inside the isolated compositor of tools/compositor,
+# one compositor to a run, and never on the desktop. What each session
+# leaves, its log, what the app printed and a screenshot of each scene the
+# startup runs bring up, is under WEB_BENCH_STATE, which defaults to
+# .verify/web-bench/<time>.
 #
 # The script builds zui's side and the Tauri app from the source as it is
 # before the rounds, and gpui's benchmark before start-up and idle, so it

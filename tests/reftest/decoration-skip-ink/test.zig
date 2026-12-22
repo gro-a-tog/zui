@@ -3,7 +3,7 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "zui finds where a glyph's ink crosses an underline from the coverage of its bitmap, where WebKit intersects its outline: the tail of the Q ends a hair inside the line's first row, which WebKit cuts and zui does not, and a few gaps end a fraction of a pixel apart, as .audit/probes/text-decoration/README.md says.";
+pub const known_difference = "zui finds where a glyph's ink crosses an underline from the coverage of its bitmap, where WebKit intersects its outline: the tail of the Q ends a hair inside the line's first row, which WebKit cuts and zui does not, and a few gaps end a fraction of a pixel apart.";
 
 pub fn declare(ui: *zui.Ui) void {
     const column = ui.open(.{ .padding = .all(12), .gap = 12 });

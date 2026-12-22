@@ -23,7 +23,7 @@ their samples, which adds about a hundred instructions per frame to a
 sorting function on each side alike.
 
 LLVM inlines one function into another as it sees fit, and a change of
-that decision is a common cause of a cost (.audit/probes/custom-speed/).
+that decision is a common cause of a cost.
 A function that was inlined on one side and called on the other shows as
 one that appears, with its caller's own count falling by about as much.
 
