@@ -88,7 +88,6 @@ css/css-grid/subgrid/grid-gap-007.html
 css/css-grid/subgrid/grid-gap-008.html
 css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
-css/css-grid/grid-items/percentage-size-subitems-001.html
 
 # Waits for `@scope` to reach a pseudo-element (css-cascade-6 §2.5). (PPP)
 css/css-cascade/scope-pseudo-element.html

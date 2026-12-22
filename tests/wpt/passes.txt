@@ -501,6 +501,7 @@ css/CSS2/box-display/containing-block-003.xht
 css/CSS2/box-display/containing-block-004.xht
 css/CSS2/box-display/containing-block-005.xht
 css/CSS2/box-display/containing-block-006.xht
+css/CSS2/box-display/containing-block-023.xht
 css/CSS2/box-display/containing-block-026.xht
 css/CSS2/box-display/descendant-display-none-001.xht
 css/CSS2/box-display/descendant-display-override-001.xht
@@ -740,6 +741,7 @@ css/CSS2/floats/float-nowrap-4.html
 css/CSS2/floats/float-nowrap-5.html
 css/CSS2/floats/float-nowrap-6.html
 css/CSS2/floats/float-nowrap-hyphen-rewind-1.html
+css/CSS2/floats/float-under-flatten-under-preserve-3d.html
 css/CSS2/floats/float-with-absolutely-positioned-child-with-static-inset.html
 css/CSS2/floats/floats-placement-001.html
 css/CSS2/floats/floats-placement-002.html
@@ -2137,6 +2139,7 @@ css/CSS2/normal-flow/min-height-applies-to-008.xht
 css/CSS2/normal-flow/min-height-applies-to-013.xht
 css/CSS2/normal-flow/min-height-applies-to-014.xht
 css/CSS2/normal-flow/min-height-percentage-002.xht
+css/CSS2/normal-flow/min-height-percentage-003.xht
 css/CSS2/normal-flow/min-height-separates-margin.html
 css/CSS2/normal-flow/min-width-001.xht
 css/CSS2/normal-flow/min-width-002.xht
@@ -2334,6 +2337,15 @@ css/CSS2/positioning/bottom-110.xht
 css/CSS2/positioning/bottom-111.xht
 css/CSS2/positioning/bottom-112.xht
 css/CSS2/positioning/bottom-113.xht
+css/CSS2/positioning/bottom-applies-to-001.xht
+css/CSS2/positioning/bottom-applies-to-002.xht
+css/CSS2/positioning/bottom-applies-to-003.xht
+css/CSS2/positioning/bottom-applies-to-004.xht
+css/CSS2/positioning/bottom-applies-to-007.xht
+css/CSS2/positioning/bottom-applies-to-009.xht
+css/CSS2/positioning/bottom-applies-to-013.xht
+css/CSS2/positioning/bottom-applies-to-014.xht
+css/CSS2/positioning/bottom-applies-to-015.xht
 css/CSS2/positioning/left-007.xht
 css/CSS2/positioning/left-008.xht
 css/CSS2/positioning/left-019.xht
@@ -2365,6 +2377,15 @@ css/CSS2/positioning/position-006.xht
 css/CSS2/positioning/position-absolute-001.xht
 css/CSS2/positioning/position-absolute-003.xht
 css/CSS2/positioning/position-absolute-008.xht
+css/CSS2/positioning/position-applies-to-001.xht
+css/CSS2/positioning/position-applies-to-002.xht
+css/CSS2/positioning/position-applies-to-003.xht
+css/CSS2/positioning/position-applies-to-004.xht
+css/CSS2/positioning/position-applies-to-007.xht
+css/CSS2/positioning/position-applies-to-009.xht
+css/CSS2/positioning/position-applies-to-013.xht
+css/CSS2/positioning/position-applies-to-014.xht
+css/CSS2/positioning/position-applies-to-015.xht
 css/CSS2/positioning/position-fixed-001.xht
 css/CSS2/positioning/position-relative-001.xht
 css/CSS2/positioning/position-relative-003.xht
@@ -3598,6 +3619,7 @@ css/CSS2/visudet/content-height-003.html
 css/CSS2/visudet/height-applies-to-010a.xht
 css/CSS2/visudet/height-computed-001.xht
 css/CSS2/visudet/height-computed-002.xht
+css/CSS2/visudet/height-percentage-003a.xht
 css/CSS2/visudet/height-percentage-004.xht
 css/CSS2/visudet/inline-block-baseline-001.xht
 css/CSS2/visudet/inline-block-baseline-002.xht
@@ -3952,6 +3974,8 @@ css/compositing/mix-blend-mode/mix-blend-mode-blending-with-sibling.html
 css/compositing/mix-blend-mode/mix-blend-mode-filter.html
 css/compositing/mix-blend-mode/mix-blend-mode-intermediate-element-overflow-hidden-and-border-radius.html
 css/compositing/mix-blend-mode/mix-blend-mode-mask.html
+css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-hidden-and-border-radius-2.html
+css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-hidden-and-border-radius.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-scroll-blended-position-fixed.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-scroll.html
 css/compositing/mix-blend-mode/mix-blend-mode-root-element-group.html
@@ -6167,6 +6191,8 @@ css/css-grid/grid-items/grid-z-axis-ordering-overlapped-items-005.html
 css/css-grid/grid-items/grid-z-axis-ordering-overlapped-items-006.html
 css/css-grid/grid-items/item-with-table-with-infinite-max-intrinsic-width.html
 css/css-grid/grid-items/overflow-hidden-min-content-contribution-in-abs-pos-grid-in-flexbox.html
+css/css-grid/grid-items/percentage-size-subitems-001.html
+css/css-grid/grid-items/percentage-size-subitems-002.html
 css/css-grid/grid-items/table-with-infinite-max-intrinsic-width.html
 css/css-grid/grid-items/whitespace-in-grid-item-001.html
 css/css-grid/grid-lanes/abspos/column-grid-lanes-intrinsic-sizing-oof.html
@@ -7029,6 +7055,7 @@ css/css-position/static-position/htb-ltr-rtl.tentative.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-013.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-014.html
 css/css-position/sticky/position-sticky-bottom-005.html
+css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
 css/css-position/sticky/position-sticky-stacking-context-002.html
 css/css-properties-values-api/registered-property-computation-color-001.html
@@ -7127,6 +7154,7 @@ css/css-shapes/shape-outside/supported-shapes/circle/shape-outside-circle-041.ht
 css/css-shapes/shape-outside/supported-shapes/circle/shape-outside-circle-047.html
 css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-044.html
 css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-045.html
+css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-053.html
 css/css-shapes/shape-outside/supported-shapes/path/shape-outside-path-003.html
 css/css-shapes/shape-outside/supported-shapes/shape/shape-outside-shape-003.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-001.html
@@ -7411,6 +7439,7 @@ css/css-tables/height-distribution/td-different-subpixel-padding-in-same-row.htm
 css/css-tables/html-display-table.html
 css/css-tables/internal-containing-block-001.html
 css/css-tables/max-height-table.html
+css/css-tables/min-height-table-2.html
 css/css-tables/min-height-table.html
 css/css-tables/out-of-order-elements-collapsed-border.html
 css/css-tables/row-group-margin-border-padding.html
@@ -8521,15 +8550,22 @@ css/css-text/writing-system/writing-system-font-001.html
 css/css-text/zwnj-renders-invisible.html
 css/css-transforms/3d-rendering-context-and-abspos.html
 css/css-transforms/3d-rendering-context-and-fixpos.html
+css/css-transforms/3d-rendering-context-and-inline.html
 css/css-transforms/3d-rendering-context-and-z-ordering-001.html
 css/css-transforms/3d-rendering-context-and-z-ordering-002.html
 css/css-transforms/3d-rendering-context-and-z-ordering-003.html
 css/css-transforms/3dtransform-and-position-sticky-001.html
 css/css-transforms/3dtransform-and-position-sticky-002.html
+css/css-transforms/backface-visibility-001.html
 css/css-transforms/backface-visibility-hidden-001.html
 css/css-transforms/backface-visibility-hidden-002.html
 css/css-transforms/backface-visibility-hidden-004.html
+css/css-transforms/backface-visibility-hidden-005.html
 css/css-transforms/backface-visibility-hidden-006.html
+css/css-transforms/backface-visibility-hidden-background-blend-mode.html
+css/css-transforms/backface-visibility-hidden-child-translate.html
+css/css-transforms/backface-visibility-hidden-child-will-change-transform.html
+css/css-transforms/backface-visibility-hidden-filter.html
 css/css-transforms/backface-visibility-with-sibling-001.html
 css/css-transforms/composited-under-rotateY-180deg-clip-perspective.html
 css/css-transforms/composited-under-rotateY-180deg-clip.html
@@ -8568,6 +8604,7 @@ css/css-transforms/overflow-perspective-002.html
 css/css-transforms/overflow-perspective-003.html
 css/css-transforms/perspective-children-only-abspos.html
 css/css-transforms/perspective-children-only-fixpos.html
+css/css-transforms/perspective-children-only-inline.html
 css/css-transforms/perspective-origin-001.html
 css/css-transforms/perspective-origin-002.html
 css/css-transforms/perspective-origin-003.html
@@ -8582,6 +8619,7 @@ css/css-transforms/perspective-translateZ-0.html
 css/css-transforms/perspective-translateZ-negative.html
 css/css-transforms/perspective-translateZ-positive.html
 css/css-transforms/perspective-zero-2.html
+css/css-transforms/perspective-zero-3.html
 css/css-transforms/perspective-zero-point-five.html
 css/css-transforms/perspective-zero.html
 css/css-transforms/preserve3d-and-flattening-001.html
@@ -8594,8 +8632,12 @@ css/css-transforms/preserve3d-and-flattening-z-order-006.html
 css/css-transforms/preserve3d-and-flattening-z-order-007.html
 css/css-transforms/preserve3d-nested-perspective.html
 css/css-transforms/preserve3d-pseudo-element.html
+css/css-transforms/rotate-3d-parameters-noramlized.html
 css/css-transforms/rotateY-180deg-with-overflow-scroll.html
 css/css-transforms/rotateY.html
+css/css-transforms/rotate_45deg.html
+css/css-transforms/rotate_x_45deg.html
+css/css-transforms/rotate_y_45deg.html
 css/css-transforms/rotated-clip-under-opacity.html
 css/css-transforms/scale-optional-second-001.html
 css/css-transforms/scale-transform-filtered-text.html
@@ -8627,6 +8669,7 @@ css/css-transforms/transform-background-007.html
 css/css-transforms/transform-background-008.html
 css/css-transforms/transform-clip-001.html
 css/css-transforms/transform-compound-001.html
+css/css-transforms/transform-descendant-001.html
 css/css-transforms/transform-display-001.html
 css/css-transforms/transform-display-002.html
 css/css-transforms/transform-display-003.html
@@ -8649,11 +8692,13 @@ css/css-transforms/transform-matrix-005.html
 css/css-transforms/transform-matrix-006.html
 css/css-transforms/transform-matrix-007.html
 css/css-transforms/transform-matrix-008.html
+css/css-transforms/transform-matrix-009.html
 css/css-transforms/transform-origin-001.html
 css/css-transforms/transform-origin-002.html
 css/css-transforms/transform-origin-003.html
 css/css-transforms/transform-origin-004.html
 css/css-transforms/transform-origin-005.html
+css/css-transforms/transform-origin-006.html
 css/css-transforms/transform-origin-007.html
 css/css-transforms/transform-origin-008.html
 css/css-transforms/transform-origin-009.html
@@ -8661,6 +8706,7 @@ css/css-transforms/transform-origin-01.html
 css/css-transforms/transform-origin-010.html
 css/css-transforms/transform-origin-011.html
 css/css-transforms/transform-origin-012.html
+css/css-transforms/transform-origin-013.html
 css/css-transforms/transform-origin-name-001.html
 css/css-transforms/transform-origin-name-002.html
 css/css-transforms/transform-origin-name-003.html
@@ -8671,6 +8717,7 @@ css/css-transforms/transform-origin-name-007.html
 css/css-transforms/transform-origin.html
 css/css-transforms/transform-overflow-001.html
 css/css-transforms/transform-overflow-002.html
+css/css-transforms/transform-propagate-inherit-boolean-001.html
 css/css-transforms/transform-root-bg-001.html
 css/css-transforms/transform-root-bg-002.html
 css/css-transforms/transform-root-bg-003.html
@@ -8686,6 +8733,7 @@ css/css-transforms/transform-rounding-001.html
 css/css-transforms/transform-scale-001.html
 css/css-transforms/transform-scale-002.html
 css/css-transforms/transform-scale-percent-001.html
+css/css-transforms/transform-scale-test.html
 css/css-transforms/transform-scalex-001.html
 css/css-transforms/transform-scaley-001.html
 css/css-transforms/transform-singular-001.html
@@ -8699,6 +8747,9 @@ css/css-transforms/transform-table-001.html
 css/css-transforms/transform-table-002.html
 css/css-transforms/transform-table-004.html
 css/css-transforms/transform-table-005.html
+css/css-transforms/transform-table-006.html
+css/css-transforms/transform-table-007.html
+css/css-transforms/transform-table-008.html
 css/css-transforms/transform-table-009.html
 css/css-transforms/transform-table-010.html
 css/css-transforms/transform-table-011.html
@@ -8713,10 +8764,19 @@ css/css-transforms/transform-transformable-table-row-group.html
 css/css-transforms/transform-transformable-table-row.html
 css/css-transforms/transform-transformable-table.html
 css/css-transforms/transform-transformed-tr-percent-height-child.html
+css/css-transforms/transform-translate-001.html
+css/css-transforms/transform-translate-003.html
 css/css-transforms/transform-translate-004.html
+css/css-transforms/transform-translate-005.html
+css/css-transforms/transform-translatex-001.html
+css/css-transforms/transform-translatex-003.html
 css/css-transforms/transform-translatex-004.html
+css/css-transforms/transform-translatex-005.html
 css/css-transforms/transform-translatex-006.html
+css/css-transforms/transform-translatey-001.html
+css/css-transforms/transform-translatey-003.html
 css/css-transforms/transform-translatey-004.html
+css/css-transforms/transform-translatey-005.html
 css/css-transforms/transform3d-backface-visibility-001.html
 css/css-transforms/transform3d-backface-visibility-002.html
 css/css-transforms/transform3d-backface-visibility-003.html
@@ -8724,6 +8784,7 @@ css/css-transforms/transform3d-backface-visibility-004.html
 css/css-transforms/transform3d-backface-visibility-005.html
 css/css-transforms/transform3d-backface-visibility-006.html
 css/css-transforms/transform3d-backface-visibility-007.html
+css/css-transforms/transform3d-backface-visibility-008.html
 css/css-transforms/transform3d-matrix3d-001.html
 css/css-transforms/transform3d-matrix3d-002.html
 css/css-transforms/transform3d-matrix3d-003.html
@@ -8748,6 +8809,7 @@ css/css-transforms/transform3d-preserve3d-008.html
 css/css-transforms/transform3d-preserve3d-009.html
 css/css-transforms/transform3d-preserve3d-010.html
 css/css-transforms/transform3d-preserve3d-011.html
+css/css-transforms/transform3d-preserve3d-012.html
 css/css-transforms/transform3d-preserve3d-013.html
 css/css-transforms/transform3d-rotate3d-001.html
 css/css-transforms/transform3d-rotate3d-002.html
@@ -8774,6 +8836,7 @@ css/css-transforms/transform3d-translate3d-001.html
 css/css-transforms/transform3d-translatez-001.html
 css/css-transforms/transformed-preserve-3d-1.html
 css/css-transforms/transformed-rotateX-3.html
+css/css-transforms/transformed-rotateY-1.html
 css/css-transforms/transforms-rotate-degree-90.html
 css/css-transforms/transforms-rotate-translate-scale.html
 css/css-transforms/transforms-rotateY-degree-60.html
@@ -8784,6 +8847,7 @@ css/css-transforms/ttwf-reftest-rotate.html
 css/css-transforms/ttwf-transform-translatex-001.html
 css/css-transforms/ttwf-transform-translatey-001.html
 css/css-transforms/z-index-does-not-apply.html
+css/css-transitions/render-blocking/no-transition-from-ua-to-blocking-stylesheet.html
 css/css-ui/appearance-auto-details-list-item.html
 css/css-ui/box-sizing-001.html
 css/css-ui/box-sizing-003.html
@@ -8833,6 +8897,7 @@ css/css-values/calc-invalid-range-clamping.html
 css/css-values/calc-margin-block-1.html
 css/css-values/calc-max-width-block-1.html
 css/css-values/calc-max-width-block-intrinsic-1.html
+css/css-values/calc-min-height.html
 css/css-values/calc-min-width-block-1.html
 css/css-values/calc-padding-block-1.html
 css/css-values/calc-positive-fraction-001.html
@@ -8872,6 +8937,7 @@ css/css-values/vh-inherit.html
 css/css-values/vh-support-margin.html
 css/css-values/viewport-unit-011.html
 css/css-values/viewport-units-scrollbars-custom-001.html
+css/css-values/viewport-units-scrollbars-scroll-vhw-001.html
 css/css-values/viewport-units-scrollbars-scroll-vw-001.html
 css/css-values/viewport-units-scrollbars-scroll-vw-002.html
 css/css-values/viewport-units-scrollbars-scroll-vw-003.html
@@ -9346,6 +9412,7 @@ css/motion/offset-path-ray-014.html
 css/motion/offset-path-ray-020.html
 css/motion/offset-path-ray-021.html
 css/motion/offset-path-ray-022.html
+css/motion/offset-path-ray-line-clamp-001.html
 css/motion/offset-path-shape-circle-001.html
 css/motion/offset-path-shape-circle-003.html
 css/motion/offset-path-shape-circle-004.html
