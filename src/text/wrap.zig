@@ -1,15 +1,8 @@
-//! Cutting a shaped line into rows.
-//!
-//! A text is shaped once, one segment for each stretch between hard line
-//! breaks, with every glyph on one long line. `place` keeps a `Break` for
-//! each place the line may be cut, holding the pen positions around it.
-//! `rows` then wraps greedily over those breaks alone, so wrapping to a new
-//! width reads no glyph and shapes nothing.
-//!
-//! Lengths are in device pixels, as the text stack reports them.
-//!
-//! `SegmentIterator` follows `std.mem.SplitIterator`, and `rows` writes into
-//! the caller's buffer and returns what it wrote, as `std.mem.print` does.
+//! Cutting a shaped line into rows. A text is shaped once, with every glyph
+//! on one long line, and `place` keeps a `Break` for each place the line may
+//! be cut, with the pens around it. `rows` then wraps greedily over those
+//! breaks alone, so wrapping to a new width reads no glyph and shapes nothing.
+//! Lengths are in device pixels.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -108,15 +101,11 @@ pub const Row = struct {
     }
 };
 
-/// What becomes of a line in a width it does not fit, besides being cut at
-/// its hard line breaks.
-///
-/// One word, as `std.elf.Elf64.Dyn` packs its tag, so that a line compares
-/// the rule it was cut by with the one asked for in one comparison on the
-/// path of every text: with fields of their own, LLVM tested the flags
-/// with one mask while each was a bool, and shifted and compared the place
-/// of the ellipsis as a byte of its own, six instructions more for each
-/// text of the benchmark's scenes of small texts.
+/// What becomes of a line in a width it does not fit, besides being cut at its
+/// hard line breaks. One word, so that a line compares the rule it was cut by
+/// with the one asked for in one comparison on the path of every text: as
+/// separate fields it cost six instructions more for each text of the
+/// benchmark's scenes of small texts.
 pub const Cut = bitpack struct(u64) {
     /// The most rows to keep. The rows past it are dropped. In the low
     /// bits, so that reading it takes no shift.
@@ -146,10 +135,8 @@ pub const Cut = bitpack struct(u64) {
 
 /// The glyphs of an ellipsis in one font at one size, as the stack shaped
 /// them, with positions from 0. A row that ends in one draws them after its
-/// last glyph.
-///
-/// Holds a few glyphs in place, as `std.Io.net.Interface.Name` holds its
-/// bytes, so that a line keeps a copy and its rows need no allocation.
+/// last glyph. It holds its glyphs in place, so that a line keeps a copy and
+/// its rows need no allocation.
 pub const Ellipsis = struct {
     glyphs: [max_len]text.ShapedGlyph,
     len: u8,
@@ -159,10 +146,9 @@ pub const Ellipsis = struct {
     /// The most glyphs an ellipsis has. One is usual, and three is "...".
     pub const max_len = 3;
 
-    /// Where a row shows an ellipsis in place of the glyphs it leaves out,
-    /// in the order the row reads, so that the start of a row that reads
-    /// right to left is at its right. Two bits, as `std.lang.SymbolVisibility`
-    /// is, so that it packs into `Cut`.
+    /// Where a row shows an ellipsis in place of the glyphs it leaves out, in the
+    /// order the row reads, so that the start of a right-to-left row is at its
+    /// right. Two bits, so that it packs into `Cut`.
     pub const Place = enum(u2) {
         none,
         /// After the start of the row, as css-overflow-3's `ellipsis` puts
@@ -190,17 +176,12 @@ pub const Ellipsis = struct {
 };
 
 /// Keeps the first `cut.max_rows` of `cut_rows` and returns them. With an
-/// ellipsis in `cut`, each kept row wider than `limit` leaves out the
-/// glyphs that make no room for an ellipsis `ellipsis_width` wide and shows
-/// one in their place: at its end, at its start or in its middle, as
-/// `cut.ellipsis` says. The last kept row ends in one when rows were
-/// dropped, whatever the place, since what was dropped follows it.
-///
-/// A row leaves out whole clusters: it ends or starts where a glyph whose
-/// cluster differs from its neighbour's starts, so a cluster is kept whole
-/// or not at all, and the white space beside the ellipsis is left out too.
-/// A row with no room for any glyph is the ellipsis alone. `bytes` and
-/// `glyphs` are the line's, as `place` left them.
+/// ellipsis in `cut`, each kept row wider than `limit` leaves out the glyphs
+/// that make no room for an ellipsis `ellipsis_width` wide and shows one in
+/// their place, where `cut.ellipsis` says. The last kept row ends in one when
+/// rows were dropped. A row leaves out whole clusters and the white space
+/// beside the ellipsis, and a row with no room for any glyph is the ellipsis
+/// alone. `bytes` and `glyphs` are the line's, as `place` left them.
 pub fn truncate(
     bytes: []const u8,
     glyphs: []const text.ShapedGlyph,
@@ -270,11 +251,10 @@ fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: 
     return result;
 }
 
-/// The end of `row` that starts within `room` of where the row's content
-/// ends, among its glyphs from `from` on, with no white space at its
-/// start, as the row with its `first` and `end` and those glyphs in
-/// `kept.after`. The mirror of `shorten`, as `std.mem.trimStart` mirrors
-/// `std.mem.trimEnd`.
+/// The end of `row` that starts within `room` of where the row's content ends,
+/// among its glyphs from `from` on, with no white space at its start, as the
+/// row with its `first` and `end` and those glyphs in `kept.after`. The mirror
+/// of `shorten`.
 fn shortenStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: f32, from: u32) Row {
     const right = row.x + row.width;
     // The pen at the row's end, from its start, as `place` summed it.
@@ -346,14 +326,10 @@ pub const tolerance = 1.0 / 64.0;
 pub const snap = 1.0;
 
 /// Cuts a line into rows no wider than `limit` where it can, and returns the
-/// rows it wrote into `out`.
-///
-/// A row is filled with as much as fits and cut at the last break before the
-/// limit. Content with no break in it overflows. A `limit` of infinity cuts
-/// only at mandatory breaks.
-///
-/// Asserts that the last break is mandatory and that `out` holds a row for
-/// each break, which is the most a line can have.
+/// rows it wrote into `out`. A row takes as much as fits and is cut at the
+/// last break before the limit, and content with no break in it overflows. A
+/// `limit` of infinity cuts only at mandatory breaks. Asserts that the last
+/// break is mandatory and that `out` holds a row for each break.
 pub fn rows(breaks: []const Break, limit: f32, out: []Row) []Row {
     assert(breaks[breaks.len - 1].mandatory);
     assert(out.len >= breaks.len);
@@ -420,14 +396,11 @@ pub const Breaking = struct {
     }
 };
 
-/// Cuts a line into rows as `rows` does, as `breaking` asks: at the breaks
-/// of the kind `emergency` where a word does not fit a row alone and it
-/// takes them, and with the breaks chosen as its `style` asks. A row ends
-/// at a break of the kind `hyphen` only where a hyphen `hyphen_width`
-/// wide fits after it, unless the row has nowhere else to end. A line that
-/// asks none of them cuts as `rows` does.
-///
-/// Asserts what `rows` asserts.
+/// Cuts a line into rows as `rows` does, as `breaking` asks: at emergency
+/// breaks where a word does not fit a row alone and it takes them, and with
+/// the breaks chosen as its `style` asks. A row ends at a `hyphen` break only
+/// where a hyphen `hyphen_width` wide fits after it, unless it has nowhere
+/// else to end. Asserts what `rows` asserts.
 pub fn cutRows(breaks: []const Break, limit: f32, breaking: Breaking, hyphen_width: f32, out: []Row) []Row {
     if (breaking.emergency == .none and breaking.style == .auto) return rows(breaks, limit, out);
     return styledRows(breaks, limit, breaking, hyphen_width, out);
@@ -445,13 +418,11 @@ noinline fn styledRows(breaks: []const Break, limit: f32, breaking: Breaking, hy
     };
 }
 
-/// Cuts a line into rows as `rows` does, ending a row at a break after a
-/// solidus only when no break of higher rank since the row started keeps
-/// it within `limit`, at an emergency break, where `uses_emergency`, only
-/// when no other break does, and at a break by the patterns only where a
-/// hyphen `hyphen_width` wide fits after it too or the row has nowhere
-/// else to end, as a paragraph's `cutWrapped` in `layout/inline.zig` cuts
-/// its lines.
+/// Cuts a line into rows as `rows` does, ending a row after a solidus only
+/// when no break of higher rank since the row started keeps it within
+/// `limit`, at an emergency break, where `uses_emergency`, only when no other
+/// does, and at a break by the patterns only where its hyphen fits or the row
+/// has nowhere else to end.
 fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_width: f32, out: []Row) []Row {
     assert(breaks[breaks.len - 1].mandatory);
     assert(out.len >= breaks.len);
@@ -611,16 +582,11 @@ fn terminatorLength(bytes: []const u8) u32 {
 }
 
 /// Puts the glyphs of one segment on the line, and appends the breaks inside
-/// it and the mandatory break that ends it.
-///
-/// `glyphs` are the segment's glyphs as the stack shaped them: clusters and
-/// positions start at 0. `first_glyph` is how many glyphs the line has before
-/// them, and `pen` is where the line's pen stands. Returns the pen after the
-/// segment.
-///
-/// A row can be cut only where a glyph starts at the opportunity's offset,
-/// and only when the glyphs are in the order of the text. A segment whose
-/// glyphs are not, as in right-to-left text, gets no breaks inside it.
+/// it and the mandatory break that ends it. `glyphs` are the segment's as the
+/// stack shaped them, with clusters and positions from 0, `first_glyph` is
+/// how many glyphs the line has before them, and `pen` is where the line's
+/// pen stands. Returns the pen after the segment. A segment whose glyphs are
+/// not in text order, as in right-to-left text, gets no breaks inside it.
 pub fn place(
     gpa: Allocator,
     bytes: []const u8,
@@ -661,12 +627,10 @@ pub fn place(
     return x;
 }
 
-/// Marks each break in `breaks`, made from `opportunities` in the order of
-/// the text, whose place is one that `line_break.Break.is_emergency`
-/// marks. Apart from `place` and a paragraph's own placing, which every
-/// line runs, since only a line whose wrapping asks for `overflow-wrap`
-/// has such places. `glyphs` are those a break's `glyph` indexes, each
-/// with its cluster in the text of `opportunities`.
+/// Marks each break in `breaks`, made from `opportunities` in text order,
+/// whose place `line_break.Break.is_emergency` marks. It runs apart from
+/// `place`, which every line runs, since only a line whose wrapping asks for
+/// `overflow-wrap` has such places.
 pub fn markEmergency(opportunities: []const line_break.Break, glyphs: []const text.ShapedGlyph, breaks: []Break) void {
     var next: usize = 0;
     for (breaks) |*b| {

@@ -1,26 +1,8 @@
 //! A text element between a tape and a text system: its size for layout and
-//! its records for paint.
-//!
-//! A tape and layout speak logical pixels and a text system speaks device
-//! pixels, so the scale is applied here and nowhere else.
-//!
-//! Both functions take `system`, a pointer to a `text.System`, as
-//! `Atlas.get` takes its stack: the type is known at compile time and the
-//! calls are direct. Both take the number of the frame they run in. A text
-//! is asked for three times in a frame that lays it out and paints it, and
-//! only the first of them looks its line up and marks it as used.
-//!
-//! A paragraph is sized here too, through its anchor, and its runs are
-//! painted by `paintRun`. Its content is built from the elements inside it,
-//! shaped one item at a time through the line cache, and cut into line
-//! boxes by `layout/inline.zig`. An item is a stretch of runs in one font
-//! and at one size, shaped as one text so that kerning and ligatures reach
-//! across the runs, as css-text-3 §2.1 asks of a change of style that
-//! leaves the font as it was. Items part where the font or the size
-//! changes, at an atomic inline, at an inline box's edge that takes room
-//! or that is the edge of a box off its parent's baseline, and between
-//! runs where a line may break, so that a run that changes
-//! shapes again only the items it is in.
+//! its records for paint, with the scale applied here, since a tape speaks
+//! logical pixels and a system device pixels. A paragraph is shaped one item
+//! at a time, a stretch of runs in one font and size, so that kerning and
+//! ligatures reach across runs (css-text-3 §2.1).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -145,13 +127,12 @@ noinline fn cutSize(system: anytype, run: Tape.Text, width: ?f32, scale: f32) ge
     return .{ .w = size.w / scale, .h = size.h / scale };
 }
 
-/// Appends the glyph records of text `index` of `tape` to `out`, with the
-/// top-left corner of the first row at the corner of `rect`, wrapped as
-/// `measure` cut it for the width of `rect`. The corner of `rect` is on a
-/// device pixel, and `corner` is how far the text's corner stood from it
-/// before layout put it there, which each glyph rounds from. New glyph bitmaps go to `target` as uploads. Returns the size of
-/// the rows in logical pixels, which is larger than `rect` where the text
-/// runs past it.
+/// Appends the glyph records of text `index` of `tape` to `out`, the first
+/// row's top-left corner at `rect`'s, wrapped as `measure` cut it for `rect`'s
+/// width. `corner` is how far the text's corner stood from the device pixel
+/// `rect` is on, which each glyph rounds from. New glyph bitmaps go to
+/// `target` as uploads. Returns the rows' size in logical pixels, which is
+/// larger than `rect` where the text runs past it.
 pub fn paint(
     system: anytype,
     gpa: Allocator,
@@ -189,17 +170,13 @@ fn paintCut(run: Tape.Text, is_whole: bool) wrap.Cut {
     return if (is_whole) .{ .wrap = false } else cutOf(run);
 }
 
-/// The size of text `index` of `tape` in logical pixels in a box `width`
-/// logical pixels wide, with each row cut in the room that the floats of
-/// `around` leave beside it, and moved down past them where that room holds
-/// none of its content, as CSS 2.2 section 9.5 lays line boxes beside
-/// floats: their margin boxes from the corner of the box in device pixels.
-/// Notes `around` in the tape's float scratch for element `node`, so that
-/// paint cuts the text as it was measured. Null, with nothing noted, for
-/// the anchor of a paragraph, whose lines go around floats by themselves,
-/// and for a text whose first row has no room for its first piece at the
-/// top of the box, which layout moves down past the floats beside that row
-/// before it asks again, so that the text's box starts at its first row.
+/// The size of text `index` of `tape` in logical pixels in a box `width` wide,
+/// each row cut in the room the floats of `around` leave beside it and moved
+/// down past them where that room holds none of its content (CSS 2.2 §9.5).
+/// Notes `around` for element `node`, so that paint cuts the text as measured.
+/// Null, noting nothing, for a paragraph's anchor, whose lines go around
+/// floats by themselves, and for a text whose first row has no room at the
+/// box's top, which layout moves down before it asks again.
 pub fn measureAround(
     system: anytype,
     gpa: Allocator,
@@ -232,13 +209,10 @@ pub fn aroundOf(tape: *const Tape, n: u32) ?[]const float.Area {
     return floats.textAreas(n);
 }
 
-/// Cuts text `index` of `tape`, which `aroundOf` finds cut around `around`,
-/// as `measureAround` cut it, for a paint of it in `rect`, so that `paint`
-/// and the lines around it find those rows. `forgetAround` puts the line
-/// back for every other text once it is painted. Inline, since both
-/// `paintOwn` and `paintLaidText` of src/scene.zig call it: out of line,
-/// `paintOwn` cost each of the benchmark's positioned boxes two
-/// instructions more, though none of them is a text.
+/// Cuts text `index` of `tape`, which `aroundOf` finds cut around `around`, as
+/// `measureAround` cut it, so that `paint` finds those rows; `forgetAround`
+/// undoes it. Inline, since with its two callers out of line it cost each of
+/// the benchmark's positioned boxes two instructions, though none is a text.
 pub inline fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect: geometry.Rect, frame: u32, scale: f32, around: []const float.Area) @TypeOf(system.*).Error!void {
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
@@ -306,12 +280,10 @@ pub fn caretEdges(
     return line.base_level;
 }
 
-/// What a selection reads of one text or of one paragraph: its rows from
-/// the top, and for each the bytes it shows and the shaped clusters of
-/// those bytes where they stand on screen. The lengths are logical pixels
-/// from the corner of the element's box, and the offsets are bytes of the
-/// text `selectionRows` returns. It keeps its room between calls, as the
-/// lists `caretEdges` fills do, and each call fills it again.
+/// What a selection reads of one text or paragraph: its rows from the top,
+/// and for each the bytes it shows and their shaped clusters where they stand
+/// on screen, in logical pixels from the element's corner. The offsets are of
+/// the text `selectionRows` returns. It keeps its room between calls.
 pub const SelectionRows = struct {
     list: std.ArrayList(Row) = .empty,
     clusters: std.ArrayList(caret.Cluster) = .empty,
@@ -447,15 +419,13 @@ pub fn selectionRows(
     return line.text;
 }
 
-/// Fills `out.glyphs` with the glyphs that `row` of `line`, which shows an
-/// ellipsis at its start or in its middle, shows where they stand on
-/// screen, as `selectionRows` fills it for any other row, with a glyph as
-/// wide as the ellipsis where it stands whose cluster starts at the first
-/// byte the row leaves out, so that a selection over the ellipsis holds the
-/// bytes it stands for and a copy gives the whole text. Returns the level
-/// of each glyph, the ellipsis at the paragraph's as css-overflow-4 §4.1
-/// isolates it, or nothing where the line has no levels. Out of line, as
-/// few rows leave out their start.
+/// Fills `out.glyphs` with the glyphs that `row`, which shows an ellipsis at
+/// its start or middle, shows on screen, with a glyph as wide as the ellipsis
+/// whose cluster starts at the first byte the row leaves out, so that a
+/// selection over the ellipsis copies the whole text. Returns each glyph's
+/// level, the ellipsis at the paragraph's as css-overflow-4 §4.1 isolates it,
+/// or nothing where the line has no levels. Out of line, as few rows leave
+/// out their start.
 noinline fn elidedGlyphs(gpa: Allocator, line: *const LineCache.Line, row: wrap.Row, out: *SelectionRows) Allocator.Error![]const bidi.Level {
     const len = row.end - row.first;
     try out.levels.resize(gpa, len);
@@ -762,14 +732,12 @@ fn cutIn(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, f
     return clampedCut(cut, try clampOf(system, gpa, tape, index, scale, frame, true));
 }
 
-/// The size of text `index` of `tape` in a box `width` logical pixels
-/// wide, with its rows cut as the clamp of a block around it leaves them,
-/// or null where no clamp cuts them. The rows stand on the text's line
-/// under the rule the text asks for, which paint and later measures ask
-/// for again: `findStyled` gives a clamped text a line of its own, so no
-/// other text finds them. Out of line, as few texts are clamped, and it
-/// reads the frame from the text, which `find` marked, so that a plain
-/// text's measure keeps no frame in a register for it.
+/// The size of text `index` of `tape` in a box `width` logical pixels wide,
+/// its rows cut as a block's clamp leaves them, or null where no clamp cuts
+/// them. The rows stand on the text's own line under the rule the text asks
+/// for, so that paint and later measures find them. Out of line, as few texts
+/// are clamped, and it reads the frame from the text, so that a plain measure
+/// keeps no frame in a register.
 noinline fn clampedSize(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, width: f32) @TypeOf(system.*).Error!?geometry.Size {
     const run = tape.texts.items[index];
     const clamped = try clampOf(system, gpa, tape, index, scale, run.used, true) orelse return null;
@@ -802,15 +770,11 @@ pub const Clamped = struct {
 };
 
 /// What the clamp of the block around text `index` of `tape` leaves it, or
-/// null where no block clamps it, or where its own `max_lines` ranks over
-/// a normal clamp of its own block, as an element's own fields rank over
-/// the normal declarations of a sheet. css-overflow-4 §4.1 counts the
-/// lines of a block across the blocks inside it, so the text shows as many
-/// rows as the clamp's number less the rows of the texts before it inside
-/// that block, at the widths layout gave them, and no more than its own
-/// `max_lines` where the clamp is of a block around its own. With
-/// `may_shape` false it finds, shapes and lays out nothing, and counts a
-/// text that its last layout did not cut as no rows.
+/// null where no block clamps it or its own `max_lines` ranks over its own
+/// block's normal clamp. css-overflow-4 §4.1 counts a block's lines across
+/// the blocks inside it, so the text shows the clamp's number less the rows
+/// of the texts before it. With `may_shape` false it shapes nothing, and
+/// counts a text its last layout did not cut as no rows.
 fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, frame: u32, comptime may_shape: bool) @TypeOf(system.*).Error!?Clamped {
     const run = tape.texts.items[index];
     const wrapping = tape.spacings.?.get(run.spacing).wrapping;
@@ -928,13 +892,11 @@ fn cutWidth(cut: wrap.Cut, width: ?f32, scale: f32) ?f32 {
     return if (width) |logical| logical * scale else null;
 }
 
-/// The size of the content box of the paragraph whose anchor is text
-/// `index` of `tape`, in logical pixels, laid out `width` logical pixels
-/// wide, or with no width when it is null. The paragraph is shaped again
-/// only when what shaping reads changed, and cut into lines again only when
-/// that, its width or its alignment did. Where each element inside it goes
-/// is left in what the tape keeps for the paragraph, which layout reads once
-/// the paragraph is placed.
+/// The size of the content box of the paragraph that text `index` of `tape`
+/// anchors, in logical pixels, laid out `width` wide or with no width. The
+/// paragraph is shaped again only when what shaping reads changed, and cut
+/// again only when that, its width or its alignment did. Where each element
+/// inside it goes is left in the tape for layout to read.
 fn measureParagraph(
     system: anytype,
     gpa: Allocator,
@@ -952,12 +914,10 @@ fn measureParagraph(
         try paragraphClamp(system, gpa, tape, index, scale, width != null)
     else
         .{};
-    // A first line whose look moves glyphs takes the content laid out
-    // more than once, as `typographic.isLineEndMoved` says. One call of
-    // each pass, inlined here as LLVM inlined them before the loop: in it,
-    // LLVM left `shapeParagraph` out of line and folded this function into
-    // `cutMeasure`, which cost a paragraph that did not change about 380
-    // instructions a frame.
+    // A first line whose look moves glyphs takes the content laid out more than
+    // once (`typographic.isLineEndMoved`). Each pass is inlined here: when LLVM
+    // left `shapeParagraph` out of line, a paragraph that did not change cost
+    // about 380 instructions more a frame.
     while (true) {
         try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale });
         try @call(.always_inline, layOutParagraph, .{ tape, paragraphs, p, limit, scale, clamped });
@@ -979,15 +939,12 @@ noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: 
     return clamped;
 }
 
-/// The edges that `text-box-trim` cuts the lines of the paragraph that
-/// text `index` of `tape` anchors to, in device pixels (css-inline-3
-/// §5.3): the over edge where the paragraph holds the first formatted line
-/// of an element that trims its start, and the under edge where it holds
-/// the last line of one that trims its end. `text-box-edge` names the
-/// metric of the paragraph's own font that each edge is (§5.2), with the
-/// ascent and the descent in whole pixels, as a line stacks them. The
-/// over edge is of the font that a sheet's `::first-line` gives the first
-/// line's root inline box, where it gives one (css-pseudo-4 §2.3).
+/// The edges `text-box-trim` cuts the lines of the paragraph that text
+/// `index` of `tape` anchors to, in device pixels (css-inline-3 §5.3): the
+/// over edge where it holds the first formatted line of an element that trims
+/// its start, and the under edge for the last line and the end.
+/// `text-box-edge` names each edge's metric (§5.2), in whole pixels. The over
+/// edge takes the font a sheet's `::first-line` gives (css-pseudo-4 §2.3).
 fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale: f32) @TypeOf(system.*).Error!inline_layout.Trim {
     const run = tape.texts.items[index];
     const box = tape.spacings.?.get(run.spacing).text_box;
@@ -1114,17 +1071,12 @@ fn shapeParagraph(
     kept.is_shaped = true;
 }
 
-/// Hands `sink` everything that building the content of paragraph `p`
-/// reads, as bytes: the scale, and for each element inside it, its kind,
-/// its place in the tree, and the bytes, the font, the size and the line
-/// height of a run, the edges of an inline box, the size of an atomic
-/// inline, and the vertical alignment it declared. Colors are left out,
-/// since they change no glyph and no line.
-///
-/// A sink declares `update`, as `std.hash.Wyhash` does, so that the same
-/// walk notes the inputs once and compares them every render after: a
-/// comparison is exact, and cost a frame of a paragraph that did not change
-/// a sixth of what hashing every byte did.
+/// Hands `sink` everything that building the content of paragraph `p` reads,
+/// as bytes: the scale, and for each element inside it its kind, place in the
+/// tree, and what shaping and line layout read. Colors are left out, since
+/// they change no glyph. A sink declares `update`, as `std.hash.Wyhash` does,
+/// so the same walk notes the inputs once and compares them every render
+/// after, which cost a sixth of hashing every byte.
 fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, sink: anytype) void {
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
@@ -1177,13 +1129,10 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     if (paragraphs.firsts.items.len != 0) typographic.visitInputs(paragraphs, p, sink);
 }
 
-/// Hands `sink` the spacing of each run of the paragraph `declared`, as
-/// the window's table names it. `visitInputs` walks the runs for it apart
-/// from the rest, and only where the window has a table, as it walks their
-/// directions only where an element declared one: in the walk of every
-/// run, it cost a paragraph that did not change about ten instructions a
-/// run in spills. A table that the window makes after the paragraph was
-/// noted makes the inputs longer, and the paragraph is built again once.
+/// Hands `sink` the spacing of each run of the paragraph `declared`, as the
+/// window's table names it, only where the window has a table: in the walk of
+/// every run, it cost a paragraph that did not change about ten instructions a
+/// run. A table made after the paragraph was noted makes it build once more.
 /// Out of line, as few windows set a spacing.
 noinline fn visitSpacings(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) void {
     const nodes = tape.nodes.slice();
@@ -1219,10 +1168,9 @@ const Compare = struct {
     }
 };
 
-/// A sink of `visitInputs` that notes the inputs, for `Compare` to read.
-/// It keeps the first failure to grow, since a sink's `update` returns
-/// nothing, as a `std.Io.Writer` keeps the error of its sink for the call
-/// that flushes.
+/// A sink of `visitInputs` that notes the inputs, for `Compare` to read. It
+/// keeps the first failure to grow, since `update` returns nothing, as a
+/// `std.Io.Writer` keeps its sink's error for the flush.
 const Note = struct {
     gpa: Allocator,
     inputs: *std.ArrayList(u8),
@@ -1332,13 +1280,11 @@ pub fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
 }
 
 /// Builds the content of paragraph `p` of `tape`: its text, its units and
-/// boxes from the elements inside it, and its glyphs and breaks from
-/// shaping each item. A paragraph with a first line or a first letter has
-/// its runs split for them by `typographic.splitUnits`, and shapes each
-/// part in its look. One function for both: two copies, one for such a
-/// paragraph, gave each function they call a second caller, and LLVM
-/// stopped inlining `System.item` and others into the copy every other
-/// paragraph builds with.
+/// boxes from the elements inside it, and its glyphs and breaks from shaping
+/// each item. A paragraph with a first line or a first letter has its runs
+/// split by `typographic.splitUnits`. One function for both, since a second
+/// copy kept LLVM from inlining `System.item` into the one every other
+/// paragraph uses.
 fn buildParagraph(
     system: anytype,
     gpa: Allocator,
@@ -1558,12 +1504,11 @@ fn buildParagraph(
     if (tape.spacings != null) try shapeMarks(system, gpa, tape, paragraphs, p, scale);
 }
 
-/// Keeps in `shaped` each stretch of the glyphs from `base` on, which
-/// `item` gave for a run of `font` in `line-height: normal`, that the stack
-/// drew in a face other than the font's, so that `stack` grows each line
-/// that holds one to the bounds of every face in `item`, which its metrics
-/// hold, and leaves the other lines as the font sets them (CSS 2.2 §10.8).
-/// `own_gpa` holds `shaped`. Out of line, as few items draw in another face.
+/// Keeps in `shaped` each stretch of the glyphs from `base` on, which `item`
+/// gave for a run of `font` in `line-height: normal`, that the stack drew in
+/// another face, so that each line holding one grows to every face's bounds
+/// and the others keep the font's (CSS 2.2 §10.8). `own_gpa` holds `shaped`.
+/// Out of line, as few items draw in another face.
 noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, shaped: *inline_layout.Shaped, base: usize, font: text.Font, item: *const LineCache.Line) !void {
     const face = try system.faceOf(gpa, font);
     const bounds: [2]f32 = .{ -item.baseline, item.line_height - item.baseline };
@@ -1637,11 +1582,9 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
     shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(shaped.text.items.len);
 }
 
-/// Where the text of `shaped` ends before the floats that stand just ahead
-/// of its last unit, the run being appended, and before the runs among
-/// them whose spaces all went: the text's end where neither stands there.
-/// Reads back over the units as `std.mem.trimEnd` in std/mem.zig reads
-/// back over the values it drops.
+/// Where the text of `shaped` ends before the floats that stand just ahead of
+/// its last unit, and before the runs among them whose spaces all went: the
+/// text's end where neither stands there.
 fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
     const units = shaped.units.items;
     var end = shaped.text.items.len;
@@ -1650,15 +1593,13 @@ fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
     return end;
 }
 
-/// Appends the places where a line of a paragraph whose runs hold a float
-/// may break, as `line_break.opportunities` finds them in its text with the
-/// placeholder of each float left out, since out-of-flow elements
-/// introduce no soft wrap opportunity (css-text-3 §5.1): a float at the
-/// start of a paragraph leaves no place to break before the first word.
-/// A place where a float stood comes after it, so that the float stays on
-/// the line before, where a line that ends there places it. `shaped`
-/// holds the text and the units. Returns what `line_break.opportunities`
-/// returns. Out of line, as few paragraphs hold a float.
+/// Appends the places where a line of a paragraph whose runs hold a float may
+/// break, as `line_break.opportunities` finds them with each float's
+/// placeholder left out, since out-of-flow elements introduce no soft wrap
+/// opportunity (css-text-3 §5.1). A place where a float stood comes after it,
+/// so the float stays on the line before. Returns what
+/// `line_break.opportunities` returns. Out of line, as few paragraphs hold a
+/// float.
 noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!bool {
     const text_bytes = shaped.text.items;
     var flowing: std.ArrayList(u8) = .empty;
@@ -1688,14 +1629,11 @@ noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shap
     return has_after_solidus;
 }
 
-/// Applies to the places a line of paragraph `p` may break what each of
-/// its runs' wrapping asks of line breaking, each over its own bytes,
-/// notes in each unit whether its run's spaces take room at the end of a
-/// line, and notes in the paragraph's content whether any break is one
-/// that only a word too long for a line takes, and whether any is one that
-/// the patterns of a run's language put inside a word, as `hyphens: auto`
-/// asks. Out of line, and asked for only in a
-/// tape whose window has a table of spacings.
+/// Applies to the places a line of paragraph `p` may break what each run's
+/// wrapping asks, over its own bytes. Notes in each unit whether its run's
+/// spaces take room at a line's end, and in the content whether any break is
+/// an emergency one or one by a language's patterns (`hyphens: auto`). Out of
+/// line, and asked for only where the window has a table of spacings.
 noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) Allocator.Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
@@ -1763,12 +1701,10 @@ const Words = struct {
     }
 };
 
-/// Shapes the marks that paragraph `p`'s lines may end in, where its
-/// anchor's wrapping shows them: the ellipsis of `text-overflow` and
-/// `line-clamp`, and the hyphen of a soft hyphen and of a break by the
-/// patterns, which is the string of the anchor's `hyphenate-character`
-/// where it sets one, in the font and at the size of the anchor. Out of
-/// line, as few paragraphs show either.
+/// Shapes the marks paragraph `p`'s lines may end in, where its anchor's
+/// wrapping shows them: the ellipsis of `text-overflow` and `line-clamp`, and
+/// the hyphen, or the anchor's `hyphenate-character`, in the anchor's font and
+/// size. Out of line, as few paragraphs show either.
 noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     const anchor = tape.texts.items[paragraphs.declared.items[p].anchor];
@@ -1943,13 +1879,11 @@ fn scaled(edges: geometry.Edges, scale: f32) geometry.Edges {
     return .{ .top = edges.top * scale, .right = edges.right * scale, .bottom = edges.bottom * scale, .left = edges.left * scale };
 }
 
-/// Cuts paragraph `p` of `tape` into lines `limit` device pixels wide,
-/// unless it is cut so already, and keeps where each element inside it
-/// goes, in logical pixels on device pixels, from the corner of its content
-/// box. Each edge rounds from where it stands on the page, so a paragraph
-/// whose lines stand but whose corner moved off the device pixel it was
-/// placed for, as `Kept.corner` has it, places its elements again and
-/// cuts no line.
+/// Cuts paragraph `p` of `tape` into lines `limit` device pixels wide, unless
+/// it is cut so already, and keeps where each element inside it goes, in
+/// logical pixels on device pixels, from its content box's corner. A paragraph
+/// whose corner moved off the device pixel it was placed for, as
+/// `Kept.corner` has it, places its elements again and cuts no line.
 fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, limit: f32, scale: f32, clamped: Clamped) Allocator.Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
@@ -2060,13 +1994,10 @@ noinline fn placeFirsts(paragraphs: *inline_layout.Scratch, p: u32, scale: f32) 
     typographic.placeParts(kept, scale);
 }
 
-/// Gives the lines of a paragraph the margin box of each float among its
-/// runs, in device pixels, as layout sized it. Out of line and asked for
-/// only by a paragraph that has floats or had them, so that one with none
-/// pays one test.
-///
-/// A floating first letter is a float among them too, at its place in
-/// their order, whose margin box building the content sized.
+/// Gives the lines of a paragraph the margin box of each float among its runs,
+/// a floating first letter included, in device pixels, as layout sized it.
+/// Out of line and asked for only by a paragraph that has or had floats, so
+/// that one with none pays one test.
 noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32) Allocator.Error!void {
     const sizes = &kept.lines.float_sizes;
     sizes.clearRetainingCapacity();
@@ -2098,13 +2029,11 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
     }
 }
 
-/// Tells each paragraph inside a float or an atomic inline among the runs
-/// of paragraph `p` of `tape` how far that box stands from the device pixel
-/// the lines of `p` put it on, and places again the elements of each that
-/// stood elsewhere: the box's own layout put the paragraph on a device
-/// pixel from the box's corner, and the box stands between two wherever the
-/// text before it on its line ends there. The content box of `p` stands
-/// `at` from its device pixel.
+/// Tells each paragraph inside a float or an atomic inline among the runs of
+/// paragraph `p` how far that box stands from the device pixel `p`'s lines put
+/// it on, and places again the elements of each that moved: a box stands
+/// between two device pixels wherever the text before it on its line ends
+/// there. The content box of `p` stands `at` from its device pixel.
 noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32, at: geometry.Point) Allocator.Error!void {
     const kept = &paragraphs.kept.items[p];
     const letter = &kept.typographic;
@@ -2185,14 +2114,11 @@ pub fn snapped(rect: geometry.Rect, scale: f32, at: geometry.Point) geometry.Rec
 }
 
 /// Appends the glyph records of text element `n` of `tape`, a run of
-/// paragraph `p`, to `out`, with the corner of the paragraph's content box
-/// at `origin`, as the paragraph's last layout cut its lines. The run
-/// learns where its records are, which a look that colors it rewrites. New
-/// glyph bitmaps go to `target` as uploads.
-///
-/// The records of the whole paragraph are made once for each layout, scale
-/// and atlas, and each run copies its part and adds the origin, as `emit`
-/// copies a line's.
+/// paragraph `p`, to `out`, with the paragraph's content box corner at
+/// `origin`. The run learns where its records are, which a look that colors
+/// it rewrites. New glyph bitmaps go to `target` as uploads. The paragraph's
+/// records are made once for each layout, scale and atlas, and each run copies
+/// its part.
 pub fn paintRun(
     system: anytype,
     gpa: Allocator,
@@ -2273,20 +2199,13 @@ noinline fn appendMark(
     return system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, target, made);
 }
 
-/// Makes the glyph records of a paragraph's lines, from the device pixel
-/// that the corner of its content box stands `Kept.corner` from, so that
-/// each glyph rounds once from where it stands on the page, and notes each
-/// unit's part of them. A line that holds the
-/// same glyphs at the same place as a line the records were made for last
-/// takes that line's records, which a change of width that cuts some lines
-/// as they were cut leaves to most lines. When the atlas starts over under
-/// the paragraph, the records made so far point at cleared pages, so it
-/// starts over too, as `System.makeRecords` does, and makes every record.
-///
-/// `paintRun` is its one caller. A second, which painted a paragraph line
-/// by line, cost the benchmark's warm and cold paragraphs about 6,600
-/// instructions a frame each, and a copy for each caller about 43,000, so
-/// `scene.orderLines` takes the records `paintRun` placed.
+/// Makes the glyph records of a paragraph's lines from the device pixel its
+/// content box stands `Kept.corner` from, so each glyph rounds once from its
+/// place on the page, and notes each unit's part. A line with the same glyphs
+/// at the same place as last time takes its old records. When the atlas starts
+/// over, it starts over too, as `System.makeRecords` does. `paintRun` is its
+/// one caller: a second cost the benchmark's paragraphs about 6,600
+/// instructions a frame each.
 fn makeParagraphRecords(
     system: anytype,
     gpa: Allocator,

@@ -1,15 +1,8 @@
-//! A text stack and the caches the core keeps in front of it.
-//!
-//! `System(Stack)` owns the stack. `line` finds or shapes a text, `measure`
-//! sizes it, and `emit` paints it into a scene. Each of the three is cheap
-//! for a text that was seen before: a line is shaped once, its rows are cut
-//! once for a width, and its glyph records are made once and then copied.
-//!
-//! The stack speaks device pixels and so do `line` and `measure`. Scene
-//! records are in logical pixels, so `emit` takes the scale.
-//!
-//! `System` follows std/hash_map.zig: a type function over a type that is
-//! checked at compile time, with the allocator on each call that needs one.
+//! A text stack and the caches the core keeps in front of it. `System(Stack)`
+//! owns the stack: `line` finds or shapes a text, `measure` sizes it, and
+//! `emit` paints it. A line is shaped once, its rows are cut once for a width,
+//! and its records are made once and then copied. The stack, `line` and
+//! `measure` speak device pixels, and `emit` takes the scale.
 
 const builtin = @import("builtin");
 const std = @import("std");
@@ -77,11 +70,9 @@ pub fn System(comptime Stack: type) type {
         /// rule, whose face comes and goes with the query. The window sets
         /// it when it tells the system a sheet's fonts.
         has_gated_faces: bool = false,
-        /// The size a line's key holds for each pixel of a size before the
-        /// text scale: 64 times `text_scale`, so that a line's size takes
-        /// one multiplication, as it did before a text scale, which the
-        /// benchmark's grid of labels counted. Kept with `text_scale` as
-        /// std/hash_map.zig keeps `available` with what it counts.
+        /// The size a line's key holds for each pixel of a size before the text
+        /// scale: 64 times `text_scale`, so that a line's size takes one
+        /// multiplication, as it did before there was a text scale.
         key_scale: f32 = 64,
 
         const Self = @This();
@@ -147,30 +138,20 @@ pub fn System(comptime Stack: type) type {
             return @round(px * system.key_scale);
         }
 
-        /// Finds or shapes a text in a font at a size of `px` device pixels,
-        /// with its rows `line_height` device pixels apart, or as far apart
-        /// as the font's metrics put them when that is null, and read as a
-        /// block container with `properties` reads its text by UAX #9.
+        /// Finds or shapes a text in a font at `px` device pixels, its rows
+        /// `line_height` device pixels apart, or as the font's metrics put them when
+        /// null, read by UAX #9 as a block with `properties` reads it. Each stretch
+        /// between hard line breaks is a paragraph of its own and starts a row.
         ///
-        /// `ref` is `.none`, or what an earlier call returned for the same
-        /// bytes, font, size and line height. While that line is still cached the lookup
-        /// reads nothing of the text. Otherwise one hash of the bytes and
-        /// one comparison find the line, and a miss shapes it and may evict
-        /// the lines used longest ago.
+        /// `ref` is `.none` or what an earlier call returned for the same bytes,
+        /// font, size and line height: while that line is cached the lookup reads
+        /// nothing of the text. Otherwise one hash and one comparison find the line,
+        /// and a miss shapes it and may evict the lines used longest ago. The
+        /// reference is good for `measure` and `emit` until the next call that misses.
         ///
-        /// The text may hold hard line breaks. Each stretch between them is
-        /// a paragraph of its own, shaped in runs at the levels UAX #9 gives
-        /// it, and starts a row.
-        ///
-        /// The reference is good for `measure` and `emit` until the next
-        /// call that misses. A caller that kept one from an earlier frame
-        /// passes it here first, which costs a compare for a line that is
-        /// still there.
-        ///
-        /// The size is kept to a sixty-fourth of a pixel, and a line height
-        /// to the nearest whole pixel. Asserts that `bytes` is no longer
-        /// than a `u32` can count, and in safe builds that `ref` is to a
-        /// line of these bytes, font, size and line height.
+        /// The size is kept to a 64th of a pixel and a line height to a whole pixel.
+        /// Asserts that `bytes.len` fits a `u32`, and in safe builds that `ref` is to
+        /// a line of these bytes, font, size and line height.
         pub fn line(
             system: *Self,
             gpa: Allocator,
@@ -211,12 +192,10 @@ pub fn System(comptime Stack: type) type {
             return inserted;
         }
 
-        /// Finds or shapes a text as `line` does, with its glyphs moved apart
-        /// by `device`, as `spacing.apply` moves them, so that its rows break
-        /// where the spaced text reaches the edge. The caller looks for a
-        /// line it kept with `lines.touch` first. A spaced line's key holds a
-        /// hash of the spacing beside how it reads, so that the same bytes
-        /// with no spacing or another are another line. Out of line, as few
+        /// Finds or shapes a text as `line` does, with its glyphs moved apart by
+        /// `device` as `spacing.apply` moves them. The caller looks for a line it
+        /// kept with `lines.touch` first. The key holds a hash of the spacing, so the
+        /// same bytes with another spacing are another line. Out of line, as few
         /// texts set a spacing.
         pub noinline fn spacedLine(
             system: *Self,
@@ -264,13 +243,11 @@ pub fn System(comptime Stack: type) type {
             return inserted;
         }
 
-        /// Keeps the glyphs just shaped as the line of `bytes` under `key`,
-        /// as `line` does, for a text that the stack drew partly in faces
-        /// other than `face`: with metrics at `px` that hold every face, as
-        /// `fallbackMetrics` grows them, and marked as `has_fallback`. A
-        /// line that `cuts_rows`, a text's and not a paragraph's item, keeps
-        /// each stretch in another face too, so that only the rows that
-        /// hold one grow. Out of line, as few lines need it.
+        /// Keeps the glyphs just shaped as the line of `bytes` under `key`, for a text
+        /// the stack drew partly in faces other than `face`, with metrics at `px` that
+        /// hold every face, marked as `has_fallback`. A line that `cuts_rows` keeps
+        /// each stretch in another face too, so that only the rows holding one grow.
+        /// Out of line, as few lines need it.
         noinline fn insertFallback(system: *Self, gpa: Allocator, key: LineCache.Key, bytes: []const u8, face: text.FontId, px: f32, breaking: wrap.Breaking, comptime cuts_rows: bool) Error!text.LineRef {
             const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
@@ -374,23 +351,15 @@ pub fn System(comptime Stack: type) type {
             return space;
         }
 
-        /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a
-        /// font at a size of `px` device pixels, as `line` does a text, with
-        /// the places a line may break that the paragraph found:
-        /// `opportunities`, what `line_break.opportunities` gave for the
-        /// paragraph's text, in which the stretch starts at byte `start`. A
-        /// paragraph's breaks follow from all of its text, so line breaking
-        /// reads the text once. The paragraph cuts its lines from them and
-        /// reads only the glyphs of the stretch's line, so the line keeps
-        /// the mandatory ones alone, where its segments end. Its line has a
-        /// key of its own, so a text with the same bytes finds its own line,
-        /// with its own breaks.
+        /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a font at `px`
+        /// device pixels, as `line` does a text. `opportunities` are what
+        /// `line_break.opportunities` gave for the whole paragraph, in which the
+        /// stretch starts at byte `start`, and the line keeps only the mandatory
+        /// breaks. Its key is its own, so a text with the same bytes finds its own line.
         ///
-        /// `levels` are the embedding levels UAX #9 gave each byte of the
-        /// stretch in its paragraph, or empty when all of the paragraph's
-        /// are 0. The stretch is shaped in a run for each level, and its
-        /// key holds a hash of them, so that the same bytes read another
-        /// way are another line.
+        /// `levels` are the UAX #9 levels of each byte of the stretch, or empty when
+        /// all of the paragraph's are 0. The stretch is shaped in a run for each
+        /// level, and its key holds a hash of them.
         pub fn item(
             system: *Self,
             gpa: Allocator,
@@ -495,12 +464,9 @@ pub fn System(comptime Stack: type) type {
             cached.ellipsis_width = (try system.shapeMark(gpa, &system.ellipses, cached.key, &.{ "\u{2026}", "..." })).width;
         }
 
-        /// Gives a line whose rows show a hyphen at a soft hyphen or at a
-        /// break by the patterns the hyphen of its font at its size, as
-        /// `shapeEllipsis` gives one its ellipsis. The hyphen is the string
-        /// of `character`, of which a row shows the first glyphs that a
-        /// mark holds, or for `auto` U+2010, or "-" when the font has no
-        /// glyph for it, as a paragraph shows it.
+        /// Gives a line whose rows show a hyphen the hyphen of its font at its size,
+        /// as `shapeEllipsis` gives one its ellipsis: the string of `character`, or
+        /// for `auto` U+2010, or "-" when the font has no glyph for it.
         pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef, character: Character) Error!void {
             const cached = system.lines.at(ref);
             if (cached.hyphen_mark != 0) return;
@@ -569,37 +535,22 @@ pub fn System(comptime Stack: type) type {
             return mark;
         }
 
-        /// The size of a line in device pixels, with its rows cut by `cut`
-        /// for a box `width` device pixels wide, or of no width when it is
-        /// null. A null width cuts only at hard line breaks and at
-        /// `cut.max_rows`. Cutting never shapes, and the rows for the last
-        /// width and cut asked are kept.
-        ///
-        /// The width of the size is a whole number of pixels. A row that
-        /// wrapping cut leaves the white space at its end out of the width.
-        /// Asserts that a cut with an ellipsis comes after `shapeEllipsis`
-        /// for the line.
+        /// The size of a line in device pixels, its rows cut by `cut` for a box
+        /// `width` device pixels wide, or only at hard breaks and `cut.max_rows` when
+        /// null. Cutting never shapes, and the rows for the last width and cut are
+        /// kept. The width is whole pixels, without the white space at a wrapped
+        /// row's end. Asserts that a cut with an ellipsis comes after `shapeEllipsis`.
         pub fn measure(system: *Self, ref: text.LineRef, width: ?f32, cut: wrap.Cut) geometry.Size {
             return system.lines.at(ref).measure(width, cut);
         }
 
-        /// Appends the glyphs of a line to `out` as glyph and image records,
-        /// with the rows cut by `cut` for `options.width` as `measure` cuts
-        /// them.
-        ///
-        /// The first emit of a line asks the atlas for each glyph, which
-        /// rasterizes the ones it lacks and queues their texels in `target`,
-        /// and keeps the records relative to the origin. A later emit copies
-        /// them and adds the origin, and asks nothing of the stack or the
-        /// atlas. The records are made again when the rows, the scale or the
-        /// atlas's generation change.
-        ///
-        /// When `atlas.generation` is not what it was before the call, the
-        /// atlas started over, and every glyph record emitted before is
-        /// stale wherever it was appended.
-        ///
-        /// Fails with `error.AtlasFull` when the line alone needs more room
-        /// than the whole atlas has.
+        /// Appends the glyphs of a line to `out` as glyph and image records, with the
+        /// rows cut by `cut` for `options.width` as `measure` cuts them. The first
+        /// emit asks the atlas for each glyph, which queues new texels in `target`,
+        /// and keeps the records, and a later one copies them until the rows, the
+        /// scale or the atlas's generation change. When `atlas.generation` changed
+        /// across the call, every glyph record emitted before is stale. Fails with
+        /// `error.AtlasFull` when the line alone needs more room than the atlas has.
         pub fn emit(
             system: *Self,
             gpa: Allocator,
@@ -842,16 +793,11 @@ pub fn System(comptime Stack: type) type {
             has_after_solidus: bool = false,
         };
 
-        /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the
-        /// places a line may break in it that `opportunities` holds. Inline,
-        /// so that `shape` compiles as it did before `item` shared this with
-        /// it: out of line, a frame of the benchmark's text scene, which
-        /// shapes nothing, cost 4,000 instructions more, as `zig build
-        /// bench-check` counted them.
-        ///
-        /// The glyphs of a segment are in the order of its text, run by run,
-        /// so that wrapping cuts the logical text, and a row is put in
-        /// visual order only when it is painted.
+        /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the places a
+        /// line may break that `opportunities` holds. The glyphs of a segment are in
+        /// text order, so wrapping cuts the logical text and a row is put in visual
+        /// order only when painted. Inline: out of line, the benchmark's text scene
+        /// cost 4,000 instructions more a frame.
         inline fn shapeSegments(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, levels: Levels, spaced: ?Spaced) !void {
             system.glyphs.clearRetainingCapacity();
             system.breaks.clearRetainingCapacity();
@@ -993,12 +939,11 @@ pub fn System(comptime Stack: type) type {
             return error.AtlasFull;
         }
 
-        /// Puts in the records of `cached` from `count` on those of `row`,
-        /// which shows `ellipsis` at its start or in its middle, as
-        /// `makeRecords` puts those of every other row, with the glyphs it
-        /// keeps where `LineCache.Line.placeElided` puts them. Returns the
-        /// count after them, or null when the atlas started over on the
-        /// way. Out of line, as few rows leave out their start.
+        /// Puts in the records of `cached` from `count` on those of `row`, which shows
+        /// `ellipsis` at its start or middle, with the glyphs it keeps where
+        /// `LineCache.Line.placeElided` puts them. Returns the count after them, or
+        /// null when the atlas started over. Out of line, as few rows leave out their
+        /// start.
         noinline fn appendElided(
             system: *Self,
             gpa: Allocator,
@@ -1038,17 +983,11 @@ pub fn System(comptime Stack: type) type {
             return next;
         }
 
-        /// The glyphs of a line that has levels, each moved to where it stands
-        /// on screen with each stretch between hard line breaks on one row,
-        /// as a caret reads them: in the order of the text, with their x
-        /// from the left of the rows. The glyphs are the system's until the
-        /// next call.
-        ///
-        /// In text that reads right to left, each stretch ends where the
-        /// widest stretch ends, whatever width the line was last cut at: a
-        /// measure of the text's least width cuts it at every opportunity,
-        /// and `placeRow` would end the stretches where that cut's widest
-        /// row ends.
+        /// The glyphs of a line that has levels, each where it stands on screen with
+        /// each stretch between hard line breaks on one row, as a caret reads them:
+        /// in text order, x from the rows' left. In text that reads right to left,
+        /// each stretch ends where the widest ends, whatever width the line was last
+        /// cut at. The glyphs are the system's until the next call.
         pub fn visualGlyphs(system: *Self, gpa: Allocator, ref: text.LineRef) Allocator.Error![]const text.ShapedGlyph {
             const cached = system.lines.at(ref);
             try system.placed.resize(gpa, cached.glyphs.len);
@@ -1109,16 +1048,11 @@ pub fn System(comptime Stack: type) type {
             return recordOf(glyph, quarters, baseline + shaped.y, scale, system.coverageFlags());
         }
 
-        /// Appends to `out` the record of each of `glyphs` that has a
-        /// bitmap, all at a size of `size`, with the pen of each at the
-        /// point of `pens` beside it on its baseline, in device pixels, and
-        /// sets the element of `firsts` beside each glyph to where its
-        /// record goes in `out`, or would go. A paragraph's runs take their
-        /// records from here. Returns false, with what it appended so far
-        /// stale, when the atlas started over on the way.
-        ///
-        /// Asserts that `out` has room for as many records as there are
-        /// glyphs.
+        /// Appends to `out` the record of each of `glyphs` that has a bitmap, at size
+        /// `size`, each pen at the point of `pens` beside it, in device pixels, and
+        /// sets each glyph's element of `firsts` to where its record goes in `out`.
+        /// Returns false, with what it appended stale, when the atlas started over.
+        /// Asserts that `out` has room for a record for each glyph.
         pub fn appendGlyphRecords(
             system: *Self,
             gpa: Allocator,
@@ -1132,14 +1066,10 @@ pub fn System(comptime Stack: type) type {
         ) Error!bool {
             assert(out.unusedCapacitySlice().len >= glyphs.len);
             const generation = system.atlas.generation;
-            // The records go into the list's room and `out` takes them at
-            // the end, as `addManyAsSliceAssumeCapacity` hands out room:
-            // appending each one loaded the list's length and pointer again
-            // after every record it stored, 14 instructions a glyph. They
-            // are counted from the list's start, as `allocatedSlice` gives
-            // it, so that where a record goes is what its glyph notes:
-            // counted from the room's start, each glyph loaded the length
-            // the list had and added it.
+            // The records go into the list's room and `out` takes them at the end:
+            // appending each one reloaded the list's length and pointer after every
+            // record, 14 instructions a glyph. They are counted from the list's start,
+            // so where a record goes is what its glyph notes.
             const records = out.allocatedSlice();
             var end: u32 = @intCast(out.items.len);
             defer out.items.len = end;
@@ -1200,14 +1130,11 @@ pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origi
 /// `i32` of quarters holds.
 const max_pen: f32 = 1 << 28;
 
-/// Pen `x`, in device pixels, in whole quarters of a device pixel: the
-/// whole part places the bitmap and the rest picks it. CSS assumes a range
-/// with no end, and a value that an implementation cannot hold "must be
-/// converted to the closest value supported by the implementation"
-/// (css-values-4 §5), so a pen past `max_pen` stands at it, out of sight of
-/// any window. A pen halfway between two quarters goes up, as Skia rounds
-/// it (`SkGlyphPositionRoundingSpec`), whichever side of the corner it
-/// stands on.
+/// Pen `x`, in device pixels, in whole quarters of a device pixel: the whole
+/// part places the bitmap and the rest picks it. A pen past `max_pen` stands
+/// at it, as css-values-4 §5 clamps a value an implementation cannot hold. A
+/// pen halfway between two quarters goes up, as Skia's
+/// `SkGlyphPositionRoundingSpec` rounds it.
 inline fn quartersOf(x: f32) i32 {
     return @floor(std.math.clamp(x, -max_pen, max_pen) * 4 + 0.5);
 }
@@ -1223,11 +1150,9 @@ inline fn subpixelOf(quarters: i32) u2 {
 
 /// The record of `glyph` with its pen `quarters` quarters of a device pixel
 /// from the left and its baseline at `baseline`, in logical pixels at
-/// `scale`: a glyph record for coverage, an image record for color, as
-/// `scene.Record.glyph` and `scene.Record.image` make them, a glyph with
-/// `flags` in its `padding`. Made in one literal for both, so that it is
-/// built in registers and stored once. The baseline goes to the nearest
-/// device pixel, a half up, as WebKit's `roundToDevicePixel` rounds it.
+/// `scale`: a glyph record for coverage with `flags` in its `padding`, an
+/// image record for color. Built in one literal, so it is stored once. The
+/// baseline rounds a half up, as WebKit's `roundToDevicePixel` rounds it.
 inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32, flags: u8) scene.Record {
     // The shift of a signed integer rounds toward negative infinity, as
     // `@divFloor` by four does.
@@ -1256,10 +1181,9 @@ inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32,
 }
 
 /// Hashes a font as one integer, as `Atlas.GlyphContext` hashes a glyph's
-/// key, where `std.hash_map.AutoContext` feeds each field to Wyhash on its
-/// own, since the font's padding leaves it no unique bytes. A paragraph
-/// asks for the face of each run three times as it is built, and the
-/// field-by-field hash cost 200 instructions an ask.
+/// key, since the font's padding leaves it no unique bytes. A paragraph asks
+/// for each run's face three times as it is built, and `AutoContext`'s hash
+/// of each field cost 200 instructions an ask.
 const FontContext = struct {
     pub fn hash(_: FontContext, font: text.Font) u64 {
         return std.hash.int(@as(u64, @backingInt(font.family)) | (@as(u64, @backingInt(font.weight)) << 32) | (@as(u64, @intFromBool(font.italic)) << 40));
@@ -1270,8 +1194,7 @@ const FontContext = struct {
     }
 };
 
-/// The errors a function of a text stack returns, as std/Io.zig reads the
-/// result type of the function it is handed.
+/// The errors a function of a text stack returns.
 fn ErrorSet(comptime function: anytype) type {
     return @typeInfo(@typeInfo(@TypeOf(function)).@"fn".return_type.?).error_union.error_set;
 }
