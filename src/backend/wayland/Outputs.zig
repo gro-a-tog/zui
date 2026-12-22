@@ -1,9 +1,8 @@
-//! The displays: each `wl_output` the compositor offers, with the
-//! `zxdg_output_v1` that says where it sits in logical pixels. Each output
-//! gathers the events of a group in `pending`, and when the group ends the
-//! list is rebuilt and its generation moves. Names wait in buffers of their
-//! own until then, so that the list never points at bytes a later event
-//! moved. An output lives at one address, since its listeners point at it.
+//! The displays: each `wl_output`, with the `zxdg_output_v1` that places it
+//! in logical pixels. An output gathers a group's events in `pending`, and
+//! when the group ends the list is rebuilt and its generation moves. Names
+//! wait in buffers of their own, so the list never points at moved bytes.
+//! An output lives at one address, since its listeners point at it.
 
 const Outputs = @This();
 

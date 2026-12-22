@@ -1,9 +1,8 @@
 //! What an update changes in a window's tree, as the signals of
-//! `org.a11y.atspi.Event.Object` and `org.a11y.atspi.Event.Window` in
-//! at-spi2-core's `xml/Event.xml` tell a tool. A signal goes out only when a
-//! tool registered for its event. `diff` compares an update with the tree
-//! before it is applied, and `send` writes the signals after, when the tree
-//! names what they refer to.
+//! `org.a11y.atspi.Event.Object` and `Event.Window` tell a tool, sent only
+//! when a tool registered for the event. `diff` compares an update with the
+//! tree before it applies, and `send` writes the signals after, when the
+//! tree names what they refer to.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

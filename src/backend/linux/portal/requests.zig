@@ -1,9 +1,8 @@
-//! The portal's calls that show something to the user, and the `Response` of
-//! `org.freedesktop.portal.Request` that ends each: `FileChooser` version 4,
-//! `OpenURI` version 5, and `Inhibit`, whose request holds until
-//! `Request.Close`. Since portal 0.9 a request's path is built from the
-//! caller's unique name and the call's `handle_token`, so a caller listens
-//! for the answer before it calls.
+//! The portal's calls that show something to the user, each ended by the
+//! `Response` of `org.freedesktop.portal.Request`: `FileChooser` version 4,
+//! `OpenURI` version 5, and `Inhibit`, which holds until `Request.Close`.
+//! Since portal 0.9 a request's path comes from the caller's unique name and
+//! `handle_token`, so a caller listens for the answer before it calls.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

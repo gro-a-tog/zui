@@ -1,10 +1,8 @@
-//! Drag and drop through the seat's `wl_data_device`, beside the clipboard
-//! that `Selections` keeps on the same device. A window takes files from
-//! `text/uri-list` and text from the kinds the clipboard reads, and accepts
-//! only a copy, so that no drag moves a file away from the program it came
-//! from. A drop's data comes through a pipe of `Transfers`, so the loop
-//! never blocks on the other client. It lives in its `Selections` at a fixed
-//! address, since the source's listener points at it.
+//! Drag and drop through the seat's `wl_data_device`, which `Selections`
+//! also uses for the clipboard. A window takes files from `text/uri-list`
+//! and text, and accepts only a copy, so that no drag moves a file away.
+//! Data comes through a pipe of `Transfers`, so the loop never blocks. It
+//! lives at a fixed address, since the source's listener points at it.
 
 const Drags = @This();
 

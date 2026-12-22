@@ -1,12 +1,8 @@
 //! The title bar zui draws when the window's decorations are its own: the
-//! title, and a button for each of minimize, maximize and close that the
-//! compositor's `wm_capabilities` allows. A drag moves the window, a double
-//! click maximizes it or gives it back its size, and a right click opens the
-//! compositor's window menu. A sheet styles it through the classes
-//! `zui-title-bar`, `zui-title`, `zui-title-button`, each button's own such
-//! as `zui-title-close`, and `zui-backdrop` while the window is not active.
-//! An app with `title_bar = .app` draws its own bar and hands it to
-//! `TitleBar.drive`.
+//! title and the buttons `wm_capabilities` allows. Sheets style
+//! `zui-title-bar`, `zui-title`, `zui-title-button`, a button's own class
+//! such as `zui-title-close`, and `zui-backdrop` on an inactive window. An
+//! app with `title_bar = .app` draws its own and hands it to `TitleBar.drive`.
 
 const Theme = @import("../theme.zig").Theme;
 const Ui = @import("../Ui.zig");

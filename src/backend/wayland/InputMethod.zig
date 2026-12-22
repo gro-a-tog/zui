@@ -1,9 +1,8 @@
-//! The input method of the seat, through `zwp_text_input_v3` where the
-//! compositor offers it. While the window the compositor puts it on asks for
-//! text input, it is enabled with the caret as its cursor rectangle. What it
-//! sends between two `done` events applies at the second: a `commit` event,
-//! then a `preedit` event. The platform sends no surrounding text, so a
-//! request to delete some is ignored.
+//! The seat's input method, through `zwp_text_input_v3` where offered. While
+//! its window asks for text input it is enabled, with the caret as its
+//! cursor rectangle. What it sends between two `done` events applies at the
+//! second: a `commit`, then a `preedit`. The platform sends no surrounding
+//! text, so a request to delete some is ignored.
 
 const InputMethod = @This();
 

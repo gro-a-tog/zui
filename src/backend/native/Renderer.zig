@@ -1,10 +1,8 @@
 //! The native renderer: Vulkan, with a window's first frames drawn on the
-//! CPU while another thread loads the driver, which takes about 170 ms of
-//! the 230 ms to a first frame on an RTX 2060, and builds the Vulkan
-//! renderer. The swapchain waits for the Vulkan renderer's first draw: a
-//! driver with explicit sync ties the surface to it, and the compositor then
-//! refuses a buffer in shared memory. A window whose GPU has no memory for
-//! the Vulkan renderer stays on the CPU and tries again later.
+//! CPU while another thread loads the driver, about 170 ms of the 230 ms to
+//! a first frame on an RTX 2060. The swapchain waits for the Vulkan first
+//! draw, since with explicit sync the compositor then refuses shared memory.
+//! A window whose GPU has no memory for Vulkan stays on the CPU and retries.
 
 const Renderer = @This();
 

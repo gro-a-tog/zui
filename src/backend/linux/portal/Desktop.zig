@@ -1,10 +1,8 @@
 //! The desktop on Linux, as `zui.desktop.check` describes one: the XDG
-//! desktop portal on the session bus, for the windows' settings, dialogs,
-//! links and idle inhibition, and for the app's bus name, notifications and
-//! secrets. One task makes every D-Bus call, so a frame never waits on the
-//! bus, and `init` waits on nothing, so a window shows zui's defaults until
-//! the portal answers. A turn of a window's loop with nothing new takes no
-//! lock, and an app that asks for nothing adds no call, rule or wake.
+//! desktop portal on the session bus, for settings, dialogs, links, idle
+//! inhibition, the bus name, notifications and secrets. One task makes every
+//! D-Bus call, so a frame never waits on the bus, and `init` waits on
+//! nothing. An app that asks for nothing adds no call, rule or wake.
 
 const Desktop = @This();
 

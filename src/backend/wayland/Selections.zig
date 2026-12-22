@@ -1,9 +1,8 @@
-//! The two selections of the seat: the clipboard, through `wl_data_device`,
-//! and the primary selection, through `zwp_primary_selection_device_v1`
-//! where the compositor offers it. Copying and pasting move the data through
-//! pipes of `Transfers`, so that neither blocks the loop. A selection holds
-//! text, a picture or files. The two protocols differ only in names, so one
-//! type serves both, chosen at compile time.
+//! The seat's clipboard, through `wl_data_device`, and its primary
+//! selection, through `zwp_primary_selection_device_v1` where offered, each
+//! holding text, a picture or files. Data moves through pipes of
+//! `Transfers`, so the loop never blocks. The two protocols differ only in
+//! names, so one type, chosen at compile time, serves both.
 
 const Selections = @This();
 

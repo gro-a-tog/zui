@@ -1,8 +1,7 @@
-//! A pop-up window: an `xdg_popup` of a window, which the compositor places
-//! beside a rectangle of the window by an `xdg_positioner`, flipping or
-//! sliding it to stay on the display, and may show past the window's edges.
-//! It reaches the app as events of its own id, but its pointer events come
-//! as the window's, in the window's coordinates. It lives at one address
+//! A pop-up window: an `xdg_popup` that the compositor places beside a
+//! rectangle of its window by an `xdg_positioner`, flipping or sliding it to
+//! stay on the display. It reaches the app under its own id, but its pointer
+//! events come as the window's, in its coordinates. It lives at one address
 //! from `create` to `destroy`, since its listeners point at it.
 
 const Popup = @This();

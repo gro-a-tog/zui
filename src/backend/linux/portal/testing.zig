@@ -1,10 +1,8 @@
 //! A fake XDG desktop portal on a private bus, so that no test or proof
 //! reaches the desktop's portal. It answers `Settings`, `FileChooser`,
-//! `OpenURI`, `Notification` and `Inhibit` from what it holds, refuses a
-//! notification's picture as `xdg-desktop-portal-validate-icon --ruleset
-//! notification` does, and at version 1 refuses what came with version 2.
-//! On `control_interface` a test or a person with `dbus-send` changes what
-//! it holds, and `Quit` ends `serve`.
+//! `OpenURI`, `Notification` and `Inhibit`, refuses a picture as
+//! `xdg-desktop-portal-validate-icon` does, and at version 1 what came with
+//! version 2. `control_interface` changes what it holds, and `Quit` ends it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

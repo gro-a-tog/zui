@@ -1,10 +1,8 @@
-//! One window: a `wl_surface` in its part as an `xdg_toplevel`, with the
-//! objects that give it a frame and a scale. A group of configure events
-//! reaches the app as one `state` event. The handle that xdg-foreign
-//! exports is how the desktop portal puts a dialog above it. Idle
-//! inhibition, the bell and the icon do nothing where the compositor lacks
-//! their global. A window lives at one address from `create` to `destroy`,
-//! since its listeners point at it.
+//! One window: a `wl_surface` as an `xdg_toplevel`, with the objects that
+//! give it a frame and a scale. A group of configure events reaches the app
+//! as one `state` event, and xdg-foreign's handle puts the portal's dialogs
+//! above it. Idle inhibition, the bell and the icon need their globals. A
+//! window lives at one address, since its listeners point at it.
 
 const Window = @This();
 

@@ -1,10 +1,8 @@
 //! What the providers of one app's windows share: one task that speaks
-//! AT-SPI2 for every window, and the one application a screen reader finds,
-//! with a frame for each window. The task makes every D-Bus call, so a frame
-//! never waits on the bus, and until `org.a11y.Status` says a tool listens it
-//! costs one idle connection. It keeps each window's tree whether a tool
-//! listens or not, so an update of what changed always changes the tree it
-//! means.
+//! AT-SPI2 for every window, and the one application a screen reader finds.
+//! The task makes every D-Bus call, so a frame never waits on the bus, and
+//! until `org.a11y.Status` says a tool listens it costs one idle connection.
+//! It keeps each window's tree either way, so each update meets its tree.
 
 const Context = @This();
 

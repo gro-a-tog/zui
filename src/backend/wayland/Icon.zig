@@ -1,9 +1,8 @@
-//! A window's icon, through `xdg_toplevel_icon_manager_v1`: a name of the
-//! icon theme, or a square `wl_shm` buffer for each size the compositor asks
-//! for. A window keeps a copy of its icon, so that a picture goes again when
-//! the sizes or the window's scale change. A compositor without the global
-//! shows the icon of the program's desktop file. Neither std nor zigimg
-//! scales a picture, so `fit` is zui's own.
+//! A window's icon through `xdg_toplevel_icon_manager_v1`: a theme name, or
+//! a square `wl_shm` buffer for each size the compositor asks for, sent
+//! again when the sizes or the scale change. Without the global, the
+//! compositor shows the desktop file's icon. Neither std nor zigimg scales
+//! a picture, so `fit` is zui's own.
 
 const Icon = @This();
 

@@ -1,10 +1,8 @@
 //! `org.freedesktop.portal.Notification`: `AddNotification`,
-//! `RemoveNotification`, and the signal `ActionInvoked`. A picture goes as
-//! `icon`: to version 2 as `("file-descriptor", <h>)`, a sealed memfd that
-//! holds a PNG, and to version 1 as `("bytes", <ay>)`. The portal takes an
-//! action named `app.` for one the program exports and activates it through
-//! `org.freedesktop.Application` in place of the signal, so zui's programs
-//! name theirs otherwise.
+//! `RemoveNotification` and `ActionInvoked`. A picture goes to version 2 as
+//! a sealed memfd of a PNG, and to version 1 as `("bytes", <ay>)`. The
+//! portal activates an action named `app.` itself, through
+//! `org.freedesktop.Application`, so zui's programs name theirs otherwise.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

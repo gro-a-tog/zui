@@ -1,9 +1,8 @@
-//! Typed wrappers over the calls of libpipewire that play one stream of
-//! 32-bit floats on a thread loop. Each wrapper takes Zig values and turns a
-//! negative errno into an error. `Stream(Listener)` takes the listener's
-//! type at compile time, so that no caller holds an untyped pointer.
-//! translate-c writes no body for the variadic `spa_pod_builder_add`, so
-//! `formatPod` builds the format with the builder's fixed-argument calls.
+//! Typed wrappers over the libpipewire calls that play one stream of 32-bit
+//! floats on a thread loop, turning a negative errno into an error.
+//! `Stream(Listener)` takes the listener's type at compile time. translate-c
+//! writes no body for the variadic `spa_pod_builder_add`, so `formatPod`
+//! uses the builder's fixed-argument calls.
 
 const std = @import("std");
 const Io = std.Io;

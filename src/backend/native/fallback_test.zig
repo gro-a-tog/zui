@@ -1,9 +1,8 @@
-//! A window whose GPU has no memory for its Vulkan renderer, or for an image
-//! its draws make, by the failures that `Renderer.Context.injectFailures`
-//! injects, never by filling the GPU's memory, which the desktop shares.
-//! Each window is headless, and a software renderer of the test's own is
-//! what both renderers are held to: the CPU's frames byte for byte, and the
-//! GPU's within one step of a channel.
+//! A window whose GPU has no memory for its Vulkan renderer or an image, by
+//! failures that `Renderer.Context.injectFailures` injects, never by filling
+//! the GPU's memory, which the desktop shares. A software renderer of the
+//! test's own holds the CPU's frames byte for byte and the GPU's within one
+//! step of a channel.
 
 const std = @import("std");
 const testing = std.testing;

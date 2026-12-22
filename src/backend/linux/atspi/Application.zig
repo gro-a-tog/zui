@@ -1,8 +1,7 @@
-//! The AT-SPI objects of one zui app, which a tool reads as one application:
-//! the root, a frame under it for each window, and an object for each node of
-//! each window's tree. A node's path carries the window's number and the
-//! node's id, since two windows may declare the same ids. The interfaces are
-//! those of at-spi2-core 2.58's `xml/` directory. An empty `Cache` answers on
+//! The AT-SPI objects of one zui app: the root, a frame for each window,
+//! and an object for each node, whose path carries the window's number and
+//! the node's id, since two windows may declare the same ids. The
+//! interfaces are at-spi2-core 2.58's. An empty `Cache` answers on
 //! `/org/a11y/atspi/cache`, which libatspi accepts and then asks each object.
 
 const Application = @This();

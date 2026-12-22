@@ -1,9 +1,8 @@
-//! What a window asks of the compositor behind its page: that no part of it
-//! is opaque, and that what lies behind it is blurred, through
-//! `ext_background_effect_v1` with `blur` where offered, else KDE's
-//! `org_kde_kwin_blur`, else nowhere. The blur's region has rounded corners
-//! while the window floats. A solid window sends nothing here, and a
-//! configure sends again only what it changed.
+//! What a window asks of the compositor behind its page: that no part is
+//! opaque, and that what lies behind it is blurred, through
+//! `ext_background_effect_v1` where it offers `blur`, else KDE's
+//! `org_kde_kwin_blur`. The region has rounded corners while the window
+//! floats. A configure sends again only what it changed.
 
 const Backdrop = @This();
 

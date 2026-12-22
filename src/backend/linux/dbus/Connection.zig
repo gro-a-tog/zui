@@ -1,9 +1,8 @@
 //! A connection to a message bus over a Unix socket, per the D-Bus
-//! Specification 0.43. The bytes it reads collect in a buffer that `next`
-//! cuts into messages, so a caller that waits on several sockets can read
-//! into `readBuffer` itself and hand the count to `advance`. A message points
-//! into that buffer until the next read. One thread uses a connection at a
-//! time.
+//! Specification 0.43. `next` cuts what it read into messages, so a caller
+//! that waits on several sockets can read into `readBuffer` and hand the
+//! count to `advance`. A message points into the buffer until the next
+//! read. One thread uses a connection at a time.
 
 const Connection = @This();
 

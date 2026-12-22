@@ -1,9 +1,8 @@
-//! The connection to the compositor and what the windows of one platform
-//! share: the globals, the seat, the events that wait for `wait`, and the
-//! descriptor that wakes it. It keeps one address from `create` to
-//! `destroy`, since listeners point at it. `wait` blocks in `ppoll` and not
-//! through `std.Io`, since libwayland must read the socket under its own
-//! lock. An event's text points into `texts` until the next `wait`.
+//! The connection to the compositor and what one platform's windows share:
+//! the globals, the seat, the events `wait` returns, and the descriptor that
+//! wakes it. It keeps one address, since listeners point at it. `wait`
+//! blocks in `ppoll`, not `std.Io`, since libwayland reads the socket under
+//! its own lock. An event's text points into `texts` until the next `wait`.
 
 const Connection = @This();
 

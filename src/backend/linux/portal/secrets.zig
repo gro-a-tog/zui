@@ -1,10 +1,8 @@
-//! The client's side of the Secret Service API, draft 0.2: a secret stored
-//! under a label with attributes, found by them, and deleted. A secret
-//! crosses the bus only inside a `dh-ietf1024-sha256-aes128-cbc-pkcs7`
-//! session, never a `plain` one, which would show it to every program that
-//! monitors the bus: Diffie-Hellman in the group of RFC 2409 section 6.2,
-//! HKDF with SHA-256 to 16 bytes, and AES-128 in CBC, which std lacks, with
-//! PKCS#7 padding.
+//! The client's side of the Secret Service API, draft 0.2: store a secret
+//! under a label and attributes, find it by them, and delete it. A secret
+//! crosses the bus only in a `dh-ietf1024-sha256-aes128-cbc-pkcs7` session,
+//! never a `plain` one, which any bus monitor reads: Diffie-Hellman of RFC
+//! 2409 §6.2, HKDF-SHA-256, and AES-128-CBC, which std lacks, with PKCS#7.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,9 +1,8 @@
 //! A fake Secret Service on a private bus, so that no test or proof reaches
 //! the desktop's keyring. It keeps the default collection in memory and
 //! answers what `secrets.zig` calls, with the algorithm
-//! `dh-ietf1024-sha256-aes128-cbc-pkcs7` only. On `control_interface`, `Lock`
-//! locks the collection, `SetDismisses` says whether a prompt ends as
-//! dismissed, and `Quit` ends `serve`. No line it logs holds a secret's bytes.
+//! `dh-ietf1024-sha256-aes128-cbc-pkcs7` only. `control_interface` has
+//! `Lock`, `SetDismisses` and `Quit`. No line it logs holds a secret's bytes.
 
 const FakeSecrets = @This();
 
