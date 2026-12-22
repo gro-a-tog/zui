@@ -1,9 +1,6 @@
 //! Tests of a video player's controls through the whole frame, as a person
-//! uses them: the pointer, the keys, a sheet, a tool that reads the window,
-//! and the window's clock while the video plays. The players play made-up
-//! pictures, so the tests run in a build with no FFmpeg, and under the
-//! harness's renderer, which asks for no picture, a playing video runs by
-//! the window's clock alone.
+//! uses them. The players play made-up pictures, so the tests run in a
+//! build with no FFmpeg, and a playing video runs by the window's clock.
 
 const std = @import("std");
 const Io = std.Io;
@@ -137,7 +134,6 @@ test "a click on the play button plays and pauses, and so does a click on the pi
     const row = try rectOf(driver, bar);
     try driver.clickAt(bar, .{ .x = button.x + button.w + 3 - row.x, .y = row.h / 2 });
     try testing.expectEqual(.paused, player.state);
-    // The view beside the player ran once, when the window opened.
     try testing.expectEqual(1, log.beside);
 }
 
@@ -158,7 +154,6 @@ test "a click on the seek bar and a drag of its thumb seek, and the bar is fille
     try driver.expectText("0:07");
     try driver.expectText("0:10");
 
-    // Each step of a drag seeks, so the picture follows the thumb.
     const thumb: Harness.Target = .{ .id = slider.ids.thumb, .in = controls.ids.seek };
     const held = (try driver.find(thumb)).center();
     try driver.act(&.{
@@ -195,7 +190,6 @@ test "the mute button mutes, the volume sets how loud the sound is, and moving i
     try driver.click(mute);
     try testing.expect(player.isMuted());
     try testing.expectEqual(0, player.sound.?.gain);
-    // A muted sound shows no volume, and keeps the one it had.
     try testing.expectEqual(0, (try rectOf(driver, volume_fill)).w);
     try testing.expectApproxEqAbs(0.5, player.volume(), 0.02);
     try driver.click(mute);
@@ -241,8 +235,6 @@ test "the speed button steps the player through the rates and reads the rate" {
     try driver.click(speed);
     try driver.expectText("1.25×");
 
-    // A rate that is not listed goes to the first, and a list of the
-    // program's own is stepped through as zui's is.
     const own: controls.Options = .{ .rates = &.{ 1, 3 } };
     const other = try tenSeconds();
     defer other.destroy();
@@ -265,7 +257,6 @@ test "Space plays and pauses, the arrows seek and set the volume, and M mutes, w
     defer harness.deinit();
     const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size });
 
-    // With the focus elsewhere, the keys are not the player's.
     try driver.key("right");
     try driver.key("m");
     try testing.expectEqual(0, seconds(player));
@@ -276,7 +267,6 @@ test "Space plays and pauses, the arrows seek and set the volume, and M mutes, w
     try testing.expectApproxEqAbs(5, seconds(player), 0.001);
     try driver.key("right");
     try driver.key("right");
-    // No further than the end.
     try testing.expectApproxEqAbs(10, seconds(player), 0.001);
     try driver.key("left");
     try testing.expectApproxEqAbs(5, seconds(player), 0.001);
@@ -291,12 +281,10 @@ test "Space plays and pauses, the arrows seek and set the volume, and M mutes, w
     try driver.key("m");
     try testing.expect(!player.isMuted());
     try driver.key("m");
-    // A louder sound is heard again.
     try driver.key("up");
     try testing.expect(!player.isMuted());
     try testing.expectApproxEqAbs(1, player.volume(), 0.001);
 
-    // A button of the player has the keys of the player.
     try driver.focus(speed);
     try driver.key("right");
     try testing.expectApproxEqAbs(5, seconds(player), 0.001);
@@ -304,8 +292,6 @@ test "Space plays and pauses, the arrows seek and set the volume, and M mutes, w
     try testing.expect(player.isMuted());
     try driver.key("m");
 
-    // A focused slider keeps its own arrows: the volume's move the volume
-    // whichever way they point, and the seek bar's seek.
     try driver.focus(volume);
     try driver.key("left");
     try testing.expectApproxEqAbs(0.9, player.volume(), 0.001);
@@ -426,24 +412,19 @@ test "a sheet styles each part by its class and the player's states, hides a par
     defer harness.deinit();
     const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .sheet = state_sheet });
 
-    // The controls lie over the foot of the picture.
     const shown = try rectOf(driver, picture);
     const row = try rectOf(driver, bar);
     try testing.expectEqual(Rect{ .x = 0, .y = shown.y, .w = 640, .h = 240 }, shown);
     try testing.expectEqual(Rect{ .x = 0, .y = shown.y + 200, .w = 640, .h = 40 }, row);
     try testing.expectEqual(Color.rgb(0x101010), (try colorOf(driver, row)).?);
     try testing.expectEqual(Color.rgb(0x404040), (try colorOf(driver, try rectOf(driver, play))).?);
-    // A video with no sound has the state `silent`, and its mute button
-    // is disabled.
     try testing.expectEqual(Color.rgb(0x606060), (try colorOf(driver, try rectOf(driver, mute))).?);
     try testing.expectEqual(0, (try rectOf(driver, volume)).w);
     try testing.expectEqual(0, (try rectOf(driver, speed)).w);
-    // The glyph is as tall as the font size of its button.
     try testing.expect(try hasGlyph(driver, try rectOf(driver, play), 20));
 
     try driver.click(play);
     try testing.expectEqual(Color.rgb(0x00ff00), (try colorOf(driver, row)).?);
-    // The pointer is over the button, and the player no longer paused.
     try testing.expectEqual(Color.rgb(0x505050), (try colorOf(driver, try rectOf(driver, play))).?);
     try driver.click(play);
     player.setMuted(true);
@@ -507,12 +488,9 @@ test "controls that a sheet shows under :has(:focus-visible) show while a key ga
     const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .sheet = key_focus_sheet });
     try testing.expectEqual(0, try opacityOf(driver, bar));
 
-    // Tab gives the player the focus, which is no part inside it.
     try driver.key("tab");
     try testing.expect(try driver.isFocused(whole));
     try testing.expectEqual(0, try opacityOf(driver, bar));
-    // The next gives it to the play button, and the one after to the seek
-    // bar: a part inside the player has a focus that a key gave.
     const stage_runs = log.stage;
     for ([_]Harness.Target{ play, seek }) |focused| {
         try driver.key("tab");
@@ -522,25 +500,19 @@ test "controls that a sheet shows under :has(:focus-visible) show while a key ga
     }
     try testing.expectEqual(stage_runs, log.stage);
 
-    // A click gives the play button the focus, which then shows on no
-    // part, and plays the video.
     try driver.click(play);
     try testing.expect(try driver.isFocused(play));
     try testing.expectEqual(.playing, player.state);
     try testing.expectEqual(0, try opacityOf(driver, bar));
-    // Space pauses and moves no focus, but a key shows the focus the click
-    // gave, as WebKit shows it (.audit/probes/focus-visible/).
+    // A key shows the focus the click gave, as WebKit shows it.
     try driver.key("space");
     try testing.expectEqual(.paused, player.state);
     try testing.expectEqual(1, try opacityOf(driver, bar));
 
-    // Tab moves the focus on by a key, and the controls are back, with no
-    // body run.
     try driver.key("tab");
     try testing.expect(try driver.isFocused(seek));
     try testing.expectEqual(1, try opacityOf(driver, bar));
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-    // The focus leaves the player by a key, and they hide.
     try driver.key("shift+tab");
     try driver.key("shift+tab");
     try testing.expect(try driver.isFocused(whole));
@@ -585,8 +557,7 @@ test "controls in a window with no sheet look as zui's sheet draws them" {
         defer harness.deinit();
         var log: Log = .{};
         const plain = try harness.openWindow(Stage, .{ .player = players[0], .log = &log }, .{ .size = window_size });
-        // A sheet that says nothing leaves the controls to their look,
-        // which they give the window as rules.
+        // A sheet that says nothing leaves the controls to their look.
         const sheeted = try harness.openWindow(Stage, .{ .player = players[1], .log = &log }, .{ .size = window_size, .sheet = "" });
         const drawn = try visibleRecords(plain);
         defer testing.allocator.free(drawn);
@@ -659,7 +630,6 @@ test "a tool that reads the window is told each control's role and name, and the
     _ = try driver.findAccessible(.{ .role = .slider, .name = "Volume, 100 percent" });
     _ = try driver.findAccessible(.{ .role = .button, .name = "Speed, 1 times" });
 
-    // A screen reader presses a button as a click does.
     try driver.invoke(.{ .role = .button, .name = "Mute" }, .click);
     try testing.expect(player.isMuted());
     _ = try driver.findAccessible(.{ .role = .button, .name = "Unmute" });
@@ -677,7 +647,6 @@ test "ten seconds of playing run no body: the time turns each second and the see
     const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size });
     const on = try rectOf(driver, seek_track);
 
-    // Paused, the window waits for nothing: no timer and no frame.
     try testing.expectEqual(@as(?Io.Timestamp, null), driver.window.nextDeadline());
     try testing.expect(!driver.window.hasFrameTimers());
     try harness.advance(.fromSeconds(10));
@@ -695,27 +664,21 @@ test "ten seconds of playing run no body: the time turns each second and the see
         try harness.advance(.fromMilliseconds(40));
         bodies += driver.lastFrame().stats.views_rendered;
         if (frame % 25 != 12) continue;
-        // Half way through a second the time says the second, and the
-        // fill is where the video is. The fill's motion moves a width,
-        // which marks the controls' view and every view around it to lay
-        // out with no size kept, so each frame lays out the page's tape,
-        // and the controls' twice: once as the page measures them and
-        // once in their slot.
+        // The fill's motion moves a width, so each frame lays out the page's
+        // tape, and the controls' twice: as the page measures them and in their
+        // slot.
         try testing.expectEqual(3, driver.lastFrame().stats.layouts);
         const place: f32 = @floatCast(seconds(player));
         try testing.expectApproxEqAbs(@as(f32, @floatFromInt(frame)) * 0.04, place, 0.001);
         try driver.expectText(try std.mem.print(&text_buffer, "0:{d:0>2}", .{frame / 25}));
         try testing.expectApproxEqAbs(on.w * place / 20, (try rectOf(driver, seek_fill)).w, 1.5);
     }
-    // No body ran, for an event or to render: not the controls', not the
-    // one that declares their slot, and not the one beside.
     try testing.expectEqual(0, bodies);
     try testing.expectEqual(stage_runs, log.stage);
     try testing.expectEqual(stage_events, log.stage_events);
     try testing.expectEqual(1, log.beside);
     try driver.expectText("0:10");
 
-    // At twice the rate the time turns twice in a second.
     player.setRate(2);
     driver.window.invalidate();
     try driver.settle();
@@ -731,7 +694,6 @@ test "ten seconds of playing run no body: the time turns each second and the see
     try driver.expectText("0:14");
     try testing.expectApproxEqAbs(on.w * 14 / 20, (try rectOf(driver, seek_fill)).w, 1.5);
 
-    // Paused again, nothing is left to wait for.
     try driver.click(play);
     try harness.advance(.fromMilliseconds(40));
     try testing.expectEqual(@as(?Io.Timestamp, null), driver.window.nextDeadline());
@@ -754,7 +716,6 @@ test "a window that a tool reads runs the controls' body once a second, and the 
     try driver.click(play);
     try harness.advance(.zero);
     const stage_events = log.stage_events;
-    // A tool that starts to read the window runs every body once.
     const beside = log.beside;
     var frames_with_bodies: u32 = 0;
     for (0..50) |_| {
@@ -888,7 +849,6 @@ test "the end of the video runs the controls' body, which shows the state and wa
     try testing.expectEqual(.ended, player.state);
     try testing.expect(columnHas(&window.renderer, 37, .{ 0xff, 0x00, 0x00 }));
     try testing.expect(!columnHas(&window.renderer, 37, .{ 0x30, 0x30, 0x30 }));
-    // Only the end ran a body after the first frames, and no view beside.
     try testing.expectEqual(1, log.beside);
     try testing.expectEqual(@as(?Io.Timestamp, null), window.nextDeadline());
     try testing.expect(!window.hasFrameTimers());
@@ -975,17 +935,14 @@ test "a tool in 3D that a view declares after the player takes a click over the 
     defer harness.deinit();
     const driver = try harness.openWindow(Timeline, .{ .player = player, .clicks = &clicks }, .{ .size = .{ .w = 600, .h = 400 }, .sheet = corner_sheet });
     const tool: Harness.Target = .{ .id = .named("tool") };
-    // The bar runs under the whole tool.
     const shown = try rectOf(driver, bar);
     const corner = try rectOf(driver, tool);
     try testing.expect(shown.x + shown.w >= corner.x + corner.w and shown.y <= corner.y);
-    // At once, and once the bar has faded in.
     try driver.click(tool);
     try testing.expectEqual(1, clicks);
     try harness.advance(.fromMilliseconds(300));
     try driver.click(tool);
     try testing.expectEqual(2, clicks);
-    // While the video plays, the bar shows under the pointer.
     try driver.click(play);
     try testing.expectEqual(.playing, player.state);
     try harness.advance(.fromMilliseconds(300));
@@ -1038,7 +995,6 @@ test "a press of the fullscreen part and its key reach the program's view, which
     try driver.enableAccessibility();
     const beside_runs = log.beside;
 
-    // The part stands last in the bar, after the time.
     const time = try rectOf(driver, part(controls.ids.time));
     const pressed = try rectOf(driver, fullscreen_part);
     try testing.expect(pressed.x >= time.x + time.w);
@@ -1046,9 +1002,7 @@ test "a press of the fullscreen part and its key reach the program's view, which
     try driver.click(fullscreen_part);
     try testing.expectEqual(1, heard.presses);
     try testing.expectEqual(player, heard.player.?);
-    // It neither plays nor pauses, as a click on the picture would.
     try testing.expectEqual(.paused, player.state);
-    // F, while the part or the player has the focus.
     try driver.key("f");
     try testing.expectEqual(2, heard.presses);
     try driver.click(picture);
@@ -1057,7 +1011,6 @@ test "a press of the fullscreen part and its key reach the program's view, which
     try testing.expectEqual(3, heard.presses);
     try testing.expectEqual(beside_runs, log.beside);
 
-    // The program asked the window, and the compositor made it fullscreen.
     try driver.act(&.{.{ .state = .{ .fullscreen = true } }});
     _ = try driver.findAccessible(.{ .role = .button, .name = "Leave fullscreen" });
     try driver.click(fullscreen_part);
@@ -1079,7 +1032,6 @@ test "a player whose program names no parts has no fullscreen part, and F asks f
     try driver.click(play);
     try driver.key("f");
     try testing.expectEqual(0, heard.presses);
-    // The window's state runs no body of the controls, which do not read it.
     const stage_runs = log.stage;
     try driver.act(&.{.{ .state = .{ .fullscreen = true } }});
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);

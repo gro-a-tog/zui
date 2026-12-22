@@ -1,25 +1,8 @@
 //! A transform on its way from one list of transform functions to another
-//! whose functions pair up with it, as css-transforms-1
-//! §interpolation-of-transforms interpolates two such lists: function by
-//! function, each by its numbers (§interpolation-of-transform-functions),
-//! so that an angle keeps its turns. A turn from 0 to 360 degrees turns
-//! once, where `matrix.Transition` would not move, since the two matrices
-//! are the same.
-//!
-//! The functions are those of a list in the order a translation, a turn
-//! about x, about y and about z, and a scale, which is the order `style.
-//! Transforms` holds them in. A list that leaves one out holds it at its
-//! identity value, which is how the section pads the shorter of two lists.
-//!
-//! `Between` is the way from one list's functions to another's with no
-//! time in it, which a transition of CSS moves along by the output of its
-//! timing function, as `motion.css.Run` times it, so that it reverses as
-//! css-transitions-1 §3 says. `Transition` moves the functions in time, and
-//! carries the speed of each over when it retargets, as `motion.Transition`
-//! does for a value a program moves itself.
-//!
-//! Modelled on `matrix.zig`, after std/math/complex.zig: value types whose
-//! methods take and return values.
+//! whose functions pair up with it, interpolated function by function as
+//! css-transforms-1 §interpolation-of-transform-functions says, so that an
+//! angle keeps its turns: 0 to 360 degrees turns once. A list that leaves
+//! a function out holds it at its identity value.
 
 const std = @import("std");
 const Timestamp = std.Io.Timestamp;
@@ -158,7 +141,6 @@ test "a retarget goes on from the functions shown, at their speed" {
     const turning: Transition = .init(.identity, .{ .rotate = .{ .x = 0, .y = 0, .z = 360 } }, ms(0), linear_second);
     const back = turning.retarget(.identity, ms(500), linear_second);
     try expectMatrix(.rotationZ(pi), back.at(ms(500)));
-    // It keeps turning forwards for a while before it heads back.
     try testing.expect(back.partsAt(ms(550)).rotate.z > 180);
     try expectMatrix(.identity, back.at(ms(1500)));
 }

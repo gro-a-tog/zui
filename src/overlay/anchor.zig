@@ -1,26 +1,8 @@
-//! Where an anchored element goes beside its anchor, from
-//! css-anchor-position-1.
-//!
-//! The element stands on one side of its anchor, a gap away, lined up with
-//! it along that side. When it would leave the bounds there, it tries the
-//! position options that `position-try-fallbacks: flip-block, flip-inline,
-//! flip-block flip-inline` lists, in that order (section 5.1), and takes
-//! the first that stays inside. When none does, it keeps the position it
-//! asked for, as section 5.3 has an element do once its options run out.
-//! zui reads the side's axis as the block axis, so flipping the block axis
-//! flips the side, and flipping the inline axis flips the alignment.
-//!
-//! The element's insets and margins keep it from its anchor as
-//! `position-area` has them (section 3.1). The area is the space on the
-//! element's side of the anchor, as wide as the anchor along that side. Its
-//! insets shrink it, the inset on the anchor's side moving it away by as
-//! much, and its margin box lines up in what is left. A flip mirrors them
-//! with the rest, as `flip-block` and `flip-inline` swap the insets and the
-//! margins of the axis they flip (section 5.1.1).
-//!
-//! A pure function of rectangles with its test beside it, as `clamp` is in
-//! std/math.zig, and a variant of it that takes one more argument, as
-//! `indexOfPos` is of `indexOf` in std/mem.zig.
+//! Where an anchored element goes beside its anchor, by
+//! css-anchor-position-1: on one side of it, a gap away, lined up along
+//! that side. When it would leave the bounds it tries `flip-block`,
+//! `flip-inline` and both, in order (section 5.1), and keeps the position
+//! it asked for when none fits (section 5.3).
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -171,12 +153,10 @@ test place {
         }
     }.spec;
 
-    // Each side, with its leading edges lined up.
     try testing.expectEqual(Point{ .x = 100, .y = 124 }, place(button, menu, on(.bottom, .start), window));
     try testing.expectEqual(Point{ .x = 100, .y = 66 }, place(button, menu, on(.top, .start), window));
     try testing.expectEqual(Point{ .x = 144, .y = 100 }, place(button, menu, on(.right, .start), window));
     try testing.expectEqual(Point{ .x = 36, .y = 100 }, place(button, menu, on(.left, .start), window));
-    // Each alignment along a side: centers, then trailing edges.
     try testing.expectEqual(Point{ .x = 90, .y = 124 }, place(button, menu, on(.bottom, .center), window));
     try testing.expectEqual(Point{ .x = 80, .y = 124 }, place(button, menu, on(.bottom, .end), window));
     try testing.expectEqual(Point{ .x = 144, .y = 95 }, place(button, menu, on(.right, .center), window));
@@ -194,13 +174,10 @@ test "an anchored box that would leave the window takes the other side, then the
     // so it ends at the button's right instead.
     const right: Rect = .{ .x = 350, .y = 100, .w = 40, .h = 20 };
     try testing.expectEqual(Point{ .x = 330, .y = 124 }, place(right, menu, below, window));
-    // In the bottom-right corner, it flips both.
     const corner_button: Rect = .{ .x = 350, .y = 270, .w = 40, .h = 20 };
     try testing.expectEqual(Point{ .x = 330, .y = 236 }, place(corner_button, menu, below, window));
-    // To the left with no room there, it goes to the right.
     const left: Anchor = .{ .to = .root, .side = .left, .gap = 4 };
     try testing.expectEqual(Point{ .x = 34, .y = 100 }, place(.{ .x = 10, .y = 100, .w = 20, .h = 20 }, menu, left, window));
-    // With room nowhere, it keeps the side it asked for.
     const tall: Size = .{ .w = 60, .h = 290 };
     try testing.expectEqual(Point{ .x = 100, .y = 124 }, place(.{ .x = 100, .y = 100, .w = 40, .h = 20 }, tall, below, window));
 }
@@ -222,6 +199,5 @@ test placeSpaced {
     // flip with it: the 8 they keep below the button they keep above it.
     const low: Rect = .{ .x = 100, .y = 260, .w = 40, .h = 20 };
     try testing.expectEqual(Point{ .x = 108, .y = 218 }, placeSpaced(low, menu, below, window, spacing));
-    // With no spacing it places as `place` does.
     try testing.expectEqual(place(button, menu, below, window), placeSpaced(button, menu, below, window, .{}));
 }

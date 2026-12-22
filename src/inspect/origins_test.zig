@@ -120,7 +120,6 @@ test "an inherited value names the ancestor it comes from, whose value names the
     var w: std.Io.Writer = .fixed(&buffer);
     try origins.writeOrigin(&w, core, from_card.origin);
     try testing.expectEqualStrings("color: #ff0000  line 2  .card", w.buffered());
-    // Nothing above an element outside the card sets a color.
     const plain = try origins.explain(arena.allocator(), core, try elementNamed(driver, .named("plain")), .{});
     try testing.expectEqual(null, find(plain, .color));
 }

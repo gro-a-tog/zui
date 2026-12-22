@@ -137,8 +137,6 @@ test "a pick runs no body of the app" {
     const page_runs = fixture.state.page_runs;
     const row_runs = fixture.state.row_runs;
     try fixture.pick(.named("button"));
-    // The press and the release reached no view, so no body ran and the
-    // row heard no click.
     try testing.expectEqual(page_runs, fixture.state.page_runs);
     try testing.expectEqual(row_runs, fixture.state.row_runs);
     try testing.expectEqual(0, fixture.state.clicks);
@@ -186,7 +184,6 @@ test "the panel shows why the picked element's view last ran, after a click" {
     try fixture.send(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } });
     try testing.expectEqual(1, fixture.state.clicks);
     const frame = fixture.driver.window.core.frame;
-    // F12 turns picking on.
     try fixture.send(.{ .key = .{ .keystroke = .{ .key = .f12 }, .pressed = true, .repeat = false } });
     try fixture.send(.{ .key = .{ .keystroke = .{ .key = .f12 }, .pressed = false, .repeat = false } });
     try testing.expect(fixture.session.is_picking);
@@ -209,7 +206,6 @@ test "outlines draw a record for every element while on, and nothing once off" {
     for (core.views.items(.tape)) |*tape| elements += tape.nodes.len;
     try testing.expectEqual(elements, fixture.session.marks.items.len);
 
-    // The outlines lie over the window for the draw, and come off after.
     const items = core.scene.items.items.len;
     const segments = core.scene.segments.items.len;
     try fixture.session.push(&core.scene);
@@ -220,7 +216,6 @@ test "outlines draw a record for every element while on, and nothing once off" {
     try testing.expectEqual(items, core.scene.items.items.len);
     try testing.expectEqual(segments, core.scene.segments.items.len);
 
-    // Shift+F12 turns them off, and the frame after draws nothing of them.
     try fixture.send(.{ .key = .{ .keystroke = .{ .key = .f12, .mods = .{ .shift = true } }, .pressed = true, .repeat = false } });
     try testing.expect(!fixture.session.is_outlined);
     try testing.expectEqual(0, fixture.session.marks.items.len);
@@ -240,7 +235,6 @@ test "F12 with Ctrl held is the window's, so the frame overlay's key leaves the 
     try fixture.send(overlay_key);
     try testing.expect(fixture.session.is_outlined);
     try testing.expect(!fixture.session.is_picking);
-    // F12 alone, with Caps Lock on, is still the inspector's.
     const pick_key: input.Event = .{ .key = .{ .keystroke = .{ .key = .f12, .mods = .{ .caps_lock = true } }, .pressed = true, .repeat = false } };
     try testing.expect(fixture.session.take(core, pick_key));
     try testing.expect(fixture.session.is_picking);
@@ -278,8 +272,6 @@ test "a sheet file read again restyles with no body run, and one with an error s
     now = now.addDuration(SheetFile.interval);
     try fixture.session.poll(&fixture.driver.window, now);
     try fixture.frames();
-    // The window takes the blue of the sheet and drops the declaration it
-    // cannot read, and the panel says where the error is and what it cost.
     try testing.expectEqual(0, paints[title.node].background.g);
     try testing.expectEqual(0xff, paints[title.node].background.b);
     try testing.expectEqual(1, fixture.session.sheet.?.errors.len);

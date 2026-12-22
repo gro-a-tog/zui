@@ -1,31 +1,7 @@
-//! The players a window shows, which its scene holds as `videos`.
-//!
-//! A body shows a player with `Ui.video`, which gives it an entry here the
-//! first time. The element's record in the scene names the entry by its
-//! index, and a renderer reads the player's picture through it. When the
-//! platform takes a frame, the window calls `step`, which shows each
-//! playing video's next picture where a record of it shows in the window,
-//! and adds that part of the window to the damage. No body runs for it,
-//! and a video whose records show nowhere is left as it is: its clock
-//! falls behind, its queue stays full, and its decoder sleeps.
-//!
-//! An entry also has a slot of the window's `image.Store`, which stands
-//! for the video in the element's decor where a picture's slot stands for
-//! a picture. The slot holds no picture and never becomes ready, so the
-//! picture's paint draws nothing for it, and what reads a decor's picture,
-//! such as the sheet that sizes a replaced element, finds the video's size
-//! there.
-//!
-//! An entry's video may also have clocks: texts of the controls that say
-//! where the video is, in whole seconds. When the video reaches another
-//! second, `video.controls.tickClocks` writes the text anew in its view's
-//! tape and lays the view out again, and no body runs for it either. The
-//! window also wakes for the next second of a clock, which a file with
-//! only sound has no picture to wake it for.
-//!
-//! The table follows `image.Store` beside it, and its lists
-//! std/array_list.zig: `.empty`, and the allocator on each call that needs
-//! one.
+//! The players a window shows, which its scene holds as `videos`. A body
+//! shows a player with `Ui.video`, which gives it an entry here, and when
+//! the platform takes a frame `step` shows each playing video's next
+//! picture with no body run. A video shown nowhere is left as it is.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -219,16 +195,10 @@ fn nextSecond(player: *const Player, now: Io.Timestamp) ?Io.Timestamp {
 }
 
 /// Shows, for each video that plays or waits for its picture, the picture
-/// whose time has come at `now` on the window's clock, where a record of
-/// the video shows in `target`, and adds to the damage the parts of the
-/// window that show it. The window calls this when the platform takes a
-/// frame, and only while the table has an entry.
-///
-/// A window that works out no damage cannot tell where a record shows, so
-/// there a video moves on while any record draws it. A file with only
-/// sound has no record, and plays while it is in the table.
-///
-/// Allocates nothing.
+/// whose time has come at `now`, where a record of the video shows in
+/// `target`, and adds those parts of the window to the damage. A window
+/// that works out no damage moves a video on while any record draws it. A
+/// file with only sound plays while it is in the table. Allocates nothing.
 pub fn step(table: *Table, target: *scene.Scene, now: Io.Timestamp) void {
     table.has_moved = false;
     table.is_playing = false;

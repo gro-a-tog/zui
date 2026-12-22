@@ -1,37 +1,8 @@
-//! The stale-view check: after each frame that ran a body, run the body of
-//! every view the frame skipped and report one that declares other than
-//! the window shows.
-//!
-//! zui skips a view whose props hash as they did, so a view that reads app
-//! state through a pointer needs a revision beside the pointer in its
-//! props. One that lacks it shows what it showed before, and nothing else
-//! notices. `docs/design.md` names this check for that mistake ("Synthesis
-//! decision", change 3).
-//!
-//! The check runs the bodies in an event pass that no event names, as
-//! `event_pass.runAll` runs every body for a wake that reaches them all, so
-//! that each body declares into a scratch tape and changes nothing in the
-//! window: no view is made or destroyed, no query answers true, and no
-//! render-only record is kept. At the first check after a view rendered,
-//! what it declared becomes what the window shows of it. At each later
-//! check before it renders again, the frame skipped it, and a body that now
-//! declares something else is reported once, with the first element and
-//! field that differ and what made the frame run.
-//!
-//! The pass compares what an event pass declares: the elements, their keys
-//! and their order, every field of the `style.Box` each body hands `open`,
-//! `mount` and the rest, each text's bytes and style, and each icon. A body
-//! that differs only in what an event pass leaves out, such as a paragraph's
-//! alignment, a text decoration, a custom property or a description for a
-//! screen reader, goes unseen.
-//!
-//! `-Dstale-check` compiles the check into every window and turns it on. A
-//! build without it has no field and runs no code for it, except a test
-//! build, which compiles it in for its own tests and leaves it off.
-//!
-//! The comparison of two boxes follows `expectEqualDeepInner` of
-//! std/testing.zig: by the kind of each type, through pointers and slices,
-//! recording the path to the first field that differs where std prints it.
+//! The stale-view check: after each frame that ran a body, runs the body
+//! of every view the frame skipped and reports one that declares other
+//! than the window shows. A view that reads app state through a pointer
+//! needs a revision beside the pointer in its props, or it shows stale
+//! content.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -49,7 +20,7 @@ const Core = @import("../Window.zig");
 const log = std.log.scoped(.stale);
 
 /// Whether the build has the check: with `-Dstale-check`, and in a test
-/// build, whose tests turn it on for a window of their own.
+/// build, where it starts off.
 pub const is_compiled = options.stale_check or builtin.is_test;
 
 /// What a window keeps for the check, or nothing when the build has none.
@@ -64,8 +35,7 @@ pub const Check = struct {
     /// Whether the window runs the check after each frame that ran a body.
     is_on: bool = options.stale_check,
     /// Whether a finding goes to `std.log` as an error, which fails the
-    /// test that made it. A test of the check itself turns it off and reads
-    /// `findings`.
+    /// test that made it.
     is_logged: bool = true,
     /// Whether the event pass under way is the check's own.
     is_running: bool = false,
@@ -94,12 +64,9 @@ pub const Check = struct {
     }
 };
 
-/// The box an element was declared with, which the tape keeps only in the
-/// columns that layout and paint read.
-///
-/// A pointer in a box need only hold for the call that declares it, so
-/// the check hashes each field of the box through its pointers then, and
-/// later reads only the fields that hold no pointer.
+/// The box an element was declared with. A pointer in a box holds only
+/// for the call that declares it, so each field is hashed through its
+/// pointers then, and only fields without pointers are read later.
 pub const Declared = struct {
     node: u32,
     box: style.Box,
@@ -138,10 +105,8 @@ pub const Shown = struct {
         shown.boxes.deinit(gpa);
     }
 
-    /// Copies what a body declared into `tape` and `boxes`, the elements
-    /// column by column as `clone` of std/multi_array_list.zig does, into
-    /// lists that keep their capacity. The window's tape for the depth keeps
-    /// its own, so a warm frame allocates nothing in either.
+    /// Copies what a body declared into `tape` and `boxes`, lists that keep
+    /// their capacity, so a warm frame allocates nothing.
     fn keep(shown: *Shown, gpa: Allocator, tape: *const Tape, boxes: []const Declared) Allocator.Error!void {
         const kept = &shown.tape;
         try kept.nodes.resize(gpa, tape.nodes.len);
@@ -388,13 +353,10 @@ fn noteEvent(core: *Core, index: u32) void {
     check.causes.add(.{ .view = index, .what = .{ .event = std.meta.activeTag(delivery) } });
 }
 
-/// Where what a body declares now, `tape` and `boxes`, first differs from
-/// what it declared before, `was` and `was_boxes`, or null when the two
-/// are the same. Elements come in order, and within one its place in the
-/// tree, its key, its box, and then its text or its icon. What a box that
-/// a sheet's `::before`, `::after` or `::marker` made holds is the sheet's,
-/// whose counters may number it anew with no body run, so only its place
-/// and its key count.
+/// Where `tape` and `boxes` first differ from `was` and `was_boxes`, or
+/// null when they are the same. For a box that a sheet's `::before`,
+/// `::after` or `::marker` made, only its place and key count, since the
+/// sheet's counters may renumber it with no body run.
 pub fn compare(was: *const Tape, was_boxes: []const Declared, tape: *const Tape, boxes: []const Declared) ?Difference {
     const nodes = tape.nodes.slice();
     const was_nodes = was.nodes.slice();
@@ -509,10 +471,8 @@ fn hasPointer(comptime T: type) bool {
 }
 
 /// A hash of `value` that follows every pointer and slice, as
-/// `std.hash.autoHashStrat` hashes with `.DeepRecursive`
-/// (std/hash/auto_hash.zig), with a float hashed by its bits, which std
-/// refuses, and as a chain of one-shot `Wyhash.hash` calls, as
-/// `view.hashProps` makes its hash.
+/// `std.hash.autoHashStrat` does with `.DeepRecursive`, but with a float
+/// hashed by its bits, which std refuses.
 fn hashDeep(seed: u64, value: anytype) u64 {
     const T = @TypeOf(value);
     switch (@typeInfo(T)) {
@@ -602,10 +562,9 @@ fn diffValue(now: anytype, shown: @TypeOf(now), difference: *Difference, comptim
     return false;
 }
 
-/// Whether `now` and `shown` differ, by the kind of `T`, as
-/// `expectEqualDeepInner` of std/testing.zig compares two values, with a
-/// float compared by its bits. On a difference it adds the rest of the path
-/// and both values to `difference`.
+/// Whether `now` and `shown` differ, compared as `expectEqualDeepInner` of
+/// std/testing.zig compares, with a float compared by its bits. On a
+/// difference it adds the rest of the path and both values to `difference`.
 fn diff(comptime T: type, now: T, shown: T, difference: *Difference) bool {
     switch (@typeInfo(T)) {
         .void => return false,
@@ -832,15 +791,12 @@ test "a view that reads through a pointer with no revision is reported once, wit
     const finding = check.findings.items[0];
     try testing.expectEqual(window.core.by_key.get(finding.key).?, finding.view);
     try testing.expectStringEndsWith(finding.type_name, "Forgetful");
-    // The row's background is the same, and its text is the first
-    // difference.
     try testing.expectEqual(1, finding.difference.element);
     try testing.expectEqualStrings("text", finding.difference.path.slice());
     try testing.expectEqualStrings("\"1\"", finding.difference.now.slice());
     try testing.expectEqualStrings("\"0\"", finding.difference.shown.slice());
     try testing.expectEqual(Cause{ .view = Core.root, .what = .invalidate }, finding.causes.slice()[0]);
 
-    // It stays stale, and is not reported again.
     counter.set(2);
     window.invalidate();
     try window.frame();
@@ -861,9 +817,6 @@ test "a finding names the event that made the frame run, by the kind of what it 
     check.is_logged = false;
     try window.frame();
 
-    // A wake of the label alone, the first view the board mounts, runs the
-    // path to it, which skips the forgetful view while the count changes
-    // under it.
     counter.set(1);
     const label: u32 = 1;
     try window.wake(.{ .tokens = &.{@fromBackingInt(@backingInt(window.core.views.items(.key)[label]))} });
@@ -913,8 +866,6 @@ test "a view that renders again shows what it declares, and the check changes no
     try testing.expectEqual(2, window.core.stats.views_rendered);
     try testing.expectEqual(0, window.core.stats.event_passes);
 
-    // A mark of the stale view itself runs its body, and the window then
-    // shows what it declares.
     window.core.invalidate(window.core.by_key.get(check.findings.items[0].key).?);
     try window.frame();
     counter.revision += 1;

@@ -1,18 +1,7 @@
-//! The keyboard's layout, as far as a keymap needs it: which key types each
-//! character with no modifier, what its cap reads, and what the US layout
-//! types at its place.
-//!
-//! A binding names a key by what it types with no modifier, so `ctrl+z`
-//! works wherever the Z key is. A binding whose key this layout types
-//! nowhere, such as `ctrl+[` on a German layout or `ctrl+c` on a Russian
-//! one, is pressed at the place where the US layout types it, as gpui's
-//! key equivalents and the browsers do. `standsFor` finds the binding's key
-//! from such a press, and a `Shortcut` shows the key to press, so the text
-//! beside a menu item follows the layout.
-//!
-//! A platform reports a layout with `Event.keyboard_layout`, and a window
-//! keeps a copy of it. Its `format` methods take a `*std.Io.Writer`, as
-//! std/SemanticVersion.zig's does.
+//! The keyboard's layout, as far as a keymap needs it. A binding names a
+//! key by what it types, so `ctrl+z` works wherever the Z key is, and one
+//! whose key this layout types nowhere, such as `ctrl+c` on a Russian
+//! layout, is pressed where the US layout types it, as browsers do.
 
 const Layout = @This();
 
@@ -196,7 +185,6 @@ test "a keystroke reads as its modifiers and the cap of its key" {
     try expectText("F12", &empty, .{ .key = .f12 });
     try expectText("Esc", &empty, .{ .key = .escape });
     try expectText("Space", &empty, .{ .key = .space });
-    // The locks are no part of what a menu shows.
     try expectText("Ctrl+K", &empty, .{ .key = .char('k'), .mods = .{ .ctrl = true, .caps_lock = true } });
 }
 
@@ -205,13 +193,11 @@ test "a key this layout lacks is pressed where the US layout has it" {
     try expectText("Ctrl+[", &us_sample, .{ .key = .char('['), .mods = ctrl });
     try expectText("Ctrl+Ü", &german_sample, .{ .key = .char('['), .mods = ctrl });
     try expectText("Ctrl+-", &german_sample, .{ .key = .char('/'), .mods = ctrl });
-    // A key both layouts type is pressed where this one has it.
     try expectText("Ctrl+Z", &german_sample, .{ .key = .char('z'), .mods = ctrl });
     try expectText("Ctrl+С", &russian_sample, .{ .key = .char('c'), .mods = ctrl });
 
     try testing.expectEqual(input.Key.char('['), german_sample.standsFor(.char('ü')));
     try testing.expectEqual(input.Key.char('c'), russian_sample.standsFor(.char('с')));
-    // The German Z stands for itself, though the US layout has Y there.
     try testing.expectEqual(null, german_sample.standsFor(.char('z')));
     try testing.expectEqual(null, us_sample.standsFor(.char('[')));
     try testing.expectEqual(null, empty.standsFor(.char('[')));

@@ -1,20 +1,8 @@
-//! Words, for moving and deleting by word.
-//!
-//! A word here is a run of grapheme clusters of one kind, and this is not
-//! the word boundary algorithm of Unicode Standard Annex #29. It is the
-//! simpler rule that code editors follow. A cluster has the kind of its first
-//! code point, and `Kind` has the three kinds: `space` is Unicode's
-//! White_Space, `punctuation` is every punctuation mark and symbol except the
-//! connectors such as the underscore, and `word` is everything else, so
-//! letters, digits and marks of every script.
-//!
-//! So `can't` is three runs, `can`, `'` and `t`, where UAX #29 finds one
-//! word, and `snake_case` is one run. A script written without spaces, such
-//! as Chinese, gives one run for each stretch between punctuation, where
-//! UAX #29 breaks after every ideograph.
-//!
-//! Moving by word passes any whitespace and then one run. Line endings are
-//! whitespace, so the move crosses them.
+//! Words, for moving and deleting by word. A word is a run of grapheme
+//! clusters of one `Kind`, as code editors have it rather than Unicode
+//! Standard Annex #29: `can't` is three runs and `snake_case` is one.
+//! Moving by word passes any whitespace, line endings included, and then
+//! one run.
 
 const std = @import("std");
 const uucode = @import("uucode");

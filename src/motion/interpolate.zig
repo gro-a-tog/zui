@@ -1,19 +1,8 @@
-//! Values as vectors of numbers, so that one piece of math moves an `f32`, a
-//! rectangle and a color alike.
-//!
-//! A value that can be animated is an `f32`, a `geometry.Color`, or a struct
-//! whose fields can all be animated: `Point`, `Size`, `Rect`, `Edges` and
-//! `Corners` of `geometry`, and any struct built from them.
-//!
-//! Modelled on `std.mem.toBytes` and `std.mem.bytesToValue`, which turn a
-//! value into the bytes it is made of and back by walking its type, and on
-//! `std.math.lerp`, which takes floats and vectors of floats.
-//!
-//! A color's vector is not its four bytes. It holds the color in linear
-//! light with the alpha multiplied in. Mixing two colors there mixes the
-//! light they give off, weighted by how much of each is there, so a fade to
-//! transparent keeps its hue and brightness all the way down, whatever
-//! color the transparent end names.
+//! Values as vectors of numbers, so one piece of math moves an `f32`, a
+//! `geometry.Color`, or a struct of them such as `geometry.Rect`. A color
+//! moves in linear light with its alpha multiplied in, so a fade to
+//! transparent keeps its hue and brightness whatever color the transparent
+//! end names.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -194,12 +183,10 @@ test "a fade to transparent does not darken" {
     // through a dark red at half alpha.
     try std.testing.expectEqual(Color.rgba(0xff000080), lerp(Color, .rgb(0xff0000), .transparent, 0.5));
     try std.testing.expectEqual(Color.rgba(0xffffff40), lerp(Color, .transparent, .rgb(0xffffff), 0.25));
-    // The transparent end may name any color, and it makes no difference.
     try std.testing.expectEqual(Color.rgba(0x3366cc80), lerp(Color, .rgb(0x3366cc), .rgba(0xffffff00), 0.5));
 }
 
 test "a color with more alpha weighs more" {
-    // One part of opaque red and one part of blue at a third of the alpha.
     const mixed = lerp(Color, .rgb(0xff0000), .rgba(0x0000ff55), 0.5);
     try std.testing.expectEqual(@as(u8, 170), mixed.a);
     try std.testing.expect(mixed.r > mixed.b);

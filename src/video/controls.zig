@@ -1,12 +1,6 @@
-//! The controls of a video player: a button that plays and pauses, a seek
-//! bar over the file's length, the time, a button that mutes, a volume, a
-//! button that steps through rates, and a button that asks for fullscreen,
-//! which a program lists among the parts. `Ui.videoPlayer` declares a
-//! player's picture with them, and `Ui.videoControls` the controls alone.
-//!
-//! Either mounts a `View`, so that what the controls do runs their body
-//! and not the body of the program's view. A sheet styles each part by its
-//! class, and reads what the player does from custom states:
+//! The controls of a video player, which `Ui.videoPlayer` declares with
+//! the player's picture and `Ui.videoControls` alone. A sheet styles each
+//! part by its class, and reads what the player does from custom states:
 //!
 //!     .video-player            the picture and the controls, which takes
 //!                              the focus and the keys
@@ -24,59 +18,8 @@
 //!     :state(playing) :state(paused) :state(ended)
 //!     :state(muted)   :state(silent), a video with no sound
 //!
-//! on `.video-player` and on `.video-controls`. The picture and the
-//! controls are elements of one tape, so a sheet puts the controls under
-//! the picture or over its lower edge by positioning, and shows them on
-//! `.video-player:hover` or `:has(:focus-visible)` with a transition of
-//! its own.
-//! `look` is zui's own plain look, rules of the user agent origin under
-//! every rule of a program's sheet, and a window with no sheet draws the
-//! same look from fields, as `slider.zig` does.
-//!
-//! `Options.parts` orders the parts and leaves parts out by code, and a
-//! program that wants its own elements among them calls the part functions
-//! below in a view of its own.
-//!
-//! The fullscreen part does nothing to the window itself, since only the
-//! program knows what fullscreen shows. A press of it, or its key, starts
-//! the action `Fullscreen` from the controls' body with `Ui.dispatchAction`,
-//! and the body of the program's view that mounts the player reads it with
-//! `ui.actionData(zui.video.controls.Fullscreen)`, shows the player over
-//! the window and asks for fullscreen with `windowing.setFullscreen`. The
-//! part shows whether the window is fullscreen, and only a player that
-//! lists it reads the window's state.
-//!
-//! The keys are the actions of `actions`, bound in `keymap` in the key
-//! context `context`, which a window takes in its keymap beside
-//! `slider.keymap`: Space plays and pauses, the left and right arrows
-//! seek, the up and down arrows change the volume, M mutes, and F presses
-//! the fullscreen part where the parts have it, while the player or a part
-//! of it has the focus. A focused slider keeps its own
-//! arrows, and Enter presses a focused button.
-//!
-//! A playing video runs no body for its picture, nor for its controls. The
-//! seek bar's fill and thumb run by the slider's motion, an animation that
-//! `animation.zig` steps, from the place the video is at to its end over
-//! the time the rest takes at the player's rate. The time is a clock of
-//! the window's videos (`Table.Clock`): when the video reaches its next
-//! whole second, `tickClocks` writes the time anew in the view's tape and
-//! lays the view out again, as the motion moves the fill, with no body. So
-//! a click, a key and the end run the body, and the seconds do not. Each
-//! run starts the motion again from where the video is. A paused video
-//! declares no clock and no motion, and wakes nothing.
-//!
-//! Two run the body once a second still, by a timer, which runs the
-//! bodies on the way to it as any event does. A window that a tool reads
-//! hears the place in the seek bar's name, which a body declares. And a
-//! video that takes `Options.glide_under` or longer steps its seek bar with
-//! the time, since a step of the bar's fill is a value of its layout that
-//! only a body or an animation declares.
-//!
-//! The actions and the keymap follow `field.zig`, and `Options` is an
-//! options struct with its defaults in place, as `std.json.ParseOptions`
-//! is (std/json/static.zig). `Fullscreen` names its action by a declaration
-//! that `input.Action.of` reads, as std/json/static.zig finds a type's own
-//! `jsonParse`.
+//! on `.video-player` and on `.video-controls`. A playing video runs no
+//! body for its picture or its controls.
 
 const std = @import("std");
 const Io = std.Io;
@@ -204,10 +147,9 @@ pub const Part = enum {
     mute,
     volume,
     speed,
-    /// The button that asks the program for fullscreen, as `Fullscreen`
-    /// says. `all_parts` leaves it out, so a program that names no parts
-    /// gets none it must answer. The players of the web put it last, as
-    /// Firefox's controls of `<video>` do.
+    /// The button that asks the program for fullscreen, as `Fullscreen` says.
+    /// `all_parts` leaves it out, so a program that names no parts gets none it
+    /// must answer.
     fullscreen,
 };
 
@@ -227,12 +169,10 @@ pub const Options = struct {
     rates: []const f32 = &default_rates,
     /// How far the left and right arrows seek.
     seek_step: Io.Duration = .fromSeconds(5),
-    /// A video that plays through in less than this moves its seek bar
-    /// between the seconds, by an animation that draws a frame for each
-    /// frame of the screen. One that takes longer steps its bar once a
-    /// second, with the time, which on a wide bar is a pixel or two, and
-    /// draws no frame for it but the video's own: the step runs the body
-    /// of the controls and the bodies on the way to it.
+    /// A video that plays through in less than this moves its seek bar between
+    /// the seconds by an animation, a frame for each frame of the screen. One
+    /// that takes longer steps its bar once a second with the time, which runs
+    /// the body of the controls.
     glide_under: Io.Duration = .fromSeconds(600),
     /// How much of the whole volume the up and down arrows change.
     volume_step: f32 = 0.1,
@@ -600,14 +540,11 @@ const drift_limit: Io.Duration = .fromMilliseconds(30);
 
 /// Writes anew each clock of the window's videos whose video plays and
 /// reached another second than its text says, with no body run, and marks
-/// its view and the views around it to lay out again, as an animation of
-/// a size marks them. It runs the view's body instead when the video is
-/// no longer where the seek bar's motion has it, as after a loop, a stall
-/// or a clock that the sound set anew, and when the new second makes the
-/// text longer or shorter, as at ten minutes. Forgets a clock whose view went or rendered since, which
-/// declared its clocks anew. The window calls this when the platform takes
-/// a frame, after the videos stepped, and only while its table has an
-/// entry. Allocates nothing.
+/// its view and the views around it to lay out again. Runs the view's body
+/// instead when the video drifted from the seek bar's motion, or when the
+/// new second changes the text's length, as at ten minutes. Forgets a clock
+/// whose view went or rendered since. The window calls this after the
+/// videos stepped, while its table has an entry. Allocates nothing.
 pub fn tickClocks(core: *Core) void {
     const table = &core.scene.videos;
     var at: usize = 0;

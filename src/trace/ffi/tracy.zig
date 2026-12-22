@@ -1,7 +1,6 @@
 //! Tracy's C client behind typed calls. Only this directory names the
-//! translated header, as std/dynamic_library.zig keeps `dlopen` behind
-//! `DlDynLib`. `src/trace.zig` imports this file only in a build with
-//! `-Dtracy`, which links the client.
+//! translated header. `src/trace.zig` imports this file only in a build
+//! with `-Dtracy`, which links the client.
 
 const std = @import("std");
 const c = @import("tracy_c");

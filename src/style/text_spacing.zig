@@ -1,20 +1,8 @@
 //! The spacing and the case of the texts inside an element, which they
-//! inherit: CSS's `letter-spacing` and `word-spacing` (css-text-3 §8.2 and
-//! §8.1), `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform`
-//! (§2.1), and with them the variant of their font, `text.Variant`, which
-//! few texts set either, and the edges that `text-box-trim` and
-//! `text-box-edge` cut their block's first and last lines to (css-inline-3
-//! §5).
-//!
-//! An element declares them with `Ui.styleText`, through a pointer in
-//! `style.Inherited`, or a sheet's rules do, and the texts inside take
-//! them as they take the font. Few elements set any of them, so a text
-//! holds them as an `Id`, two bytes that name a value of the window's
-//! `Table`, where 0 is `TextSpacing.none`.
-//!
-//! `Table` keeps each value once, in the order it met them, so that an
-//! index names it, as `inherit.Groups` keeps the groups of inherited
-//! values, modelled on std/array_hash_map.zig.
+//! inherit: `letter-spacing`, `word-spacing`, `text-indent`, `tab-size`,
+//! `text-transform`, the font's `text.Variant` and the `text-box` edges.
+//! Few elements set any, so a text holds them as an `Id`, two bytes that
+//! name a value of the window's `Table`, where 0 is `TextSpacing.none`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -71,13 +59,9 @@ pub const TextSpacing = struct {
 /// What css-inline-3 §5 asks of the first and the last line of a block:
 /// `text-box-trim` cuts the block's start edge to the over edge of its
 /// first formatted line and its end edge to the under edge of its last,
-/// and `text-box-edge` says which metric of the font each edge is.
-///
-/// CSS inherits the edges and not the trim. zui hands the trim down within
-/// the spacing, each side marked with the element that set it, as a
-/// wrapping's `clamp_owner` marks a clamp, since the line that an element
-/// trims is the first or the last of the texts inside it, in whichever
-/// block inside it that line stands.
+/// and `text-box-edge` says which metric of the font each edge is. Unlike
+/// CSS, zui hands the trim down, each side marked with the element that set
+/// it, since the line it trims may stand in any block inside that element.
 pub const TextBox = struct {
     /// Whether an element around the text trims its start edge, and its
     /// end edge.

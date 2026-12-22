@@ -1,7 +1,6 @@
 //! The pop-up windows of an app, on a platform that a test speaks for: it
 //! opens pop-ups, says where it placed them when the test says so, and
-//! hands out the events the test scripts, as the scripted platform of
-//! src/app.zig does for windows.
+//! hands out the events the test scripts.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -264,8 +263,6 @@ test "a menu that asks for a pop-up opens in one that the platform places, draws
     try testing.expectEqual(geometry.Rect{ .x = 10, .y = 260, .w = 80, .h = 30 }, popup.placement.anchor);
     try testing.expectEqual(geometry.Size{ .w = 200, .h = 120 }, popup.placement.size);
     try testing.expectEqual(4, popup.placement.gap);
-    // The window does not draw the menu, and nothing draws it before the
-    // platform has placed it.
     try testing.expectEqual(null, try findColor(&window.content.renderer, menu_color));
 
     // The platform flips it above the button, as a compositor does to keep
@@ -308,7 +305,6 @@ test "a menu that fits inside its window and does not ask stays in the window" {
     const window = try openMenus(&app, &log, 120, false);
     try click(&app, .{ .x = 50, .y = 275 });
     try testing.expectEqual(0, app.platform.popups.items.len);
-    // Flipped above the button, inside the window.
     try testing.expectEqual(geometry.Rect{ .x = 10, .y = 136, .w = 200, .h = 120 }, (try findColor(&window.content.renderer, menu_color)).?);
     _ = scene;
 }

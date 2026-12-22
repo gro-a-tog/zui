@@ -140,7 +140,6 @@ test "invalidating the root records it as invalidated, and a child whose props c
     try driver.settle();
     try expectCauses(runOf(driver, Page), &.{.invalidated});
     try expectCauses(runOf(driver, Counted), &.{.props});
-    // A child whose props stayed did not run, and keeps its first run.
     try testing.expectEqual(button_frame, runOf(driver, Button).frame);
 }
 
@@ -224,7 +223,6 @@ test "a record that observes the window finds what an event, a wake and the app 
     defer observed.deinit(testing.allocator);
     try observed.start(testing.allocator, core);
 
-    // A click: the view the pass was for, and the root as the way to it.
     const at = (try driver.find(.{ .id = .named("button") })).center();
     try observed.observe(testing.allocator, core, .invalidated, null);
     try driver.window.dispatch(.{ .pointer_move = at });
@@ -237,7 +235,6 @@ test "a record that observes the window finds what an event, a wake and the app 
     try testing.expectEqual(.click, observed.of(rowOf(driver, Button)).?.delivery.?);
     try testing.expectEqual(Runs.Causes.initOne(.descendant), observed.of(Core.root).?.causes);
 
-    // A wake.
     const key = core.views.items(.key)[rowOf(driver, Ticking)];
     try observed.observe(testing.allocator, core, .invalidated, null);
     try driver.window.wake(.{ .tokens = &.{@fromBackingInt(@backingInt(key))} });
@@ -246,8 +243,6 @@ test "a record that observes the window finds what an event, a wake and the app 
     observed.scan(core);
     try testing.expectEqual(Runs.Causes.initOne(.wake), observed.of(rowOf(driver, Ticking)).?.causes);
 
-    // What the app marked between the events, and a child whose props
-    // changed.
     fixture.state.count = 9;
     driver.window.invalidate();
     try observed.observe(testing.allocator, core, .invalidated, null);

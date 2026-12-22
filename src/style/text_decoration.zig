@@ -1,22 +1,8 @@
-//! The lines CSS Text Decoration 3 and 4 draw with text: under it, over it
-//! and through it, in a style, a color and a thickness, and where an
-//! underline goes and whether it skips the ink of the glyphs it crosses.
-//! `Ui.decorateText` declares one for an element, and a sheet's
-//! `text-decoration` and its longhands do too.
-//!
-//! A decoration does not inherit. The element that declares its lines is
-//! the decorating box, and they are drawn across the text of every run and
-//! inline box inside it, in its color, and no element inside can take them
-//! away, though it adds lines of its own (css-text-decor-3 §2.1). They stop
-//! at an atomic inline and at a box out of flow. The three properties CSS
-//! inherits, `text-underline-offset`, `text-underline-position` and
-//! `text-decoration-skip-ink`, are null here where the element leaves them
-//! to the elements around it, as `style.Box.caption_side` is.
-//!
-//! The unions follow `std.json.Value` (std/json/dynamic.zig), a tagged
-//! union of the kinds a value takes, and the struct follows
-//! `std.json.ParseOptions` (std/json/static.zig), with its defaults in
-//! place, as `style/paint.zig` does.
+//! The lines CSS Text Decoration 3 and 4 draw with text, which
+//! `Ui.decorateText` or a sheet's `text-decoration` declares. A decoration
+//! does not inherit: the element that declares it draws its lines across
+//! the text of every run and inline box inside it, and no element inside
+//! can take them away (css-text-decor-3 §2.1).
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

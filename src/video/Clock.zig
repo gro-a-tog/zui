@@ -1,19 +1,8 @@
-//! Where a video is in its file, on the clock of the window that shows it.
-//!
-//! The clock holds a place in the file and, while it runs, the time on the
-//! window's clock at which the video was at that place. The place at any
-//! later time follows from the two and the rate, so a running clock is
-//! never ticked: a frame asks it where the video is, and a player with no
-//! frame to draw costs nothing. A paused clock holds its place and no time.
-//!
-//! A file whose sound an output plays puts the clock where the sound is,
-//! with `follow`, so that the picture follows the sound and not the other
-//! way about: an ear hears a sound that stretches or skips, and an eye
-//! does not see a picture that shows a few milliseconds early or late.
-//!
-//! Its shape, a small struct of values with no allocation, follows
-//! `std.Io.Timestamp` and `std.Io.Duration` (std/Io.zig), whose arithmetic
-//! it is written in.
+//! Where a video is in its file, on the clock of the window that shows it:
+//! a place and the window's time at it, so a running clock is never ticked
+//! and a player with no frame to draw costs nothing. `follow` puts it where
+//! an output's sound is, since an ear hears sound that skips and an eye
+//! misses a picture a few milliseconds off.
 
 const std = @import("std");
 const Io = std.Io;
@@ -121,10 +110,8 @@ test "a clock that runs is where its start and its rate put it" {
     try testing.expectEqual(Io.Duration.fromMilliseconds(250), clock.placeAt(at(1250)));
     try testing.expectEqual(at(1040), clock.timeOf(.fromMilliseconds(40)).?);
 
-    // Stopped, it holds its place however late it is asked.
     clock.stop(at(1300));
     try testing.expectEqual(Io.Duration.fromMilliseconds(300), clock.placeAt(at(9000)));
-    // And goes on from it.
     clock.start(at(9000));
     try testing.expectEqual(Io.Duration.fromMilliseconds(400), clock.placeAt(at(9100)));
 }

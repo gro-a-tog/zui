@@ -1,13 +1,8 @@
 //! What an inspector shows of a window: the element a person picked or
 //! points at, its box, the view that declared it and why that view's body
 //! last ran, and each value of its computed style with what set it and
-//! what that overrode.
-//!
-//! It is a zui view like any other. The app shows it in a window of the
-//! platform's of its own, beside the inspected window, which lays it out
-//! and paints it with its own text system as it does an app's root view.
-//! Its body runs only when the session marks that window: a pick, a frame
-//! of the inspected window that drew, or a reload.
+//! what that overrode. The app shows it in a window of its own, and its
+//! body runs only when the session marks that window.
 
 const std = @import("std");
 const Writer = std.Io.Writer;

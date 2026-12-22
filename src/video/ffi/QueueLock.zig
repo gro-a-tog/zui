@@ -1,13 +1,8 @@
 //! The lock on a device's queues that a renderer and FFmpeg share, in the
-//! shape FFmpeg's bindings take one: a pointer and two functions, which
-//! FFmpeg calls around each submission, from the threads it decodes on.
-//!
-//! The renderer keeps an `Io.Mutex` for its queue. FFmpeg takes that mutex
-//! for every queue of the device, the one that decodes included, so that
-//! two players on one device do not submit to it at once either.
-//!
-//! It hands out its own pointer with its functions as
-//! `FixedBufferAllocator.allocator` does (std/heap/FixedBufferAllocator.zig).
+//! shape FFmpeg's bindings take: a pointer and two functions that FFmpeg
+//! calls around each submission. It takes the renderer's `Io.Mutex` for
+//! every queue of the device, so two players on one device do not submit
+//! at once either.
 
 const std = @import("std");
 const Io = std.Io;

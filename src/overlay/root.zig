@@ -1,13 +1,8 @@
 //! Anchored elements and the top layer: an element placed beside another
 //! once layout has placed both, which draws above every view, takes the
 //! pointer before anything else, and closes on a press outside it or on the
-//! action `dismiss`.
-//!
-//! A body declares one with `.position = .{ .anchored = ... }` on its
-//! `Box`. `anchor` finds where it goes, src/layout/position.zig lays it out
-//! and paints it into a run of its own, `Layer` keeps a window's open ones
-//! and composes their runs over everything, and src/hit.zig and
-//! src/focus.zig give them the pointer and the keyboard first.
+//! action `dismiss`. A body declares one with `.position = .{ .anchored =
+//! ... }` on its `Box`, and `Layer` keeps a window's open ones.
 
 const std = @import("std");
 

@@ -1,13 +1,8 @@
 //! An accessibility provider that a test drives in place of a screen
 //! reader: the test says when a tool starts or stops listening and which
-//! actions it asks for, and the provider keeps the tree its window sent.
-//! The harness's windows have one.
-//!
-//! It keeps the tree in an `accessibility.Tree`, which a provider of a real
-//! platform keeps too, so a test reads what such a provider would answer.
-//! It hears nothing on a thread of its own, so it never posts to the
-//! window's wake queue. The actions wait in a fixed array, so that asking
-//! for one never allocates, as input/Wake.zig keeps its tokens.
+//! actions it asks for, and the provider keeps the tree its window sent in
+//! an `accessibility.Tree`, as a real platform's provider does. The actions
+//! wait in a fixed array, so asking for one never allocates.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
