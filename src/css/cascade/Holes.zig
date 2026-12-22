@@ -1,13 +1,8 @@
 //! A contextual value whose `var()`s all read registered properties of a
 //! typed syntax, compiled once into a form with holes, so that a restyle
 //! builds its value from the holes' computed values with no sheet written or
-//! parsed. `compile` reads the value as `Resolver` does with each hole at
-//! probe values, fits each number leaf a hole moves as `scale * hole /
-//! divisor` over a constant and each color leaf as the hole's color, and
-//! checks every probe and all holes moved at once against the fit. A value
-//! past where the probes held, or whose leaves follow its holes another way,
-//! is left to `Resolver`. `Scan` and `Fill` walk a value by its type, as
-//! std/hash/auto_hash.zig does.
+//! parsed. `compile` fits each leaf to probe values and leaves to `Resolver`
+//! a value the fit does not hold for.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

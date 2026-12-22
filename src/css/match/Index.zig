@@ -1,13 +1,8 @@
-//! The style rules of a sheet, filed for matching as Blink's and WebKit's
-//! `RuleSet` and Stylo's `SelectorMap` file theirs. Each complex selector is
-//! an entry filed under one key of its subject compound: an id, a class, an
-//! attribute's name, a tag, a declared state, or else the universal list. An
-//! entry whose whole selector is its key matches with no check, and one that
-//! needs ancestors carries the filter bits of up to four of their keys. Rules
-//! inside group rules are filed too, since the cascade decides conditions. A
-//! group rule nested in a style rule gets entries of its own for that style
-//! rule's selectors (CSS Nesting §nested-group-rules). A rule inside `@scope`
-//! is filed only by `initScoped` (css-cascade-6 §scoped-styles).
+//! The style rules of a sheet, filed for matching as Blink's `RuleSet` and
+//! Stylo's `SelectorMap` file theirs: each complex selector is an entry under
+//! one key of its subject compound, or else in the universal list. An entry
+//! whose whole selector is its key matches with no check, and one that needs
+//! ancestors carries the filter bits of up to four of their keys.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

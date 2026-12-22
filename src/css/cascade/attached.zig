@@ -2,8 +2,7 @@
 //! `style.Box.with`, from the fields `style.Box.attached` names. The cascade
 //! ranks each as the element's own declaration, between a sheet's normal and
 //! important ones (css-cascade-5 §style-attr), even where it holds zui's
-//! default. The table from a field to its properties is built at compile
-//! time, as `std.enums.EnumIndexer` builds its table.
+//! default.
 
 const std = @import("std");
 const style = @import("../../style.zig");

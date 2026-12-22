@@ -1,11 +1,8 @@
-//! What the elements of one view declared for selectors at its last run,
-//! kept by key, so the next run finds what changed: a class, an attribute, a
+//! What the elements of one view declared for selectors at its last run, kept
+//! by key, so that the next run finds what changed: a class, an attribute, a
 //! tag or a state an element gained or lost, and the elements whose place
-//! among their siblings changed. Each change is a feature of `Sets`. The view
-//! is matched again whole, and the views it mounts see a change only through
-//! the sets. A new element, or one whose siblings changed, changed every
-//! feature, `universal` among them, and so did its parent, for `:empty` and
-//! `:has()`. The lists keep their capacity, so a steady frame allocates none.
+//! among their siblings changed. Each change is a feature of `Sets`. The
+//! lists keep their capacity, so that a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

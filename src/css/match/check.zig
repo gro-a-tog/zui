@@ -1,11 +1,8 @@
 //! Whether a selector of an `Index` matches an element of a window, read
 //! right to left over the tree of `tree.zig`, across views. A combinator that
-//! fails gives up as far out as Stylo's `matches_complex_selector_internal`:
-//! a compound that finds no ancestor fails the whole selector, and one that
-//! finds no sibling goes back to the nearest descendant combinator. So a
-//! selector of four compounds takes time in the tree's depth, not its fourth
-//! power. `Context` holds what a walk over one view knows already: each
-//! element's record and the siblings of the element being matched.
+//! fails gives up as far out as Stylo's `matches_complex_selector_internal`,
+//! so a selector of four compounds takes time in the tree's depth, not its
+//! fourth power.
 
 const std = @import("std");
 const Index = @import("Index.zig");

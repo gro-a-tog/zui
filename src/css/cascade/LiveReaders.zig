@@ -1,13 +1,8 @@
 //! The elements whose values read the live values of registered custom
-//! properties that their transitions move (css-properties-values-api-1
-//! §animation-behavior-of-custom-properties), with where those values land
-//! in the tape, so that a frame that moves nothing else of the element
-//! writes only those values. `record` keeps a reader only when every such
-//! value was built from `Holes` and lands in the element's own background
-//! layers, or nowhere. Any other reading restyles the element whole each
-//! frame. A reader holds until the view's body runs, the view is restyled
-//! whole, the element is restyled alone, or a value leaves where its holes
-//! were fitted.
+//! properties that their transitions move, with where those values land in
+//! the tape, so that a frame that moves nothing else of the element writes
+//! only those values. A value not built from `Holes`, or landing outside the
+//! element's own background layers, restyles the element whole each frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

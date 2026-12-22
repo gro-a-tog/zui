@@ -1,11 +1,8 @@
 //! The entries of a sheet whose selectors end with `::before`, `::after` or
 //! `::marker` (css-pseudo-4 §generated-content), filed by a key of their
-//! subject compound as `Index` files entries: an id, a class, an attribute's
-//! name, a tag, a declared state, then no key. `Ui` asks it whether the sheet
-//! may give an element a box. A marker is a list item's box (css-lists-3
-//! §3.1), so `items` files the entries that may make an element a list item.
-//! An entry that matches nothing, or sits in an `@scope` that matches no
-//! element, makes no box.
+//! subject compound as `Index` files entries, so that `Ui` can ask whether
+//! the sheet may give an element a box. `items` files the entries that may
+//! make an element a list item, whose marker is a box (css-lists-3 §3.1).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

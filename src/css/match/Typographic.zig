@@ -1,9 +1,8 @@
 //! The entries of a sheet whose selectors end with a pseudo-element that
-//! names no element: `::first-line` and `::first-letter` (css-pseudo-4 §2),
-//! `::placeholder`, `::selection` and `::backdrop`. They are filed by a key of
-//! their subject compound, and the cascade asks for the rules of one against
-//! the element it belongs to. An entry inside `@scope`, or whose selector
-//! holds a part that matches nothing, is not filed.
+//! names no element: `::first-line`, `::first-letter`, `::placeholder`,
+//! `::selection` and `::backdrop`, filed by a key of their subject compound.
+//! An entry inside `@scope`, or whose selector holds a part that matches
+//! nothing, is not filed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

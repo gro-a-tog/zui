@@ -1,13 +1,8 @@
-//! The rare group of the cascade's `Style` that holds the spacing and case
-//! of text: css-text-3's `letter-spacing` (§8.2), `word-spacing` (§8.1),
-//! `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1), the
-//! font properties no other field holds (css-fonts-4 §2, §6, §7, §9.3), and
-//! css-inline-3's `text-box-edge` (§5.2) and `text-box-trim` (§5.3). Each is
-//! null where the element inherits, and the group is null while all are.
-//! CSS does not inherit `text-box-trim`, but `scope` hands each trimmed side
-//! to the texts, marked with its element. Texts take the group as one
-//! `style.TextSpacing`, which `over` makes, and the wrapping hangs off it as
-//! `text_wrap`.
+//! The rare group of the cascade's `Style` that holds the spacing and case of
+//! text: the spacing, indent, tab size and transform of css-text-3, the font
+//! properties no other field holds, and `text-box-edge` and `text-box-trim`.
+//! Each is null where the element inherits, and the group is null while all
+//! are. Texts take it as one `style.TextSpacing`, which `over` makes.
 
 const std = @import("std");
 const style = @import("../../style.zig");

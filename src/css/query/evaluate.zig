@@ -1,10 +1,8 @@
 //! Evaluates the conditions `parse.zig` reads: a media query list against a
-//! window's `Environment`, a container condition against the query container
-//! it finds, and a `@supports` condition decided when the sheet was read.
-//! Media and container queries take three values, combined by Kleene's
-//! logic, and an unknown query is false (mediaqueries-5 §evaluating). Lengths
-//! resolve by mediaqueries-5 §units: `em` and `rem` from 16 pixels, even in a
-//! container query, where css-conditional-5 takes the container's font.
+//! window's `Environment`, and a container condition against the query
+//! container it finds, each in Kleene's three-valued logic, an unknown query
+//! false (mediaqueries-5 §evaluating). `em` and `rem` are 16 pixels, even in
+//! a container query, where css-conditional-5 takes the container's font.
 
 const geometry = @import("../../geometry.zig");
 const values = @import("../values.zig");

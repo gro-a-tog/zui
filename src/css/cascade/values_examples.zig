@@ -1,8 +1,7 @@
 //! The examples of css-values-4 on units, the math functions and computed
-//! values as computed-style tests, each at run time through a window
-//! styled by a sheet, and in the compiler where a class of a sheet
-//! compiled at build time takes it. An example's number is its place among
-//! the `example` blocks of `Overview.bs` in `w3c/csswg-drafts` at commit
+//! values as computed-style tests, at run time and in the compiler. An
+//! example's number is its place among the `example` blocks of `Overview.bs`
+//! in `w3c/csswg-drafts` at commit
 //! `000c02cea947cebdde12450a7532e349636e75ae`.
 
 const std = @import("std");

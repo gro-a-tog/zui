@@ -1,11 +1,8 @@
-//! The keys of the ancestors of the element being matched: their tags, ids,
-//! classes and attribute names. An entry that needs a key no ancestor has is
-//! rejected with no check. This is Blink's `SelectorFilter`: one hash into
-//! 8,192 bits, with the bits each ancestor set kept on a stack so that leaving
-//! it clears them. It may let through an entry that no ancestor fits, and
-//! never rejects one that some ancestor does. The bits are a
-//! `std.bit_set.Dynamic`: `Static.isSet` takes the set by value, and copying
-//! its kilobyte cost a fifth of the instructions of matching with the filter.
+//! The keys of the ancestors of the element being matched, as Blink's
+//! `SelectorFilter` keeps them: one hash into 8,192 bits, each ancestor's on
+//! a stack so that leaving it clears them. It rejects with no check an entry
+//! that needs a key no ancestor has, and may let through one that none fits.
+//! The bits are `Dynamic`, since `Static.isSet` copies a kilobyte per call.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

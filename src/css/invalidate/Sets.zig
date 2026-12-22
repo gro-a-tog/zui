@@ -1,12 +1,8 @@
 //! Invalidation sets, as Blink's `RuleInvalidationData` builds them: for each
-//! feature a selector reads (a class, an id, an attribute's name, a tag, a
-//! state, or `universal` for a compound with none of those), where a change of
-//! it on an element can make a rule match or stop matching. A change reaches
-//! the element, its descendants, its siblings, their descendants, or anywhere
-//! for a feature inside `:has()`, and names the subjects it can restyle by
-//! key, or `is_all`. Reaches compose as WebKit's `MatchElement` relations do.
-//! A user action pseudo-class of an entry's subject compound has no set,
-//! since the cascade decides it.
+//! feature a selector reads, such as a class, an id or a state, where a change
+//! of it on an element can make a rule match or stop matching, and the
+//! subjects it can restyle. Reaches compose as WebKit's `MatchElement`
+//! relations do.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

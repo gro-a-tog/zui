@@ -1,10 +1,8 @@
 //! Times a hover across 1,000 elements of a sheet with `:hover` rules on the
-//! testing backend. In the fast mode the test moves the pointer onto each
-//! item in turn, one round to warm up and then five, and writes one line of
-//! JSON for each round and sheet to `zig-out/css-invalidate-hover.jsonl`: the
-//! mean and median time of a move and its frame. Other modes skip it. The
-//! sheets and the tree of 40 rows of 25 items match a browser page that times
-//! the same hover in Electron and WebKitGTK.
+//! testing backend, in the fast mode only: one round to warm up and then
+//! five, each written as a line of JSON to `zig-out/css-invalidate-hover.jsonl`
+//! with the mean and median time of a move and its frame. The page matches a
+//! browser page that times the same hover in Electron and WebKitGTK.
 
 const std = @import("std");
 const builtin = @import("builtin");

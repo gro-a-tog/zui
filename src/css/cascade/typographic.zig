@@ -1,13 +1,8 @@
-//! The cascade of `::first-line` and `::first-letter` (css-pseudo-4 §2).
-//! Neither is an element of the tape: once a paragraph or block container
-//! has its own style, the rules that match it are cascaded into a `Style` of
-//! their own, the first line's inheriting from its block and the first
-//! letter's from the first line (§2.3.3, §2.4.2). The properties each takes
-//! (§2.3.2, §2.4.3) go into the paragraph's `layout.inline.Firsts`. A block
-//! hands both down to its first in-flow child (§2.3.1), and a value the
-//! paragraph hands down itself stands over the block's first line. A user
-//! action pseudo-class before either is the block's (§3), so the block
-//! follows those states.
+//! The cascade of `::first-line` and `::first-letter` (css-pseudo-4 §2),
+//! which are no elements of the tape: the rules that match a paragraph or
+//! block container are cascaded into a `Style` of their own, the first line's
+//! inheriting from its block and the first letter's from the first line, and
+//! go into the paragraph's `layout.inline.Firsts`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

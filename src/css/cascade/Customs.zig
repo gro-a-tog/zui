@@ -1,14 +1,8 @@
-//! The custom properties that the elements of a window compute from a sheet
-//! read at run time and from what their bodies declare, each set kept once
-//! and named by its index, `Map`. An element that declares none takes its
-//! parent's map with no work. `step` makes the map of one that declares
-//! some, substituting each `var()` (css-variables-1 §defining-variables). A
-//! property in a cycle, or set to `initial`, is in no map. A registered
-//! property (css-properties-values-api-1 §2) takes the computed value
-//! `registered.compute` gives its syntax. Every token points into
-//! `sourceOf`, the sheet's source followed by the values `declare` keeps. A
-//! value a motion moves is live: `setLive` writes each frame's value over a
-//! fixed region of that text, so that its map stays the same.
+//! The custom properties the elements of a window compute, each set kept once
+//! and named by its index, `Map`, so that an element that declares none takes
+//! its parent's with no work. `step` substitutes each `var()`
+//! (css-variables-1 §defining-variables), and a property in a cycle or set to
+//! `initial` is in no map.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

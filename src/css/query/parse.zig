@@ -1,21 +1,8 @@
-//! Parses the preludes of `@media`, `@container` and `@supports` into the
-//! nodes of `Node.zig`:
-//!
-//! - `media`: a `<media-query-list>` of mediaqueries-5 §mq-syntax, with the
-//!   range syntax of §mq-range-context and the `min-` and `max-` prefixes
-//!   of §mq-min-max. A query that does not parse is `not all`, and the
-//!   others of its list stand (§error-handling).
-//! - `container`: the `<container-condition>#` of css-conditional-5
-//!   §container-rule: size features, `style()` queries (§style-container)
-//!   and `scroll-state()` queries (§scroll-state-container).
-//! - `supports`: a `<supports-condition>` of css-conditional-3 §at-supports,
-//!   with `selector()` of css-conditional-4 and `font-tech()` and
-//!   `font-format()` of css-conditional-5, decided once by a `decider`.
-//!
-//! Parentheses that read as no condition, feature or declaration are a
-//! `<general-enclosed>`: unknown in a query, false in `@supports`.
-//! A recursive descent as in std/zig/Parse.zig. A `selector.Buffer` counts
-//! the nodes it cannot hold, so a parse into no room sizes the second one.
+//! Parses the preludes of `@media` (mediaqueries-5 §mq-syntax), `@container`
+//! (css-conditional-5 §container-rule) and `@supports` (css-conditional-3
+//! §at-supports) into the nodes of `Node.zig`. A media query that does not
+//! parse is `not all`, and a `<general-enclosed>` is unknown in a query and
+//! false in `@supports`.
 
 const std = @import("std");
 const Node = @import("Node.zig");

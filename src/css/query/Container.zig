@@ -1,9 +1,8 @@
 //! What makes an element a query container: `container-type` and
 //! `container-name`, which `container` sets both of (css-conditional-5
-//! §container-type, §container-name, §container-shorthand). `contain` gives
-//! size containment without making a query container (css-contain-3
-//! §contain-property), and `containment` merges the two for layout.
-//! Each `parse` function returns null for an invalid value.
+//! §container-type). `contain` gives size containment without making a query
+//! container (css-contain-3 §contain-property), and `containment` merges the
+//! two for layout. Each `parse` function returns null for an invalid value.
 
 const std = @import("std");
 const Node = @import("Node.zig");

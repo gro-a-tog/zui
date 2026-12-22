@@ -1,10 +1,8 @@
-//! The cascade's side of css-text-decor-3's `text-shadow`: what a sheet
-//! gives each element goes into its tape's `scene.text_shadow.Declared`. Only
-//! an element whose rules set the property has an entry, so paint finds a
-//! text's shadows at the innermost element with one, and a view takes its
-//! slot's through `begin`. A view's restyle refills its list from `begin` to
-//! `finish`, and `noteAlone` changes one element's entry. The values point
-//! into the sheet, so `forgetAll` empties every list before the sheet goes.
+//! The cascade's side of css-text-decor-3's `text-shadow`: what a sheet gives
+//! each element goes into its tape's `scene.text_shadow.Declared`, and only an
+//! element whose rules set the property has an entry, so paint finds a text's
+//! shadows at the innermost element with one. The values point into the
+//! sheet, so `forgetAll` empties every list before the sheet goes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

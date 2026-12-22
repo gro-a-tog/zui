@@ -1,9 +1,8 @@
 //! A window built from an outline, for the tests: its elements and texts in
 //! declaration order, each line with its depth, what it declares, and a name
-//! a test finds it by. A slot's one line inside is the first element of the
-//! view it mounts. `expect` matches a sheet against the window, checks the
-//! names its last selector matches, and checks that the index finds each of
-//! them as checking the selector whole does.
+//! a test finds it by, and a slot's one line inside the first element of the
+//! view it mounts. `expect` checks the names a sheet's last selector matches,
+//! and that the index finds each as checking the selector whole does.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

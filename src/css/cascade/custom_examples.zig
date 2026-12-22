@@ -2,9 +2,6 @@
 //! `Ui.setCustom` and `Ui.printCustom`, as computed-style tests through a
 //! window styled by a sheet: how they meet the sheet's declarations in the
 //! cascade, and what a change of one restyles.
-//!
-//! Modelled on `variables_examples.zig`, with the counts of
-//! std/testing/FailingAllocator.zig for the frame that allocates nothing.
 
 const std = @import("std");
 const testing = std.testing;

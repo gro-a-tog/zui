@@ -1,14 +1,8 @@
-//! Counters, quotes and list items for the cascade: the declarations of
-//! `counter-reset`, `counter-increment`, `counter-set`, the `list-style-*`
-//! properties and `quotes`, read once, and the walk in document order that
-//! gives each counter its value (css-lists-3 §4) and each quote its depth
-//! (css-content-3 §quotes), and writes each text that shows either. Since a
-//! counter crosses views, each view's restyle writes down its `Step`s, and
-//! the walk reads those of every view, entering each at its slot. It runs
-//! only when some view's steps changed, and lays out a view only where a
-//! text changed. Scopes follow §4.4, and the steps of one element §4.5. The
-//! `list-style-*` properties and `quotes` have no field in `Style`, since
-//! few elements read them: `markerOf` and `quotingOf` walk out for them.
+//! Counters, quotes and list items: the declarations of `counter-*`,
+//! `list-style-*` and `quotes`, read once, and the walk in document order
+//! that gives each counter its value (css-lists-3 §4) and each quote its
+//! depth (css-content-3 §quotes). The walk reads the `Step`s each view's
+//! restyle writes, and runs only when some view's steps changed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

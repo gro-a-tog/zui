@@ -1,12 +1,8 @@
 //! The looks a sheet's user action rules give an element, so that a change of
-//! hover, press or focus rewrites its record and restyles nothing. That holds
-//! when each rule that needs a state sets only what a look can rewrite (a
-//! background, a border color, a shadow color, a gradient, the color of the
-//! view's own texts), and the looks stacked as `zui.looks.resolve` stacks
-//! them give what the cascade gives in every combination of states. Otherwise
+//! hover, press or focus rewrites its record and restyles nothing, when each
+//! such rule sets only what a look can rewrite and the stacked looks give
+//! what the cascade gives in every combination of states. Otherwise
 //! `follows` names the states that restyle the element, with no body.
-//! `:active`, `:focus-visible` and `:focus-within` always restyle, since
-//! `:active` matches every ancestor and a look's press does not.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

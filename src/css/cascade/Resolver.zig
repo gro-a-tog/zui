@@ -1,14 +1,8 @@
-//! Computes the contextual values of a sheet read at run time for one
-//! element: those `Rules.contextual` keeps, which need what only the element
-//! knows at computed-value time (css-cascade-5 §computed, css-values-4
-//! §calc-computed-value). What the element knows is written in place of what
-//! the value needs, such as pixels for `em` or the element's color for
-//! `currentcolor`, and the result is read by `css.compile` from a sheet of
-//! one class, so it means what the same value written out means. A `var()`
-//! that makes an invalid value makes the declaration `unset` (css-values-5
-//! §invalid-at-computed-value-time). Each value is kept in a memo keyed by
-//! its declaration and what it read, so a steady frame allocates nothing. A
-//! value that reads live values is built from its `Holes`.
+//! Computes for one element the contextual values of a sheet, which need
+//! what only the element knows (css-values-4 §calc-computed-value): what it
+//! knows is written in and read by `css.compile`, so that it means what the
+//! value written out means. A memo keyed by declaration and what it read
+//! keeps each value, so that a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

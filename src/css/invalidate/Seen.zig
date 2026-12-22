@@ -1,9 +1,7 @@
 //! What the pointer and the keyboard were doing when a window's sheet last
 //! followed them, kept by key, so that the next time it finds the elements
-//! whose user action states changed, however the tapes moved. Those are the
-//! elements in a chain of `match.Input` now and not before, or before and not
-//! now: the hovered and active elements, and the focused one with its
-//! ancestors.
+//! whose user action states changed however the tapes moved: the hovered and
+//! active elements, and the focused one with its ancestors.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

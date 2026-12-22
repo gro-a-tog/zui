@@ -1,12 +1,8 @@
 //! What the pointer and the keyboard are doing to the elements of a window,
 //! as the user action pseudo-classes of Selectors Level 4 read it
-//! (§useraction-pseudos). The innermost target under the pointer and its
-//! ancestors are `:hover`. The cascade makes a target of each element whose
-//! `:hover` a rule reads. The pressed element and its ancestors are `:active`
-//! while the left button is down and the pointer stays on it. The focused
-//! element is `:focus` and its ancestors `:focus-within`. It is
-//! `:focus-visible` while the window shows the focus, and in a text field
-//! always. The lists keep their capacity, so a steady frame allocates none.
+//! (§useraction-pseudos): `:hover`, `:active`, `:focus`, `:focus-within` and
+//! `:focus-visible`, which a text field always shows. The lists keep their
+//! capacity, so that a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

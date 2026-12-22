@@ -1,12 +1,7 @@
 //! A random window and random sheets, for the tests of matching and the
-//! program that times it. `mixedSheet` draws rules of one to four compounds
-//! of ids, classes and tags joined by descendant and child combinators,
-//! `classSheet` rules of one class each, and `selectorSheet` rules that use
-//! every combinator the caller allows and every pseudo-class matching
-//! answers. A second generator adds slots, attributes, states and texts, so
-//! the first one's draws, and the pairs a sheet finds, stay fixed. An element
-//! with one child and no id may be a slot, whose child is the first element
-//! of the view it mounts.
+//! program that times it. A second generator adds slots, attributes, states
+//! and texts, so that the first one's draws, and the pairs a sheet finds,
+//! stay fixed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

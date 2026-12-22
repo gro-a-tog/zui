@@ -1,14 +1,8 @@
-//! What a sheet gives the boxes that `::before`, `::after` and `::marker`
-//! make: each declaration of `content` (css-content-3 §content-property),
-//! read once, so that a restyle ranks it as any declaration. A box is made
-//! when `content` computes to a string. `normal`, `none` and the CSS-wide
-//! keywords leave the box at `display: none`, but `normal` on `::marker`
-//! gives the marker of `list-style-type`. A value may hold `counter()`,
-//! `counters()` (css-lists-3 §4.8), `attr()` (css-values-5 §7.7) and quotes
-//! (css-content-3 §quotes), which give each element a text of its own, and
-//! `Counters` writes those with counters or quotes in document order. `Ui`
-//! declares each box with a text child as long as the longest text it may
-//! get, so that writing the winner's text allocates nothing.
+//! What a sheet gives the boxes of `::before`, `::after` and `::marker`:
+//! each declaration of `content` (css-content-3 §content-property), read once
+//! so that a restyle ranks it as any other. A box is made when `content`
+//! computes to a string, and `Counters` writes the texts that hold counters
+//! or quotes, in document order.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,14 +1,8 @@
-//! The transitions of custom properties (css-properties-values-api-1
-//! §animation-behavior-of-custom-properties, css-transitions-1 §3,
-//! css-transitions-2 §transition-behavior-property) and their keyframe
-//! animations (css-animations-1 §3). A registered property of a typed syntax
-//! moves by its computed value, and any other moves discretely, switching
-//! half way (Web Animations §animating-properties). `follow` hands back the
-//! value each moving property shows, which the cascade puts in place of the
-//! element's own declaration, so every `var()` of it reads the value under
-//! way. An element in its first style starts nothing. An animated value wins
-//! over normal declarations and loses to important ones. A typed value shows
-//! through a live value of `Customs`, so the element's map stays the same.
+//! The transitions and animations of custom properties
+//! (css-properties-values-api-1 §animation-behavior-of-custom-properties): a
+//! registered property of a typed syntax moves by its computed value, and any
+//! other switches half way. `follow` gives the value each shows, which the
+//! cascade puts in place of the element's own declaration.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

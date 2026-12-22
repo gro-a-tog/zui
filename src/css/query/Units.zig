@@ -1,11 +1,8 @@
-//! The container query units of css-contain-3 §container-lengths. `cqw` and
-//! `cqi` are a hundredth of the nearest fitting container's inline size,
-//! `cqh` and `cqb` of its block size, and `cqmin` and `cqmax` the smaller and
-//! larger. An axis with no such container takes the window's size.
-//!
-//! A `calc()` length is affine in the four sizes, so `Scaled` keeps the value
-//! with each unit at zero and, for each size it uses, with that size at 100
-//! pixels, and `resolve` blends them for an element.
+//! The container query units of css-contain-3 §container-lengths, each a
+//! hundredth of the nearest fitting container's size, or the window's. A
+//! `calc()` length is affine in the four sizes, so `Scaled` keeps the value
+//! with each unit at zero and with each size it uses at 100 pixels, and
+//! `resolve` blends them for an element.
 
 const std = @import("std");
 const Sheet = @import("../Sheet.zig");

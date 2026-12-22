@@ -1,11 +1,7 @@
-//! The colors of CSS Color Level 5 that need what only an element knows,
-//! as computed-style tests through a window styled by a sheet read at run
-//! time: the system colors and `light-dark()`, which its used color scheme
-//! picks, and the relative colors of `currentcolor`. A change of the color
-//! scheme the user prefers, or of the accent, restyles them with no body
-//! run.
-//!
-//! Modelled on `color_examples.zig`, with `examples.zig`'s page.
+//! The colors of CSS Color Level 5 that need what only an element knows, as
+//! computed-style tests through a window styled by a sheet read at run time:
+//! the system colors and `light-dark()`, which its used color scheme picks,
+//! and the relative colors of `currentcolor`.
 
 const std = @import("std");
 const testing = std.testing;

@@ -1,13 +1,8 @@
-//! The background layers and masks of elements whose layers change after the
-//! first they painted, as a transition of a registered custom property that
-//! an image reads changes them every frame. Such an element gets a pair of
-//! lists in place of one interned in `Rules.painted`, and writes its next
-//! layers into the one its decor does not paint, so the cascade can still
-//! compare the two. Each list keeps its room, so a moving frame allocates
-//! nothing once both have room. Past `limit` pairs, layers go to
-//! `Rules.painted`. Pairs are found by address in a sorted list, not a hash
-//! map, whose probes would vary with the memory layout and with them the
-//! benchmark's count of a frame.
+//! The background layers and masks of elements whose layers change after
+//! their first paint, as a transition of a custom property an image reads
+//! changes them each frame. Such an element writes into the one of a pair of
+//! lists its decor does not paint, so that the cascade can compare the two,
+//! and a moving frame allocates nothing once both have room.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

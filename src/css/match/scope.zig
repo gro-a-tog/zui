@@ -1,9 +1,8 @@
 //! The preludes of `@scope` rules (css-cascade-6 §scope-syntax), parsed into
-//! selector parts at the end of the sheet's `selectors`, so that `Index`
-//! files the rules inside and `check` reads each against a scoping root.
-//! Without `<scope-start>` the root element is the scoping root, since a
-//! window's sheet has no owner node. A prelude that does not parse puts
-//! nothing in scope, as css-syntax-3 drops an invalid at-rule.
+//! selector parts at the end of the sheet's `selectors`. Without
+//! `<scope-start>` the root element is the scoping root, since a window's
+//! sheet has no owner node, and a prelude that does not parse puts nothing
+//! in scope.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,15 +1,8 @@
-//! The rare group of the cascade's `Style` that holds how text wraps:
-//! css-text-4's `white-space-collapse` (§4.1), `text-wrap-mode` (§6.1) and
-//! `text-wrap-style` (§6.2), css-text-3's `overflow-wrap` (§5.5),
-//! `word-break` (§5.2), `line-break` (§5.3), `hyphens` (§5.4),
-//! `text-align-last` (§7.2) and `text-justify` (§7.4), and css-overflow's
-//! `text-overflow` and `line-clamp`. A null field takes what the ancestors
-//! hand down, and the group is null while all are. It hangs off
-//! `Spacing.text_wrap`, since texts take it in their `style.TextSpacing`.
-//! `line-clamp` is handed down within the spacing, marked with the element
-//! that set it, so the texts inside a clamped element count their rows
-//! against one clamp, as WebKit clamps them. `Style.Property.isInherited`
-//! still gives CSS's answer, which `unset` reads.
+//! The rare group of the cascade's `Style` that holds how text wraps: the
+//! wrapping properties of css-text-3 and css-text-4, and `text-overflow` and
+//! `line-clamp` of css-overflow. A null field takes what the ancestors hand
+//! down, and the group is null while all are. `line-clamp` is handed down
+//! marked with its element, so the texts inside count rows against one clamp.
 
 const std = @import("std");
 const classes = @import("../classes.zig");

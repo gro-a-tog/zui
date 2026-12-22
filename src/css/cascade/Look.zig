@@ -1,21 +1,8 @@
 //! The plain look of a component, such as a slider: rules of the user agent
 //! origin (css-cascade-5 §cascading-origins) that style its parts under any
-//! sheet the program gives its window. Every normal declaration of the
-//! program's sheet wins over a look's, and `revert` rolls back to the look.
-//!
-//!     pub const look: zui.css.Look = .{ .css = @embedFile("default.css") };
-//!
-//!     pub fn declare(ui: *zui.Ui) void {
-//!         const is_styled = look.offer(ui);
-//!         var box: zui.style.Box = if (is_styled) .{} else plain_box;
-//!         box.classes = &.{.named("meter")};
-//!         ui.close(ui.open(box));
-//!     }
-//!
-//! The looks are read as one sheet after the program's text, so the names of
-//! `@keyframes`, `@property` and `@counter-style` rules are shared with it,
-//! and a look's `!important` ranks as a normal declaration. A window in which
-//! no body offered a look holds none and pays nothing.
+//! sheet the program gives its window, and that every normal declaration of
+//! the sheet wins over. A component declares `pub const look: zui.css.Look`
+//! and calls `look.offer(ui)` in its body.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

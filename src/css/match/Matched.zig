@@ -1,11 +1,8 @@
 //! The rules of a sheet that match each element of a window, kept between
-//! frames as entries of the `Index`, each once, in no order: the cascade
-//! ranks them. A view is matched again when its body ran, and otherwise only
-//! when the invalidation sets name it, through `matchView`. The walk goes in
-//! declaration order and starts a view's ancestor filter from the ancestors
-//! above its slot, as Stylo's `insert_parents_recovering` does. The rules of
-//! element `n` are `rules[starts[n]..starts[n + 1]]`, and a steady frame
-//! allocates nothing here.
+//! frames as entries of the `Index`, in no order, since the cascade ranks
+//! them. A view is matched again when its body ran or the invalidation sets
+//! name it. The rules of element `n` are `rules[starts[n]..starts[n + 1]]`,
+//! and a steady frame allocates nothing here.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

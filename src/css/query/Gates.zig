@@ -1,12 +1,8 @@
 //! The conditional group rules of a sheet, read at run time. Each `@media`
 //! and `@container` rule is a gate, and a rule applies only while every gate
-//! around it is open (css-conditional-3 §processing). `@supports` is decided
-//! as the sheet is read, so it is no gate.
-//!
-//! A gate's chain holds its bit (its index modulo 64) and those of the gates
-//! around it. A changed set of gates reaches a rule whose chain shares a bit
-//! with it, which can name an unchanged rule but never misses a changed one.
-//! The lists index each other, as in std/zig/Ast.zig.
+//! around it is open (css-conditional-3 §processing). A gate's chain holds
+//! its bit, its index modulo 64, and those of the gates around it, so a
+//! changed set of gates may name an unchanged rule but never misses one.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
