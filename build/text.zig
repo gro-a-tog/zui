@@ -56,7 +56,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .c_source_file = b.path("src/backend/freetype/ffi/text_c.h"),
         .target = target,
         .optimize = optimize,
-        // Fields start from zero, as Zig's own translation had them.
+        // Fields start from zero, so that a struct can be made with `.{}`.
         .default_init = true,
         .link_system_libs = &.{ .{ .name = "fontconfig" }, .{ .name = "freetype2" }, .{ .name = "harfbuzz" } },
     });

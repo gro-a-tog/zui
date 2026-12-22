@@ -1,20 +1,8 @@
-//! A list of files, each with a button that deletes it once its user says
-//! so in a modal dialog. The button asks with `Ui.chooseAnswer`, and the
-//! answer comes back to the list's body in `Ui.answerChosen`: Delete
-//! deletes the file, Keep keeps it, and Escape cancels. While the dialog
-//! shows, the rest of the window takes no click, no key and no focus, Tab
-//! goes through the answers alone, and Enter picks the focused answer,
-//! which is Keep until the focus moves. The focus goes back to the button
-//! once the dialog closes. Closing the window while the dialog shows
-//! cancels it first.
-//!
-//! "Go to line 7" starts the action `confirm.go_to_line` from code with
-//! `Ui.dispatchAction`, with its data, as Ctrl+G starts it from the keymap
-//! with line 1, and the list reads it with `Ui.actionData`. The status line
-//! under the list says what the last answer or action did.
-//!
-//! With `--sheet` the window takes a sheet, and the dialog draws from
-//! zui's own look of it in place of fields.
+//! A list of files, each with a button that asks with `Ui.chooseAnswer`
+//! before it deletes, in a modal dialog whose answer comes back in
+//! `Ui.answerChosen`. "Go to line 7" starts `confirm.go_to_line` from code
+//! with `Ui.dispatchAction`, as Ctrl+G does from the keymap. `--sheet`
+//! gives the window a sheet, and the dialog takes zui's own look.
 
 const std = @import("std");
 const zui = @import("zui");

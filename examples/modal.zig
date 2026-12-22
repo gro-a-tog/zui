@@ -1,16 +1,8 @@
-//! A list of forty rooms in a scroll, and a button that asks for a
-//! recovery key in a modal dialog that `Ui.openModal` declares, which holds
-//! a secret field and two buttons. The dialog is open while the body
-//! declares it. While it shows, the rooms under it take no click, no wheel
-//! and no key, Tab goes round its field and buttons alone, and the list
-//! keeps its scroll and runs no body. Enter in the field or Save keeps the
-//! key, and Cancel, Escape or a press on the dimmed window around the
-//! dialog closes it, each because the body declares it no more. The focus
-//! then goes back to the button that asked.
-//!
-//! The sheet sizes and dims nothing but the dialog and its `::backdrop`.
-//! The status line under the list says what the last answer did, and
-//! never shows the key.
+//! A list of rooms and a button that asks for a recovery key in a modal
+//! dialog from `Ui.openModal`, open while the body declares it. The rooms
+//! under it take no input and run no body, and Tab stays inside it. Cancel,
+//! Escape or a press on the `::backdrop` closes it, and the focus goes back
+//! to the button.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,13 +1,8 @@
 //! What a window of one of the benchmark's scenes shows once its first
-//! frame is up, which it prints as one line of JSON: how many elements its
-//! root view declared, how many rectangles its scene draws, and whether
-//! those are the scene's own, in their order and their colors. The web
-//! pages check their scenes the same way, by counting their elements and
-//! the painted ones and reading each color back (`bench/web/pages/`).
-//!
-//! The line is this struct, which `std.json.Stringify.value` writes as
-//! std/json/Stringify.zig writes any struct, leaving out the fields that
-//! are null because they belong to the other scene.
+//! frame is up, printed as one line of JSON: how many elements its root
+//! view declared, how many rectangles its scene draws, and whether those
+//! are the scene's own, in order and color. Fields that belong to the other
+//! scene are null and left out.
 
 const Report = @This();
 

@@ -1,21 +1,8 @@
-//! Opens one window that shows what zui knows of its place on the desktop,
-//! and lets a person control it: its title, its state as the compositor
-//! last configured it, who draws its decorations, and the displays the
-//! compositor has, with the ones the window is on marked.
-//!
-//! F toggles fullscreen, M maximized, T gives the window a new title, A asks
-//! for attention, and D marks a document as having unsaved changes. While it
-//! has them, a request to close the window, from the compositor, from zui's
-//! title bar or from Ctrl+W, keeps it open once and drops the changes; the
-//! next request closes it, as an app asks to save first.
-//!
-//! With `--zui-decorations` it asks for decorations that zui draws: a title
-//! bar whose drag moves the window, whose double click maximizes it, whose
-//! right click opens the compositor's window menu, and whose buttons
-//! minimize, maximize and close it.
-//!
-//! It prints a line that starts with `window-control:` for each change it
-//! sees: the state, the title, the displays, and what became of a close.
+//! What zui knows of a window's place on the desktop: its title, state,
+//! decorations and displays. F, M, T, A and D toggle fullscreen and
+//! maximized, retitle, ask for attention, and mark unsaved changes, which
+//! keep the window open at the first close. `--zui-decorations` asks for
+//! zui's title bar. Each change prints a line starting `window-control:`.
 
 const std = @import("std");
 const Io = std.Io;

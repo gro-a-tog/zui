@@ -1,7 +1,6 @@
-//! Swatches, each colored by one media query, drawn in a portrait window
-//! and in two landscape ones: ranges with one end and two, the prefixes
-//! the range syntax replaces, `not`, a list, orientation, aspect ratio,
-//! lengths in `em` and `vw`, and a feature zui does not know.
+//! Swatches colored by media queries in a portrait and two landscape
+//! windows: ranges, prefixes, `not`, lists, orientation, aspect ratio,
+//! relative lengths and an unknown feature.
 
 const zui = @import("zui");
 

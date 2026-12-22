@@ -1,7 +1,6 @@
-//! An `inline-table` from a sheet read at run time: a table of two rows
-//! that is an atomic inline in a paragraph, on the baseline of its first
-//! row (css-display-3 §2.1, CSS 2.2 §17.5.1 and §10.8.1), with text on
-//! both sides of it.
+//! An `inline-table` as an atomic inline on the baseline of its first row
+//! (css-display-3 §2.1, CSS 2.2 §17.5.1 and §10.8.1), from a sheet read at
+//! run time.
 
 const zui = @import("zui");
 

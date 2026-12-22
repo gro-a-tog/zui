@@ -1,7 +1,5 @@
-//! A float paints above the backgrounds of the blocks in flow after it,
-//! whose boxes run under it, as CSS 2.2 Appendix E paints the floats of a
-//! stacking context (step 5) after the backgrounds of its blocks (step 4).
-//! The text of the paragraph after them wraps beside the float.
+//! A float paints above the backgrounds of the blocks after it, as CSS 2.2
+//! Appendix E paints floats (step 5) after block backgrounds (step 4).
 
 const zui = @import("zui");
 

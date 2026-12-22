@@ -12,9 +12,8 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// The classes of the bars and of the squares of the row, in lists a
-/// runtime loop reads, so that the boxes do not unroll into the body's
-/// evaluation at compile time.
+/// The classes of the bars and of the squares, in lists a runtime loop
+/// reads so that the boxes do not unroll at compile time.
 const bars = [_][]const zui.Tape.Class{ classes(&.{"a"}), classes(&.{"b"}) };
 const squares = [_][]const zui.Tape.Class{ classes(&.{"c"}), classes(&.{"d"}), classes(&.{"e"}) };
 

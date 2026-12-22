@@ -1,8 +1,5 @@
-//! The five keywords of `white-space` from a sheet read at run time: a
-//! tab, a run of spaces and a line feed in each paragraph, which `normal`
-//! and `nowrap` collapse, `pre` keeps on rows that run past the edge,
-//! `pre-wrap` keeps and wraps, and `pre-line` collapses but for the line
-//! feed (css-text-4 §4.2).
+//! The five keywords of `white-space` from a sheet read at run time, on a
+//! tab, a run of spaces and a line feed (css-text-4 §4.2).
 
 const zui = @import("zui");
 

@@ -1,9 +1,6 @@
-//! Each background layer of a rounded box with a thick border that shows
-//! what is under it, clipped to the curve that `background-clip` names:
-//! the border box's, the padding box's and the content box's, as
-//! css-backgrounds-3 §corner-clipping clips a background. A conic, a
-//! repeating and a picture layer are clipped the same, and a color as its
-//! bottom layer is.
+//! Each background layer of a rounded box with a thick border, clipped to
+//! the curve that `background-clip` names, as css-backgrounds-3
+//! §corner-clipping clips a background.
 
 const zui = @import("zui");
 

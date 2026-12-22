@@ -1,12 +1,6 @@
-//! A box scaled to half its size inside a positioned frame, and a box
-//! scaled to one and a half beside it. Each holds boxes positioned by
-//! percentages. A transform makes the containing block of the positioned
-//! elements inside it (css-transforms-1 section 2), so their insets and
-//! sizes are fractions of the scaled box, not of the frame around it, and
-//! they scale with it: the red box takes the middle half of the first box
-//! from its middle down, the blue one sits a tenth of its width from its
-//! right at its bottom, and the green box takes the middle half of the
-//! second box from its middle down.
+//! A transform makes the containing block of the positioned elements
+//! inside it (css-transforms-1 section 2), so their percent insets and
+//! sizes are of the scaled box, and they scale with it.
 
 const zui = @import("zui");
 const style = zui.style;

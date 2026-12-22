@@ -1,24 +1,8 @@
-//! Opens one window of animated pictures: `examples/animated.gif` as it
-//! plays, the same file held on its first frame, the file drawn small, at
-//! a level of its mipmap, and the file as the background of a box, from a
-//! sheet's `url()`. Last in the row is `examples/animated.png`, an animated
-//! PNG, as it plays. They stand in a page that scrolls, above a tall band,
-//! so that a scroll moves them out of the window, where they stop.
-//!
-//! The GIF's frames each show a field of another hue, a white bar that
-//! moves down and a dark disc that moves across, so two pictures of the
-//! window taken apart differ. The PNG's frames each show a ring of another
-//! hue and size and a white dot that goes round it, on a clear ground that
-//! lets the tile show through. `.audit/probes/apng/make-pictures.py` writes it.
-//!
-//! The body logs each time it runs: once for the first frame, which shows
-//! "loading", and again when a file is decoded. When the window
-//! closes the example logs how often the app woke, how many frames it drew
-//! and how many bodies it ran, which shows that the pictures' frames ran
-//! none.
-//!
-//! Run it from the repository's root, since the sheet names the file by
-//! its path from there.
+//! Animated pictures: `examples/animated.gif` as it plays, held on its
+//! first frame, drawn small at a level of its mipmap, and as a sheet's
+//! `url()` background, then the animated PNG `examples/animated.png`. A
+//! scroll moves them out of the window, where they stop, and their frames
+//! run no body. Run it from the repository's root, where the sheet finds it.
 
 const std = @import("std");
 const zui = @import("zui");

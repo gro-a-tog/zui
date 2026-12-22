@@ -1,13 +1,8 @@
-//! Opens one window with two text fields that hold Latin and Hebrew
-//! together: the first reads left to right, and the second reads right to
-//! left, as an HTML input with `dir="rtl"` does, from the element around
-//! it. The arrow keys move each caret one place on screen, each edge of a
-//! run of the other direction is a place, Home and End go to the ends of
-//! the line, and a selection paints each stretch of the line it covers.
-//!
-//! The app owns the texts and the fields' carets. When the window closes it
-//! logs how often the app woke, how many frames it drew, and how many times
-//! a view's body ran.
+//! Two text fields of Latin and Hebrew together, the second right to left
+//! as an HTML input with `dir="rtl"` reads. The arrows move each caret one
+//! place on screen, each edge of a run of the other direction is a place,
+//! and a selection paints each stretch of the line it covers. The app owns
+//! the texts and the fields' carets.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

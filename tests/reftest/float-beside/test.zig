@@ -1,7 +1,5 @@
-//! Floats beside paragraphs: a left float shortens the lines beside it from
-//! the left, and the lines below it take the whole width; a right float
-//! starts where the flow has reached and shortens the lines beside its
-//! margin box from the right (CSS 2.2 sections 9.5 and 9.5.1).
+//! Floats shorten the lines beside their margin boxes from their side, and
+//! the lines below take the whole width (CSS 2.2 sections 9.5 and 9.5.1).
 
 const zui = @import("zui");
 

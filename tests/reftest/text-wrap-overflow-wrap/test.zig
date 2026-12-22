@@ -1,11 +1,6 @@
-//! `overflow-wrap: anywhere` against `break-word` in a flex item that
-//! holds a word longer than its row: both break a word that does not fit,
-//! but only `anywhere` counts its breaks in the min-content width, so only
-//! its item shrinks to the row and wraps the word, where the item under
-//! `break-word` keeps the word's width and runs past the row
-//! (css-text-3 §5.5). Each item is a column that aligns its items to the
-//! start, which fits the paragraph in it to its width as css-flexbox-1
-//! §9.4 sizes a flex item across the column.
+//! `overflow-wrap: anywhere` against `break-word` in a flex item that holds
+//! a word longer than its row: only `anywhere` counts its breaks in the
+//! min-content width, so only its item shrinks and wraps (css-text-3 §5.5).
 
 const zui = @import("zui");
 

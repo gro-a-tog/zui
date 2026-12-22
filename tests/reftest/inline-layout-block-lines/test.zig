@@ -1,9 +1,6 @@
-//! An `inline-block` in the middle of a line that breaks its own text into
-//! two lines and stands on the baseline of the second, as a block
-//! container of its own does (CSS 2.2 §9.2.4, §10.8.1), and one with no
-//! width, which is as wide as its text to the fraction of a pixel (CSS 2.2
-//! §10.3.9). The text before each ends between two device pixels, and the
-//! glyphs inside each box round from there.
+//! An `inline-block` that breaks its text into two lines stands on the
+//! baseline of the second (CSS 2.2 §9.2.4, §10.8.1), and one with no width
+//! is as wide as its text to the fraction of a pixel (§10.3.9).
 
 const zui = @import("zui");
 

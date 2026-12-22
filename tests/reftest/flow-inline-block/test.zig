@@ -1,11 +1,7 @@
-//! An `inline-block` and an `inline-flex` from a sheet read at run time,
-//! each an atomic inline at the start of a paragraph that wraps
-//! (css-display-3 §2.1). The inline-block stands on the baseline of its
-//! text and the inline-flex on that of its first item (CSS 2.2 §10.8.1,
-//! css-flexbox-1 §8.5), the line grows to hold their padding and borders,
-//! and the runs after them share the line. Each starts its line and has a
-//! width of whole pixels, so that its text starts on a whole pixel, as a
-//! text inside a box does in zui.
+//! An `inline-block` and an `inline-flex` as atomic inlines (css-display-3
+//! §2.1) on their baselines (CSS 2.2 §10.8.1, css-flexbox-1 §8.5), from a
+//! sheet read at run time. Each starts its line and has a width of whole
+//! pixels, so that its text starts on a whole pixel.
 
 const zui = @import("zui");
 

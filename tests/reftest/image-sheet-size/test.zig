@@ -1,7 +1,5 @@
-//! A sheet's width and height over the size the body gave a picture of 32
-//! by 16 texels: a width over a square of 64, a width and a height over
-//! sides left to the picture, a height beside a width of 96, both over a
-//! square of 24, and the picture at its own size where no rule sets one.
+//! A sheet's width and height over the size the body gave a picture, and
+//! the picture at its own size where no rule sets one.
 
 const zui = @import("zui");
 

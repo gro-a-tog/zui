@@ -1,7 +1,4 @@
 //! Items that span two auto columns, which grow to hold them.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `spanning` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

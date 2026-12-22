@@ -1,8 +1,6 @@
-//! Vertical margins between siblings collapse into one: the larger of two
-//! positive margins, a positive margin less the magnitude of a negative
-//! one, and the most negative of two negative margins, as CSS 2.2 section
-//! 8.3.1 sums them. The last margin stays inside the container, which
-//! starts a formatting context of its own as a flex item.
+//! Vertical margins between siblings collapse into one, as CSS 2.2 section
+//! 8.3.1 sums positive and negative margins. The container is a flex item,
+//! so the last margin stays inside it.
 
 const zui = @import("zui");
 

@@ -1,9 +1,6 @@
-//! Floats share their block formatting context: a float inside a block in
-//! flow goes to its side of that block's content box and stands beside the
-//! floats and the lines that come after the block. A float starts a block
-//! formatting context of its own, which shrinks to fit the floats inside it
-//! side by side and grows to hold them (CSS 2.2 sections 9.4.1, 9.5.1 and
-//! 10.6.7).
+//! Floats share their block formatting context, and a float starts one of
+//! its own that shrinks to fit and grows to hold its floats (CSS 2.2
+//! sections 9.4.1, 9.5.1 and 10.6.7).
 
 const zui = @import("zui");
 

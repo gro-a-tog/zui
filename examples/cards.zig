@@ -1,16 +1,8 @@
-//! Opens a window with a row of four cards seen through a perspective, each
-//! with a front face and a back face. A click on a card turns it over in a
-//! second, by a transition of its `transform`, and a click while it turns
-//! sends it back from where it is, at the speed it has. Each face hides its
-//! back, so a card shows one face at a time, and a click lands on the card
-//! where the pointer sees it.
-//!
-//! The frames of a turn run no app code, lay nothing out and paint nothing:
-//! each moves the card's plane, so the renderer uploads no record for it.
-//! When the window closes the example logs how often the app woke, how many
-//! frames it drew, how many times a view's body ran, how many tapes were
-//! laid out and segments painted, and how many records the renderer
-//! uploaded, which is how a turn shows that it ran nothing.
+//! Four cards seen through a perspective, each with a front and a back
+//! face. A click turns a card over in a second by a transition of its
+//! `transform`, and a click mid-turn sends it back from where it is. A
+//! turn's frames run no app code, lay nothing out and paint nothing: each
+//! moves the card's plane, so the renderer uploads no record.
 
 const std = @import("std");
 const zui = @import("zui");

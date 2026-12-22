@@ -1,7 +1,5 @@
-//! The pointer rests on the second line of a link that wraps, an inline box
-//! split across two lines. The box has a fragment on each line (css-break-3
-//! section 5.4), and the pointer on either one hovers it, so its look gives
-//! both fragments its background and its text its color.
+//! The pointer on the second line of a wrapped link hovers the whole inline
+//! box, whose fragments (css-break-3 section 5.4) all take its look.
 
 const zui = @import("zui");
 

@@ -1,8 +1,6 @@
 //! A hover look on an element inside a turned plane shows where the plane
-//! draws the element. The panel turns a quarter about its middle, and the
-//! pointer rests on its second button where the turn shows it, a place that
-//! the panel's own coordinates leave empty. That button takes its hover
-//! look, the first keeps its rest, and no body runs for either.
+//! draws the element, a place its own coordinates leave empty, and no body
+//! runs.
 
 const zui = @import("zui");
 const std = @import("std");

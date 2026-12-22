@@ -1,16 +1,7 @@
-//! Three boxes, each holding a red box positioned at a level and a slot
-//! that mounts a view whose root makes no stacking context, and in which a
-//! blue box is positioned at a level of its own. The view hands the blue
-//! box to the view around it, so the levels of the red box and the blue
-//! one order the two as one stacking context, the root's, as CSS 2.2
-//! Appendix E orders the positioned elements of an element that makes
-//! none: the blue box at level 2 over the red one at level 1, and the blue
-//! one at level 1 under the red one at level 2. The third box makes a
-//! stacking context with a `z-index` of 0 and holds a yellow strip in flow
-//! above the slot, and its blue box at level -1, moved up over the strip,
-//! paints after the box's own background and under the strip, at step 2
-//! of the box's context, where the view's slot would paint it over the
-//! strip.
+//! A view whose root makes no stacking context hands its positioned boxes
+//! to the view around it, where they order with that view's boxes as one
+//! stacking context (CSS 2.2 Appendix E), a negative level included, which
+//! paints at step 2 of the outer context and not at the slot.
 
 const zui = @import("zui");
 const style = zui.style;

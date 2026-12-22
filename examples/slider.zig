@@ -1,24 +1,8 @@
-//! Opens one window of sliders, each a call of `ui.slider` with its value
-//! in a line beside it: one that stops anywhere, one that stops at whole
-//! numbers from 0 to 10, one that reads right to left, a disabled one, one
-//! with a class that the sheet restyles, and an upright one.
-//!
-//! Drag a thumb, click on a track, or give a slider the focus with Tab and
-//! use the keys of HTML's range input: the arrows step, Page Up and Page
-//! Down step ten times as far, and Home and End go to the ends. The view
-//! keeps each value and hands it back to its slider.
-//!
-//! The sheet is `examples/slider.css`, which lays the page out and
-//! restyles the slider with the class `warm`. zui's own look of a slider
-//! is under it with nothing for the program to name. `--plain` gives the
-//! window no sheet, and zui then draws the same look from fields, and the
-//! page from the fields this file sets. `--late` gives the window its
-//! sheet a second after it shows, as a program that loads a theme does,
-//! and the sliders then look as they do in a window started with it.
-//!
-//! Each change logs the slider and its value, and when the window closes
-//! the example logs how often the app woke, how many frames it drew and
-//! how many bodies it ran.
+//! Sliders, each a call of `ui.slider` with its value beside it: free,
+//! stepped, right to left, disabled, restyled by a class, and upright, with
+//! the keys of HTML's range input. The sheet is `examples/slider.css`.
+//! `--plain` gives none, so zui draws its own look, and `--late` gives it a
+//! second after the window shows.
 
 const std = @import("std");
 const zui = @import("zui");

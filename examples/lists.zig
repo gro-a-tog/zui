@@ -1,15 +1,8 @@
-//! Opens one window of two numbered lists, each in a view of its own,
-//! styled by `examples/lists.css`. The page resets the counter `list-item`
-//! and every item of either list is a list item that counts it
-//! (css-lists-3 §4.6), so the second list goes on from where the first
-//! stops. The button "Add an item" adds an item to the first list, which
-//! runs the first view's body. The second list's numbers move up by one
-//! with no run of its body, since the cascade walks the counters across
-//! the views and writes each marker's text where it changed.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew, how many times a view's body ran, and how many times each list's
-//! body ran.
+//! Two numbered lists in views of their own, styled by `examples/lists.css`.
+//! The page resets the counter `list-item`, which every item counts
+//! (css-lists-3 §4.6), so the second list goes on from the first. "Add an
+//! item" runs the first view's body, and the second list's numbers move up
+//! with no run of its body, since the cascade walks the counters.
 
 const std = @import("std");
 const zui = @import("zui");

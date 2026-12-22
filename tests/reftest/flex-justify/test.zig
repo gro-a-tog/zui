@@ -1,7 +1,5 @@
-//! Placing along the direction, as CSS Flexible Box Layout sections 5.1,
-//! 5.4, 8.1 and 8.2 describe it: space around and evenly, a reversed row
-//! with a margin, auto margins that push a child to the end or center it
-//! along both axes, and children placed by `order`.
+//! Placing along the direction (CSS Flexible Box Layout sections 5.1, 5.4,
+//! 8.1 and 8.2): spacing, a reversed row, auto margins and `order`.
 
 const zui = @import("zui");
 

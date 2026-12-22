@@ -1,10 +1,6 @@
 //! `background-clip: border-area` from a sheet read at run time
 //! (css-backgrounds-4 §2.8): a background shows only where the border
-//! paints, whatever the border's color. A transparent solid border of one
-//! width, a gradient under a border of four widths, a double border, whose
-//! gap shows none of it, a border with one side of the style `none`, a
-//! color with no image, and a layer in the ring over a layer in the
-//! padding box.
+//! paints, whatever the border's color.
 
 const zui = @import("zui");
 

@@ -1,7 +1,6 @@
-//! A field that holds `ab`, three Hebrew letters and `cd`, focused, with
-//! `b`, the space and alef selected. Alef stands at the right end of the
-//! reversed Hebrew, so the selection paints two stretches, `b` and the
-//! space, and alef apart from them, and no caret shows.
+//! A field that holds `ab`, three Hebrew letters and `cd`, with `b`, the
+//! space and alef selected. Alef stands at the right end of the reversed
+//! Hebrew, so the selection paints in two stretches and no caret shows.
 
 const std = @import("std");
 const zui = @import("zui");

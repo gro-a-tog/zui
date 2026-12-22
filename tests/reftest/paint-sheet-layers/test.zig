@@ -1,7 +1,6 @@
-//! Background layers from a sheet read at run time: a tiled gradient over a
-//! gradient over a color, the shorthand with a place, a size and a tiling,
-//! a radial and a conic gradient, a layer cut to the content box, and
-//! repeating stripes, whose edges no pixel's center lies on.
+//! Background layers from a sheet read at run time, by longhand and
+//! shorthand, of every gradient kind, and repeating stripes whose edges no
+//! pixel's center lies on.
 
 const zui = @import("zui");
 

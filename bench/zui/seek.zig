@@ -1,35 +1,16 @@
-//! The seek scene of `bench/scenes.md`: a path of views, the innermost of
-//! which holds a playing video with zui's controls, and a window's clock
-//! that each frame moves by a sixtieth of a second, so that the seek bar
-//! moves with the video and no body runs.
+//! The seek scene of `bench/scenes.md`: `depth` views on a path, the
+//! innermost holding a playing video with zui's controls, and a clock that
+//! each frame moves by a sixtieth of a second. The variant says how the
+//! bar moves:
 //!
-//! `depth` is the number of the app's views on the path, the root
-//! counted: each is a column with a header row, and each but the
-//! innermost mounts the next in the rest of its column. The innermost
-//! mounts the player with `Ui.videoPlayer`, whose controls are one view
-//! more. The variant says how the bar moves:
+//!   - `glide`: by the slider's animation of the fill's width, which lays
+//!     out every view on the path each frame.
+//!   - `step`: once a second, which runs the bodies on the path then.
+//!   - `transform`: as `step`, with a sheet that moves a stretched thumb by
+//!     `scaleX()` and hides the fill, which still steps.
+//!   - `paused`: not at all.
 //!
-//!   - `glide`: as the controls ship, by the slider's animation of the
-//!     fill's width, which lays out the controls' view and every view
-//!     around it each frame.
-//!   - `step`: once a second, as the controls step the bar of a video of
-//!     `Options.glide_under` or longer, which runs the body of the
-//!     controls and the bodies around them.
-//!   - `transform`: by a transform, as `step` with a sheet that hides the
-//!     fill and moves the thumb, stretched over the track, by `scaleX()`.
-//!     A sheet cannot stop the fill's animation of its width, which lays
-//!     out the path even under `display: none`, so the bar steps under it.
-//!   - `paused`: not at all, with the video paused.
-//!
-//! The time of the controls turns each second, which writes its text
-//! anew and lays out the path once, as `tickClocks` of
-//! `src/video/controls.zig` says, and a bar that steps runs the bodies on
-//! the path then. Those frames are counted apart, as `turn`, and the
-//! others are the scene's samples. What a second of playing costs is the
-//! sum of every frame over the seconds they span.
-//!
-//! The JSON printing follows `gradients.zig`, and both take their samples
-//! with `Samples.zig`.
+//! The frames at the turn of a second are counted apart, as `turn`.
 
 const std = @import("std");
 const Io = std.Io;
@@ -196,15 +177,12 @@ pub const Measurement = struct {
     }
 };
 
-/// Measures `frames` frames with `meter` after `warmup` more, and counts
-/// the frames at the turn of a second apart. A sample is what the platform
-/// does at a frame: the clock moved by a sixtieth of a second, the
-/// window's timers and its frame timers, and the frame. A frame at a turn
-/// is one in which the video reached another whole second or a body ran.
-/// It returns `error.SceneFailed` when a frame between two turns ran a
-/// body or did other work than the first of them, when one of `glide` laid
-/// out fewer tapes than there are views on the path, or one of another
-/// variant laid out any, and when the bar does not end where the video is.
+/// Measures `frames` frames with `meter` after `warmup` more, counting the
+/// frames at the turn of a second apart. A sample is one platform frame:
+/// the clock moved a sixtieth of a second, the timers, and the frame.
+/// Returns `error.SceneFailed` when a frame between turns ran a body or did
+/// other work than the first, laid out the wrong number of tapes, or the
+/// bar does not end where the video is.
 pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, depth: u32, frames: usize, warmup: usize, meter: Samples.Meter) !Measurement {
     if (depth == 0 or depth > max_depth) return fail("a depth of {d} is not from 1 to {d}", .{ depth, max_depth });
     if ((warmup + frames) / rate >= video_seconds) return fail("{d} frames run past the video of {d} seconds", .{ warmup + frames, video_seconds });
@@ -231,9 +209,8 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, depth: u32, fra
     var sum_ns: u64 = 0;
     var sum_instructions: u64 = 0;
     // The views on the path: the player's controls are one view more than
-    // the app's. Today each is measured and then placed, which lays out
-    // more tapes than views, and a design that keeps the measure lays out
-    // each once (`.audit/probes/seek-cost/keep-measure.patch`).
+    // the app's. Each is measured and then placed, which lays out more
+    // tapes than views.
     const path_views = depth + 1;
     var second = secondOf(player, &window);
     for (1..warmup + frames + 1) |frame| {
@@ -312,15 +289,10 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, depth: u32, fra
 
 /// What `runFrameTimers` of the window does for a playing video: the
 /// motions, the step of the videos, the turn of the controls' clocks, and
-/// the screen held awake. Its other steps have nothing to do here.
-///
-/// A second caller of `runFrameTimers` in this program keeps the compiler
-/// from inlining it into the gradients scene, as `pictures.zig` says, and
-/// a second call of `animation.step` keeps it from inlining that step,
-/// which costs the gradients scene 0.22% (`bench/compare.py --patch` of
-/// this scene over c2d9f49e on "gradients radius" names `animation.step`
-/// and `gradients.measure`). The step is inlined here instead, which
-/// leaves the one call the compiler sees where it was.
+/// the screen held awake. A second call of `runFrameTimers` or of
+/// `animation.step` in this program would stop the compiler inlining them
+/// into the gradients scene, which costs it 0.22%, so the step is inlined
+/// here.
 fn stepFrame(window: *zui.testing.Window) !void {
     const core = &window.core;
     try @call(.always_inline, zui.animation.step, .{core});

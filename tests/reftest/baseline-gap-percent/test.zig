@@ -1,8 +1,5 @@
-//! Percentage gaps from a sheet read at run time, css-align-3 §8.1: a row
-//! whose gap is a tenth of its content box's width, a column of a fixed
-//! height whose gap is a tenth of its height, a row that wraps whose lines
-//! are a fifth of its height apart, and a grid whose gutters are shares of
-//! its width and its height.
+//! Percentage gaps from a sheet read at run time (css-align-3 §8.1) in a
+//! row, a column of a fixed height, a row that wraps and a grid.
 
 const zui = @import("zui");
 

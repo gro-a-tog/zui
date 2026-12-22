@@ -1,19 +1,12 @@
-//! Opens one window of Meniscus's glass: see-through, with the compositor
-//! asked to blur what lies behind it, a sidebar of utility glass and a
-//! page of paper, styled by `examples/glass.css`.
+//! Meniscus's glass, styled by `examples/glass.css`: a see-through window
+//! with the compositor asked to blur behind it, a sidebar of utility glass
+//! and a page of paper.
 //!
 //!     example-glass [--clear] [--reduce-transparency]
 //!
-//! Where the compositor blurs nothing, the window draws a wallpaper of its
-//! own under the glass and blurs it with `backdrop-filter`, which is
-//! Meniscus's in-app blur, since glass over what it cannot blur reads as a
-//! dim tint. `--clear` leaves that wallpaper out, so that whatever the
-//! compositor shows behind the window shows through the tint and the
-//! rounded corners. `--reduce-transparency` chooses less transparency, as
-//! an app's own setting does where the desktop has none, and the sheet then
-//! makes the glass solid and the window asks for no blur.
-//!
-//! It logs each change of whether the compositor blurs behind the window.
+//! Where the compositor blurs nothing, the window blurs a wallpaper of its
+//! own with `backdrop-filter`, which `--clear` leaves out.
+//! `--reduce-transparency` makes the glass solid and asks for no blur.
 
 const std = @import("std");
 const zui = @import("zui");

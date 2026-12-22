@@ -1,20 +1,8 @@
-//! The boxes scene: a thousand absolutely positioned boxes with mixed
-//! `z-index`, the page that `.audit/probes/layout-position/cost.zig` lays
-//! out, in a window whose width changes each frame, so that every frame
-//! lays the view out again, paints it in the order of its stacking contexts
-//! and composes the scene, and runs no body.
-//!
-//! A positioned container as wide as the window and 600 high holds the
-//! boxes, 40 by 30, each placed by a `left` in percent, so that its place
-//! follows the container's width, and a `top` in pixels. Every fifth box
-//! has a `z-index` of `auto`, and the others levels from -5 to 5. The window
-//! is 800 wide in an even frame and 801 in an odd one.
-//!
-//! The benchmark had no scene that positions anything, so a cost that
-//! landed in positioning reached no count: between 2026-12-01 and
-//! 2026-12-08 a frame of this page grew by a third, and only the probe saw
-//! it. The JSON printing follows `gradients.zig`, and both take their
-//! samples with `Samples.zig`.
+//! The boxes scene: a thousand absolutely positioned boxes of 40 by 30 with
+//! `z-index` from -5 to 5 or `auto`, each placed by a `left` in percent and
+//! a `top` in pixels. The window is 800 wide in an even frame and 801 in an
+//! odd one, so every frame lays out, paints in stacking order and composes
+//! again, and runs no body.
 
 const std = @import("std");
 const Io = std.Io;

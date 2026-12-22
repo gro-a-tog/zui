@@ -1,15 +1,8 @@
-//! Times how long zui takes to build one frame of the grid scene, and
-//! prints one JSON object with the same fields the gpui side prints.
-//!
-//! The `text` variant runs on the testing text stack, whose glyphs are
-//! boxes. A frame that shows text it showed before asks a text stack
-//! nothing, so the stack does not enter the time, and the JSON says how
-//! many calls the measured frames made.
-//!
-//! One sample is one `window.frame()` after the state change, on the testing
-//! backend: the bodies, layout, paint and compose, and nothing of a GPU. In
-//! the `scroll` variant the change is a turn of the wheel, and the sample
-//! holds the `window.dispatch` that hands it over as well.
+//! Times how long zui takes to build one frame of a scene and prints one
+//! JSON object with the fields the gpui side prints. A sample is one
+//! `window.frame()` after the state change on the testing backend, with no
+//! GPU, and under `scroll` also the `window.dispatch` of the wheel. The
+//! `text` variant's testing text stack draws glyphs as boxes.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -295,10 +288,8 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
     };
 }
 
-/// The frames `check` times of each size of the grid, of the table, of the
-/// paragraph, of the gradients, of the boxes, of the pictures, of the
-/// seek bar and of the blocks, after a tenth as many to warm up. The
-/// grid's are the ones `bench/run.sh` gives it.
+/// The frames `check` times of each scene, after a tenth as many to warm
+/// up. The grid's are the ones `bench/run.sh` gives it.
 const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 } });
 
 /// What `check` writes as the new baseline: every count it measured, for a

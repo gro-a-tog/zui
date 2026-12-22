@@ -1,8 +1,5 @@
-//! The examples of css-values-4 on units and math functions that a page
-//! can show, from a sheet read at run time: boxes sized in `em`, `rem`,
-//! `lh`, `vw`, `vh` and `vmin`, a percentage of a font size and `larger`,
-//! and `calc()`, `max()`, `clamp()`, `round()`, `mod()` and `hypot()` over
-//! them, each computed for its element at restyle.
+//! The examples of css-values-4 on units and math functions that a page can
+//! show, from a sheet read at run time, each computed at restyle.
 
 const zui = @import("zui");
 

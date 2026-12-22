@@ -1,7 +1,5 @@
-//! Each shape of `clip-path` from a sheet read at run time: an inset with
-//! rounded corners, a circle, an ellipse off center, and a polygon, each
-//! cutting three children, the middle one wider than the box, as
-//! `paint-clip-shapes` declares them in Zig.
+//! Each shape of `clip-path` from a sheet read at run time, each cutting
+//! three children, the middle one wider than the box.
 
 const zui = @import("zui");
 

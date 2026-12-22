@@ -1,9 +1,6 @@
 //! Cells that span columns and rows, from HTML's colspan and rowspan and
-//! zui's `column_span` and `row_span`, in a table a sheet read at run time
-//! styles: a wide cell widens the columns it spans by their largest widths,
-//! and a tall one adds what its rows lack to its last row (CSS 2.2 sections
-//! 17.5.2.2 and 17.5.3). The page's rows have no group, which HTML gives
-//! them and CSS makes, and both lay out the same.
+//! zui's `column_span` and `row_span` (CSS 2.2 sections 17.5.2.2 and
+//! 17.5.3). The page's rows have no group, which HTML adds and CSS makes.
 
 const zui = @import("zui");
 

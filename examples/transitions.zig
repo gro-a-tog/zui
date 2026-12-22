@@ -1,17 +1,8 @@
-//! Opens a window with three changes that show as view transitions: a list
-//! whose rows glide to their new places when it is reordered, a card that
-//! grows into a page and back, and a panel that slides over the last one.
-//! Each is a name that `examples/transitions.css` gives an element and one
-//! call of `Ui.startViewTransition` where the click changes the state.
-//!
-//! The frame of a click keeps what the window drew, runs the body, and
-//! starts the pictures. No frame after it runs app code until the
-//! transition ends. When the window closes the example logs how often the
-//! app woke, how many frames it drew, and how many times a view's body ran.
-//!
-//! Under the panel a chip says what the transition of its own color did
-//! last. The view asks with `Ui.motionEvent`, and its body runs once when
-//! the color starts to change and once when it has arrived.
+//! Three view transitions: a list whose rows glide to their new places, a
+//! card that grows into a page and back, and a panel that slides over the
+//! last. Each is a name `examples/transitions.css` gives an element and one
+//! call of `Ui.startViewTransition`, and no frame after the click runs app
+//! code. A chip reads its own color transition with `Ui.motionEvent`.
 
 const std = @import("std");
 const zui = @import("zui");

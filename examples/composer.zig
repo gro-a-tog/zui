@@ -1,18 +1,8 @@
-//! Opens a chat's composer under its messages: a text area that is one row
-//! high while its text is short, grows as lines are typed up to three rows,
-//! and scrolls past that. Enter sends the message and Shift with Enter
-//! breaks its line, which the window's keymap says with
-//! `zui.field.enter_sends`, as the area itself binds no Enter.
-//!
-//! The area takes text, pictures and files from the clipboard. A pasted
-//! picture shows as a thumbnail above the text until the message is sent,
-//! and then in the message. A pasted file shows as its path. A click on a
-//! picture in a message puts it on the clipboard, where this window and any
-//! other program paste it from.
-//!
-//! The program logs each attachment and each message it sends, and when the
-//! window closes, how often the app woke, how many frames it drew, and how
-//! many times a view's body ran.
+//! A chat's composer under its messages: a text area that grows from one
+//! row to three and then scrolls. Enter sends and Shift+Enter breaks the
+//! line, as the keymap `zui.field.enter_sends` says, since the area binds no
+//! Enter. Pasted pictures and files attach to the draft, and a click on a
+//! picture in a message copies it to the clipboard.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

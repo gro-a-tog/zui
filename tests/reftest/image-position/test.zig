@@ -1,8 +1,5 @@
-//! Pictures placed by CSS's `object-position`: a row of squares of 64
-//! pixels that show a picture of 32 by 16 texels at its own size at the top
-//! left, the bottom right, `25% 75%` and `10px -4px`, and a row where it
-//! covers the square from the left and from the right, and is contained at
-//! the bottom and at the top left.
+//! Pictures placed by `object-position` at their own size, covering and
+//! contained.
 
 const zui = @import("zui");
 

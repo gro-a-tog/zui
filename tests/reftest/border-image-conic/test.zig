@@ -1,9 +1,6 @@
-//! Conic gradients in border images, each slice of which css-backgrounds-3
-//! stretches into its region by more one way than the other: a wheel of
-//! colors sliced at 30 and drawn 16 wide, its middle filled; soft stripes of a
-//! repeating conic gradient; and a wheel whose center lies off the middle.
-//! A slice turns each angle of the gradient with it, as WebKit's picture
-//! of the gradient does when it is stretched. The body names no image.
+//! Conic gradients in border images, whose slices css-backgrounds-3
+//! stretches into their regions. A slice turns each angle of the gradient
+//! with it, as WebKit's picture of the gradient does when stretched.
 
 const zui = @import("zui");
 

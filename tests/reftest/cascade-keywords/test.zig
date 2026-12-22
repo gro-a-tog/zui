@@ -1,9 +1,6 @@
-//! The CSS-wide keywords in a sheet read at run time: `initial` gives a
-//! property the value its specification starts it at, which for
-//! `flex-direction` and `align-items` is not zui's default, `inherit` takes
-//! the parent's, `unset` takes either, `revert` rolls back to zui's
-//! defaults, and `revert-layer` to the layers before, from a normal and
-//! from an important declaration.
+//! The CSS-wide keywords in a sheet read at run time: `initial`, `inherit`,
+//! `unset`, `revert` to zui's defaults, and `revert-layer`. The initial
+//! `flex-direction` and `align-items` differ from zui's defaults.
 
 const zui = @import("zui");
 

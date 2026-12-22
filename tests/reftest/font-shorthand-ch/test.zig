@@ -1,9 +1,6 @@
 //! `ch` from a sheet read at run time is the advance of "0" in each
-//! element's own font, which the `font` shorthand sets: bars 10ch wide in
-//! Inter, the generic serif and the generic monospace at one size, 22ch of
-//! monospace at another, a padding in `ch`, and a family that a later rule
-//! sets. The machine's fonts stay on, so that both sides find the same
-//! installed serif and monospace faces.
+//! element's own font, which the `font` shorthand sets. System fonts stay
+//! on so that both sides find the same installed faces.
 
 const zui = @import("zui");
 

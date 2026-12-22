@@ -1,25 +1,8 @@
-//! Call site 5 of the design: a menu anchored to a button, in a window with
-//! a page under it.
-//!
-//! A click on `•••` opens the menu 4 below the button, in the top layer,
-//! over the page that the window declares after the bar. Opening it moves
-//! the focus to its first item. Escape, a press outside it, or a choice
-//! closes it, and the focus goes back to the button. A press outside
-//! reaches nothing under the menu, so the page counts no click for it. The
-//! arrows move the focus through the items and wrap, and F2, Ctrl+D and
-//! Delete choose an item from the keyboard. The page shows what the menu
-//! did to the document.
-//!
-//! When the window closes, the example logs how often the app woke, how
-//! many frames it drew and how many times a view's body ran, and the
-//! document's state.
-//!
-//! `DocMenu` is the design's own, but for what the API names otherwise:
-//! `zui.input.keymap` and its kin for `zui.keymap`, `focus` for `focused`,
-//! no `actions` field, since `Ui.takeAction` takes the actions that the
-//! element's key context binds, and one element around the trigger and the
-//! menu, since a body declares one element at its top.
-//! `examples/inspector.zig` mounts it too.
+//! A menu anchored to a button, over a page. `•••` opens it in the top
+//! layer with the focus on its first item, and Escape, a press outside or a
+//! choice closes it and gives the focus back. A press outside reaches
+//! nothing under the menu, the arrows move through the items, and F2,
+//! Ctrl+D and Delete choose one. `examples/inspector.zig` mounts it too.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -59,7 +42,7 @@ pub const theme = struct {
     pub const popover_shadow: zui.style.Shadow = .{ .offset = .{ .x = 0, .y = 4 }, .blur = 16, .color = .rgba(0x00000040) };
 };
 
-// 5. A menu anchored to a button. It closes on an outside press and on Escape,
+// A menu anchored to a button. It closes on an outside press and on Escape,
 // bound to `dismiss` in the "menu" context. Opening it moves focus inside;
 // closing it returns focus to the trigger.
 

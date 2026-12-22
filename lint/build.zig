@@ -1,14 +1,8 @@
-//! Builds zlinter and runs it over zui, one directory up, with the rules
-//! of its that std follows and the project's own rules in `rules/`.
-//!
-//! The linter is a package of its own so that zui's build never compiles
-//! its build script: a dependency listed in zui's `build.zig.zon` has its
-//! `build` function compiled into every `zig build`, in zui and in every
-//! project that depends on zui. Here a linter that lags a newer Zig fails
-//! `zig build lint` and nothing else.
-//!
-//! A built-in rule is in the set when std's own code follows it. README.md
-//! in this directory has the numbers for each rule, on and off.
+//! Builds zlinter and runs it over zui, one directory up, with the rules of
+//! its that std follows and the project's own rules in `rules/`. It is a
+//! package of its own since a dependency in zui's `build.zig.zon` has its
+//! `build` compiled into every `zig build` of zui and its dependents, so a
+//! linter that lags Zig fails only `zig build lint`. README.md has each rule.
 
 const std = @import("std");
 const zlinter = @import("zlinter");
@@ -17,16 +11,15 @@ const zlinter = @import("zlinter");
 /// root. This is the only list: every other Zig file that git does not
 /// ignore is linted.
 const unlinted: []const []const u8 = &.{
-    // The decision trail: design candidates, prototypes and probes kept as
-    // evidence, which were never meant to compile.
+    // Design candidates and prototypes kept as evidence, which need not
+    // compile.
     ".audit",
     // The gpui side of the benchmark, which is Rust.
     "bench/gpui",
 };
 
-/// The project's own rules, each in `rules/<name>.zig` with its tests. The
-/// first three come from tako's lint package. The others were ziglint's,
-/// whose number README.md gives beside each.
+/// The project's own rules, each in `rules/<name>.zig` with its tests: the
+/// first three from tako's lint package, the others from ziglint.
 const own_rules = [_][]const u8{
     "no_name_prefix",
     "no_c_outside_ffi",

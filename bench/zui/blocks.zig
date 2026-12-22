@@ -1,20 +1,8 @@
-//! The blocks scene: a thousand blocks in block flow, the page that
-//! `.audit/probes/layout-block/cost.zig` lays out, in a window whose width
-//! changes each frame, so that every frame lays the view out again, paints
-//! it and composes the scene, and runs no body.
-//!
-//! A block container as wide as the window holds the blocks, each 20 high
-//! with a top margin of 10 and a bottom margin of 6, which collapse between
-//! siblings, every third half as wide and centered by `auto` margins. The
-//! window is 800 wide in an even frame and 801 in an odd one.
-//!
-//! The benchmark had no scene that lays out block flow, so a cost that
-//! landed there reached no count: between 2026-12-01 and 2026-12-18 a
-//! layout of this page grew by 57%, and only the probe saw it
-//! (`.audit/probes/block-cost-history/`). Modelled on `boxes.zig`, which
-//! made the positioned boxes' page a scene for the same reason, and whose
-//! JSON printing follows `gradients.zig`; both take their samples with
-//! `Samples.zig`.
+//! The blocks scene: a thousand blocks in block flow, each 20 high with
+//! margins of 10 and 6 that collapse between siblings, every third half as
+//! wide and centered by `auto` margins. The window is 800 wide in an even
+//! frame and 801 in an odd one, so every frame lays out, paints and
+//! composes again, and runs no body.
 
 const std = @import("std");
 const Io = std.Io;

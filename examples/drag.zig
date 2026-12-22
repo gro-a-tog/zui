@@ -1,19 +1,8 @@
-//! Drag and drop, inside a window and between programs.
-//!
-//! The window has a card that carries a value of the app's own type, with
-//! a ghost that follows the pointer while it is dragged, a bin that takes
-//! cards, a zone that takes files from any program, and a chip of text
-//! that goes on to other programs once it is dragged out of the window.
-//! Each element that takes a drop lights up while a drag it takes is over
-//! it, and shows what was dropped on it.
-//!
-//! With `--file <path>` the program opens instead a small window of a
-//! fixed size, which a compositor that tiles shows over others, holding a
-//! chip that carries that file. Dragged out of its window, the file goes
-//! to the system as a `text/uri-list`, and another program, such as the
-//! first window, takes it as a path.
-//!
-//! Each drop is logged, so that a test can read what arrived.
+//! Drag and drop, inside a window and between programs: a card that carries
+//! a value of the app's own type, a bin that takes cards, a zone that takes
+//! files from any program, and a chip of text for other programs. Each drop
+//! is logged. `--file <path>` opens instead a small window with a chip that
+//! carries that file out as a `text/uri-list`.
 
 const std = @import("std");
 const zui = @import("zui");

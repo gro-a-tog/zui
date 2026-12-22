@@ -1,7 +1,5 @@
-//! Boxes that a keyframe animation of the padding, the border width and
-//! the radius holds at 0, 0.5, 1 and 1.5 seconds of 2, around a fixed
-//! square, tiles with nothing inside them whose opacity an animation holds
-//! at the same times, and rows of squares whose gap one holds.
+//! Padding, border width, radius, opacity and gap held by keyframe
+//! animations at 0, 0.5, 1 and 1.5 seconds of 2.
 
 const zui = @import("zui");
 

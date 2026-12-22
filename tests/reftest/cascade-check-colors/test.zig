@@ -1,9 +1,5 @@
 //! The examples of css-color-4 on computed colors that a page can show,
-//! from a sheet read at run time: lime written four ways, `currentcolor`
-//! from the element's own color and from the color it inherits, a border
-//! whose color is the initial `currentcolor`, names and functions in any
-//! case with `calc()` and clamping inside, colors of other spaces, and a
-//! mix whose missing hue takes the other color's.
+//! from a sheet read at run time.
 
 const zui = @import("zui");
 

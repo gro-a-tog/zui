@@ -1,8 +1,6 @@
 //! `float` and `clear` take the inline sides of css-logical-1 from a sheet
-//! read at run time, which name a side of the containing block: its left
-//! where it reads left to right, and its right where it reads right to
-//! left. A float that reads right to left itself, in a block that reads
-//! left to right, floats to the left.
+//! read at run time, which name a side of the containing block, whatever
+//! the float's own direction.
 
 const zui = @import("zui");
 

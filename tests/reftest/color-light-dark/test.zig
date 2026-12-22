@@ -1,8 +1,5 @@
 //! `light-dark()` and the relative colors of css-color-5 under
-//! `color-scheme: light dark` in a window that prefers light: the first row
-//! takes the light colors, as does the row that offers light alone, and the
-//! row that offers dark alone takes the dark ones. A relative color reads
-//! the color `light-dark()` picks, and `currentcolor` the picked text color.
+//! `color-scheme: light dark` in a window that prefers light.
 
 const zui = @import("zui");
 
@@ -17,9 +14,8 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
 
 const swatches = [_][]const u8{ "pick", "text", "relative", "mix", "nested" };
 
-/// The classes of each row and of each cell in it, made once, so that the
-/// page declares its elements in loops that run rather than ones the
-/// compiler unrolls.
+/// Made once, so that the page declares its elements in loops that run
+/// rather than ones the compiler unrolls.
 const row_classes = [_][]const zui.Tape.Class{
     classes(&.{"row"}),
     classes(&.{ "row", "only-light" }),

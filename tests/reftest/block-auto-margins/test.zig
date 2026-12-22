@@ -1,8 +1,6 @@
-//! `auto` margins across a block: two center a block with a width, one
-//! takes all that is left, a block with none is over-constrained and keeps
-//! its left margin, `auto` margins beside an `auto` width are zero, and a
-//! block wider than its container has `auto` margins of zero (CSS 2.2
-//! sections 10.3.3 and 10.4).
+//! `auto` margins across a block (CSS 2.2 sections 10.3.3 and 10.4): they
+//! center a block, take what is left, give way when over-constrained, and
+//! are zero beside an `auto` width or in a block wider than its container.
 
 const zui = @import("zui");
 

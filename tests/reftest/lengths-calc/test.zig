@@ -1,7 +1,5 @@
 //! A `calc()` of a length and a percentage in every property that takes
-//! one, from a sheet read at run time: a margin, a minimum and a maximum
-//! width, two flex bases, the insets of two boxes out of flow, and a grid
-//! item's width, margin and height, each resolved against its own basis
+//! one, from a sheet read at run time, each resolved against its own basis
 //! as css-values-4 §10.9 keeps both parts.
 
 const zui = @import("zui");

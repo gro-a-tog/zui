@@ -1,7 +1,6 @@
-//! Three selections that a click moves from the first row of a list to
-//! the third, each between two spacers whose heights move on curves of
-//! their own, held a quarter, half and three quarters of the way: the
-//! selection stretches down and its top follows.
+//! Three selections that a click moves down a list between spacers on
+//! curves of their own, held at three times: the selection stretches down
+//! and its top follows.
 
 const zui = @import("zui");
 

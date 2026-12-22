@@ -1,9 +1,6 @@
-//! Han whose language comes from the `lang` attribute of its element or of
-//! an element around it, as a page gives it, with no language from the
-//! program: the column says Simplified Chinese, which the first two lines
-//! inherit, the next two say their own, and the last says with an empty
-//! `lang` that its language is unknown, which takes the guess. It expects a
-//! process's locale that asks for no forms of Han, as `en_US.UTF-8` does.
+//! Han whose language comes from the `lang` attribute of its element or an
+//! ancestor, and an empty `lang` that takes the guess. It expects a locale
+//! that asks for no forms of Han, as `en_US.UTF-8` does.
 
 const zui = @import("zui");
 

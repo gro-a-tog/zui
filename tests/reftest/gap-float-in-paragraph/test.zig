@@ -1,7 +1,6 @@
-//! Floats declared among a paragraph's runs. Each leaves the line and goes
-//! to the top of the line that holds it, where the room there holds it
-//! beside the content before it, and to the top of the next line otherwise
-//! (CSS 2.2 section 9.5.1), and the lines beside it are shortened.
+//! Floats declared among a paragraph's runs go to the top of the line that
+//! holds them if there is room, else of the next line (CSS 2.2 section
+//! 9.5.1), and shorten the lines beside them.
 
 const zui = @import("zui");
 

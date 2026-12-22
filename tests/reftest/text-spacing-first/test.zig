@@ -1,7 +1,6 @@
 //! The spacing, the case and the family on `::first-line` and
-//! `::first-letter`, from a sheet read at run time: a first line in letter
-//! spacing, a first letter in another family, and both on one paragraph
-//! with a letter that floats. A first line in capitals has its own page.
+//! `::first-letter`, from a sheet read at run time, with a letter that
+//! floats.
 
 const zui = @import("zui");
 

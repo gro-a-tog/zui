@@ -1,13 +1,8 @@
-//! Opens one window of zui's icons: the nine of `zui.icon.set` at 16, 24 and
-//! 48 pixels, each on a tile, and under them a button whose icon and label
-//! take another color while the pointer is on it.
-//!
-//! The icons are elements that `ui.icon` declares, drawn as glyph records.
-//! Each takes its color from the text color the window hands down, as an
-//! inline SVG takes `currentColor`, and the button's hover look sets a
-//! color, so the pointer recolors its icon and its label and runs no app
-//! code. The body logs each time it runs, so the log shows that a hover
-//! adds no line, and a click adds two: the event pass and the render.
+//! zui's icons: the nine of `zui.icon.set` at 16, 24 and 48 pixels, and a
+//! button whose icon and label recolor under the pointer. Each icon, which
+//! `ui.icon` declares, takes the text color the window hands down, as an
+//! inline SVG takes `currentColor`, so a hover recolors it and runs no app
+//! code.
 
 const std = @import("std");
 const zui = @import("zui");

@@ -1,7 +1,5 @@
-//! Four tiles whose background and text color a click on the page turns
-//! from red and black to blue and white in a second, held 100, 350, 600 and
-//! 850 milliseconds in: one transition of each, three of them started part
-//! of the way in by a negative delay.
+//! Tiles whose background and text color a transition turns in a second,
+//! held at four times, some started part way by a negative delay.
 
 const zui = @import("zui");
 
@@ -14,8 +12,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

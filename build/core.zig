@@ -1,9 +1,6 @@
-//! The libraries the core module imports.
-//!
-//! The build makes more than one copy of the core: the one a dependent
-//! project imports, and a release copy for the benchmark, since a module is
-//! compiled in the mode it was made with. Every copy gets its imports here,
-//! so a library the core gains reaches all of them.
+//! The libraries the core module imports. Every copy of the core gets them
+//! here: the one a dependent imports, and the release copy of the benchmark,
+//! since a module is compiled in the mode it was made with.
 
 const std = @import("std");
 

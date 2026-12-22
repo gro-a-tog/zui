@@ -4,8 +4,7 @@
 
 const zui = @import("zui");
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 /// A transition of the color over a second, at an even pace.

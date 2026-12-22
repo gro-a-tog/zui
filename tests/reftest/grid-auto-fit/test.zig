@@ -1,7 +1,4 @@
 //! An auto-fit repeat whose empty columns collapse, centered.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `auto-fit-centered` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

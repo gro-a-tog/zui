@@ -1,9 +1,6 @@
-//! Two scroll containers scrolled as far down as they go. Each holds a box
-//! 60 high in flow and an absolute box 150 down, placed against the
-//! container itself in the first and against a positioned box inside it in
-//! the second. An absolute box placed against the container or against a
-//! box inside it adds to its scrollable overflow (css-overflow-3 section
-//! 2.2), so each scrolls to that box's bottom and shows it.
+//! Two scroll containers scrolled to the end, each with an absolute box
+//! placed against the container or a box inside it, which adds to the
+//! scrollable overflow (css-overflow-3 section 2.2).
 
 const zui = @import("zui");
 const style = zui.style;

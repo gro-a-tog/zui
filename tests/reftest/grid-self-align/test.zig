@@ -1,7 +1,4 @@
 //! Items aligned in their areas, by the container and by themselves, with auto margins and a maximum.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `self-align` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

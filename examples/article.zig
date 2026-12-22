@@ -1,19 +1,8 @@
-//! Opens one window of an article styled by `examples/article.css`, whose
-//! paragraphs take their first lines and first letters from the sheet's
-//! `::first-line` and `::first-letter` rules (css-pseudo-4 §2). The first
-//! paragraph opens on a drop cap, a first letter that floats beside its
-//! first lines, and sets its first line larger and heavier, so that the
-//! line breaks where that face breaks it. The second marks its first line
-//! with a background, across a span that runs past the line's end, and the
-//! third takes the punctuation before its first letter with it.
-//!
-//! The pointer over the first paragraph turns its first line another
-//! color, which restyles the view and runs no body. The view declares only
-//! classes and texts, so the looks of the first lines and letters come
-//! from the sheet alone.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew, and how many times a view's body ran.
+//! An article styled by `examples/article.css`, whose paragraphs take their
+//! first lines and letters from `::first-line` and `::first-letter`
+//! (css-pseudo-4 §2): a drop cap that floats beside its lines, a larger
+//! first line that breaks where its face breaks it, and a first line marked
+//! with a background. A hover restyles the first line and runs no body.
 
 const std = @import("std");
 const zui = @import("zui");

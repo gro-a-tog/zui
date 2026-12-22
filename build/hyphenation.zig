@@ -1,20 +1,12 @@
-//! The build steps of hyphenation: `-Dhyphenation`, which names the
-//! languages whose patterns `hyphens: auto` breaks words by, and the
-//! library hyphenz, which compiles those patterns into the program.
-//!
-//! The option is a list of hyphenz's tags, such as `-Dhyphenation=en-us
-//! -Dhyphenation=de-1996`. Not given, it is American and British English,
-//! which the owner chose on 2026-12-14. `all` is every language hyphenz
-//! has, and an empty list, `-Dhyphenation=`, is none. A project that
-//! fetches zui names its languages where it names zui in `b.dependency`,
-//! as `.hyphenation = @as([]const []const u8, &.{ "en-us", "fr" })`.
-//!
-//! hyphenz is a lazy dependency that a build with a language fetches, as
-//! `video.zig` fetches FFmpeg's bindings only with `-Dvideo`. A program
-//! that names no language fetches and links nothing of it, and its texts
-//! break under `hyphens: auto` as they do under `manual`. Each language's
-//! patterns carry a license of their own, which hyphenz's `languages.zig`
-//! names.
+//! The build steps of hyphenation: the library hyphenz, which compiles in
+//! the patterns of the languages `hyphens: auto` breaks words by, and
+//! `-Dhyphenation`, which names them by hyphenz's tags, as in
+//! `-Dhyphenation=en-us -Dhyphenation=de-1996`. Not given, it is American
+//! and British English; `all` is every language, and `-Dhyphenation=` none.
+//! A project that fetches zui passes `.hyphenation = @as([]const []const u8,
+//! &.{ "en-us", "fr" })` to `b.dependency`. With no language, hyphenz is not
+//! fetched and `hyphens: auto` breaks as `manual` does. Each language's
+//! patterns carry their own license, which hyphenz's `languages.zig` names.
 
 const std = @import("std");
 
@@ -37,9 +29,8 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
         .optimize = zui.optimize orelse .debug,
         .languages = languages,
     }) catch return;
-    // hyphenz builds the program that compiles the patterns in the safe
-    // mode, and Zig's own code generator builds it, as it builds every
-    // program of the safe mode (build/wpt.zig says why).
+    // hyphenz builds its pattern compiler in the safe mode, which Zig's own
+    // code generator builds far faster than LLVM with the same checks.
     hyphenz.artifact("hyphenz-compile").use_llvm = false;
     zui.addImport("hyphenz", hyphenz.module("hyphenz"));
 }

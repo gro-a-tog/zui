@@ -1,8 +1,6 @@
-//! Paths that a view's code builds, filled: a star whose one contour
-//! crosses itself and two squares one inside the other, each by the nonzero
-//! and the even-odd rule, then a heart of cubic curves, a parabola of a
-//! quadratic one, a circle of two arcs, and a large arc beside an arc of a
-//! turned ellipse, as SVG's path data draws them in the page.
+//! Paths that a view's code builds, filled by the nonzero and the even-odd
+//! rule, with cubic and quadratic curves and arcs, as SVG's path data draws
+//! them.
 
 const std = @import("std");
 const zui = @import("zui");

@@ -1,21 +1,8 @@
-//! Opens one window of text shadows and of a decoration in motion, every
-//! one of them given by `examples/shadows.css`:
-//!
-//! - A heading over `examples/images.png` casts two shadows, a soft dark
-//!   one that a Gaussian blurs and a sharp blue one under it, which
-//!   css-text-decor-3 §4 paints under the text, the first on top.
-//! - A link turns from blue to red in two seconds while the pointer is
-//!   over it, and back when the pointer leaves, its underline in
-//!   currentcolor moving with its text.
-//!
-//! No code of the program runs while the link moves. When the window
-//! closes it logs how often the app woke, how many frames it drew, and how
-//! many times a view's body ran, which stays at one however often the
-//! pointer crosses the link.
-//!
-//! Modelled on `examples/motion.zig`, whose sheet moves everything and
-//! which logs the same counters, and on `examples/images.zig` for the
-//! picture.
+//! Text shadows and a decoration in motion from `examples/shadows.css`: a
+//! heading over a picture casts a blurred dark shadow and a sharp blue one,
+//! painted as css-text-decor-3 §4 orders them, and a link turns red in two
+//! seconds under the pointer, its `currentcolor` underline with it. No code
+//! of the program runs while the link moves.
 
 const std = @import("std");
 const zui = @import("zui");

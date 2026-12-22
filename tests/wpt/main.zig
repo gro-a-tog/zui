@@ -4,23 +4,16 @@
 //!     wpt worker <root> <test>...
 //!     wpt draw <root> <page> <out.png> [<root of the page>]
 //!
-//! `run` finds the reference tests under `css/` of the checkout at
-//! `<root>` by the manifest's rules (`manifest.zig`), runs them in worker
-//! processes, writes `results.tsv` and `summary.md` to `<out>`, and fails
-//! naming each test that `<record>` lists as passing and that did not pass,
-//! and each test that crashed zui. `--quick` runs only the recorded tests
-//! and those `<crashes>` lists, the tests that once crashed zui, so that a
-//! crash at any of their places shows. `--gains` writes to `<file>` the
+//! `run` finds the reference tests under `css/` of the checkout at `<root>`
+//! (`manifest.zig`), runs them in worker processes, writes `results.tsv`
+//! and `summary.md` to `<out>`, and fails on each test `<record>` lists
+//! that did not pass and on each crash. `--quick` runs only the recorded
+//! tests and those `<crashes>` lists. `--gains` writes to `<file>` the
 //! record with each new pass added, leaving out the tests `<flaky>` lists.
 //!
-//! A worker runs the tests it is given in order and prints one line for
-//! each as it finishes, so that when a test crashes zui or hangs, the
-//! driver knows which, counts it as a failure with that cause, and starts
-//! a worker for the rest. `draw` writes zui's picture of one page.
-//!
-//! The driver's workers follow `std.process.run` in std/process.zig, which
-//! spawns a child and reads its output with a `MultiReader`, and its
-//! report follows `tests/reftest/main.zig`'s.
+//! A worker prints one line per test as it finishes, so the driver knows
+//! which test crashed or hung and starts a worker for the rest. `draw`
+//! writes zui's picture of one page.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -56,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len < 3) usage(args[0]);
     const cwd = Io.Dir.cwd();
     // `draw` takes a root of its own after its page and picture, for a
-    // page outside the checkout, such as a probe's.
+    // page outside the checkout.
     const root_path = if (std.mem.eql(u8, args[1], "draw") and args.len == 6) args[5] else args[2];
     var root = cwd.openDir(io, root_path, .{}) catch |err|
         std.process.fatal("cannot open the checkout of web-platform-tests at {s}: {t}; tests/wpt/fetch.sh makes it", .{ root_path, err });
@@ -276,7 +269,6 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     try group.await(io);
     const finished = Io.Clock.awake.now(io);
 
-    // The report.
     var out_dir = try cwd.createDirPathOpen(io, options.out_path, .{});
     defer out_dir.close(io);
     var tsv: Io.Writer.Allocating = .init(gpa);
@@ -291,7 +283,6 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     try writeSummary(&summary.writer, arena, tests.items, results);
     try out_dir.writeFile(io, .{ .sub_path = "summary.md", .data = summary.written() });
 
-    // The guard.
     var regressions: std.ArrayList([]const u8) = .empty;
     var crashed: std.ArrayList([]const u8) = .empty;
     var passes: usize = 0;
@@ -609,7 +600,6 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
     }
     try writeRow(w, "**total**", totals);
 
-    // The details of the tests that do not run, by reason.
     try w.writeAll("\n## Why tests do not run\n\n");
     for (columns[4..]) |reason| {
         var details: std.array_hash_map.String(usize) = .empty;
@@ -626,7 +616,6 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
         try w.writeAll("\n");
     }
 
-    // The causes of failures in the specifications with the most failures.
     try w.writeAll("\n## Causes of failure by specification\n\n");
     try w.writeAll("A cause is what zui dropped from a failing test's sheet: what its parser does not read (`unknown_property`, `unknown_pseudo_class` and so on), or a declaration whose property it does not draw or whose value it cannot read (`skipped property`, `skipped value`), less the properties of counters, lists and `content`, which zui reads outside the cascade. A declaration inside a group rule whose condition zui does not decide is `skipped condition`. A crash or a timeout counts as a cause of its own. A failure with none is one zui read in full and drew otherwise.\n\n");
     const Ranked = struct { spec: []const u8, fails: usize };

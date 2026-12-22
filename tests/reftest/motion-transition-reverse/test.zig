@@ -1,7 +1,6 @@
-//! Four transitions that a click starts and a second click 500
-//! milliseconds later sends back, held 250 milliseconds after it: linear,
-//! eased in, delayed, and of a width, each reversed in the part of its
-//! duration it had come, as css-transitions-1 §3.1 says.
+//! Transitions that a second click sends back 500 milliseconds in, each
+//! reversed in the part of its duration it had come (css-transitions-1
+//! §3.1), held 250 milliseconds later.
 
 const zui = @import("zui");
 

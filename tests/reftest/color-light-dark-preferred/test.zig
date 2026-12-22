@@ -15,9 +15,8 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
 
 const swatches = [_][]const u8{ "pick", "text", "relative", "mix", "nested" };
 
-/// The classes of each row and of each cell in it, made once, so that the
-/// page declares its elements in loops that run rather than ones the
-/// compiler unrolls.
+/// Made once, so that the page declares its elements in loops that run
+/// rather than ones the compiler unrolls.
 const row_classes = [_][]const zui.Tape.Class{
     classes(&.{"row"}),
     classes(&.{ "row", "only-light" }),

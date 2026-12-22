@@ -1,10 +1,7 @@
-//! The build steps of CSS selector matching: the program that times it per
-//! element, which `.audit/probes/css-match/README.md` reads.
-//!
-//! The program is built in release mode with its own copy of zui in that
-//! mode, as build/bench.zig builds the benchmark, since a module is compiled
-//! in the mode it was made with. It counts instructions with the counter of
-//! the benchmark, bench/zui/Counter.zig, as a module of its own.
+//! The build steps of CSS selector matching: a program that times it per
+//! element in instructions, with the benchmark's counter. It is built in
+//! release mode with its own copy of zui, as build/bench.zig builds the
+//! benchmark, since a module is compiled in the mode it was made with.
 
 const std = @import("std");
 

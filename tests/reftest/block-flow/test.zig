@@ -1,7 +1,6 @@
-//! Blocks stack down a block container: a block whose width is `fit`
-//! fills the content box less its margins, one with a width keeps it, a
-//! border and padding take room inside, and a flex container is a
-//! block-level box among them (CSS 2.2 sections 9.4.1 and 10.3.3).
+//! Blocks stack down a block container with `fit` and fixed widths,
+//! borders, padding and a flex container among them (CSS 2.2 sections 9.4.1
+//! and 10.3.3).
 
 const zui = @import("zui");
 

@@ -1,7 +1,6 @@
-//! Six bars that a click grows with the timing function spring(1 199.25 11
-//! 5.5), held 100 milliseconds in, each further in by a negative delay, so
-//! that the page samples the spring before, at and after its first swing
-//! past the end.
+//! Six bars that a click grows with spring(1 199.25 11 5.5), held at
+//! negative delays so that the page samples the spring before, at and
+//! after its first swing past the end.
 
 const zui = @import("zui");
 
@@ -14,8 +13,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

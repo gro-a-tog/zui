@@ -1,13 +1,8 @@
-//! Opens one window with a form of two text fields that a sheet styles by
-//! their states and pseudo-elements. The name is required: once the person
-//! leaves it empty it shows `:user-invalid`, a pink field with a red
-//! border, and once it holds text it is valid again. Its placeholder takes
-//! the green of `::placeholder`, and a selection in it the pink of
-//! `::selection`. The second field is optional and keeps its own look.
-//!
-//! The app owns the texts and the fields' carets. When the window closes it
-//! logs how often the app woke, how many frames it drew, and how many times
-//! a view's body ran.
+//! A form of two text fields that a sheet styles by their states and
+//! pseudo-elements. The required name shows `:user-invalid` once it is
+//! left empty, its placeholder takes the color of `::placeholder`, and a
+//! selection in it that of `::selection`. The app owns the texts and the
+//! fields' carets.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

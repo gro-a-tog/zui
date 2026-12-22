@@ -1,12 +1,7 @@
-//! The wrapping of a paragraph acts on every line, whatever room each line
-//! has beside a float or under a `text-indent`. Beside a float, a word too
-//! long for the room there breaks within it under `overflow-wrap:
-//! anywhere`, and each row of a paragraph that does not wrap ends in an
-//! ellipsis at the edge of its own room. Under an indent, `hyphens`,
-//! `text-align: justify` and `text-align-last` act as on any paragraph,
-//! and a clamped block keeps two lines and ends the second in an ellipsis.
-//! `text-wrap: balance` balances the lines of an indented paragraph, the
-//! indent kept, and WebKitGTK leaves the lines beside a float as they are.
+//! The wrapping of a paragraph acts on every line, whatever room each has
+//! beside a float or under a `text-indent`: `overflow-wrap`, ellipses,
+//! `hyphens`, justification, clamping, and `text-wrap: balance` under an
+//! indent, since WebKitGTK does not balance the lines beside a float.
 
 const zui = @import("zui");
 

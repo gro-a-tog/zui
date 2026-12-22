@@ -1,7 +1,5 @@
 //! Masks of more than one layer from a sheet read at run time, as
-//! css-masking-1 composites them: a bar over a disc added, intersected,
-//! subtracted and excluded, a mask of luminance, the mask shorthand with a
-//! clip and an origin, and a layer placed by four values.
+//! css-masking-1 composites them, a mask of luminance, and the shorthand.
 
 const zui = @import("zui");
 

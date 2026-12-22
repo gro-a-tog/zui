@@ -1,8 +1,6 @@
 //! `text-overflow: ellipsis` acts only on the rows of the block that sets
-//! it, and only where that block clips its overflow (css-overflow-3 §3.2):
-//! the first block's row ends in an ellipsis, the second's, whose overflow
-//! is visible, runs on, and the row of the block inside the third is cut
-//! by its clip with no ellipsis, since CSS does not inherit the property.
+//! it, and only where that block clips (css-overflow-3 §3.2), since CSS
+//! does not inherit it.
 
 const zui = @import("zui");
 

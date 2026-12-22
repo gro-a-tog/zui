@@ -1,7 +1,6 @@
-//! What any element declares of its own box: `box_sizing`, a minimum and a
-//! maximum, a percent maximum, an aspect ratio from a width and from a
-//! height, margins, a border that takes layout space, and a percent margin,
-//! which is of the parent's width.
+//! What any element declares of its own box: `box_sizing`, limits, aspect
+//! ratios, margins and a border that takes layout space. A percent margin
+//! is of the parent's width.
 
 const zui = @import("zui");
 

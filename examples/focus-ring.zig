@@ -1,17 +1,8 @@
-//! A menu and a modal dialog that a sheet styles: a blue ring shows on an
-//! element only while it matches `:focus-visible`, and a pale background
-//! shows on it while it matches `:focus`, so a picture tells the focus that
-//! shows from the focus that does not.
-//!
-//! A click on `Actions` opens a menu of three items under it, whose first
-//! item takes the focus as it opens. A click on an item, a press outside
-//! it or Escape closes it, and the focus goes back to `Actions`. A click on
-//! `Ask` opens a dialog whose `Keep` takes the focus, and its buttons,
-//! Escape or a press on its backdrop close it, and the focus goes back to
-//! `Ask`. Used with the pointer alone, neither rings anything; with Tab,
+//! A menu and a modal dialog styled by a sheet: a blue ring shows while an
+//! element matches `:focus-visible`, and a pale background while it matches
+//! `:focus`. Used with the pointer alone, neither rings anything; with Tab,
 //! Enter, the arrows and Escape, each focus they reach rings, as a browser
-//! shows the focus (.audit/probes/focus-visible/README.md). The line at the
-//! bottom says what the last click or key picked.
+//! shows it. The line at the bottom says what the last click or key picked.
 
 const std = @import("std");
 const zui = @import("zui");

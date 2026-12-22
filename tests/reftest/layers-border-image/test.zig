@@ -1,9 +1,6 @@
 //! Border images from a sheet read at run time, as css-backgrounds-3 draws
-//! them: a gradient sliced at its border's width, a gradient that fills the
-//! middle at half its slice, and a picture of nine squares stretched,
-//! repeated, rounded and spaced along the sides, set wider than its border,
-//! pushed outside the box, and given by the longhands. The body names no
-//! picture.
+//! them: sliced gradients and a picture of nine squares in each repeat
+//! mode, with widths, outsets and the longhands. The body names no picture.
 
 const zui = @import("zui");
 

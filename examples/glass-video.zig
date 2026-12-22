@@ -1,27 +1,8 @@
-//! Opens one window that plays a video behind glass: a pane whose
-//! `backdrop-filter` blurs the stripes of the page behind it, as the glass
-//! of a chat client's shell does, holds the picture and a row of buttons.
-//! A renderer draws the pane and everything in it into a texture of its
-//! own before it composites it, so the picture plays inside an effect
-//! group.
-//!
-//! The video is the file named on the command line, or
-//! `examples/video/clip.mp4`. The example reads the whole file into memory
-//! and plays it from there with `Player.openBytes`, as a program plays a
-//! video it decrypted: the decoder reads the bytes where they are, seeks in
-//! them as in a file, and nothing of them is written anywhere. The buttons
-//! play and pause it, move it to the middle of the video and back to its
-//! start, and a line under them says what the player was told last and
-//! where it then was.
-//!
-//! A build with no `-Dvideo` has no FFmpeg, and the window then plays 100
-//! made-up pictures, each two fields of color, and takes no file.
-//!
-//! `--play` starts playing at once. Each time the body runs it logs what
-//! the line says.
-//!
-//! Run it from the repository's root, since it names its sample by the
-//! path from there.
+//! A video behind glass: a pane whose `backdrop-filter` blurs the page
+//! behind it holds the picture, so it plays inside an effect group. It reads
+//! the file named on the command line, or `examples/video/clip.mp4` from the
+//! repository's root, into memory for `Player.openBytes`, as a program plays
+//! a video it decrypted. `--play` starts at once.
 
 const std = @import("std");
 const zui = @import("zui");

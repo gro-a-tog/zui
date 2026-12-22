@@ -1,15 +1,8 @@
-//! Opens one window styled only from `examples/styled.css`: a card on a
-//! shadow with a title, a count, three buttons and a faded note. Increment
-//! adds one to the count, Add ten, painted with a gradient, adds ten, and
-//! Reset sets it back to zero. The compiler parses the sheet, and each class
-//! it names becomes a constant that an element's box is built from.
-//!
-//! The buttons' hover, pressed and focus looks come from the sheet's
-//! `:hover`, `&:active` and `:focus` rules, and like any look they run no
-//! app code. Reset is disabled while the count is zero, and then shows the
-//! sheet's `&:disabled` look and takes neither a click nor the focus. When
-//! the window closes it logs how often the app woke, how many frames it
-//! drew, and how many times a view's body ran.
+//! A window styled only from `examples/styled.css`: a card with a title, a
+//! count and three buttons. The compiler parses the sheet, and each class
+//! becomes a constant that an element's box is built from. The buttons'
+//! `:hover`, `&:active`, `:focus` and `&:disabled` looks come from the
+//! sheet and run no app code.
 
 const std = @import("std");
 const zui = @import("zui");

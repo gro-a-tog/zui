@@ -1,8 +1,6 @@
 //! Percent insets and sizes of absolute elements are of the containing
-//! block's padding box, its height for `top`, `bottom` and `height` and its
-//! width for the others, and an axis whose two insets are `auto` keeps the
-//! static position (css-position-3 sections 3.2 and 2.2). A relative
-//! element's percent insets are of its containing block's content box.
+//! block's padding box, and a relative element's insets of its content box
+//! (css-position-3 sections 3.2 and 2.2).
 
 const zui = @import("zui");
 const style = zui.style;

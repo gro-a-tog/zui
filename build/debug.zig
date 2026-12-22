@@ -1,11 +1,8 @@
-//! The options of zui's checks of itself: `-Dstale-check`, which compiles
-//! in the check that every view a frame skipped would declare what the
-//! window shows, and `-Dhang-monitor`, which turns the monitor of a main
-//! loop that hangs on or off. `src/debug/root.zig` says what each does.
-//!
-//! The options reach the core through its `debug_options` import, made
-//! once and shared by every copy of the core, as `build/tracy.zig` shares
-//! `trace_options`.
+//! The options of zui's checks of itself: `-Dstale-check` compiles in the
+//! check that every view a frame skipped would declare what the window
+//! shows, and `-Dhang-monitor` turns the monitor of a hung main loop on or
+//! off. `src/debug/root.zig` says what each does. Every copy of the core
+//! shares one `debug_options` import.
 
 const std = @import("std");
 

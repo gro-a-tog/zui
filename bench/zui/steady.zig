@@ -1,25 +1,8 @@
-//! Starts a measurement of the benchmark the same way whoever runs it and
-//! from wherever, so that a scene counts the same instructions each time.
-//!
-//! The count of a frame moves with where the program's memory lies. The
-//! kernel places the strings of the environment and of the arguments at the
-//! top of the stack, so their length moves every address on the stack, and
-//! address space randomization moves the stack, the heap and the libraries
-//! by whole pages. A `memcpy` takes another path for an address with
-//! another alignment, and a hash map keyed by addresses fills in another
-//! order, so the gradients scene moved by 0.39% with the size of the
-//! environment (`.audit/probes/custom-speed/README.md`), and `bench-check`
-//! inside `capture.sh` of the verify-zui skill failed a scene that a plain
-//! shell passed.
-//!
-//! So a measurement starts the program again as
-//! `/proc/self/exe zui-bench <arguments>`, with an environment of one
-//! variable and with randomization off: the name the kernel records, the
-//! arguments and the environment are then the same bytes whatever started
-//! it, and so is every address. It does this through `std.process.replace`
-//! and `std.process.spawn` (std/process.zig), with the executable named
-//! apart from `argv[0]` by `Exe.explicit`. std has no wrapper for Linux's
-//! `personality`, so `turnOffRandomization` makes the system call.
+//! Starts a measurement the same way whoever runs it and from wherever, so
+//! a scene counts the same instructions each time: the count moves with
+//! where memory lies, which the environment's size and address space
+//! randomization move. It starts `/proc/self/exe zui-bench <arguments>`
+//! again with one variable in its environment and randomization off.
 
 const std = @import("std");
 const Io = std.Io;
@@ -58,9 +41,8 @@ pub fn isUnrandomized() bool {
 }
 
 /// Turns address space randomization off for every program this process
-/// starts from now on. A kernel that refuses leaves it on, and the counts
-/// then move by whole pages, which a measurement says by
-/// `isUnrandomized`.
+/// starts from now on, by the system call `personality`, which std does not
+/// wrap. A kernel that refuses leaves it on, which `isUnrandomized` says.
 pub fn turnOffRandomization() void {
     const persona = linux.syscall1(.personality, query_persona);
     if (linux.errno(persona) != .SUCCESS) return;

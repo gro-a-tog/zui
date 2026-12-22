@@ -1,20 +1,8 @@
-//! Call site 9 of the design: an inspector panel that slides shut and open
-//! again, beside the document menu of call site 5.
-//!
-//! The panel starts open, 280 wide. A click on `Inspector` narrows it to
-//! nothing and fades it out over 180 milliseconds that slow to a stop, and
-//! a second click brings it back the same way, from wherever it is. The
-//! chart inside keeps its width of 280, so the panel's clip cuts it while
-//! it moves. No frame of the slide runs app code: each lays the window out
-//! again from the tapes it kept and paints it. When the window closes, the
-//! example logs how often the app woke, how many frames it drew, how many
-//! times a view's body ran, and how many tapes were laid out and segments
-//! painted, which is how the slide shows that it ran no body.
-//!
-//! `Workspace` is the design's own, but for what the API names otherwise:
-//! a transition is a pointer to a `zui.style.Transition`, the easing is
-//! CSS's `cubic-bezier(0.33, 1, 0.68, 1)` for `.out_cubic`, and the chart
-//! is drawn with boxes, since zui has no canvas.
+//! An inspector panel that slides shut and open again beside the document
+//! menu of `examples/menu.zig`. A click on `Inspector` narrows it from 280
+//! to nothing and fades it over 180 milliseconds, and no frame of the slide
+//! runs app code: each lays out the kept tapes again and paints. On close
+//! it logs the frames, body runs, tapes laid out and segments painted.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -49,10 +37,10 @@ pub fn main(init: std.process.Init) !void {
 /// property that moves.
 const slide: zui.style.Transition = .{ .timing = .{ .eased = .{ .duration = .fromMilliseconds(180), .easing = .{ .bezier = .{ .x1 = 0.33, .y1 = 1, .x2 = 0.68, .y2 = 1 } } } } };
 
-// 9. An animated panel. zui interpolates from the current value whenever the
-// target changes, and no app code runs while it plays: each frame relays out
-// `Workspace` from its kept tape and patches the panel's opacity. The chart
-// inside has a fixed width, so only its placement moves.
+// An animated panel. zui interpolates from the current value whenever the
+// target changes, and no app code runs while it plays: each frame lays out
+// `Workspace` from its kept tape again. The chart inside has a fixed width,
+// so only its placement moves.
 
 const Workspace = struct {
     inspector_open: bool = true,
@@ -87,7 +75,7 @@ const Chart = struct {
     }
 };
 
-// 4. A component is a function over `*Ui`. Variants index a comptime table.
+// A component is a function over `*Ui`. Variants index a comptime table.
 // Interaction styles are paint-only: hover and press run no app code.
 
 pub const Variant = enum { primary, secondary, ghost, danger };

@@ -1,7 +1,5 @@
-//! A first child's top margin collapses with its parent's when no border
-//! or padding stands between them, and a last child's bottom margin with
-//! its parent's when the parent's height is `auto`, through any depth of
-//! blocks. A border or padding keeps the child's margin inside (CSS 2.2
+//! A first and a last child's margins collapse with their parent's when no
+//! border or padding stands between them, through any depth (CSS 2.2
 //! section 8.3.1).
 
 const zui = @import("zui");

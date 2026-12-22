@@ -1,17 +1,8 @@
 //! How the build runs a test binary: each time it is asked to, never from
-//! the cache.
-//!
-//! A cached run prints `cached` where the count of tests would be, so a
-//! proof that reads the count had to point the build at an empty cache and
-//! rebuild every library first, and sixteen recipes of the verification map
-//! did. A test that reads the machine, such as a display, a GPU or an
-//! environment variable, also answers for this run only. The binary still
-//! builds from the cache as any artifact does. Only its run is repeated,
-//! which takes seconds.
-//!
-//! The run is a `std.Build.Step.Run` with `has_side_effects` set, the field
-//! that std/Build/Step/Run.zig gives for a run whose result must not be
-//! cached.
+//! the cache, so that every run prints its count of tests and a test that
+//! reads the machine, such as a display, a GPU or an environment variable,
+//! answers for this run. The binary still builds from the cache. The run is
+//! a `std.Build.Step.Run` with `has_side_effects` set.
 
 const std = @import("std");
 
@@ -37,15 +28,11 @@ pub fn removeVariable(step: *std.Build.Step.Run, key: []const u8) void {
     step.removeEnvironmentVariable(key);
 }
 
-/// A run that sets or drops a variable takes its whole environment from
-/// the one that the build was configured in, which Zig keeps in its cache,
-/// and not from the command that runs it. On 2026-12-01 a `zig build --help`
-/// on the owner's desktop configured a worktree, and the keyboard tests then
-/// ran with the desktop's Wayland display, X display and session bus,
-/// though `capture.sh` of the `verify-zui` skill had given them dead ones.
-/// So such a run gets the same dead ones here: a display and a session bus
-/// that nothing serves, and no X display. A Wayland client falls back to
-/// `wayland-0` when the variable is unset, so it is set, not dropped.
+/// A run that sets or drops a variable takes its whole environment from the
+/// one the build was configured in, which Zig caches, and not from the
+/// command that runs it, so it may be a desktop's. Such a run gets a display
+/// and a session bus that nothing serves, and no X display. A Wayland client
+/// falls back to `wayland-0` when the variable is unset, so it is set.
 fn isolate(step: *std.Build.Step.Run) void {
     step.setEnvironmentVariable("WAYLAND_DISPLAY", "zui-verify-no-display");
     step.setEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/zui-verify-no-bus");

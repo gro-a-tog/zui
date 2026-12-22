@@ -1,15 +1,10 @@
-//! The mode `--probe` of `examples/video.zig`: says what zui's player
-//! makes of a file, with no window and no sound output, for a script that
-//! sets it beside another player (`.audit/probes/video-compat/run.py`).
-//!
-//! It opens the file as a player does, prints what the player knows of it
-//! before a picture is decoded, decodes every picture through
-//! `zui.video.Player.File`, prints the time of each, and writes the
-//! pictures that show at the moments asked for as PPM files, at the size
-//! the player shows them and turned upright, each drawn by the software
-//! renderer's sampler. `--planes` decodes for a renderer that draws luma
-//! and colour differences, as the Vulkan renderer does, and the sampler
-//! then turns them into colours as that renderer's shader does.
+//! The mode `--probe` of `examples/video.zig`: says what zui's player makes
+//! of a file, with no window and no sound output, for a script that sets it
+//! beside another player. It decodes every picture through
+//! `zui.video.Player.File`, prints the time of each, and writes the pictures
+//! at the moments asked for as upright PPM files, drawn by the software
+//! renderer's sampler. `--planes` decodes to luma and colour differences, as
+//! the Vulkan renderer does.
 //!
 //! The lines it prints, each a name and its values:
 //!
@@ -22,9 +17,8 @@
 //!     sound 191488 moments at 48000 Hz from 0 us
 //!     failed InvalidData
 //!
-//! Its shape follows std's own tools, such as lib/compiler/Objdump.zig of
-//! the installed Zig: a `main` that reads its arguments into an options
-//! struct and prints through one buffered writer.
+//! It follows lib/compiler/Objdump.zig: a `main` that reads its arguments
+//! into an options struct and prints through one buffered writer.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
