@@ -7,12 +7,6 @@
 //! - A negative value −n is the number n, which multiplies the font size of
 //!   each element that takes it, and which inherits as the number, so that
 //!   a text of another size inside takes its own size times n.
-//!
-//! The text styles hold this, from `style.Text` and `style.Inherited`
-//! through the cascade's `Style` to the tape's text rows, and `of` gives
-//! the distance once the font size is known, where layout turns a text into
-//! device pixels. Free functions over a float, as std/math/float.zig keeps
-//! its helpers.
 
 const std = @import("std");
 

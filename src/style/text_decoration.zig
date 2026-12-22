@@ -12,11 +12,6 @@
 //! inherits, `text-underline-offset`, `text-underline-position` and
 //! `text-decoration-skip-ink`, are null here where the element leaves them
 //! to the elements around it, as `style.Box.caption_side` is.
-//!
-//! The unions follow `std.json.Value` (std/json/dynamic.zig), a tagged
-//! union of the kinds a value takes, and the struct follows
-//! `std.json.ParseOptions` (std/json/static.zig), with its defaults in
-//! place, as `style/paint.zig` does.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

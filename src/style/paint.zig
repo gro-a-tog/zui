@@ -6,11 +6,6 @@
 //! A value that names a list or a shape holds a slice or a pointer, which
 //! must outlive the frame's paint, as constants do and as a sheet's
 //! compiled classes do.
-//!
-//! The unions follow `std.json.Value` (std/json/dynamic.zig), a tagged
-//! union of the kinds a value takes, and the structs follow
-//! `std.json.ParseOptions` (std/json/static.zig), with their defaults in
-//! place.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -400,9 +395,7 @@ pub const MaskMode = enum(u2) {
 /// How a mask layer meets the layers under it, as `mask-composite` of
 /// css-masking-1 §the-mask-composite names the Porter-Duff operators. The
 /// layer is the source and what the layers under it made is the
-/// destination. The layer at the bottom has nothing under it, so its
-/// operator is not read, as css-masking-1 says. Modelled on
-/// std/lang.zig's `AtomicRmwOp`, an operator on an existing value.
+/// destination. The bottom layer's operator is not read.
 pub const Composite = enum(u2) {
     /// The source over the destination.
     add,
