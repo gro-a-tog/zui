@@ -1,39 +1,14 @@
 //! What a sheet gives the boxes that `::before`, `::after` and `::marker`
 //! make: each declaration of `content` (css-content-3 §content-property),
-//! read once, so that restyling a box ranks the `content` of its rules as
-//! the cascade ranks any declaration, and the text the winner gives.
-//!
-//! A box is made when its `content` computes to a string, and `""` makes a
-//! box with no text. `normal`, which on `::before` and `::after` computes
-//! to `none`, and `none` make none: the box stays in the tape with `display:
-//! none`, which lays out and paints nothing. A value of strings, one or
-//! several end to end, gives their text, and alternative text after a `/`
-//! is left out. The CSS-wide keywords make no box, since the element the
-//! box belongs to makes none of its own. A value may hold `counter()` and
-//! `counters()` (css-lists-3 §4.8), `attr()` of the string type
-//! (css-values-5 §7.7), and `open-quote`, `close-quote`, `no-open-quote`
-//! and `no-close-quote` (css-content-3 §quotes) among its strings: then
-//! each element has a text of its own, which `writeParts` writes. A
-//! counter and a quote depend on the elements before the box in document
-//! order, so `Counters` writes a text that holds either. Images are read as
-//! no value, so the declaration applies nothing. On `::marker`, `normal`
-//! gives the marker that `list-style-type` says, which `Counters` writes.
-//!
-//! The counter styles that `counter()`, `counters()` and `list-style-type`
-//! name are those of `counter_styles`, which reads the sheet's
-//! `@counter-style` rules and `symbols()` functions once.
-//!
-//! `Ui` declares a box for an element that the sheet may give one, as
-//! `plan` decides from the element's keys, and with it a text child as long
-//! as the longest text a rule that may match gives. A value with a counter
-//! or an attribute takes the room the longest text it may give needs, which
-//! for an attribute is that of the element's own value. Restyling writes
-//! the winner's text into that room, which `Rooms` keeps for each view
-//! between the runs of its body, so that a text that a hover changes
-//! allocates nothing.
-//!
-//! Modelled on `Rules`, and so on std/zig/Ast.zig: lists that index each
-//! other, built once by `init` and freed by `deinit`.
+//! read once, so that a restyle ranks it as any declaration. A box is made
+//! when `content` computes to a string. `normal`, `none` and the CSS-wide
+//! keywords leave the box at `display: none`, but `normal` on `::marker`
+//! gives the marker of `list-style-type`. A value may hold `counter()`,
+//! `counters()` (css-lists-3 §4.8), `attr()` (css-values-5 §7.7) and quotes
+//! (css-content-3 §quotes), which give each element a text of its own, and
+//! `Counters` writes those with counters or quotes in document order. `Ui`
+//! declares each box with a text child as long as the longest text it may
+//! get, so that writing the winner's text allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

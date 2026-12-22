@@ -3,8 +3,9 @@
 //! compiler where a class of a sheet compiled at build time takes it. zui
 //! keeps a computed color as 8-bit sRGB, so a color the specification
 //! computes in another space is compared converted, within one step of
-//! each channel. The example numbers are those of
-//! `.audit/probes/css-cascade-check/README.md`.
+//! each channel. An example's number is its place among the `example`
+//! blocks of `Overview.bs` in `w3c/csswg-drafts` at commit
+//! `000c02cea947cebdde12450a7532e349636e75ae`.
 
 const std = @import("std");
 const testing = std.testing;

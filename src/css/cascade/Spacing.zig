@@ -1,37 +1,13 @@
-//! The rare group of the cascade's `Style` that holds the spacing and the
-//! case of text: css-text-3's `letter-spacing` (§8.2), `word-spacing`
-//! (§8.1), `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform`
-//! (§2.1), and with them the properties of a font that no other field
-//! holds: css-fonts-4's `font-family` (§2.1), `font-style` (§2.3),
-//! `font-width` (§2.4), `font-synthesis` (§2.8), the `font-variant-*`
-//! properties (§6), among them `font-variant-alternates` (§6.8) and
-//! `font-variant-emoji` (§9.3), `font-kerning` (§6.5),
-//! `font-feature-settings` (§7.1) and `font-language-override`. CSS
-//! inherits each, so each is null where the element takes what the
-//! elements around it hand down, as `caption_side` is in the table's
-//! group, and the group is null while all are.
-//!
-//! css-inline-3's `text-box-edge` (§5.2) is one more of them, and its
-//! `text-box-trim` (§5.3) is here though CSS does not inherit it: `scope`
-//! hands the texts inside the element each side it trims, marked with the
-//! element, as `Wrapping.scope` hands them a clamp, and
-//! `Style.Property.isInherited` still says CSS's answer.
-//!
-//! The texts inside an element take the first five whole, as one
-//! `style.TextSpacing`, which `over` makes from the group and the value the
-//! element inherits, with the variant of their font that the font's
-//! properties make, and the family and the slant in their font. Few
-//! elements set any of them, so an element that sets none costs a null
-//! pointer, as section "How zui stores them" of
-//! `docs/research/css-engine.md` designs.
-//!
-//! How the texts wrap hangs off it as a group of its own, `text_wrap`,
-//! which `over` puts into the spacing too, so that an element that sets a
-//! spacing and no wrapping costs a null pointer more.
-//!
-//! Modelled on `std.Target.Query` and how `resolveTargetQuery` in
-//! std/zig/system.zig puts what a query sets over the native target: a
-//! struct of optional fields, each put over a whole value where it is set.
+//! The rare group of the cascade's `Style` that holds the spacing and case
+//! of text: css-text-3's `letter-spacing` (§8.2), `word-spacing` (§8.1),
+//! `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1), the
+//! font properties no other field holds (css-fonts-4 §2, §6, §7, §9.3), and
+//! css-inline-3's `text-box-edge` (§5.2) and `text-box-trim` (§5.3). Each is
+//! null where the element inherits, and the group is null while all are.
+//! CSS does not inherit `text-box-trim`, but `scope` hands each trimmed side
+//! to the texts, marked with its element. Texts take the group as one
+//! `style.TextSpacing`, which `over` makes, and the wrapping hangs off it as
+//! `text_wrap`.
 
 const std = @import("std");
 const style = @import("../../style.zig");
@@ -80,11 +56,9 @@ pub const initial: Spacing = initial: {
     break :initial spacing;
 };
 
-/// The group that sets each property of a spacing to what `whole` holds,
-/// as an element that declares a spacing with `Ui.styleText` sets all of
-/// it, its variant too, and leaves the family and the slant to inherit,
-/// which the element's font holds. Its wrapping is a group of its own,
-/// which `Wrapping.of` makes from `whole.wrapping`.
+/// The group that sets each property of a spacing, its variant too, to what
+/// `whole` holds, as `Ui.styleText` does. The family and the slant inherit,
+/// since the element's font holds them. `Wrapping.of` makes the wrapping.
 pub fn of(whole: style.TextSpacing) Spacing {
     const variant = whole.variant;
     const features = variant.features;
@@ -155,11 +129,9 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
 }
 
 /// The edges of a text's block that this group puts over `inherited`: its
-/// `text-box-edge`, and each side its `text-box-trim` cuts, which the
-/// element that declared them with `Ui.styleText` hands down as it
-/// declared them. A side it leaves is still cut where an element around
-/// it cuts it, since that element's first or last line may stand inside
-/// this one.
+/// `text-box-edge`, and each side its `text-box-trim` cuts. A side it leaves
+/// is still cut where an ancestor cuts it, since that ancestor's first or
+/// last line may stand inside this element.
 fn textBoxOver(spacing: Spacing, inherited: text_spacing.TextBox) text_spacing.TextBox {
     var box = inherited;
     if (spacing.text_box_edge) |edge| {

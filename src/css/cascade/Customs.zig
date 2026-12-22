@@ -1,58 +1,14 @@
 //! The custom properties that the elements of a window compute from a sheet
-//! read at run time and from what their bodies declare, each set of them
-//! kept once.
-//!
-//! A custom property inherits, and its computed value is its specified
-//! value with each `var()` substituted (css-variables-1
-//! §defining-variables). So a set of them is named by an index, `Map`, as
-//! `inherit.Groups` names a group of inherited values, and an element that
-//! declares none takes its parent's index with no work. One that declares
-//! some takes the map that `step` finds from its parent's and its own
-//! declarations: the parent's properties, less those its own replace, with
-//! each of its own substituted by `values.Substitution`, which makes a
-//! custom property that takes part in a cycle guaranteed-invalid. A
-//! guaranteed-invalid custom property is in no map: it is the initial
-//! value, which a `var()` reads as missing and takes its fallback for.
-//!
-//! A property the sheet registers with `@property`
-//! (css-properties-values-api-1 §2) is not inherited when its registration
-//! says so, its computed value is the one `registered.compute` gives its
-//! syntax, and a value its syntax does not take makes it invalid at
-//! computed-value time, so that it inherits or takes its initial value. A
-//! registered property in no map has its initial value, which `step` and
-//! `substitute` hand a substitution before the map's properties.
-//!
-//! The tokens of a value point into one text. While no body declared a
-//! value and no registration computed one, that text is the sheet's
-//! source. Then `declare` copies the sheet's source into `text` and puts
-//! each value after it, tokenized, so that a token of the sheet points to
-//! the same bytes in either and a map holds tokens of both: every reader
-//! of a map's tokens reads them from `sourceOf`. `reset` forgets the maps
-//! and the text when the sheet changes, and `forget`, which the cascade
-//! calls once `isFull`, forgets them while the sheet stays, since values
-//! that change in every frame would grow them for as long as they change.
-//!
-//! A registered property of a typed syntax that a motion moves takes a new
-//! value at every frame, and a map that held each would make a new map at
-//! every frame. So such a value is live: `openLive` gives it a region of
-//! `text` as wide as any value of its syntax writes, tokenized once, and
-//! `setLive` writes each frame's value over it, in a form whose tokens never
-//! change (`writeLive`). A map that holds the region's tokens stays the same
-//! map from frame to frame, and every reader of its tokens reads the value
-//! of now. A map is found again by the region a live value's tokens point
-//! into, not by its bytes. The value of a property that inherits takes two
-//! regions in turn, one for each pass, so that its map changes and the
-//! elements and views inside it, which inherit it, are restyled with it.
-//!
-//! Modelled on `inherit.Groups`, which follows std/array_hash_map.zig: an
-//! entry's index names it, and a hash finds it again, so a frame that finds
-//! every map from the frame before allocates nothing. The maps' properties
-//! and tokens live in a `std.heap.ArenaAllocator`, as `classes.Compiled`
-//! keeps the grid's lists, since a map is never freed alone. The values in
-//! `text` are found by their bytes with `std.hash_map.StringIndexContext`,
-//! as std's own string tables find theirs. The live values are slots that
-//! a closed one leaves for the next to take, as std/heap/memory_pool.zig
-//! keeps a free list of its items.
+//! read at run time and from what their bodies declare, each set kept once
+//! and named by its index, `Map`. An element that declares none takes its
+//! parent's map with no work. `step` makes the map of one that declares
+//! some, substituting each `var()` (css-variables-1 §defining-variables). A
+//! property in a cycle, or set to `initial`, is in no map. A registered
+//! property (css-properties-values-api-1 §2) takes the computed value
+//! `registered.compute` gives its syntax. Every token points into
+//! `sourceOf`, the sheet's source followed by the values `declare` keeps. A
+//! value a motion moves is live: `setLive` writes each frame's value over a
+//! fixed region of that text, so that its map stays the same.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -82,11 +38,9 @@ buffer: []Token = &.{},
 /// functions holds, which `Rules.tests` keeps for the window.
 tests: []const values.Test = &.{},
 /// The same for the tests in the values that `declare` kept past the
-/// sheet's source, such as a custom property an app declared, by where
-/// each is written in `text`, which grows, so they stay sorted.
+/// sheet's source, sorted by where each is written in `text`.
 /// `declared_queries` holds the media query list of each in `test_nodes`,
-/// or `query.Node.none` for a `supports()` test, which `Rules.readTest`
-/// decided once.
+/// or `query.Node.none` for a `supports()` test.
 declared_tests: std.ArrayList(values.Test) = .empty,
 declared_queries: std.ArrayList(u32) = .empty,
 test_nodes: std.ArrayList(query.Node) = .empty,
@@ -123,10 +77,8 @@ has_unwritten: bool = false,
 /// `placeAt` finds the region a token lies in with a binary search.
 places: std.ArrayList(Place) = .empty,
 /// What `registered.compute` made of each value of a registered property
-/// that `computedOf` met, by the syntax and where its text lies in
-/// `sourceOf`, which holds the same bytes there until the text is
-/// forgotten, so that a declaration that every restyle meets again is
-/// computed once.
+/// that `computedOf` met, by its syntax and where its text lies in
+/// `sourceOf`, so that a declaration every restyle meets is computed once.
 computes: std.hash_map.Auto(Read, Compute) = .empty,
 
 pub const empty: Customs = .{};
@@ -161,10 +113,8 @@ pub const Live = struct {
 
 /// How the text of a live value writes it. A `<length-percentage>` whose
 /// percentage is zero is written as a length, one whose length is zero as
-/// a percentage, and any other as their sum in `calc()`, since a value
-/// such as a gradient's position takes no `calc()`, so that a value of one
-/// part reads wherever that part does, as `registered.Typed.format`
-/// writes it.
+/// a percentage, and any other as a `calc()` sum, so that a value of one
+/// part reads where `calc()` does not, such as a gradient's position.
 pub const Form = enum(u8) {
     whole,
     length,
@@ -277,12 +227,10 @@ pub fn reset(customs: *Customs, gpa: Allocator) void {
     customs.registrations = &.{};
 }
 
-/// Forgets every map and every value, as `reset` does, and keeps the
-/// registrations of `sheet`, the sheet they came from, with their initial
-/// values computed again, and the live values, in regions of their own
-/// again. A left one takes new regions too, since its old ones lie where
-/// the next values go, which `openLive` would write over when it takes the
-/// slot again.
+/// Forgets every map and value, as `reset` does, but keeps the
+/// registrations of `sheet`, their initial values computed again, and the
+/// live values, in new regions. A closed slot takes new regions too, since
+/// its old ones lie where the next values go.
 pub fn forget(customs: *Customs, gpa: Allocator, sheet: *const Sheet) Allocator.Error!void {
     customs.forgetMaps(gpa);
     for (customs.registrations) |*registration| registration.initial = null;
@@ -360,11 +308,8 @@ pub fn registrationOf(customs: *const Customs, name: []const u8) ?*const Registr
 }
 
 /// Whether `a` and `b` name the same custom property, as
-/// `values.eqlCustomName` decodes and compares them, without decoding two
-/// names whose bytes are the same, nor two that hold no escape, no NUL and
-/// no byte past ASCII, which are the same only when their bytes are, as
-/// `tokenizer.eqlKeyword` compares a name with no escape and no NUL by its
-/// bytes.
+/// `values.eqlCustomName` compares them, decoding neither when their bytes
+/// are the same or neither holds an escape, a NUL or a byte past ASCII.
 pub fn eqlName(a: []const u8, b: []const u8) bool {
     if (std.mem.eql(u8, a, b)) return true;
     if (isPlainName(a) and isPlainName(b)) return false;
@@ -393,11 +338,8 @@ pub fn tokensOf(customs: *const Customs, range: Sheet.Range) []const Token {
 /// Keeps `value`, CSS text that a body declared or a computation wrote, as
 /// the tokens of a custom property's value, and returns their run in
 /// `tokens`, or null when it is no `<declaration-value>` (css-syntax-3
-/// §any-value): one with a bad string or url, a bracket that does not
-/// pair, a semicolon or a `!` outside any block, or a NUL. The whitespace
-/// around it goes, as it does around a declaration's value. A value kept
-/// before is found again, so a frame that declares the values of the frame
-/// before allocates nothing.
+/// §any-value). The whitespace around it goes. A value kept before is
+/// found again, so that a steady frame allocates nothing.
 pub fn declare(customs: *Customs, gpa: Allocator, sheet_source: []const u8, value: []const u8) Allocator.Error!?Sheet.Range {
     const trimmed = std.mem.trim(u8, value, " \t\n\r\x0c");
     if (std.mem.findScalar(u8, trimmed, 0) != null) return null;
@@ -539,11 +481,9 @@ pub fn setLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u3
     customs.writeText(&customs.live.items[@backingInt(slot)]);
 }
 
-/// Gives the live value of `slot`, which `isLiveFor` holds `typed`, that
-/// value, as `setLive` does, and leaves its text as it was until
-/// `flushLive`, so that a frame whose values read it only by `typedOf`
-/// prints no number. Whatever reads the value as text calls `flushLive`
-/// first.
+/// Gives the live value of `slot` the value `typed`, as `setLive` does, but
+/// leaves its text until `flushLive`, so that a frame that reads it only by
+/// `typedOf` prints no number. A reader of its text calls `flushLive` first.
 pub fn moveLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u32) void {
     const live = &customs.live.items[@backingInt(slot)];
     std.lang.assert(customs.isLiveFor(slot, typed));
@@ -557,9 +497,8 @@ pub fn moveLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u
     customs.has_unwritten = true;
 }
 
-/// Writes the text of each live value that `moveLive` moved since it was
-/// last written, as `std.Io.Writer.flush` writes out what its buffer
-/// holds.
+/// Writes the text of each live value that `moveLive` moved since, as
+/// `std.Io.Writer.flush` writes out its buffer.
 pub fn flushLive(customs: *Customs) void {
     if (!customs.has_unwritten) return;
     customs.has_unwritten = false;
@@ -615,9 +554,7 @@ fn regionAt(customs: *const Customs, start: u32) ?u32 {
 }
 
 /// The place of the region that the byte of `text` at `start` lies in, or
-/// null when it lies in none: the last that starts at or before it, which
-/// `std.sort.upperBound` finds as std/debug/Dwarf.zig finds the line of an
-/// address.
+/// null when it lies in none: the last that starts at or before it.
 fn placeAt(customs: *const Customs, start: u32) ?Place {
     const places = customs.places.items;
     if (places.len == 0 or start < places[0].at) return null;
@@ -1097,7 +1034,6 @@ test "a custom property inherits, and an element's own replaces its parent's" {
     try testing.expectEqual(div, p);
     try expectValue(source, &customs, root, "--color", "blue");
     try expectValue(source, &customs, p, "--color", "green");
-    // Declaring the same again finds the same map.
     try testing.expectEqual(div, try customs.step(testing.allocator, source, root, &.{.{ .name = "--color", .value = partOf(source, tokens, "green") }}));
     try testing.expectEqual(2, customs.maps.items.len);
 }

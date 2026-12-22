@@ -1,36 +1,13 @@
-//! The cascade of the typographic pseudo-elements of css-pseudo-4 §2: what
-//! a sheet gives the first formatted line of a block with `::first-line`
-//! and its first letter with `::first-letter`.
-//!
-//! Neither is an element of the tape. Restyling a view asks, after each
-//! paragraph and block container has its own style, which rules of the
-//! two pseudo-elements match it, as `match.Typographic` files them, and
-//! cascades them into a `Style` of their own: the first line's inherits
-//! from its block, and the first letter's from the first line's, since the
-//! letter stands on that line (§2.3.3 and §2.4.2). Of what the cascade
-//! computes, it keeps what each pseudo-element takes: for the first line
-//! the font size, weight, family, line height, color, background, letter
-//! and word spacing and text transform (§2.3.2), and for the first letter
-//! those with the border, padding, margins, float and vertical alignment
-//! (§2.4.3). Those go into the paragraph's
-//! `layout.inline.Firsts`, which layout and paint read.
-//!
-//! A block whose first in-flow child is a block, or a paragraph, hands
-//! its first line and its first letter down to that child, as §2.3.1
-//! reaches the first formatted line through the first block child. A
-//! paragraph inside it takes the block's where it sets nothing of its own,
-//! and a value it hands down itself, such as its own color, stands over
-//! the block's first line, since the block's first line reaches the
-//! paragraph's text through the paragraph.
-//!
-//! A user action pseudo-class before either pseudo-element is the block's
-//! (§3), so the block follows the states those rules read, and a change of
-//! one restyles its view with no body.
-//!
-//! Modelled on `Generated`: what a sheet gives a pseudo-element, read
-//! through the same cascade as the elements' styles, with lists that keep
-//! their capacity between restyles as `std.ArrayList.clearRetainingCapacity`
-//! lets them, so that a steady frame allocates nothing.
+//! The cascade of `::first-line` and `::first-letter` (css-pseudo-4 §2).
+//! Neither is an element of the tape: once a paragraph or block container
+//! has its own style, the rules that match it are cascaded into a `Style` of
+//! their own, the first line's inheriting from its block and the first
+//! letter's from the first line (§2.3.3, §2.4.2). The properties each takes
+//! (§2.3.2, §2.4.3) go into the paragraph's `layout.inline.Firsts`. A block
+//! hands both down to its first in-flow child (§2.3.1), and a value the
+//! paragraph hands down itself stands over the block's first line. A user
+//! action pseudo-class before either is the block's (§3), so the block
+//! follows those states.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,35 +1,13 @@
-//! The background layers and masks of elements whose layers change after
-//! the first ones they painted, as a transition of a registered custom
-//! property that an image reads changes them at every frame.
-//!
-//! `Rules.internLayers` keeps each list it is given while the sheet stands,
-//! so that elements that paint the same layers share one. A motion would
-//! keep one list there for each of its frames. Here an element whose
-//! layers change from a list it took from there has a pair of lists of its
-//! own instead, and writes its next layers into the one its decor does not
-//! paint, so that the cascade can still compare the decor it paints with
-//! the next one. The element finds its pair by the list its decor paints.
-//! Layers that `Rules.painted` holds already go there, which hands the
-//! element's pair back for another element to take. Each list of a pair
-//! copies the images' lists into room that it keeps, so that a frame that
-//! moves layers allocates nothing once both lists have room for them.
-//!
-//! A list given to `Rules.painted` for the first time has its images'
-//! lists copied into `kept` first, since layers that `Holes.fill` built
-//! point into room the resolver uses again at the next restyle.
-//!
-//! A pair stays taken when its element goes before it paints a list of
-//! `Rules.painted` again, such as when its view declares its decor anew,
-//! until the sheet goes. Past `limit` pairs, changed layers go to
-//! `Rules.painted` as they did before.
-//!
-//! Modelled on `Rules.internLayers` and `Rules.templates`, with the room of
-//! each list a `std.heap.FixedBufferAllocator` over bytes it keeps, as
-//! std/heap/FixedBufferAllocator.zig hands out one buffer. The lists are
-//! found by their address in a list sorted by it, with `std.sort`, as
-//! std/debug/Dwarf.zig finds a unit by its address, and not in a hash map,
-//! whose probes would vary with where the process's memory lies and make
-//! the benchmark's count of a frame vary from run to run.
+//! The background layers and masks of elements whose layers change after the
+//! first they painted, as a transition of a registered custom property that
+//! an image reads changes them every frame. Such an element gets a pair of
+//! lists in place of one interned in `Rules.painted`, and writes its next
+//! layers into the one its decor does not paint, so the cascade can still
+//! compare the two. Each list keeps its room, so a moving frame allocates
+//! nothing once both have room. Past `limit` pairs, layers go to
+//! `Rules.painted`. Pairs are found by address in a sorted list, not a hash
+//! map, whose probes would vary with the memory layout and with them the
+//! benchmark's count of a frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

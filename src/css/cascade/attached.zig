@@ -1,12 +1,9 @@
 //! Which of the cascade's properties an element declared itself through
-//! `style.Box.with`, from the fields of its box that `style.Box.attached`
-//! names. The cascade takes each as one of the element's own declarations,
-//! which rank between the normal and the important declarations of a sheet
-//! (css-cascade-5 §style-attr), even where it holds zui's default.
-//!
-//! The table from a field to its properties is built in the compiler, as
-//! `std.enums.EnumIndexer` in std/enums.zig builds its table of keys, and
-//! a property named as a field of the box needs no entry.
+//! `style.Box.with`, from the fields `style.Box.attached` names. The cascade
+//! ranks each as the element's own declaration, between a sheet's normal and
+//! important ones (css-cascade-5 §style-attr), even where it holds zui's
+//! default. The table from a field to its properties is built at compile
+//! time, as `std.enums.EnumIndexer` builds its table.
 
 const std = @import("std");
 const style = @import("../../style.zig");
@@ -15,12 +12,10 @@ const Style = @import("Style.zig");
 /// A set of the cascade's properties, one bit each.
 pub const Properties = std.EnumSet(Style.Property);
 
-/// The properties that the fields `fields` hold, but for the gaps. The
-/// gaps of a flex container follow the direction the cascade computes:
-/// `gap` is the gap along it and `line_gap` the gap across it (css-align-3
-/// §gaps), so `keepsGap` and `keepsLineGap` name them apart. Out of line,
-/// since few elements put fields over their boxes and the cascade that
-/// calls it runs for every element a sheet styles.
+/// The properties that the fields `fields` hold, but for the gaps. A flex
+/// container's `gap` lies along its computed direction and `line_gap` across
+/// it (css-align-3 §gaps), so `keepsGap` and `keepsLineGap` name them. Out
+/// of line, since few elements put fields over their boxes.
 pub noinline fn propertiesOf(fields: style.Box.Attached) Properties {
     var result: Properties = .empty;
     var bits = fields.iterator(.{});

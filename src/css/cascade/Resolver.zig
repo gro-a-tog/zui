@@ -1,45 +1,14 @@
 //! Computes the contextual values of a sheet read at run time for one
-//! element: those `Rules.contextual` keeps, which need what only the
-//! element knows at computed-value time.
-//!
-//! A value is computed by putting what the element knows in the place of
-//! what it needs, as a computed value absolutizes its units (css-cascade-5
-//! §computed, css-values-4 §calc-computed-value): each font-relative and
-//! viewport length becomes pixels, `currentcolor` the element's color, a
-//! system color the color of the element's color scheme, `light-dark()`
-//! the color of its two that the scheme picks, a percentage of a font size
-//! pixels, each `var()` the element's custom property, and each `if()` the
-//! value of its branch that holds, which `Customs` substitutes. What
-//! results reads as any other
-//! value, by `css.compile` from a sheet of one class, so that it means what
-//! the same value written out means. A `var()` whose custom property is
-//! guaranteed-invalid, or that makes a value the property does not take,
-//! makes its declaration invalid at computed-value time, which is `unset`
-//! (css-values-5 §invalid-at-computed-value-time).
-//!
-//! Reading a class allocates, so each value computed is kept in a memo,
-//! keyed by its declaration and what it read of the element, and a frame
-//! that meets no new value allocates nothing. The memo forgets everything
-//! when it holds more than `limit` values, at the start of a restyle, as
-//! `inherit.Groups` forgets its groups. A value that holds a pointer, such
-//! as the grid's lists or a background's layers, keeps the class it was
-//! read from while the sheet stays, since the tape points into it, until
-//! more than `kept_limit` are kept: values that change at every frame, as
-//! a transition of a custom property that an image reads makes them, would
-//! keep a class for each. Then the cascade calls `forget`,
-//! restyles every view, and frees the classes with `freeForgotten`.
-//!
-//! A value whose `var()` all read registered properties of a typed syntax
-//! is compiled once into `Holes` the first time one of them reads a live
-//! value, which a motion writes at each frame (`Customs.openLive`), and
-//! while one does, it is built from the holes' computed values, with no
-//! sheet written or parsed, no class kept and nothing put in the memo. The
-//! lists of such a value are built in `scratch`, which each restyle uses
-//! again, as `Rules.painted` copies them for the decor.
-//!
-//! Modelled on `query.Units.Scaled`, which resolves a value for an element
-//! from what it measured, with the memo a `std.hash_map.Auto` as in
-//! `inherit.Groups`.
+//! element: those `Rules.contextual` keeps, which need what only the element
+//! knows at computed-value time (css-cascade-5 §computed, css-values-4
+//! §calc-computed-value). What the element knows is written in place of what
+//! the value needs, such as pixels for `em` or the element's color for
+//! `currentcolor`, and the result is read by `css.compile` from a sheet of
+//! one class, so it means what the same value written out means. A `var()`
+//! that makes an invalid value makes the declaration `unset` (css-values-5
+//! §invalid-at-computed-value-time). Each value is kept in a memo keyed by
+//! its declaration and what it read, so a steady frame allocates nothing. A
+//! value that reads live values is built from its `Holes`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -208,10 +177,9 @@ pub fn trim(resolver: *Resolver) void {
 
 /// The value the contextual value at `index` of `rules` computes to for an
 /// element that knows `context` and inherits the weight `weight`, which
-/// `bolder` and `lighter` step from. The weight is a parameter of its own
-/// and not a field of `context`, which `resolve` copies whole on its way
-/// to `fill`: a byte more made each copy cost seventeen instructions more
-/// in the benchmark's gradients scene.
+/// `bolder` and `lighter` step from. The weight is not a field of `context`,
+/// which `resolve` copies whole: a byte more there cost seventeen
+/// instructions a copy in the benchmark's gradients scene.
 pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
     const contextual = rules.contextual[index];
     const sheet = &rules.sheet;
@@ -507,12 +475,10 @@ fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet
     return null;
 }
 
-/// What the class of `compiled` sets `property` to: what it read of its
-/// one declaration, or the longhand it read when it could not compose the
-/// rest, as `Rules` takes a class's values. A declaration that only waits
-/// for context was read, and gives what it read: the size of `font`,
-/// whose families no field of the box holds, or its weight while its
-/// `larger` waits.
+/// What the class of `compiled` sets `property` to: what it read of its one
+/// declaration, or the longhand it read when it could not compose the rest.
+/// A declaration that only waits for context gives what it read: the size
+/// of `font`, or its weight while its `larger` waits.
 pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
     if (compiled.classes.len != 1) return null;
     const is_read = for (compiled.unmapped) |unmapped| {
@@ -522,13 +488,10 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
     return Rules.valueOf(property, compiled.classes[0]);
 }
 
-/// Whether `value` points into the class it was read from: a value of a
-/// kind whose type holds a pointer, such as a grid's lists, the layers of a
-/// background or a mask and each list of their longhands, an image's stops,
-/// a clip path or a list of filters. Each such value keeps its class, since
-/// a value that pointed into a freed class read memory it no longer owned
-/// once `background-position` or `background-size` took a font-relative
-/// length, or `border-image-source` a `var()`.
+/// Whether `value` points into the class it was read from: a kind whose
+/// type holds a pointer, such as a grid's lists, the layers of a background
+/// or a mask, an image's stops, a clip path or a list of filters. Such a
+/// value keeps its class, since the tape points into it.
 fn holdsLists(value: Style.Value) bool {
     return switch (value) {
         inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),
