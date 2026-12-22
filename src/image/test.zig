@@ -393,6 +393,41 @@ test "a picture is cut by its box's rounded corners, less its padding, where its
     try testing.expectEqual(picture, pixelAt(renderer, 99, 239));
 }
 
+test "a contained picture is cut by its box's rounded corners where a band beside it is thinner than they are" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    // The picture stands 80 by 60 in the middle of the first box, half a
+    // pixel from each side, and 40 by 30 in the second, past every curve.
+    const boxes = [_]style.Box{
+        .{ .width = .{ .fixed = 81 }, .height = .{ .fixed = 60 }, .radius = .all(20) },
+        .{ .width = .{ .fixed = 81 }, .height = .{ .fixed = 30 }, .radius = .all(15) },
+    };
+    const looks: [boxes.len]image.Look = @splat(.{ .fit = .contain });
+    var window: DrawnWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .looks = &looks, .runs = &runs }, .{
+        .size = .{ .w = 81, .h = 90 },
+        .background = .rgb(0xffffff),
+    });
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 40, 30, gray));
+    const shown: [boxes.len]image.Source = @splat(.{ .handle = handle });
+    sources = &shown;
+    try window.frame();
+
+    const renderer = &window.renderer;
+    const white: [4]u8 = .{ 0xff, 0xff, 0xff, 0xff };
+    const picture = gray(0, 0);
+    for ([_][2]usize{ .{ 2, 1 }, .{ 78, 1 }, .{ 2, 58 }, .{ 78, 58 } }) |corner| {
+        try testing.expectEqual(white, pixelAt(renderer, corner[0], corner[1]));
+    }
+    try testing.expectEqual(picture, pixelAt(renderer, 40, 30));
+    // The curve ends 15 from each side of the second box, and the picture
+    // starts 20.5 from it, so its own corners are square.
+    for ([_][2]usize{ .{ 21, 60 }, .{ 59, 60 }, .{ 21, 89 }, .{ 59, 89 } }) |corner| {
+        try testing.expectEqual(picture, pixelAt(renderer, corner[0], corner[1]));
+    }
+}
+
 /// A window's wake queue whose loop is an event that a test waits on.
 const Inbox = struct {
     wake: input.Wake = .init(notify),

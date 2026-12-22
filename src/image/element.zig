@@ -58,14 +58,13 @@ pub fn paint(
         for (0..columns) |column| {
             const across = span(placed.x, placed.w, scale.w, column, level.width, content.x, content.w) orelse continue;
             const cell = level.tiles[row * columns + column];
-            var record: scene.Record = .image(
+            const record: scene.Record = .image(
                 .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
                 .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },
                 cell.page,
                 entry.tint,
             );
-            if (is_round) record.b = fixedCorners(cornersAt(record.rect, content, radii));
-            segment.records.appendAssumeCapacity(record);
+            segment.records.appendAssumeCapacity(if (is_round) record.cutBy(content, radii) else record);
         }
     }
     return shown;
@@ -82,27 +81,6 @@ fn contentRadii(radii: geometry.Corners, insets: geometry.Edges) geometry.Corner
         .bottom_right = @max(radii.bottom_right - (insets.bottom + insets.right) / 2, 0),
         .bottom_left = @max(radii.bottom_left - (insets.bottom + insets.left) / 2, 0),
     };
-}
-
-/// The corners of `box`, with `radii`, that `shown`, a tile cut to it,
-/// shares: those keep their radius, and the others are square.
-fn cornersAt(shown: Rect, box: Rect, radii: geometry.Corners) geometry.Corners {
-    const left = shown.x <= box.x + 0.01;
-    const top = shown.y <= box.y + 0.01;
-    const right = shown.x + shown.w >= box.x + box.w - 0.01;
-    const bottom = shown.y + shown.h >= box.y + box.h - 0.01;
-    return .{
-        .top_left = if (top and left) radii.top_left else 0,
-        .top_right = if (top and right) radii.top_right else 0,
-        .bottom_right = if (bottom and right) radii.bottom_right else 0,
-        .bottom_left = if (bottom and left) radii.bottom_left else 0,
-    };
-}
-
-/// `radii` as an image record holds them in `b`: top-left, top-right,
-/// bottom-right, bottom-left, in fixed point.
-fn fixedCorners(radii: geometry.Corners) [4]u16 {
-    return .{ scene.Record.fixed(radii.top_left), scene.Record.fixed(radii.top_right), scene.Record.fixed(radii.bottom_right), scene.Record.fixed(radii.bottom_left) };
 }
 
 /// What one tile covers along one axis: where its record starts and how
