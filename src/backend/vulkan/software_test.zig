@@ -1,44 +1,8 @@
 //! One scene with every kind of record, drawn by this renderer and by
-//! `zui.software.Renderer`, and compared pixel by pixel.
-//!
-//! The two renderers keep the same rules:
-//!
-//! - A corner's radius is limited to half the shorter side of its quad.
-//! - The edges of a clip move to the nearest boundary between two device
-//!   pixels.
-//! - An atlas is sampled linearly, and never outside the source rectangle a
-//!   record names: a lookup stops at the centers of the source's outermost
-//!   texels, so that a neighbor in a packed atlas never shows.
-//! - A quad's antialiasing reaches half a device pixel outside its
-//!   rectangle.
-//! - A pixel's coverage never exceeds the area of the shape inside it.
-//!   Where the shape is a rectangle, the coverage is that area exactly: the
-//!   share along one axis times the share along the other. Around an arc it
-//!   is half a pixel less the distance to the arc, which for a quarter of an
-//!   ellipse is the estimate that has a slope of one at the edge.
-//! - The background of a quad takes the coverage of what its border
-//!   surrounds, and the border takes the rest of the quad's.
-//! - A gradient's background at a pixel mixes its two colors premultiplied,
-//!   by how far along its line the pixel's center is, and its border is
-//!   drawn over that.
-//! - A shadow with a blur takes its alpha from the closed form of a blurred
-//!   rounded rectangle that gpui uses, and draws out to three standard
-//!   deviations and half a device pixel past its rectangle. With no blur it
-//!   is a quad with no border.
-//!
-//! Where both keep the rules, a channel differs by at most one step, which is
-//! the rounding of a float to a byte. The scene is a grid of cells, and each
-//! cell holds one part: a few records that try one thing. Every part is held
-//! to that one step. The report lists what each part measured at each scale,
-//! and where its largest difference lies. Beside it go three pictures for
-//! each scale: what each renderer drew, and where the two differ by more
-//! than one step, brighter the more they differ.
-//!
-//! A length that must fall on a pixel boundary at every scale is an even
-//! number of logical pixels.
-//!
-//! Modelled on the tests of `std/sort.zig`, which put one table of cases
-//! through every implementation.
+//! `zui.software.Renderer` and compared pixel by pixel. Where both keep the
+//! same rules for radii, clip edges, atlas lookups, antialiasing, coverage
+//! and gpui's closed-form shadow, a channel differs by at most one step. A
+//! length on a pixel boundary at every scale is even in logical pixels.
 
 const std = @import("std");
 const testing = std.testing;

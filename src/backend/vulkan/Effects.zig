@@ -1,93 +1,8 @@
-//! The effect groups of the Vulkan renderer: what draws a group's records
-//! into a texture, filters it, cuts it to its clip path, multiplies it by
-//! its mask and composites it with its blend mode, and keeps the texture
-//! while the group's records do not change, as `scene.Group` asks and as
-//! the software renderer does.
-//!
-//! Three layer images hold the textures, each in the target's format. Each
-//! group has a home in the first two, a rectangle as large as what it draws
-//! that no other group's home overlaps, packed in shelves in the order of
-//! the items, so that a frame whose groups are those of the frame before
-//! gives each the home it had, and its texture there stays from one frame
-//! to the next. A group's records draw at its home in one of the two, and
-//! each step of its filters from one into the other at the same home. A
-//! backdrop filter's steps have a home too, and so do a drop shadow and a
-//! mask that folds its layers, each a second one. The shelves span the
-//! target's width and twice its height, since a group as large as the
-//! window takes a home as large as the window, and its backdrop filter
-//! another. A group that composites into the target places its backdrop
-//! filter's home before its own, so that the filter's steps, which draw
-//! into both layers, draw at the top of them, and a group over all of the
-//! window with such a filter needs the second layer only as tall as the
-//! window. The third layer holds what is behind a group, copied from the
-//! target where the group stands, its mask at its home, and a drop
-//! shadow's alpha at its second home, each only for the steps of one
-//! group, so it reaches as far down as the homes do.
-//!
-//! A layer is made by the first frame whose plan draws into it or reads
-//! it, as large as the rectangles the plan reaches there, which
-//! `Plan.extents` finds, and made again larger by a frame that reaches
-//! further, twice as large on each side or as large as that frame
-//! reaches, and no larger than the target bounds it. A window that draws
-//! no effect makes none. The renderer makes each image, so that a GPU with
-//! no room left fails the draw that needed it, and the layers take it with
-//! `useLayer`. They go with `release` once `release_after` draws in a row
-//! planned no group, and when the target's size or format changes.
-//!
-//! A pass is a quad that reads one texture and draws into another: a step
-//! of a blur across or down, a color function, the clip path and the mask,
-//! the composite with the blend mode, and the backdrop filter's picture.
-//! The record shader draws each, by kinds past those of `scene.Record`,
-//! which only this file writes.
-//!
-//! An image a pass reads must not be the one it draws into, so each pass
-//! takes a pipeline whose textures hold only the images it reads. The
-//! renderer's own pipeline binds a texture of one texel, `blank`, in place
-//! of the layers, which it never reads, and each pipeline binds it in
-//! place of a layer that is not made. A shader measures a texel by the
-//! size of the texture it reads, so a layer of any size reads right.
-//!
-//! `plan` runs on the caller's thread, while `draw` copies the scene: it
-//! finds the groups the items draw and writes their passes into the frame's
-//! buffer. The worker records each group at its open record, and draws its
-//! records and its filters again only when the stamp of what it draws
-//! differs from what the layer holds.
-//!
-//! A group inside another has a home of its own too, and composites into
-//! the texture of the group around it instead of the target, as the
-//! software renderer composites a group into the layer of the one around
-//! it. The layer its records draw into is picked so that its last step
-//! leaves its texture in another image than the one around it draws into,
-//! since a pass reads no image it draws into. A run of the outer group's
-//! records stops where the inner group opens, and goes on after it. Groups
-//! nest up to `max_depth` deep, and one deeper draws its records into the
-//! group around it with no effect of its own. A 3D context and a video
-//! inside a group are runs of their own, which the renderer draws into
-//! the group's texture as it draws them into the target: a context
-//! through its planes, and a video with the pipeline of `Video.zig`. A
-//! video's picture changes no record, so the picture it shows is part of
-//! the stamp of each group around it.
-//!
-//! `drop-shadow()` draws in three steps at a second home of its own: the
-//! texture's alpha, moved and colored, into the third layer, a blur across
-//! and down, and then the shadow and the texture over it into the other of
-//! the first two layers.
-//!
-//! The picture of a backdrop filter that no group is around stays from one
-//! frame to the next in a texture of its own, `Layer.kept`, at the pixels
-//! of the window of its element's border box: the filter's last pass draws
-//! there, and the picture reads it there. `Backdrops` holds the texture,
-//! which the first frame that keeps a picture makes as a layer is made, so
-//! a renderer that draws no backdrop filter makes none. The renderer then
-//! filters what is behind the element only where something behind it
-//! changed, as `Backdrop.Mode` says, and draws the picture again from the
-//! texture wherever the frame draws. Two pictures whose boxes overlap
-//! cannot share the texture, so the second filters all of what is behind
-//! it each frame, as every backdrop inside a group does.
-//!
-//! Raw Vulkan stays in `ffi/`. The shape, a file that is a struct with
-//! `init` and `deinit`, follows std/heap/ArenaAllocator.zig, as
-//! `Renderer.zig` does.
+//! The effect groups of the Vulkan renderer. A group's records draw into a
+//! texture at a home of their own in a layer image, and passes of the record
+//! shader filter it, clip it, mask it and composite it with its blend mode.
+//! The texture stays while the group's records do not change, as
+//! `scene.Group` asks. A pass never reads the image it draws into.
 
 const Effects = @This();
 
@@ -128,12 +43,9 @@ backdrops: Backdrops = .{},
 /// one past it once the renderer released the layers.
 idle_draws: u32 = 0,
 
-/// The draws in a row that plan no group, after which the renderer
-/// releases the layers. A group drawn now and then, such as a menu's
-/// blurred backdrop, keeps them between its showings, while a window that
-/// went on for a few seconds of frames without one gives back their memory.
-/// Making them again costs the next frame with a group the allocations and
-/// the first drawing of each group's texture.
+/// The draws in a row that plan no group before the layers are released. A
+/// group drawn now and then, such as a menu's blurred backdrop, keeps them,
+/// while a window with none for a few seconds gives their memory back.
 pub const release_after = 120;
 
 /// The image of a layer, and its size in device pixels.
@@ -526,11 +438,9 @@ fn makePipeline(device: vk.Device, format: vk.Format, options: Options, views: [
 }
 
 /// The size to make `layer` at for a frame whose plan reaches `extent` of
-/// it, as `Plan.extents` measures, or null when the image it has holds
-/// that much, or it reaches none. A layer not made is made as large as
-/// `extent`. One too small is made twice as large on each side that is
-/// too short, or as long as `extent` where that is longer, and never
-/// larger than the target bounds it.
+/// it, or null when its image holds that much or it reaches none. A layer
+/// grows to twice its size on each short side, or to `extent` where that is
+/// longer, and never past the target.
 pub fn growthOf(effects: *const Effects, layer: Layer, extent: [2]u32) ?[2]u32 {
     if (extent[0] == 0 or extent[1] == 0) return null;
     const has = effects.sizeOf(layer);
@@ -543,12 +453,10 @@ pub fn growthOf(effects: *const Effects, layer: Layer, extent: [2]u32) ?[2]u32 {
     return grown;
 }
 
-/// Takes `made` as layer `layer` in place of the image it had, which it
-/// destroys, makes the pipelines read it, and forgets what the layers kept.
-/// A frame clears the image before anything reads it. No frame in flight
-/// may draw a group, and the worker may record none. The texture of the
-/// backdrops is read through the pipeline that `makeBackdropPipeline`
-/// makes.
+/// Takes `made` as layer `layer`, destroying the image it had, makes the
+/// pipelines read it, and forgets what the layers kept. A frame clears it
+/// before anything reads it. No frame in flight may draw a group, and the
+/// worker may record none.
 pub fn useLayer(effects: *Effects, device: vk.Device, layer: Layer, made: Image) void {
     effects.bindLayer(device, layer, made.image.view);
     const held = switch (layer) {
@@ -635,21 +543,11 @@ pub fn sizeOf(effects: *const Effects, layer: Layer) [2]u32 {
     return if (held) |made| made.size else .{ 0, 0 };
 }
 
-/// Readies the pictures of the texture of the backdrops for the frame of
-/// plan `out`, whose target holds nothing it drew before when `is_whole`:
-/// turns the mode of each kept backdrop that the texture does not hold
-/// into `whole`. Each such picture is then the texture's, and so no other
-/// it overlaps. The renderer made the texture before it handed over a
-/// frame that keeps a picture. A frame that keeps no picture does nothing
-/// here.
-///
-/// `whole` filters all that the picture reads from the target, which is
-/// right only where the frame draws, since elsewhere the target holds the
-/// element over what is behind it. The caller's thread planned each such
-/// picture as `whole` and widened the damage by what it reads, since
-/// `Renderer.backdrops` follows what this texture holds. Only a frame that
-/// draws all of the target, which `is_whole` says, turns a picture the
-/// caller planned to keep into `whole`, and that frame draws everywhere.
+/// Readies the backdrops' texture for the frame of plan `out`: each kept
+/// backdrop the texture does not hold turns `whole`. That is right only
+/// where the frame draws, so the caller's thread planned such pictures as
+/// `whole` already, and only a frame that draws all of the target,
+/// `is_whole`, turns one the caller planned to keep.
 pub fn prepareBackdrops(effects: *Effects, gpa: Allocator, out: *Plan, is_whole: bool) Allocator.Error!void {
     if (!out.has_kept_backdrop) return;
     const backdrops = &effects.backdrops;
@@ -771,15 +669,10 @@ pub const Plan = struct {
         planned.* = undefined;
     }
 
-    /// How large each layer, by `Layer`, must be for the frame of the plan:
-    /// as wide and as tall as the farthest corner of what its groups and
-    /// its steps draw there, or zero for a layer it does not use. A group
-    /// draws its records at its home, and its mask at its home in the third
-    /// layer, a copy draws into the third layer what it reads at the same
-    /// pixels, and a pass draws at its step's rectangle. What a pass reads,
-    /// a group or a step of the plan drew there first, so the reads need no
-    /// look of their own, which would cost a frame of a backdrop filter
-    /// a load of each pass.
+    /// How large each layer, by `Layer`, must be for the plan's frame: out to
+    /// the farthest corner its groups and steps draw there, or zero for a
+    /// layer it does not use. Whatever a pass reads, the plan drew first, so
+    /// the reads need no look of their own.
     pub fn extents(planned: *const Plan) [4][2]u32 {
         var reach: [4][2]u32 = @splat(.{ 0, 0 });
         for (planned.draws.items) |draw| {
@@ -1082,15 +975,10 @@ fn hashVideo(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, index: u32) vo
 }
 
 /// A hash of what the target holds behind `draw`, a group with a kept
-/// backdrop and no group around it, where its filters read, in a target
-/// `size` large: the window's background, and each item that draws before
-/// its open record and reaches those pixels, with its placement and the
-/// curve that cuts it. An item of another segment than the group's counts
-/// by its segment's generation, as `hashItem` counts it. One of the
-/// group's own segment counts by its records and the groups they open,
-/// since a change inside the group moves that segment's generation on too,
-/// and such a change is not behind it. The planes and the pictures of videos
-/// count as they count for a group's stamp.
+/// backdrop and no group around it, where its filters read: the window's
+/// background and each item before its open record that reaches there. An
+/// item of the group's own segment counts by its records, since a change
+/// inside the group moves that segment's generation too.
 pub fn behindStamp(drawn: *const scene.Scene, draw: Draw, size: [2]u32) u64 {
     var hasher: std.hash.Wyhash = .init(0);
     hasher.update(std.mem.asBytes(&drawn.background));
@@ -1133,8 +1021,8 @@ pub fn behindStamp(drawn: *const scene.Scene, draw: Draw, size: [2]u32) u64 {
 }
 
 /// Adds to `hasher` everything of `group` that draws, field by field, since
-/// a float or a union may leave bytes between its fields that are not part
-/// of its value, as std/hash/auto_hash.zig says of an integer's.
+/// a float or a union may hold bytes between its fields that are not part
+/// of its value.
 fn hashGroup(hasher: *std.hash.Wyhash, group: *const scene.Group) void {
     hasher.update(std.mem.asBytes(&group.box));
     hasher.update(std.mem.asBytes(&group.radii));
@@ -1278,13 +1166,11 @@ fn blurSteps(deviation: f32, scale: f32) u16 {
     return @intFromFloat(@round(std.math.clamp(deviation * scale * 64, 0, 65535)));
 }
 
-/// Appends the passes of `drop-shadow()` over `source`, a rectangle of
-/// layer `from`, one of the first two, as filter-effects-1 draws it and
-/// as `software/effects.zig` does: the alpha of the source, moved and
-/// colored, into the third layer at a second home, blurred across into the
-/// other layer and down into the third again, then the shadow and the
-/// source over it at `home` in the other layer. Returns that layer and
-/// `home`, or null when no second home fits.
+/// Appends the passes of `drop-shadow()` over `source`, a rectangle of layer
+/// `from`, as filter-effects-1 draws it: the source's alpha, moved, colored
+/// and blurred at a second home, then the shadow and the source over it at
+/// `home` in the other layer. Returns that layer and `home`, or null when no
+/// second home fits.
 fn appendDropShadow(gpa: Allocator, out: *Plan, cast: style.DropShadow, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shelves: *Shelves) Allocator.Error!?struct { Layer, scene.PixelRect } {
     const second, const is_own = shelves.place(home);
     if (!is_own) return null;
@@ -1390,13 +1276,10 @@ fn shapeRadius(radius: style.paint.ShapeRadius, closest: f32, farthest: f32, ext
     };
 }
 
-/// Plans a group's backdrop filter: the copy of what is behind its border
-/// box, grown by the filters' reach, into the third layer, the filters at a
-/// home of their own, and the picture's pass, cut to the box's rounded
-/// corners, into the target, or into the texture of the group around it,
-/// where what is behind it is what that group drew so far. One that the
-/// texture of `Backdrops` can keep draws its last filter into that texture
-/// and its picture from there, as `keepBackdrop` says.
+/// Plans a group's backdrop filter: a copy of what is behind its border box,
+/// grown by the filters' reach, into the third layer, the filters at a home
+/// of their own, and the picture's pass, cut to the box's rounded corners,
+/// into the target or the texture of the group around it.
 fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, shelves: *Shelves, draw: *Draw) Allocator.Error!void {
     draw.first_backdrop = @intCast(out.steps.items.len);
     defer draw.end_backdrop = @intCast(out.steps.items.len);
@@ -1439,16 +1322,11 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     try appendPass(gpa, out, pass, .{ .what = .pass, .from = result, .to = into, .keeps = true, .rect = target });
 }
 
-/// Turns the filters of a backdrop that the steps from `first_filter` on
-/// draw into those of one whose picture the texture of `Backdrops` keeps,
-/// when they can be: the last pass draws what `reads` holds into the
-/// texture at the pixels of the window, cut to `box`, where the pass of
-/// the picture, which the caller appends, reads it. Returns the backdrop,
-/// in mode `whole`, or null and changes nothing when the filters are not
-/// blurs and color functions alone, or when the picture of another kept
-/// backdrop of the plan overlaps `box`. A drop shadow takes a home of its
-/// own, and a backdrop with no filter that draws draws only a copy, so
-/// neither is kept.
+/// Turns the backdrop filters that the steps from `first_filter` on draw
+/// into those of a kept picture, whose last pass draws into the backdrops'
+/// texture at the window's pixels, cut to `box`. Returns the backdrop in
+/// mode `whole`, or null and changes nothing unless the filters are blurs
+/// and color functions alone and no other kept picture overlaps `box`.
 fn keepBackdrop(out: *Plan, scale: f32, first_filter: u32, shapes: []const [4]f32, reads: scene.PixelRect, box: scene.PixelRect, home: scene.PixelRect) ?Backdrop {
     const filters = out.steps.items[first_filter..];
     if (filters.len == 0) return null;

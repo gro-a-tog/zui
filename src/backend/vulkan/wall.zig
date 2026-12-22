@@ -1,12 +1,8 @@
 //! A wall of 1,000 tiles in one 3D rendering context, each turning about
-//! its own vertical middle in a wave, as the wall of the probe of
-//! `docs/research/css-3d.md` turns, declared as an app declares it, with a
-//! card of five records on each tile. `vulkan-bench wall` times its frames.
-//!
-//! The probe lays its wall out in a viewport of 1280 by 800 with a
-//! perspective of 1,000 pixels, and so does this view: 40 by 25 tiles 40
-//! pixels wide, which touch at rest, 500 pixels behind the plane z = 0 and
-//! tipped back by 0.35 of a radian.
+//! its vertical middle in a wave, with a card of five records on each.
+//! `vulkan-bench wall` times it. Its 40 by 25 tiles of 40 pixels lie in a
+//! 1280 by 800 viewport, with a perspective of 1,000, 500 pixels behind
+//! z = 0 and tipped back by 0.35 of a radian.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -27,8 +23,8 @@ pub const Wall = struct {
     pub const Props = struct { turn: *const f32 };
 
     pub fn render(_: *Wall, ui: *zui.Ui, props: Props) !void {
-        // The window's background shows behind the wall, so the frame draws
-        // no quad over all of it, as the probe drew none.
+        // The window's background shows behind the wall, so the frame draws no
+        // quad over all of it.
         const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .perspective = 1000 });
         defer ui.close(page);
         const stage = ui.open(.{

@@ -1,40 +1,12 @@
-//! Times the Vulkan renderer over the benchmark's large grid, over a wall
-//! of 1,000 planes in 3D, or over a window behind glass, and prints one
-//! JSON object with the median and the spread of a turn and of its `draw`,
-//! and the fewest and the most records a measured draw copied to the GPU.
+//! Times the Vulkan renderer and prints a JSON object of the median and spread
+//! of a turn and of its `draw`, the GPU's time, and the instructions of the
+//! app's thread. `median_ns` is the CPU's part of a draw.
 //!
 //!     vulkan-bench <rebuild|one-cell|still|wall|backdrop> <frames> <warmup> [whole]
 //!
-//! A turn is what an app's thread spends on a frame: the change to the
-//! state, the frame the core builds on the testing backend, as `zui-bench`
-//! does, and the renderer's `draw` of the core's scene into an image of its
-//! own. `draw` copies to the GPU what changed and hands the frame to the
-//! renderer's worker, which records the commands and submits them. The worker
-//! and the GPU finish each frame before the next turn starts, outside the
-//! time. So `median_ns` is the CPU's part of a draw on the app's thread, and
-//! `turn_median_ns` the whole turn.
-//!
-//! `rebuild` changes every cell each frame, `one-cell` one cell, and `still`
-//! nothing at all. `wall` turns each tile of `wall.zig` a little further
-//! through its wave each frame, 300 frames to a wave, so the core sorts the
-//! wall again and every piece of it draws through its plane. `backdrop`
-//! draws `Shell`, an element that fills a window of 1280 by 720 and blurs
-//! what is behind it as the chat client's shell does, with the pointer
-//! over another of its rows each frame.
-//!
-//! The GPU's own time for each draw comes from two Vulkan timestamps around
-//! its commands, and the object gives its median and spread as well. A draw
-//! draws the core's damage, and with `whole` it draws all of every frame, as
-//! the renderer did before it drew damage.
-//!
-//! The instructions the app's thread retires in user space in each `draw`
-//! go in the object too, with their median, fewest and most, from a
-//! hardware counter. A count moves by far less than a percent on a loaded
-//! machine, where the time of a draw of a few microseconds moves by half.
-//! Where the kernel allows no counter, they are zero.
-//!
-//! Modelled on `bench/zui/main.zig`, the core's benchmark, and its counter
-//! on `bench/zui/Counter.zig`, which the build does not give this program.
+//! `rebuild` changes every cell each frame, `one-cell` one, `still` none,
+//! `wall` turns the tiles of `wall.zig`, `backdrop` moves the pointer over
+//! glass, and `whole` draws all of every frame in place of its damage.
 
 const std = @import("std");
 const Io = std.Io;
@@ -133,8 +105,8 @@ pub fn main(init: std.process.Init) !void {
     // The window's own renderer keeps the scene and draws nothing, so the
     // window is asked for the damage that this renderer draws.
     var options = grid.window_options;
-    // `.audit/probes/render-thread/compare.sh` builds this file against a
-    // tree from before damage too, so each use of damage asks first.
+    // Each use of damage asks first, so that this file also builds against a
+    // tree from before damage, to compare the two.
     const has_damage = @hasField(@TypeOf(options), "has_damage");
     if (has_damage) options.has_damage = true;
     if (variant == .wall) {

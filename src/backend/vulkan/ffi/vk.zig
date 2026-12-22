@@ -1,15 +1,8 @@
-//! Typed wrappers over the Vulkan calls the renderer makes.
-//!
-//! This directory is the only place that names the translated header, casts
-//! a pointer, or holds a C pointer. Each wrapper takes Zig values, fills the
-//! C structure, and turns a `VkResult` into an error, as the protocol
-//! wrappers of std/os/uefi/protocol do for a UEFI status. A type that owns
-//! device objects takes the device on each call and keeps no copy of it, the
-//! way an unmanaged container takes its allocator.
-//!
-//! Unlike std's wrappers, every call shares one error set. Vulkan documents
-//! nearly the same few failures for each call, and the renderer treats them
-//! alike.
+//! Typed wrappers over the Vulkan calls the renderer makes. Only this
+//! directory names the translated header, casts a pointer, or holds a C
+//! pointer. A type that owns device objects takes the device on each call,
+//! as an unmanaged container takes its allocator. Every call shares one
+//! error set, since Vulkan documents nearly the same failures for each.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -710,13 +703,10 @@ fn createView(device: Device, image: c.VkImage, format: Format, layers: ?u32) Er
     return view;
 }
 
-/// A pipeline that draws instanced triangle strips with premultiplied
-/// blending, together with the one descriptor set its shaders read.
-/// Two graphics pipelines made from one pair of shaders, which differ in
-/// their specialization constant 0, a boolean: `handle` draws with it
-/// false, and `projective` with it true. They share a layout, so a draw
-/// switches between them with `CommandBuffer.bindVariant` and keeps its
-/// descriptor set and push constants.
+/// Two graphics pipelines from one pair of shaders that draw instanced
+/// triangle strips with premultiplied blending: `handle` with specialization
+/// constant 0 false and `projective` with it true. They share a layout, so
+/// `CommandBuffer.bindVariant` keeps the descriptor set and push constants.
 pub const Pipeline = struct {
     handle: c.VkPipeline,
     projective: c.VkPipeline,
@@ -1107,7 +1097,6 @@ fn createShaderModule(device: Device, code: []align(4) const u8) Error!c.VkShade
     return module;
 }
 
-/// The memory command buffers record into.
 /// Two timestamps that the GPU writes around the work of one submission,
 /// with `CommandBuffer.writeTimestamp`.
 pub const Timestamps = struct {
@@ -1150,6 +1139,7 @@ pub const Timestamps = struct {
     }
 };
 
+/// The memory command buffers record into.
 pub const CommandPool = struct {
     handle: c.VkCommandPool,
 

@@ -1,22 +1,8 @@
 //! A Vulkan host that draws `scene.Record`s into an image with a pair of
 //! shaders and hands back the pixels, so that a test can see what a shader
-//! draws without the renderer.
-//!
-//! The pipeline is built on the shader interface the renderer uses: one
-//! instance binding laid out as `scene.Record`, 32 bytes of push constants,
-//! the two atlases as array textures in set 0 and the storage buffer of
-//! planes after them, a strip of four vertices, and premultiplied blending
-//! into an `R8G8B8A8_UNORM` target. The host gives the push constants to the
-//! vertex stage alone and the atlases to the fragment stage alone, which is
-//! the least a renderer can give, so a shader that draws here draws under
-//! any wider layout. Each program is two pipelines, one for each value of
-//! the shaders' specialization constant 0: flat, and through a plane.
-//!
-//! The validation layer watches every call, and what it reports fails the
-//! call that caused it.
-//!
-//! Modelled on `std/Io/Threaded.zig`: `init` takes an options struct and
-//! returns the value, and `deinit` releases everything it holds.
+//! draws without the renderer. It gives each stage the least of the
+//! renderer's shader interface, so a shader that draws here draws under any
+//! wider layout. What the validation layer reports fails the call.
 
 const Host = @This();
 
