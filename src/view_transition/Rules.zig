@@ -3,12 +3,8 @@
 //! (css-view-transitions-1 §pseudo), and what they give one of them.
 //!
 //! The cascade matches no element to such a rule, so it costs a restyle
-//! nothing. A transition finds them when it starts: each is an entry of
-//! the cascade's index, whose rank orders its declarations among the
-//! others, and `css/Motions.zig` has read its declarations of `animation`
-//! as it reads those of every rule.
-//!
-//! Modelled on `names.zig` beside it.
+//! nothing. A transition finds them when it starts, each ranked among the
+//! cascade's other declarations.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

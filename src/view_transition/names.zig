@@ -8,9 +8,6 @@
 //! from the rules that match each element, taking each declaration by its
 //! rank as the cascade does. So a sheet that names nothing costs a window
 //! nothing, and one that names elements costs a frame nothing.
-//!
-//! Modelled on `css/cascade/Counters.zig`, which reads from the matched
-//! rules a property that `style.Box` has no field for.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
