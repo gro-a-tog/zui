@@ -1,22 +1,9 @@
 //! Typed wrappers over the calls of libpipewire that play one stream of
-//! sound: the thread loop that speaks to the daemon, and a playback stream
-//! of 32-bit floats on it.
-//!
-//! This directory is the only place that names the translated header, casts
-//! a pointer, or holds a C pointer, as `src/backend/vulkan/ffi/vk.zig` is
-//! for Vulkan. Each wrapper takes Zig values and turns a negative errno
-//! into an error.
-//!
-//! PipeWire calls a stream's events with a pointer the program gave it.
-//! `Stream(Listener)` takes the listener's type at compile time and casts
-//! the pointer back inside, as `std.Thread.spawn` (std/Thread.zig) takes a
-//! function and its arguments typed and erases them where the thread
-//! starts, so that no caller holds an untyped pointer.
-//!
-//! The format a stream offers is a SPA pod. The header builds one with
-//! `spa_format_audio_raw_build`, which the translation cannot give
-//! (`.audit/patches/translate-c.md`), so `formatPod` builds the same pod
-//! with the builder's calls that take no variable arguments.
+//! 32-bit floats on a thread loop. Each wrapper takes Zig values and turns a
+//! negative errno into an error. `Stream(Listener)` takes the listener's
+//! type at compile time, so that no caller holds an untyped pointer.
+//! translate-c writes no body for the variadic `spa_pod_builder_add`, so
+//! `formatPod` builds the format with the builder's fixed-argument calls.
 
 const std = @import("std");
 const Io = std.Io;

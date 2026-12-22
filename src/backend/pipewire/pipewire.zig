@@ -1,35 +1,20 @@
 //! Sound through PipeWire: an output that plays what a source gives it on
 //! the stream of a thread loop, and tells the source when each part of it
-//! is heard.
-//!
-//! `Output(Source)` is made for the type it plays, as `std.Io.Queue(Elem)`
-//! (std/Io.zig) is made for the type it holds, so that this module knows
-//! nothing of what the sound is. `zui.video` makes it of its `Sound`. A
-//! `Source` has:
+//! is heard. `Output(Source)` is made for the type it plays. A `Source` has:
 //!
 //! - `format`, with `sample_rate: u32` and `channel_count: u8`.
 //! - `fn read(source: *Source, io: Io, into: []f32) Taken`, which takes the
-//!   next moments of sound into `into`, as many as it has, without
-//!   waiting, and returns how many (`moments`), the place of the first
-//!   (`place`, an `Io.Duration`), and a `serial` to say it by.
+//!   next moments of sound into `into` without waiting, and returns how many
+//!   (`moments`), the place of the first (`place`, an `Io.Duration`), and a
+//!   `serial` to say it by.
 //! - `fn noteHeard(source: *Source, io: Io, serial: u32, place:
-//!   Io.Duration, at: Io.Timestamp) void`, which the output calls with
-//!   the place a `read` returned and when that sound reaches the speaker,
-//!   on `Io.Clock.awake`.
+//!   Io.Duration, at: Io.Timestamp) void`, which the output calls with the
+//!   place a `read` returned and when that sound reaches the speaker, on
+//!   `Io.Clock.awake`.
 //!
-//! Three threads of PipeWire's live while an output lives. The loop's
-//! thread speaks to the daemon. The data thread calls `process` once for
-//! each cycle of the graph while the output plays: it reads the source
-//! into the stream's buffer, fills what the source did not give with
-//! silence, and says when the first of it is heard, which is now plus
-//! what the stream holds and the graph's delay. The third is the thread
-//! of the module that asks the system for the data thread's priority,
-//! and sleeps once it has. An output that is silent asks for nothing,
-//! and all three sleep.
-//!
-//! An output is made with `create` and freed with `destroy`, as
-//! `std.heap.ArenaAllocator` and `std.Thread.Pool` name what allocates
-//! itself: PipeWire keeps a pointer to it.
+//! PipeWire keeps a pointer to an output, so it is made with `create` and
+//! freed with `destroy`. A silent output asks for nothing, and PipeWire's
+//! threads sleep.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -149,11 +134,9 @@ pub fn Output(comptime Source: type) type {
                 output.source.noteHeard(output.io, taken.serial, taken.place, Io.Clock.awake.now(output.io).addDuration(ahead));
             };
             if (taken.moments < asked and output.is_ending.load(.acquire)) {
-                // The source has no more. As `pw-cat` ends a file: the
-                // last of it is queued, and a buffer with nothing in it
-                // is not. The stream gets that one back, since it has no
-                // other: kept, it leaves every later cycle without a
-                // buffer, and the output that plays again silent.
+                // The source has no more. As `pw-cat` ends a file, a buffer
+                // with nothing in it is put back, not queued: kept, it would
+                // leave every later cycle without a buffer.
                 if (taken.moments != 0) stream.queue(buffer, taken.moments) else stream.putBack(buffer);
                 stream.drain();
                 return;
