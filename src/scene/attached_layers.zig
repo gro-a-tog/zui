@@ -51,7 +51,7 @@ pub const Element = struct {
         const segment = element.segment;
         try segment.clips.ensureUnusedCapacity(gpa, 1);
         try segment.stacking.sources.ensureUnusedCapacity(gpa, 1);
-        try segment.records.ensureUnusedCapacity(gpa, 1);
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1);
         scene.openRun(segment, origin, rect);
         segment.stacking.sources.appendAssumeCapacity(source);
         segment.records.appendAssumeCapacity(curve);

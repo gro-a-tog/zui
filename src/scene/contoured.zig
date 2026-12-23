@@ -134,7 +134,7 @@ pub const Painter = struct {
         const record = try cut(painter.target, painter.gpa, painter.index, painter.corners, insets, offset, is_outside);
         try painter.segment.clips.ensureUnusedCapacity(painter.gpa, 1);
         try painter.segment.stacking.sources.ensureUnusedCapacity(painter.gpa, 1);
-        try painter.segment.records.ensureUnusedCapacity(painter.gpa, 1);
+        try painter.segment.records.ensureTotalCapacity(painter.gpa, painter.segment.records.items.len + 1);
         scene.openRun(painter.segment, .{}, scene.everywhere);
         painter.segment.stacking.sources.appendAssumeCapacity(position.none);
         painter.segment.records.appendAssumeCapacity(record);
@@ -228,7 +228,7 @@ pub const Painter = struct {
 
     fn sidesOf(painter: *Painter, base: Edges, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!void {
         const records = &painter.segment.records;
-        try records.ensureUnusedCapacity(painter.gpa, 4);
+        try records.ensureTotalCapacity(painter.gpa, records.items.len + 4);
         appendRing(records, painter.boxIn(base), widths, effect, color, painter.corners);
         painter.reach(painter.boxIn(base));
     }

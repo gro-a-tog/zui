@@ -3179,7 +3179,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             // where the take-in gave the record lengths of its own.
             const lengths = lengthsAt(tape, node);
             switch (property) {
-                .margin => record.margin = sidesOf(style.Margin, shown, if (lengths) |found_lengths| &found_lengths.margin else null),
+                .margin => {
+                    record.margin = sidesOf(style.Margin, shown, if (lengths) |found_lengths| &found_lengths.margin else null);
+                    if (record.margin.mayOverlap()) tape.layout_scratch.?.may_overlap = true;
+                },
                 inline .min_width, .max_width, .min_height, .max_height => |limit| {
                     const name = @tagName(limit);
                     if (lengths) |found_lengths| {
