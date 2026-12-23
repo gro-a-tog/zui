@@ -1,0 +1,136 @@
+//! The parts of an inline box that lines cut and that paints more than its
+//! color and its border: css-break-3 §5.4 draws such a box whole, as if its
+//! fragments stood one after another on a single line, and shows of it on
+//! each line the part that the line cuts.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const inline_layout = @import("../layout/inline.zig");
+const position = @import("../layout/position.zig");
+const scene = @import("../scene.zig");
+const Tape = @import("../Tape.zig");
+const Rect = geometry.Rect;
+const Segment = scene.Segment;
+
+/// One fragment of a box.
+pub const Piece = struct {
+    /// The whole box, where its part for this fragment stands on the
+    /// fragment.
+    whole: Rect,
+    /// What the fragment shows of it: everything past an edge that is the
+    /// box's own, and nothing past one where a line cut it.
+    band: Rect,
+    /// The fragment's own rectangle.
+    rect: Rect,
+};
+
+/// How far a band reaches past an edge that it leaves open: past any shadow,
+/// and near enough that an `f32` still tells the band's other edge to a
+/// thousandth of a pixel.
+const far = 1 << 14;
+
+/// Iterates over the fragments of a box, in the order of its lines.
+pub const Iterator = struct {
+    fragments: inline_layout.Fragments,
+    /// The corner of the paragraph's content box.
+    origin: geometry.Point,
+    scale: f32,
+    /// The length of the whole box, and how much of it is passed.
+    length: f32,
+    passed: f32 = 0,
+    index: usize = 0,
+
+    pub fn next(it: *Iterator) ?Piece {
+        const all = it.fragments.all;
+        while (it.index < all.len and all[it.index].box != it.fragments.box) it.index += 1;
+        if (it.index == all.len) return null;
+        const rect = it.rectOf(it.index);
+        it.index += 1;
+        defer it.passed += rect.w;
+        const before: f32 = if (it.passed == 0) far else 0;
+        const after: f32 = if (it.passed + rect.w >= it.length) far else 0;
+        return .{
+            .whole = .{ .x = rect.x - it.passed, .y = rect.y, .w = it.length, .h = rect.h },
+            .band = .{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far },
+            .rect = rect,
+        };
+    }
+
+    fn rectOf(it: *const Iterator, index: usize) Rect {
+        return inline_layout.Fragments.rectOf(it.fragments.all[index], it.origin, it.fragments.at, it.scale);
+    }
+};
+
+/// The fragments of element `n` of `tape`, at `scale`, or null when it is
+/// no inline box that lines cut.
+pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
+    const scratch = tape.paragraphScratch() orelse return null;
+    if (tape.nodes.items(.kind)[n] != .box) return null;
+    const fragments = scratch.fragmentsOf(tape, n) orelse return null;
+    if (fragments.count() < 2) return null;
+    const box = tape.nodes.items(.rect)[fragments.paragraph];
+    const padding = tape.nodes.items(.layout)[fragments.paragraph].padding;
+    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0 };
+    for (fragments.all, 0..) |fragment, i| {
+        if (fragment.box == fragments.box) it.length += it.rectOf(i).w;
+    }
+    return it;
+}
+
+/// Whether an element of `tape` with a decor is an inline box that lines
+/// cut, which `paint` draws in runs of its own.
+pub noinline fn hasBroken(tape: *const Tape) bool {
+    const scratch = tape.paragraphScratch() orelse return false;
+    for (scratch.kept.items[0..scratch.declared.items.len]) |*kept| {
+        if (kept.lines.lines.items.len > 1 and kept.lines.fragments.items.len > 1) break;
+    } else return false;
+    for (tape.decors.items) |*decor| if (iterate(tape, decor.node, 1) != null) return true;
+    return false;
+}
+
+/// Paints the decor of element `n`, the box whose fragments `it` gives, by
+/// `painter.paint` with the element's rectangle at each piece in turn, in a
+/// run that shows the piece's band. Without `has_runs`, `segment` takes no
+/// run, and each fragment paints as a box of its own. The looks that the
+/// pieces add to `Segment.effect_looks` follow one another. Returns a
+/// rectangle that holds what they draw, or null.
+pub fn paint(gpa: Allocator, tape: *Tape, segment: *Segment, n: u32, given: Iterator, has_runs: bool, painter: anytype) !?Rect {
+    var it = given;
+    const rect = &tape.nodes.items(.rect)[n];
+    const first = rect.*;
+    defer rect.* = first;
+    var drawn: ?Rect = null;
+    var last_look: ?usize = null;
+    while (it.next()) |piece| {
+        rect.* = if (has_runs) piece.whole else piece.rect;
+        const looks = segment.effect_looks.items.len;
+        const run = segment.clips.items.len;
+        if (has_runs) try openBand(gpa, segment, piece.band);
+        const painted: ?Rect = try painter.paint();
+        if (has_runs) closeBand(segment, run);
+        if (segment.effect_looks.items.len > looks) {
+            segment.effect_looks.items[looks].piece = rect.*;
+            if (last_look) |last| segment.effect_looks.items[last].is_followed = true;
+            last_look = looks;
+        }
+        const shown = if (has_runs) scene.intersect(painted orelse continue, piece.band) else painted orelse continue;
+        drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
+    }
+    return drawn;
+}
+
+/// Opens a run of `segment` that shows what it holds inside `band`.
+pub fn openBand(gpa: Allocator, segment: *Segment, band: Rect) Allocator.Error!void {
+    try segment.clips.ensureUnusedCapacity(gpa, 1);
+    try segment.stacking.sources.ensureUnusedCapacity(gpa, 1);
+    scene.openRun(segment, .{}, band);
+    segment.stacking.sources.appendAssumeCapacity(position.none);
+}
+
+pub fn closeBand(segment: *Segment, run: usize) void {
+    const opened = &segment.clips.items[run];
+    opened.end = @intCast(segment.records.items.len);
+    opened.end_child = @intCast(segment.children.items.len);
+    opened.end_clip = @intCast(segment.clips.items.len);
+}

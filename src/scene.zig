@@ -11,6 +11,7 @@ const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const image_element = @import("image/element.zig");
 const inline_layout = @import("layout/inline.zig");
+const inline_fragments = @import("scene/inline_fragments.zig");
 const layers = @import("scene/layers.zig");
 const contour = @import("scene/contour.zig");
 const contoured = @import("scene/contoured.zig");
@@ -2216,6 +2217,7 @@ inline fn paintPositionedTape(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
+    if (isUnmarkedBroken(tape)) try tape.markRoundClip(gpa);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
     if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(false, false, scene, gpa, system, frame, tape, index, segments);
     if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
@@ -2231,6 +2233,13 @@ inline fn paintPositionedTape(
     }
     if (isHiding(tape)) return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// Whether lines cut an inline box of `tape` with a decor, whose pieces take
+/// runs of their own as a clip that curves does, and
+/// `Tape.markRoundClip` has not marked the tape.
+inline fn isUnmarkedBroken(tape: *const Tape) bool {
+    return tape.decors.items.len != 0 and tape.declaredParagraphs().len != 0 and !tape.hasRoundClip() and inline_fragments.hasBroken(tape);
 }
 
 /// Whether a view mounted in a slot of `tape` handed it something at its
@@ -2905,7 +2914,7 @@ const StackedGroup = struct {
 
     /// Closes the group and returns a rectangle that holds what it draws.
     fn close(stacked: StackedGroup, scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!Rect {
-        if (stacked.decor != Tape.Decor.none) return closeGroup(scene, gpa, system, tape, segment, index, &tape.decors.items[stacked.decor]);
+        if (stacked.decor != Tape.Decor.none) return closeGroup(scene, gpa, system, tape, segment, index, !stacked.is_held, &tape.decors.items[stacked.decor]);
         const open, const bounds = boundsOfGroup(tape, segment, stacked.group, stacked.node);
         try segment.records.append(gpa, .group(stacked.group, tape.nodes.items(.rect)[stacked.node], .close));
         segment.records.items[open].rect = bounds;
@@ -3106,7 +3115,9 @@ fn paintOwn(
         if (decor.opacity != 1) decor.alpha = alpha;
         const own: Runs.Run = .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look };
         const contour_of = if (decor.effect.images) |images| images.contour else null;
-        drawn = if (contour_of) |declared|
+        drawn = if (inline_fragments.iterate(tape, n, scene.scale)) |pieces|
+            try paintPieces(scene, gpa, system, frame, tape, segment, index, has_runs, segments, own, alpha, pieces)
+        else if (contour_of) |declared|
             try paintContoured(scene, gpa, system, frame, tape, segment, index, has_runs, segments, own, declared, alpha)
         else
             try paintDecorated(false, scene, gpa, system, frame, tape, segment, index, segments, own, alpha);
@@ -3364,7 +3375,7 @@ fn paintTape(
                 const decor = &tape.decors.items[run.start];
                 if (decor.effect.text_decoration != 0) runs.lines -= 1;
                 if (decor.group != Tape.Decor.none) {
-                    const drawn = try closeGroup(scene, gpa, system, tape, segment, index, decor);
+                    const drawn = try closeGroup(scene, gpa, system, tape, segment, index, false, decor);
                     low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                     high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                 }
@@ -3553,8 +3564,7 @@ noinline fn paintContoured(
         if (!run.has_look) return drawn;
         // A look paints the quad again with the radii that no column of the
         // tape holds.
-        const quad: u32 = @intCast(first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset));
-        if (segment.effect_looks.items.len == looks) try segment.effect_looks.append(gpa, .{ .quad = quad, .geometry = .of(decor.effect, false, nodes.items(.layout)[n].padding, scene.scale), .painted = segment.records.items[quad] });
+        if (segment.effect_looks.items.len == looks) try keepLook(gpa, segment, tape, n, decor, first, scene.scale);
         segment.effect_looks.items[looks].radii = radii;
         return drawn;
     }
@@ -3583,6 +3593,77 @@ noinline fn paintContoured(
     contoured.closeRun(segment, content);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return drawn;
+}
+
+/// `paintDecorated` for an inline box that lines cut into `pieces`. Out of
+/// line, as few boxes are.
+noinline fn paintPieces(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    has_runs: bool,
+    segments: []const u32,
+    run: Runs.Run,
+    alpha: f32,
+    pieces: inline_fragments.Iterator,
+) @TypeOf(system.*).Error!?Rect {
+    const Painter = struct {
+        scene: *Scene,
+        gpa: Allocator,
+        system: @TypeOf(system),
+        frame: u32,
+        tape: *Tape,
+        segment: *Segment,
+        index: u32,
+        has_runs: bool,
+        segments: []const u32,
+        run: Runs.Run,
+        alpha: f32,
+
+        pub fn paint(painter: @This()) @TypeOf(system.*).Error!?Rect {
+            const decor = painter.tape.decors.items[painter.run.decor];
+            const contour_of = if (decor.effect.images) |images| images.contour else null;
+            if (contour_of) |declared| return paintContoured(painter.scene, painter.gpa, painter.system, painter.frame, painter.tape, painter.segment, painter.index, painter.has_runs, painter.segments, painter.run, declared, painter.alpha);
+            const first = painter.segment.records.items.len;
+            const looks = painter.segment.effect_looks.items.len;
+            const drawn = try paintDecorated(false, painter.scene, painter.gpa, painter.system, painter.frame, painter.tape, painter.segment, painter.index, painter.segments, painter.run, painter.alpha);
+            // A look finds each piece by the look kept for it.
+            if (painter.run.has_look and painter.segment.effect_looks.items.len == looks) try keepLook(painter.gpa, painter.segment, painter.tape, painter.run.start, decor, first, painter.scene.scale);
+            return drawn;
+        }
+    };
+    const n: u32 = @intCast(run.start);
+    const target: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
+    // `passLaterShadows` moves the record of the look on for each piece.
+    const record = if (target) |found| found.record else 0;
+    defer if (target) |found| {
+        found.record = record;
+    };
+    return inline_fragments.paint(gpa, tape, segment, n, pieces, has_runs, Painter{
+        .scene = scene,
+        .gpa = gpa,
+        .system = system,
+        .frame = frame,
+        .tape = tape,
+        .segment = segment,
+        .index = index,
+        .has_runs = has_runs,
+        .segments = segments,
+        .run = run,
+        .alpha = alpha,
+    });
+}
+
+/// Keeps a look for element `n`, whose records start at `first` of
+/// `segment` and whose decor `paintDecorated` just painted there without
+/// one.
+fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: Tape.Decor, first: usize, scale: f32) Allocator.Error!void {
+    const quad: u32 = @intCast(first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset));
+    try segment.effect_looks.append(gpa, .{ .quad = quad, .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale), .painted = segment.records.items[quad] });
 }
 
 /// Appends the records of an element with a decor to `out`, which has room
@@ -4163,6 +4244,10 @@ pub const EffectLook = struct {
     /// its first shadow, or `none`.
     edge: ?contour.Edge = null,
     shadow: u32 = none,
+    /// The box that one piece of an inline box paints, and whether the next
+    /// look is that of the box's next piece.
+    piece: ?Rect = null,
+    is_followed: bool = false,
 
     pub const none = std.math.maxInt(u32);
 
@@ -4445,9 +4530,10 @@ noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segm
 /// Closes the effect group of `decor` after its element's last descendant
 /// painted: appends its mask's records after a mask record, if it has a
 /// mask, and the record that closes it, and gives the record that opens it
-/// a rectangle that holds everything the group draws. Returns that
+/// a rectangle that holds everything the group draws. `has_runs` says that
+/// the segment holds the element's runs, as for `paintOwn`. Returns that
 /// rectangle.
-noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32, decor: *Tape.Decor) Allocator.Error!Rect {
+noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32, has_runs: bool, decor: *Tape.Decor) Allocator.Error!Rect {
     const group = decor.group;
     decor.group = Tape.Decor.none;
     const nodes = tape.nodes.slice();
@@ -4462,9 +4548,16 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     // A clip path paints nothing outside the border box, nor does a mask
     // unless a layer of it paints past it.
     if (effect.clip_path != null) bounds = intersect(bounds, rect);
-    if (mask) |images| bounds = intersect(bounds, maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds));
+    if (mask) |images| {
+        var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
+        if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {
+            var it = pieces;
+            while (it.next()) |piece| reached = hull(reached, maskReach(images, piece.rect, nodes.items(.paint)[n].border_widths, bounds));
+        }
+        bounds = intersect(bounds, reached);
+    }
     try records.ensureTotalCapacity(gpa, records.items.len + 2 + nodes.len - n + tape.decors.items.len);
-    if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, n, images, bounds);
+    if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, n, has_runs, images, bounds);
     records.appendAssumeCapacity(.group(group, rect, .close));
     records.items[open].rect = bounds;
     const closed = &scene.effects.items[index].groups.items[group];
@@ -4500,33 +4593,55 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, group: u32, n: usiz
 /// to the first and the border of the mask over them, as css-masking-1
 /// §the-mask composites them, and leaves room for the close. `bounds` is
 /// what the group draws, where a layer of `no-clip` paints.
-noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, group: u32, n: usize, images: *const style.Images, bounds: Rect) Allocator.Error!void {
+noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, group: u32, n: u32, has_runs: bool, images: *const style.Images, bounds: Rect) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
-    const look = nodes.items(.paint)[n];
     const records = &segment.records;
-    var boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, nodes.items(.layout)[n].padding);
-    boxes.unclipped = bounds;
-    const pictures: layers.Pictures = .of(scene, &system.atlas, images);
     var is_folded = images.mask.len + @intFromBool(images.mask_border != null) > 1;
     for (images.mask) |layer| is_folded = is_folded or layer.mode == .luminance;
     if (images.mask_border) |border| is_folded = is_folded or border.mode == .luminance;
     const room = 1 + nodes.len - n + tape.decors.items.len;
+    const pieces = inline_fragments.iterate(tape, n, scene.scale);
+    var painter: MaskPainter = .{ .gpa = gpa, .tape = tape, .records = records, .n = n, .pictures = .of(scene, &system.atlas, images), .bounds = bounds, .image = undefined };
     var i = images.mask.len;
     while (i > 0) {
         i -= 1;
         const layer = images.mask[i];
         try records.ensureTotalCapacity(gpa, records.items.len + 1 + room);
         records.appendAssumeCapacity(.maskLayer(group, rect, .{ .composite = layer.composite, .is_luminance = layer.mode == .luminance, .is_folded = is_folded }));
-        _ = try layers.appendLayer(gpa, records, pictures, boxes, layer);
+        painter.image = .{ .layer = layer };
+        _ = if (pieces) |it| try inline_fragments.paint(gpa, tape, segment, n, it, has_runs, painter) else try painter.paint();
     }
     if (images.mask_border) |border| {
         try records.ensureTotalCapacity(gpa, records.items.len + 1 + room);
         records.appendAssumeCapacity(.maskLayer(group, rect, .{ .is_luminance = border.mode == .luminance, .is_folded = is_folded }));
-        _ = try border_image.append(gpa, records, pictures, boxes, border);
+        painter.image = .{ .border = border };
+        _ = if (pieces) |it| try inline_fragments.paint(gpa, tape, segment, n, it, has_runs, painter) else try painter.paint();
     }
     try records.ensureTotalCapacity(gpa, records.items.len + room);
 }
+
+/// Paints one image of the mask of element `n` where its rectangle is.
+const MaskPainter = struct {
+    gpa: Allocator,
+    tape: *const Tape,
+    records: *std.ArrayList(Record),
+    n: u32,
+    pictures: layers.Pictures,
+    bounds: Rect,
+    image: union(enum) { layer: style.Background, border: style.BorderImage },
+
+    pub fn paint(painter: MaskPainter) Allocator.Error!?Rect {
+        const nodes = painter.tape.nodes.slice();
+        const look = nodes.items(.paint)[painter.n];
+        var boxes: layers.Boxes = .of(nodes.items(.rect)[painter.n], look.radius, look.border_widths, nodes.items(.layout)[painter.n].padding);
+        boxes.unclipped = painter.bounds;
+        return switch (painter.image) {
+            .layer => |layer| layers.appendLayer(painter.gpa, painter.records, painter.pictures, boxes, layer),
+            .border => |border| border_image.append(painter.gpa, painter.records, painter.pictures, boxes, border),
+        };
+    }
+};
 
 /// Where a mask paints, of an element whose border box is `rect` and whose
 /// border is `widths` wide: the border box, `bounds` where a layer of
@@ -4606,7 +4721,9 @@ fn lookRecord(segment: *const Segment, tape: *const Tape, n: u32) ?usize {
     const images = decor.effect.images orelse return null;
     if (images.contour == null) return null;
     const looks = segment.effect_looks.items;
-    const last = looks[looks.len - 1];
+    var at = looks.len - 1;
+    while (at > 0 and looks[at - 1].is_followed) at -= 1;
+    const last = looks[at];
     if (last.edge == null) return null;
     return last.quad - @intFromBool(decor.shadow != null and !decor.shadow.?.inset);
 }
@@ -4643,17 +4760,42 @@ noinline fn repaintAmongEffects(
     gradient: ?style.Gradient,
     alpha: f32,
 ) bool {
-    if (effectLookOf(segment, first, shadow)) |found| {
-        if (found.edge != null) return repaintContoured(segment, found, rect, look, shadow, gradient, alpha);
-        var shown = look;
-        if (found.radii) |radii| shown.radius = radii;
-        var buffer: [2]Record = undefined;
-        var next: std.ArrayList(Record) = .initBuffer(&buffer);
-        _ = appendDecorated(&next, rect, shown, shadow, gradient, true);
-        if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
-        return repaintEffect(segment, first, found, next.items, rect, shown, shadow, gradient, alpha);
+    const at = effectLookOf(segment, first, shadow) orelse return repaintDecorated(segment, first, rect, look, shadow, gradient, alpha);
+    const looks = segment.effect_looks.items[at..];
+    if (looks[0].piece == null) return repaintLook(segment, first, &looks[0], rect, look, shadow, gradient, alpha);
+    const before = looks[0].quad - first;
+    var is_changed = false;
+    for (looks) |*piece| {
+        if (piece.quad >= segment.records.items.len or !std.meta.eql(segment.records.items[piece.quad], piece.painted)) break;
+        if (repaintLook(segment, piece.quad - before, piece, piece.piece.?, look, shadow, gradient, alpha)) is_changed = true;
+        if (!piece.is_followed) break;
     }
-    return repaintDecorated(segment, first, rect, look, shadow, gradient, alpha);
+    // The pieces do not follow one another, so the generation moves on once
+    // more, which has `Window.damageLooks` damage the segment whole.
+    if (is_changed) segment.generation +%= 1;
+    return is_changed;
+}
+
+/// `repaint` for an element, or a piece of one, whose look `found` keeps,
+/// and whose records start at `first`.
+fn repaintLook(
+    segment: *Segment,
+    first: u32,
+    found: *EffectLook,
+    rect: Rect,
+    look: Tape.Paint,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    alpha: f32,
+) bool {
+    if (found.edge != null) return repaintContoured(segment, found, rect, look, shadow, gradient, alpha);
+    var shown = look;
+    if (found.radii) |radii| shown.radius = radii;
+    var buffer: [2]Record = undefined;
+    var next: std.ArrayList(Record) = .initBuffer(&buffer);
+    _ = appendDecorated(&next, rect, shown, shadow, gradient, true);
+    if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
+    return repaintEffect(segment, first, found, next.items, rect, shown, shadow, gradient, alpha);
 }
 
 /// `repaint` for an element whose records `appendDecorated` painted.
@@ -4680,16 +4822,16 @@ inline fn repaintDecorated(
     return is_changed;
 }
 
-/// The effect look of the element whose records start at `first` in
-/// `segment` and whose shadow is `shadow`, when the record of its quad is
-/// still the one that look last wrote, or null.
-fn effectLookOf(segment: *Segment, first: u32, shadow: ?style.Shadow) ?*EffectLook {
+/// The index of the effect look of the element whose records start at
+/// `first` in `segment` and whose shadow is `shadow`, when the record of its
+/// quad is still the one that look last wrote, or null.
+fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usize {
     const outer = if (shadow) |cast| !cast.inset else false;
     const quad = first + @intFromBool(outer);
     const looks = segment.effect_looks.items;
     const found = std.sort.binarySearch(EffectLook, looks, quad, EffectLook.orderQuad) orelse return null;
     if (quad >= segment.records.items.len or !std.meta.eql(segment.records.items[quad], looks[found].painted)) return null;
-    return &looks[found];
+    return found;
 }
 
 /// `repaint` for an element whose border its effect paints apart from its
@@ -6578,6 +6720,7 @@ noinline fn paintSpatial(
     // element cut by a contour, which takes runs of its own. The rest walk in
     // declaration order, where a scroll moves this segment's runs by their
     // indices again.
+    if (isUnmarkedBroken(tape)) try tape.markRoundClip(gpa);
     const is_stacked = tape.declaredPositions().len != 0 or tape.hasRoundClip() or hasLifts(scene, tape);
     if (is_stacked) {
         _ = try readyPositions(tape);
@@ -6863,7 +7006,7 @@ fn paintPlanes(
             .ungroup => {
                 const decor = &tape.decors.items[run.start];
                 if (decor.group != Tape.Decor.none) {
-                    const rect = try closeGroup(scene, gpa, system, tape, out, if (is_held) spatial.segment else index, decor);
+                    const rect = try closeGroup(scene, gpa, system, tape, out, if (is_held) spatial.segment else index, false, decor);
                     if (!is_held) {
                         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
@@ -7848,6 +7991,7 @@ test {
     _ = @import("scene/contoured_test.zig");
     _ = @import("scene/images_test.zig");
     _ = @import("scene/border_image.zig");
+    _ = @import("scene/inline_fragments_test.zig");
     _ = @import("scene/PlaneGroups.zig");
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/planes_test.zig");

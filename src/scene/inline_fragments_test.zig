@@ -1,0 +1,112 @@
+//! Tests of an inline box that lines cut, read from the pixels of the
+//! software renderer.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
+const Ui = @import("../Ui.zig");
+const Color = geometry.Color;
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/root.zig").Renderer;
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+
+const width = 80;
+const red: Color = .rgb(0xff0000);
+const blue: Color = .rgb(0x0000ff);
+const white: Color = .rgb(0xffffff);
+
+/// A paragraph 40 wide at (10, 10), whose lines are 20 high and whose
+/// letters are 10 wide, of one inline box: four letters stand on its first
+/// line and two on its second.
+const Broken = struct {
+    pub const Props = struct { box: *const style.Box, renders: *u32 };
+
+    pub fn render(_: *Broken, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(10) });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 40 } }, .{});
+        defer ui.closeParagraph(p);
+        const box = ui.open(props.box.*);
+        defer ui.close(box);
+        ui.write("aaaa bb", .{ .size = 20, .line_height = 20, .color = .transparent });
+    }
+};
+
+fn open(gpa: std.mem.Allocator, box: *const style.Box, renders: *u32) !Window {
+    var window: Window = try .init(gpa, testing.io, Broken, .{ .box = box, .renders = renders }, .{ .size = .{ .w = width, .h = 60 } });
+    errdefer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    return window;
+}
+
+fn at(window: *const Window, x: usize, y: usize) Color {
+    const bytes = window.renderer.pixels()[(y * window.renderer.size[0] + x) * 4 ..][0..4];
+    return .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = bytes[3] };
+}
+
+const ramp = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgb(0x000000) }, .{ .color = .rgb(0xf0f0f0) } } } } }};
+
+test "the background of a broken inline box goes on from one line to the next (css-break-3 §5.4)" {
+    var renders: u32 = 0;
+    var window = try open(testing.allocator, &.{ .backgrounds = &ramp }, &renders);
+    defer window.deinit();
+    // The box is 60 long, so its image gains 4 at each pixel.
+    for ([_]struct { usize, usize, f32 }{ .{ 10, 20, 0 }, .{ 49, 20, 39 }, .{ 10, 40, 40 }, .{ 29, 40, 59 } }) |case| {
+        const x, const y, const along = case;
+        try testing.expectApproxEqAbs((along + 0.5) * 4, @as(f32, @floatFromInt(at(&window, x, y).r)), 1.5);
+    }
+    try testing.expectEqual(white, at(&window, 50, 20));
+    try testing.expectEqual(white, at(&window, 30, 40));
+}
+
+test "a shadow of a broken inline box stands past the edges that are its own" {
+    var renders: u32 = 0;
+    var window = try open(testing.allocator, &.{ .background = blue, .shadow = .{ .offset = .{ .x = 0, .y = 0 }, .spread = 4, .color = red }, .more_shadows = &.{ .list = &.{.{ .offset = .{}, .blur = 0, .spread = 2, .color = red }} } }, &renders);
+    defer window.deinit();
+    try testing.expectEqual(red, at(&window, 7, 20));
+    try testing.expectEqual(white, at(&window, 51, 20));
+    try testing.expectEqual(white, at(&window, 8, 45));
+    try testing.expectEqual(red, at(&window, 32, 45));
+    try testing.expectEqual(red, at(&window, 20, 52));
+}
+
+test "the mask of a broken inline box goes on from one line to the next" {
+    var renders: u32 = 0;
+    const half: style.Images = .{ .mask = &.{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red, .at = .share(0.5) }, .{ .color = .transparent, .at = .share(0.5) } } } } }} };
+    var window = try open(testing.allocator, &.{ .background = blue, .images = &half }, &renders);
+    defer window.deinit();
+    try testing.expectEqual(blue, at(&window, 10, 20));
+    try testing.expectEqual(blue, at(&window, 38, 20));
+    try testing.expectEqual(white, at(&window, 41, 20));
+    try testing.expectEqual(white, at(&window, 12, 40));
+}
+
+test "a look repaints every fragment of a broken inline box, and a steady frame allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var renders: u32 = 0;
+    var window = try open(failing.allocator(), &.{ .background = blue, .more_shadows = &.{ .list = &.{.{ .offset = .{}, .spread = 2, .color = white }} }, .hover = .{ .background = red } }, &renders);
+    defer window.deinit();
+    for ([_]Color{ red, blue }, [_]geometry.Point{ .{ .x = 20, .y = 20 }, .{ .x = 70, .y = 50 } }) |color, pointer| {
+        const before = renders;
+        try window.dispatch(.{ .pointer_move = pointer });
+        try window.frame();
+        try testing.expectEqual(before, renders);
+        try testing.expectEqual(color, at(&window, 30, 20));
+        try testing.expectEqual(color, at(&window, 20, 40));
+    }
+    for (0..3) |_| {
+        window.invalidate();
+        try window.frame();
+    }
+    const before = failing.allocations + failing.resize_index;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before, failing.allocations + failing.resize_index);
+}
