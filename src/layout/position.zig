@@ -978,6 +978,7 @@ fn placeOut(
     if (!is_top and isPlainLeaf(tape, nodes, n)) return placeLeaf(against, scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
     const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(against, scratch, tape, nodes, n, record.position, space);
+    const rects = nodes.items(.rect);
     const flexbox = rareLayoutOf(tape, n);
 
     // An element of the top layer takes a modal dialog's look where it
@@ -1000,7 +1001,7 @@ fn placeOut(
     // of its parent's content box, which is where the room it may take
     // across starts.
     const parent = boxParent(tape, n);
-    const content = staticBox(against, scratch, tape, nodes, n, parent, record.position, cb);
+    const content = if (against == .grids) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
     const start: Point = .{ .x = content.x - cb.x, .y = content.y - cb.y };
 
     const root = &scratch.part.nodes.items(.layout)[0];
@@ -1212,13 +1213,11 @@ fn hide(scratch: *Scratch, tape: *const Tape, n: u32) Allocator.Error!void {
     return inline_layout.hide(&scratch.hidden, scratch.gpa, tape.nodes.items(.end), n);
 }
 
-/// The box that the static position of element `n` is in: the content box
-/// of `parent`, or `cb`, its own containing block, when `parent` is a grid
-/// container that makes it (css-grid-2 §9.2).
-fn staticBox(comptime against: Against, scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, parent: u32, position: style.Position, cb: Rect) Rect {
-    if (against == .grids) {
-        if (grid_area.templateOf(tape, parent) != null and containerAround(scratch, tape, n, position) == parent) return cb;
-    }
+/// The box that the static position of element `n` is in on a tape with a
+/// grid: the content box of `parent`, or `cb`, its own containing block,
+/// when `parent` is a grid container that makes it (css-grid-2 §9.2).
+fn staticBox(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, parent: u32, position: style.Position, cb: Rect) Rect {
+    if (grid_area.templateOf(tape, parent) != null and containerAround(scratch, tape, n, position) == parent) return cb;
     return inside(nodes.items(.rect)[parent], nodes.items(.layout)[parent].padding);
 }
 
@@ -1257,7 +1256,8 @@ fn placeLeaf(comptime against: Against, scratch: *const Scratch, tape: *Tape, no
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
     const bottom = resolveLength(record.inset.bottom, offsets.bottom, cb.h);
     const parent = boxParent(tape, n);
-    const content = staticBox(against, scratch, tape, nodes, n, parent, record.position, cb);
+    // The box of `staticBox`, from the columns that are at hand here.
+    const content = if (against == .grids) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
     const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0);
     const down = along(own.height, cb.h, top, bottom, top orelse if (bottom == null) content.y - cb.y else 0, 0);
     var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);

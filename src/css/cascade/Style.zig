@@ -2413,12 +2413,18 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// fields, with the insets of `placement`, or null for none.
 fn recordLengths(s: *const Style, placement: *const Placement) ?style.Lengths {
     const inset = placement.offsets();
-    const contained: geometry.Size = if (s.table) |table| .{ .w = table.contain_intrinsic_width orelse 0, .h = table.contain_intrinsic_height orelse 0 } else .{};
-    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and std.meta.eql(contained, geometry.Size{})) return null;
+    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or std.meta.eql(s.containedSize(), geometry.Size{}))) return null;
     var result: style.Lengths = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
-    result.contained = contained;
+    result.contained = if (s.table == null) .{} else s.containedSize();
     return result;
+}
+
+/// The size of content that a box whose size is contained takes, zero along
+/// an axis that declares none. Out of line, as few elements declare one.
+noinline fn containedSize(s: *const Style) geometry.Size {
+    const table = s.table orelse return .{};
+    return .{ .w = table.contain_intrinsic_width orelse 0, .h = table.contain_intrinsic_height orelse 0 };
 }
 
 /// The motion path that the longhands of `transforms` give, kept in
@@ -2428,15 +2434,6 @@ fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*c
     const offset = try arena.create(style.Offset);
     offset.* = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
     return offset;
-}
-
-/// Whether `overflow` makes a scroll container, which `clip` does not
-/// (css-overflow-3 §3.1).
-fn isScrollContainer(overflow: classes.Overflow) bool {
-    return switch (overflow) {
-        .visible, .clip => false,
-        .hidden, .scroll, .auto => true,
-    };
 }
 
 /// The records an element of this style keeps, over `declared_records`, what
@@ -2466,6 +2463,7 @@ pub fn nextRecords(
     if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
         gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
+    const used = classes.overflowOf(s.overflow_x, s.overflow_y);
     const flexbox: Tape.RareLayout = .{
         .node = node,
         .display = s.display.box(),
@@ -2488,7 +2486,7 @@ pub fn nextRecords(
         .float = s.float,
         .clear = s.clear,
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
-        .is_clipping = isScrollContainer(s.overflow_x) or isScrollContainer(s.overflow_y),
+        .is_clipping = used.is_container,
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,
@@ -2532,7 +2530,6 @@ pub fn nextRecords(
     if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
 
     const has_box = s.display != .contents;
-    const used = classes.overflowOf(s.overflow_x, s.overflow_y);
     const clips = used.clip or used.scroll != .none or s.display == .none;
     const groups = clips or s.opacity != 1;
     var transform: Tape.Transform = .{

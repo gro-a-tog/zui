@@ -1267,8 +1267,8 @@ const Spread = struct { offset: f32 = 0, between: f32 = 0 };
 /// takes the `Way` of the axis: space that is missing, and the alignments
 /// that a direction does not turn around.
 inline fn spreadMain(alignment: style.AlignMain, free: f32, count: u32) ?Spread {
-    if (free == 0) return .{};
-    if (free < 0) return if (alignment == .start) .{} else null;
+    if (alignment == .start or free == 0) return .{};
+    if (free < 0) return null;
     const n: f32 = @floatFromInt(count);
     return switch (alignment) {
         .start => .{},
@@ -1450,7 +1450,11 @@ fn Pass(
             const node: Tape.Node = @fromBackingInt(@intCast(i));
             return switch (axis) {
                 .horizontal => switch (layout.width) {
-                    .fit, .percent => (try leafSize(context, node, null)).w,
+                    .fit => (try leafSize(context, node, null)).w,
+                    .percent => share: {
+                        @branchHint(.unlikely);
+                        break :share (try leafSize(context, node, null)).w;
+                    },
                     // Only an element with a rare layout record has a size
                     // of content, and passes of rows and columns lay out
                     // none, so that their switch tests one tag.
@@ -1700,15 +1704,7 @@ fn Pass(
                 try pass.arrange(.horizontal, c, columns.end[c]);
                 _ = try pass.measure(.vertical, c, columns.end[c], pass.context);
             }
-            try pass.flexLines(.vertical, n, 0, inner);
-            // An item with a ratio is as wide as the height it is flexed to
-            // makes it (css-flexbox-1 §9.8, css-sizing-4 §5.1).
-            c = n + 1;
-            while (c < columns.end[n]) : (c = columns.end[c]) {
-                if (columns.rareLayoutOf(c).aspect_ratio <= 0 or columns.layout[c].width != .fit) continue;
-                const flexed = columns.widthOfRatio(c, columns.rect[c].h);
-                columns.rect[c].w = if (pass.hasContentFloor(.horizontal, c)) @max(flexed, try pass.minContent(c)) else flexed;
-            }
+            try pass.breakColumn(n, inner);
             const width = pass.linesContent(.horizontal, n, null);
             // The pass down across starts from what the pass going up left.
             c = n + 1;
@@ -1716,6 +1712,72 @@ fn Pass(
                 if (columns.end[c] > c + 1) _ = try pass.measure(.horizontal, c + 1, columns.end[c], pass.context);
             }
             return width;
+        }
+
+        /// Leaves in the position across of each item of column `n` the line
+        /// it is on in a content box `inner` high, by its hypothetical height
+        /// (css-flexbox-1 §9.3), and gives an item with a ratio the width
+        /// that its height makes once it takes its part of the line.
+        fn breakColumn(pass: Self, n: usize, inner: f32) Error!void {
+            const columns = pass.columns;
+            const basis = pass.marginBasis(.vertical, n, null);
+            const gap = pass.mainGap(n, inner);
+            var items: Items = .init(columns, n);
+            var first = items;
+            var index: f32 = 0;
+            var count: u32 = 0;
+            var used: f32 = 0;
+            var grow: f32 = 0;
+            while (true) {
+                const at = items;
+                const c = items.next() orelse break;
+                const outer = try pass.lineHeight(n, c, inner, basis);
+                if (count > 0 and used + gap + outer > inner + wrap.tolerance) {
+                    try pass.widenRatios(first, count, inner - used, grow);
+                    first = at;
+                    index += 1;
+                    count = 0;
+                    grow = 0;
+                }
+                used = if (count == 0) outer else used + gap + outer;
+                grow += columns.rareLayoutOf(c).flex.grow;
+                count += 1;
+                columns.rect[c].x = index;
+            }
+            try pass.widenRatios(first, count, inner - used, grow);
+        }
+
+        /// The hypothetical height of item `c` of column `n` with its
+        /// margins, in a content box `inner` high, which it leaves in the
+        /// item's extent without them.
+        fn lineHeight(pass: Self, n: usize, c: usize, inner: f32, basis: ?f32) Error!f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            const layout = &columns.layout[c];
+            const margins_down = pass.margins(.vertical, c, basis);
+            const height = if (flexbox.flex.basis == .auto and layout.height == .percent and pass.isShareDefinite(.vertical, n)) share: {
+                const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
+                break :share columns.clampLimits(.vertical, flexbox, extra, inner, @max(layout.height.percent * inner + columns.lengthsOf(flexbox).height, 0) + extra);
+            } else try pass.mainContribution(.vertical, c, basis) - margins_down;
+            columns.rect[c].h = height;
+            return height + margins_down;
+        }
+
+        /// Gives each of the `count` items from `first`, a line of a column
+        /// with `free` space and the factors `grow`, that has a ratio and an
+        /// automatic width the width its flexed height makes
+        /// (css-flexbox-1 §9.8, css-sizing-4 §5.1).
+        fn widenRatios(pass: Self, first: Items, count: u32, free: f32, grow: f32) Error!void {
+            const columns = pass.columns;
+            var items = first;
+            for (0..count) |_| {
+                const c = items.next().?;
+                const flexbox = columns.rareLayoutOf(c);
+                if (flexbox.aspect_ratio <= 0 or columns.layout[c].width != .fit) continue;
+                const part = if (free > 0 and grow > 0) free * flexbox.flex.grow / @max(grow, 1) else 0;
+                const width = columns.widthOfRatio(c, columns.rect[c].h + part);
+                columns.rect[c].w = if (pass.hasContentFloor(.horizontal, c)) @max(width, try pass.minContent(c)) else width;
+            }
         }
 
         /// `ownContent` of element `n`, which has no children: nothing,
@@ -2616,40 +2678,50 @@ fn Pass(
         /// What child `c` adds along the direction to a parent that fits
         /// its content: its basis where that is a length, else its extent,
         /// between its limits, and its margins.
-        fn mainContribution(pass: Self, comptime axis: Axis, c: usize, basis: ?f32) Error!f32 {
+        inline fn mainContribution(pass: Self, comptime axis: Axis, c: usize, basis: ?f32) Error!f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            const own = axis.extent(&columns.rect[c]).*;
+            const size = switch (flexbox.flex.basis) {
+                .auto, .min_content, .max_content, .fit_content => own,
+                // An item that grows and shrinks is as wide as it is without
+                // a basis (css-flexbox-1 §9.9.1).
+                .fixed => if (axis == .horizontal and flexbox.flex.grow > 0 and flexbox.flex.shrink > 0) own else try pass.basisContribution(axis, c, own),
+                .content, .percent => try pass.basisContribution(axis, c, own),
+            };
+            return size + pass.margins(axis, c, basis);
+        }
+
+        /// What child `c`, whose own size is `own`, adds along the direction
+        /// before its margins, by its basis. Across, a length gives it the
+        /// max-content contribution of css-flexbox-1 §9.9.1: its own size,
+        /// but no larger than the basis where it does not grow, and no
+        /// smaller where it does not shrink. Down, it is the length. Its
+        /// limits hold either, its automatic minimum among them. Out of
+        /// line, as most items have a basis of `auto`.
+        noinline fn basisContribution(pass: Self, comptime axis: Axis, c: usize, own: f32) Error!f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const padding = columns.layout[c].padding;
             const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
             const size = switch (flexbox.flex.basis) {
-                .fixed => |length| try pass.basisContribution(axis, c, extra, @max(length, 0) + extra),
+                .fixed => |length| basis: {
+                    const base = @max(length, 0) + extra;
+                    var size = base;
+                    if (axis == .horizontal) {
+                        const least = if (flexbox.flex.shrink > 0) 0 else base;
+                        const most = if (flexbox.flex.grow > 0) std.math.inf(f32) else base;
+                        size = @max(@min(own, most), least);
+                    }
+                    if (size < own and axis.minimum(flexbox) == .auto) size = @max(size, try pass.automaticMinimum(axis, c, std.math.inf(f32), size, own));
+                    break :basis size;
+                },
                 // A basis of `content` is the size the ratio gives, where
                 // `heldExtent` left the size the item declares.
-                .content => columns.clampLimits(axis, flexbox, extra, null, pass.transferred(axis, c) orelse axis.extent(&columns.rect[c]).*),
-                .percent => if (axis == .horizontal or columns.layout[c].height == .fit) axis.extent(&columns.rect[c]).* else columns.clampLimits(axis, flexbox, extra, null, try pass.contentOf(axis, c)),
-                .auto, .min_content, .max_content, .fit_content => axis.extent(&columns.rect[c]).*,
+                .content => pass.transferred(axis, c) orelse own,
+                .percent => if (axis == .horizontal or columns.layout[c].height == .fit) return own else try pass.contentOf(axis, c),
+                .auto, .min_content, .max_content, .fit_content => own,
             };
-            return size + pass.margins(axis, c, basis);
-        }
-
-        /// What child `c`, whose basis of a length is `base` long with
-        /// `extra`, its padding, adds along the direction before its
-        /// margins. Across, it is the max-content contribution of
-        /// css-flexbox-1 §9.9.1: its own size, but no larger than `base`
-        /// where it does not grow, and no smaller where it does not shrink.
-        /// Down, it is `base`. Its limits hold either, its automatic minimum
-        /// among them.
-        noinline fn basisContribution(pass: Self, comptime axis: Axis, c: usize, extra: f32, base: f32) Error!f32 {
-            const columns = pass.columns;
-            const flexbox = columns.rareLayoutOf(c);
-            const own = axis.extent(&columns.rect[c]).*;
-            var size = base;
-            if (axis == .horizontal) {
-                const least = if (flexbox.flex.shrink > 0) 0 else base;
-                const most = if (flexbox.flex.grow > 0) std.math.inf(f32) else base;
-                size = @max(@min(own, most), least);
-            }
-            if (size < own and axis.minimum(flexbox) == .auto) size = @max(size, try pass.automaticMinimum(axis, c, std.math.inf(f32), size, own));
             return columns.clampLimits(axis, flexbox, extra, null, size);
         }
 
@@ -2693,7 +2765,7 @@ fn Pass(
         fn addToLine(pass: Self, comptime axis: Axis, n: usize, c: usize, basis: ?f32, inner: ?f32, mirror: bool, line: *LineCross) void {
             const columns = pass.columns;
             line.count += 1;
-            const size = pass.crossSize(axis, c, inner);
+            const size = pass.crossSize(axis, n, c, inner);
             const flexbox = columns.rareLayoutOf(c);
             const margin = flexbox.margin;
             const before_length = if (mirror) axis.marginTrailing(margin) else axis.marginLeading(margin);
@@ -2722,10 +2794,10 @@ fn Pass(
             line.size = @max(line.size, outer);
         }
 
-        /// The size across of child `c` before any stretch: its extent, or its
+        /// The size across of child `c` of `n` before any stretch: its extent, or its
         /// percent of `inner` once that is known, between its limits. Inline, since
         /// the call costs each flex item more than the arms of the sizes of content.
-        inline fn crossSize(pass: Self, comptime axis: Axis, c: usize, inner: ?f32) f32 {
+        inline fn crossSize(pass: Self, comptime axis: Axis, n: usize, c: usize, inner: ?f32) f32 {
             const columns = pass.columns;
             const rect = &columns.rect[c];
             const layout = &columns.layout[c];
@@ -2734,7 +2806,7 @@ fn Pass(
             const raw = switch (axis.sizing(layout)) {
                 .percent => |fraction| share: {
                     const known = inner orelse break :share axis.extent(rect).*;
-                    if (!pass.isShareDefinite(axis, c)) break :share axis.extent(rect).*;
+                    if (!pass.isShareDefinite(axis, n)) break :share axis.extent(rect).*;
                     break :share @max(fraction * known + axis.offset(columns.lengthsOf(flexbox)), 0) + extra;
                 },
                 .fit, .grow, .fixed, .min_content, .max_content, .fit_content => axis.extent(rect).*,
@@ -2938,7 +3010,7 @@ fn Pass(
             }
             const own = columns.rareLayoutOf(edge);
             const mirror = isCrossMirrored(.vertical, flexbox);
-            const extent = pass.crossSize(.vertical, edge, inner);
+            const extent = pass.crossSize(.vertical, n, edge, inner);
             const top = columns.marginOn(own, .top, basis, 0);
             const bottom = columns.marginOn(own, .bottom, basis, 0);
             const free = line.size - extent - top - bottom;
@@ -3102,7 +3174,7 @@ fn Pass(
                             @branchHint(.unlikely);
                             try pass.shrinkRow(n, start, inner);
                         }
-                    } else if (@call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner })) {
+                    } else if (if (layout.align_cross.isUnsafe()) arrangeAcrossUnsafe(axis, columns, n, start, inner) else @call(.always_inline, arrangeAcross, .{ false, axis, columns, n, start, inner })) {
                         @branchHint(.unlikely);
                         try pass.fitAcrossStack(n, start, inner);
                     }
@@ -3311,14 +3383,7 @@ fn Pass(
         /// and their alignment along the direction (9.5). In a container
         /// that wraps, each child's line goes into its position across
         /// until the pass across reads it.
-        inline fn flexMain(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
-            try pass.flexLines(axis, n, start, inner);
-            if (axis == .vertical and pass.columns.rareLayoutOf(n).wrap != .nowrap) try pass.alignColumns(n);
-        }
-
-        /// `flexMain` up to the lines of a column, which `alignColumns` then
-        /// places. Out of line, so that one copy of it serves both callers.
-        noinline fn flexLines(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
+        fn flexMain(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(n);
             const basis = pass.marginBasis(axis, n, inner);
@@ -3329,7 +3394,11 @@ fn Pass(
             const mark = maxima.items.len;
             defer maxima.shrinkRetainingCapacity(mark);
             var each = items;
-            while (each.next()) |c| try pass.prepare(axis, c, inner, basis);
+            while (each.next()) |c| try pass.prepare(axis, n, c, inner, basis);
+            if (pass.tables != null) {
+                @branchHint(.unlikely);
+                pass.prepareTables(axis, items);
+            }
             // The pass going up noted whether any element of the tape has a limit
             // that is a size of content. A tape with none skips this, which keeps
             // `prepare`, `resolve` and `place` to one caller each, so LLVM inlines
@@ -3374,6 +3443,7 @@ fn Pass(
                 pass.place(axis, n, line, count, start, inner, basis);
                 line = after;
             }
+            if (is_multi and axis == .vertical) try pass.alignColumns(n);
         }
 
         /// The gap between two children along the direction of `n`, whose
@@ -3393,7 +3463,7 @@ fn Pass(
         /// least main size in its extent, as CSS Flexible Box Layout
         /// section 9.2 step 3 and section 4.5 find them. `basis` is what a
         /// percent margin of `c` is a fraction of.
-        fn prepare(pass: Self, comptime axis: Axis, c: usize, inner: f32, basis: ?f32) Error!void {
+        fn prepare(pass: Self, comptime axis: Axis, n: usize, c: usize, inner: f32, basis: ?f32) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const layout = &columns.layout[c];
@@ -3405,13 +3475,13 @@ fn Pass(
                 .fixed => |length| @max(length, 0) + extra,
                 // A share of a height that is not definite is `content`
                 // (css-flexbox-1 §7.2.3).
-                .percent => |fraction| if (pass.isShareDefinite(axis, c)) @max(fraction * inner + columns.lengthsOf(flexbox).basis, 0) + extra else try pass.contentBase(axis, c),
+                .percent => |fraction| if (pass.isShareDefinite(axis, n)) @max(fraction * inner + columns.lengthsOf(flexbox).basis, 0) + extra else try pass.contentBase(axis, c),
                 .content => try pass.contentBase(axis, c),
                 .min_content, .max_content, .fit_content => try pass.contentBasis(axis, c, inner - pass.margins(axis, c, basis)),
                 .auto => switch (sizing) {
                     .fit => if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) measured else try pass.fitBase(axis, c),
                     .fixed => |length| @max(length, 0) + extra,
-                    .percent => |fraction| if (pass.isShareDefinite(axis, c)) @max(fraction * inner + axis.offset(columns.lengthsOf(flexbox)), 0) + extra else measured,
+                    .percent => |fraction| if (pass.isShareDefinite(axis, n)) @max(fraction * inner + axis.offset(columns.lengthsOf(flexbox)), 0) + extra else measured,
                     .grow => 0,
                     .min_content, .max_content => measured,
                     .fit_content => |limit| if (axis == .horizontal) try pass.fitContentWidth(c, limit, inner, inner - pass.margins(axis, c, basis)) else measured,
@@ -3419,19 +3489,27 @@ fn Pass(
             };
             const least = switch (axis.minimum(flexbox)) {
                 .fixed, .percent => resolveLimit(axis.minimum(flexbox), axis.minimumOffset(columns.lengthsOf(flexbox)), extra, inner, 0),
-                .auto => try pass.automaticMinimum(axis, c, inner, base, measured),
+                // Inlined, since a second caller would take every item out
+                // of line.
+                .auto => try @call(.always_inline, Self.automaticMinimum, .{ pass, axis, c, inner, base, measured }),
                 .min_content, .max_content, .fit_content => try pass.contentLimit(axis, c, axis.minimum(flexbox), inner - pass.margins(axis, c, basis)),
             };
             axis.position(rect).* = base;
             axis.extent(rect).* = least;
-            if (pass.isTableBox(c)) pass.prepareTable(axis, c);
+        }
+
+        /// `prepareTable` for each table of `items`. Out of line, as few
+        /// tapes hold one.
+        noinline fn prepareTables(pass: Self, comptime axis: Axis, items: Items) void {
+            var each = items;
+            while (each.next()) |c| if (pass.isTableBox(c)) pass.prepareTable(axis, c);
         }
 
         /// Adds to what `prepare` left for item `c`, a table, what holds for
         /// any table: it is never smaller than its columns and its rows
         /// need, whatever its limits say, and its captions lie outside a
         /// height it declares (CSS 2.2 §17.4, §17.5.3).
-        noinline fn prepareTable(pass: Self, comptime axis: Axis, c: usize) void {
+        fn prepareTable(pass: Self, comptime axis: Axis, c: usize) void {
             const tables = pass.tables.?;
             if (tables.placeOf(c).role != .table) return;
             const columns = pass.columns;
@@ -3446,11 +3524,14 @@ fn Pass(
             if (is_length) rect.y += pass.captionsHeight(tables.tableOf(c));
         }
 
-        /// Whether a share of the size along `axis` of the content box around
-        /// child `c` is of a definite size, and not `auto` (CSS 2.2 §10.5):
-        /// each width is, once the pass down reaches it.
-        inline fn isShareDefinite(pass: Self, comptime axis: Axis, c: usize) bool {
-            return axis == .horizontal or pass.columns.isContainerDefinite(pass.scratch, c);
+        /// Whether a share of the size of flex container `n` along `axis` is
+        /// of a definite one: a width is known by the time an item asks, and
+        /// a height is where `Columns.isDefinite` says so.
+        inline fn isShareDefinite(pass: Self, comptime axis: Axis, n: usize) bool {
+            if (axis == .horizontal) return true;
+            const columns = pass.columns;
+            if (columns.layout[n].height == .fixed and columns.rareLayoutOf(n).flex.basis == .auto) return true;
+            return columns.isDefinite(pass.scratch, n);
         }
 
         /// The flex base size of child `c`, whose basis is `content`: what
@@ -4614,7 +4695,7 @@ fn Pass(
                     const rect = &columns.rect[c];
                     // Each item fits the container, whatever its line leaves
                     // it (§9.4 step 7).
-                    rect.w = try pass.fitColumn(c, inner - pass.margins(.horizontal, c, basis), pass.crossSize(.horizontal, c, inner), inner);
+                    rect.w = try pass.fitColumn(c, inner - pass.margins(.horizontal, c, basis), pass.crossSize(.horizontal, n, c, inner), inner);
                     rect.x = start + columns.marginOn(columns.rareLayoutOf(c), .left, basis, 0);
                 }
                 return;
@@ -4676,6 +4757,8 @@ fn Pass(
         /// `isCrossMirrored` says, is placed as if the axis ran the other way.
         fn alignLine(pass: Self, comptime axis: Axis, n: usize, first: Items, line: LineCross, line_start: f32, line_size: f32, bounds: Bounds, basis: ?f32, mirror: bool) Error!void {
             const columns = pass.columns;
+            // Few tapes have either, and one test finds both.
+            const has_late = pass.scratch.has_content_limit or pass.tables != null;
             var items = first;
             for (0..line.count) |_| {
                 const c = items.next() orelse break;
@@ -4692,7 +4775,7 @@ fn Pass(
                 const after = if (mirror) leading else trailing;
                 const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
                 const stretched = line_size - before - after;
-                const max_content = pass.crossSize(axis, c, bounds.inner);
+                const max_content = pass.crossSize(axis, n, c, bounds.inner);
                 // Across a column, an item wider than the room takes no
                 // more of it than its min-content needs (css-flexbox-1
                 // §9.4, css-sizing-3 §5.1), so that a text inside wraps.
@@ -4703,7 +4786,7 @@ fn Pass(
                 const size = switch (axis.sizing(layout)) {
                     .fixed, .min_content, .max_content => measured,
                     .percent => share: {
-                        if (axis == .vertical and pass.isShareDefinite(axis, c)) pass.markDefinite(axis, c);
+                        if (axis == .vertical and pass.isShareDefinite(axis, n)) pass.markDefinite(axis, c);
                         break :share measured;
                     },
                     // The pass going up measured it at max-content: across
@@ -4713,12 +4796,16 @@ fn Pass(
                     .grow => if (has_auto)
                         measured
                     else
-                        @max(try pass.holdAcross(axis, c, extra, bounds.inner, stretched), 0),
+                        @max(if (has_late) try pass.holdLate(axis, c, extra, bounds.inner, stretched) else columns.clampLimits(axis, flexbox, extra, bounds.inner, stretched), 0),
                     .fit => |fit| if (alignment.isStretch() and !has_auto) stretch: {
                         pass.markDefinite(axis, c);
                         const least = if (is_floored) measured else @max(fit.min, axis.leading(layout.padding) + axis.trailing(layout.padding));
-                        const held = @max(least, try pass.holdAcross(axis, c, extra, bounds.inner, @min(stretched, fit.max)));
-                        break :stretch if (pass.isTableBox(c)) pass.tableExtent(axis, c, held) else held;
+                        const most = @min(stretched, fit.max);
+                        if (has_late) {
+                            const held = @max(least, try pass.holdLate(axis, c, extra, bounds.inner, most));
+                            break :stretch if (pass.isTableBox(c)) pass.tableExtent(axis, c, held) else held;
+                        }
+                        break :stretch @max(least, columns.clampLimits(axis, flexbox, extra, bounds.inner, most));
                     } else measured,
                 };
                 const free = line_size - size - before - after;
@@ -4731,22 +4818,24 @@ fn Pass(
                             offset = free;
                         }
                     }
-                } else switch (alignment) {
-                    .start, .stretch, .fill => {},
-                    .center_unsafe => offset = free / 2,
-                    .end_unsafe => offset = free,
-                    .center => offset = if (free >= 0) free / 2 else crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
-                    .baseline => offset = if (axis == .vertical)
-                        line.ascent - before - (if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c))
-                    else
-                        crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
-                    .last_baseline => if (axis == .vertical) {
-                        const descent = if (mirror) size - pass.descentOf(c) else pass.descentOf(c);
-                        offset = line_size - line.last_descent - before - size + descent;
-                    } else {
-                        offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free);
-                    },
-                    else => offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
+                } else if (alignment != .start and !alignment.isStretch()) {
+                    switch (alignment) {
+                        .start, .stretch, .fill => unreachable,
+                        .center_unsafe => offset = free / 2,
+                        .end_unsafe => offset = free,
+                        .center => offset = if (free >= 0) free / 2 else crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
+                        .baseline => offset = if (axis == .vertical)
+                            line.ascent - before - (if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c))
+                        else
+                            crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
+                        .last_baseline => if (axis == .vertical) {
+                            const descent = if (mirror) size - pass.descentOf(c) else pass.descentOf(c);
+                            offset = line_size - line.last_descent - before - size + descent;
+                        } else {
+                            offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free);
+                        },
+                        else => offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
+                    }
                 }
                 const at = line_start + before + offset;
                 axis.extent(rect).* = size;
@@ -4756,8 +4845,9 @@ fn Pass(
 
         /// `value` within the limits of item `c` across a line, those that
         /// are sizes of content among them. `extra` is what `boxExtra` gives
-        /// the item, and `basis` what a percent limit is a share of.
-        inline fn holdAcross(pass: Self, comptime axis: Axis, c: usize, extra: f32, basis: f32, value: f32) Error!f32 {
+        /// the item, and `basis` what a percent limit is a share of. Out of
+        /// line, as few tapes have a limit that is a size of content.
+        noinline fn holdLate(pass: Self, comptime axis: Axis, c: usize, extra: f32, basis: f32, value: f32) Error!f32 {
             if (pass.scratch.has_content_limit) return pass.clampContent(axis, c, basis, null, value);
             return pass.columns.clampLimits(axis, pass.columns.rareLayoutOf(c), extra, basis, value);
         }
@@ -6250,8 +6340,9 @@ fn shareUnit(comptime axis: Axis, columns: Columns, n: usize, free: f32, unit: f
 /// box that starts at `start` and is `inner` long. It stops and returns
 /// true at a child that fits its content and is wider than the box, which
 /// `Pass.fitAcrossStack` then fits to it as it places them all. Down, none
-/// calls for it.
-fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
+/// calls for it. `is_unsafe` says whether the alignment is one that lets a
+/// child run past the start of the box.
+fn arrangeAcross(comptime is_unsafe: bool, comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
     const layout = &columns.layout[n];
     const end = columns.end[n];
     var c = n + 1;
@@ -6272,18 +6363,26 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
             .grow => extent.* = atLeast(inner, 0),
             .percent => |fraction| extent.* = @max(fraction * inner, 0),
         }
-        const free = inner - extent.*;
-        axis.position(rect).* = start + switch (layout.align_cross) {
+        // `style.Box.hasRareLayout` takes a parent with an alignment that
+        // neither switch names.
+        axis.position(rect).* = start + if (is_unsafe) switch (layout.align_cross) {
+            .center_unsafe => (inner - extent.*) / 2,
+            .end_unsafe => inner - extent.*,
+            else => unreachable,
+        } else switch (layout.align_cross) {
             .start, .stretch => 0,
-            .center => @max(free, 0) / 2,
-            .end => @max(free, 0),
-            .center_unsafe => free / 2,
-            .end_unsafe => free,
-            // `style.Box.hasRareLayout` takes a parent with any other.
+            .center => @max(inner - extent.*, 0) / 2,
+            .end => @max(inner - extent.*, 0),
             else => unreachable,
         };
     }
     return false;
+}
+
+/// `arrangeAcross` for an unsafe alignment. Out of line, so that the loop
+/// that most containers run tests no more alignments than it places by.
+noinline fn arrangeAcrossUnsafe(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
+    return arrangeAcross(true, axis, columns, n, start, inner);
 }
 
 test {

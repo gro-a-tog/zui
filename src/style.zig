@@ -389,6 +389,13 @@ pub const AlignCross = enum(u8) {
         return @backingInt(alignment) >= @backingInt(AlignCross.fill);
     }
 
+    /// Whether a child larger than its line runs past both ends or the
+    /// start, for an alignment that is not rare.
+    pub inline fn isUnsafe(alignment: AlignCross) bool {
+        std.safety.assert(!alignment.isRare());
+        return @backingInt(alignment) >= @backingInt(AlignCross.center_unsafe);
+    }
+
     /// Whether a child that fits its content takes the whole of its line.
     pub inline fn isStretch(alignment: AlignCross) bool {
         return alignment == .stretch or alignment == .fill;

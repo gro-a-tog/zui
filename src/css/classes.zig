@@ -962,15 +962,16 @@ pub fn gapsOf(direction: style.Direction, row_gap: style.Distance, column_gap: s
 /// How a box clips and scrolls for `overflow-x` and `overflow-y`. One that
 /// clips or scrolls on one axis makes `visible` on the other `auto` and
 /// `clip` there `hidden`, as css-overflow-3 computes them. zui clips both
-/// axes or none, so `clip` beside `visible` clips both.
-pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.Scroll } {
+/// axes or none, so `clip` beside `visible` clips both. `is_container` says
+/// whether it is a scroll container, which `clip` makes none (§3.1).
+pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.Scroll, is_container: bool } {
     const scrolls = isScrollContainer(x) or isScrollContainer(y);
     const used_x = if (scrolls) computedOverflow(x) else x;
     const used_y = if (scrolls) computedOverflow(y) else y;
     const horizontal = used_x == .scroll or used_x == .auto;
     const vertical = used_y == .scroll or used_y == .auto;
     const scroll: style.Scroll = if (horizontal and vertical) .both else if (horizontal) .horizontal else if (vertical) .vertical else .none;
-    return .{ .clip = used_x != .visible or used_y != .visible, .scroll = scroll };
+    return .{ .clip = used_x != .visible or used_y != .visible, .scroll = scroll, .is_container = scrolls };
 }
 
 /// Whether a box with these overflows keeps css-overflow-4's scrollbar
