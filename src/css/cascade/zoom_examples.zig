@@ -129,3 +129,19 @@ test "a table inherits border-spacing and border-collapse through what is no tab
     try testing.expectEqual(14, computed(&window, .named("twice")).rare(.table).border_spacing.horizontal);
     try testing.expectEqual(0, computed(&window, .named("between")).rare(.table).border_spacing.horizontal);
 }
+
+test "a container query and its units read a container in its own pixels, not the zoomed ones" {
+    var window = try open(&.{ .children = &.{
+        box("around", &.{box("container", &.{ box("wide", &.{}), box("tenth", &.{}) })}),
+    } },
+        \\.around { zoom: 2 }
+        \\.container { zoom: 1.5; container-type: inline-size; width: 100px; height: 60px }
+        \\.wide { width: 50px; height: 4px }
+        \\@container (width > 120px) { .wide { width: 7px } }
+        \\.tenth { width: 10cqw; height: 4px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(300, rect(&window, .named("container")).w);
+    try testing.expectEqual(150, rect(&window, .named("wide")).w);
+    try testing.expectEqual(30, rect(&window, .named("tenth")).w);
+}

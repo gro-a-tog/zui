@@ -134,6 +134,15 @@ fn effectiveOf(parent: *const Styles.Parent) f32 {
     return product;
 }
 
+/// The size that a container query reads of the container `element`, whose
+/// content box is `size` as laid out: in the pixels of the element, which
+/// its effective zoom multiplied.
+pub noinline fn unzoomed(core: *const Core, element: tree.Element, size: geometry.Size) geometry.Size {
+    const styles = core.styles.?;
+    const inside = effectiveOf(&.init(styles, core, element, .{}, .empty)) * ownOf(styles, core, element);
+    return .{ .w = size.w / inside, .h = size.h / inside };
+}
+
 /// What `zoom` computes to on `element`, which the cascade does not keep.
 fn ownOf(styles: *Styles, core: *const Core, element: tree.Element) f32 {
     const rules = &styles.rules;

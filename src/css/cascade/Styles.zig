@@ -1345,7 +1345,8 @@ fn unitsOf(core: *const Core, element: tree.Element) query.Units {
         const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
         const record = list[at];
         // A container not laid out yet is queried again after its layout.
-        const size = record.size orelse geometry.Size{};
+        var size = record.size orelse geometry.Size{};
+        if (styles.rules.has_zoom) size = zooming.unzoomed(core, up, size);
         if (inline_size == null and record.container.kind != .normal) inline_size = size.w;
         if (block_size == null and record.container.kind == .size) block_size = size.h;
         if (inline_size != null and block_size != null) break;
@@ -1417,8 +1418,9 @@ const Finder = struct {
             const list = views[up.view].containers.items;
             const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
             if (!list[at].container.answers(wanted)) continue;
+            const size = list[at].size;
             return .{
-                .size = list[at].size,
+                .size = if (size != null and finder.styles.rules.has_zoom) zooming.unzoomed(finder.core, up, size.?) else size,
                 .element = pack(up),
                 .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
                 .stuck = if (wanted.reads_scroll_state) position.stickyOffset(&finder.core.views.items(.tape)[up.view], up.node, finder.core.scene.scale) else .{},
