@@ -308,9 +308,11 @@ test "the lines of a block are cut at its exact width, and align within its whol
     var wide = try open(words, ".outer { width: 48.4px } .p { white-space: normal; letter-spacing: 0.05px }");
     defer wide.deinit();
     try expectLines(&wide, &.{"aaa bb"});
-    var right = try open(words, ".outer { width: 100.4px } .p { white-space: normal; text-align: right }");
-    defer right.deinit();
-    try testing.expectEqual(100 - 48, penOf(&right, 0).x);
+    inline for (.{ "", "; white-space: normal" }) |rest| {
+        var right = try open(words, ".outer { width: 100.4px } .p { text-align: right" ++ rest ++ " }");
+        defer right.deinit();
+        try testing.expectEqual(100 - 48, penOf(&right, 0).x);
+    }
 }
 
 test "a plain text is cut at the exact width of its block, and not at its whole pixels" {
@@ -479,4 +481,38 @@ test "an inline box whose display is none leaves its text out of the lines (css-
         try expectLines(&window, &.{"ac"});
         try testing.expectEqual(8, penOf(&window, 1).x);
     }
+}
+
+test "a float in a paragraph leaves the height of its line alone (CSS 2.2 §9.5)" {
+    // The line reaches from 6 above the baseline to 2 above it.
+    var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "aaa" } }, ".p { line-height: 4px } .f { float: left; width: 8px; height: 2px }");
+    defer window.deinit();
+    try testing.expectEqual(4, rectOf(&window, 1).h);
+}
+
+test "a line of a block that does not wrap stays beside a float it has no room beside, and any other goes below" {
+    const items: []const Item = &.{ .{ .open = "f" }, .close, .{ .text = "aaa" } };
+    inline for (.{ .{ "nowrap", 24, 0 }, .{ "normal", 0, 10 } }) |case| {
+        var window = try open(items, ".p { width: 40px; white-space: " ++ case[0] ++ " } .f { float: left; width: 24px; height: 10px }");
+        defer window.deinit();
+        const at = penOf(&window, "\u{fffc}".len);
+        try testing.expectEqual(case[1], at.x);
+        try testing.expectEqual(case[2], keptOf(&window).lines.lines.items[0].top);
+    }
+}
+
+test "a line breaks around a float as it breaks with the float left out (css-text-3 §5.1)" {
+    const float = "\u{fffc}";
+    const sheet = " .f { float: left; width: 1px; height: 1px }";
+    const spaced: []const Item = &.{ .{ .text = "aaa " }, .{ .open = "f" }, .close, .{ .text = "bb" } };
+    var kept = try open(spaced, ".p { width: 30px; white-space: nowrap }" ++ sheet);
+    defer kept.deinit();
+    try expectLines(&kept, &.{"aaa " ++ float ++ "bb"});
+    var wrapped = try open(spaced, ".p { width: 40px; white-space: normal }" ++ sheet);
+    defer wrapped.deinit();
+    try expectLines(&wrapped, &.{ "aaa " ++ float, "bb" });
+    // Two letters that a line may break between keep that place too.
+    var word = try open(&.{ .{ .text = "aaa" }, .{ .open = "f" }, .close, .{ .text = "bb" } }, ".p { width: 30px; white-space: normal; word-break: break-all }" ++ sheet);
+    defer word.deinit();
+    try expectLines(&word, &.{ "aaa" ++ float, "bb" });
 }

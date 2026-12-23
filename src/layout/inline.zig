@@ -1466,6 +1466,8 @@ pub const Lines = struct {
                 if (unit.vertical_align.kind != .baseline) shifts[at] += unit.vertical_align.shiftIn(parent, own, parent.line_height, content.scale);
                 roots[at] = roots[unit.box];
             }
+            // A float is out of the flow, and leaves the line's height alone.
+            if (is_rare and unit.float != .none) continue;
             grow(&extents[roots[at]], shifts[at] + own[0], shifts[at] + own[1]);
         }
         if (is_rare) for (content.fallbacks) |fallback| {
@@ -2094,9 +2096,9 @@ const Rooms = struct {
 /// How a paragraph beside floats cuts its lines one at a time: at the
 /// emergency breaks its wrapping allows, no more of them than its clamp
 /// keeps, and moving a line too wide for the room beside a float down
-/// below it, but for a line that ends in an ellipsis in a paragraph with
-/// nowhere to break but its forced breaks, which WebKitGTK keeps beside
-/// the float as it keeps a line of a block with `white-space: nowrap`.
+/// below it. As browsers do, it keeps a line of a block that does not wrap
+/// beside the float, and so one that ends in an ellipsis in a paragraph with
+/// nowhere to break but its forced breaks.
 const Wraps = struct {
     /// Whether lines go to `Cutter.nextWrapped`: where the wrapping is
     /// set, or a break follows a solidus, which only it ranks.
@@ -2111,7 +2113,7 @@ const Wraps = struct {
         return .{
             .is_wrapped = !wrapping.isNone() or lines.has_after_solidus,
             .uses_emergency = usesEmergency(wrapping, limit),
-            .moves = wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks),
+            .moves = wrapping.mode != .nowrap and (wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks)),
             .most = lines.mostLines(),
             .hyphen = .of(lines, content),
         };

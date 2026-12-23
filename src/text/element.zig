@@ -1790,13 +1790,14 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         }
         words.end = unit.text_end;
     }
-    if (shaped.boxes.items.len > 1 or paragraphs.kept.items[p].atomics.items.len != 0) try tailorBoundaries(tape, paragraphs, p);
+    const kept = &paragraphs.kept.items[p];
+    if (shaped.boxes.items.len > 1 or kept.atomics.items.len != 0 or kept.floats.items.len != 0) try tailorBoundaries(tape, paragraphs, p);
     try words.hyphenate(paragraphs, shaped);
 }
 
 /// Decides again the place between each two units of paragraph `p` that
-/// stand in different inline boxes, and the place beside an atomic inline
-/// (css-text-3 §5.1). The `white-space` of their nearest common ancestor
+/// stand in different inline boxes or have a float between them, and the
+/// place beside an atomic inline (css-text-3 §5.1). The `white-space` of their nearest common ancestor
 /// controls it, and the other properties of either side may let a line break
 /// there, which §5.1 leaves open. A space that goes or hangs at the line's
 /// end stays with its own box's.
@@ -1806,6 +1807,7 @@ fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u3
     const shaped = &paragraphs.kept.items[p].shaped;
     const bytes = shaped.text.items;
     const units = shaped.units.items;
+    const has_floats = paragraphs.kept.items[p].floats.items.len != 0;
     // The places as Unicode's rules give them, which a run's rules may
     // have taken away.
     var given: std.ArrayList(line_break.Break) = .empty;
@@ -1814,44 +1816,49 @@ fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u3
     // The rules of the last collapsed space that lets a line break where it
     // stood (css-text-3 §4.1.1).
     var lost_space: ?line_break.Rules = null;
+    var is_past_float = false;
     for (units) |unit| {
         if (unit.has_lost_space) {
             const rules = rulesOf(tape, spacingOfUnit(tape, declared, shaped, unit));
             if (!rules.is_nowrap) lost_space = rules;
         }
         if (unit.text_start == unit.text_end) continue;
+        if (unit.float != .none) {
+            is_past_float = true;
+            continue;
+        }
         defer last = unit;
         defer lost_space = null;
+        defer is_past_float = false;
         const before = last orelse continue;
         const at = unit.text_start;
         if (lost_space) |rules| {
-            _ = try line_break.retailor(own_gpa, bytes, at, .{ .offset = at, .mandatory = false }, @splat(rules), &paragraphs.opportunities);
+            _ = try line_break.retailor(own_gpa, bytes, before.text_end, at, .{ .offset = at, .mandatory = false }, @splat(rules), &paragraphs.opportunities);
             continue;
         }
-        // A float stands between neither.
-        if (before.float != .none or unit.float != .none) continue;
         const is_beside_atomic = before.is_atomic or unit.is_atomic;
-        if (!is_beside_atomic and before.box == unit.box) continue;
-        const is_after_space = !before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, at));
-        if (is_after_space and !unit.is_atomic) continue;
+        const is_kept = !is_beside_atomic and !is_past_float;
+        if (is_kept and before.box == unit.box) continue;
+        const is_after_space = !before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, before.text_end));
+        if (is_kept and is_after_space) continue;
         const ids: [2]style_text_spacing.Id = .{ spacingOfUnit(tape, declared, shaped, before), spacingOfUnit(tape, declared, shaped, unit) };
         const outer = spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box));
-        if (!is_beside_atomic and ids[0] == ids[1] and ids[0] == outer) continue;
+        if (is_kept and ids[0] == ids[1] and ids[0] == outer) continue;
         const around = rulesOf(tape, outer);
         var sides: [2]line_break.Rules = .{ rulesOf(tape, ids[0]), rulesOf(tape, ids[1]) };
         if (is_after_space) sides[1] = sides[0] else for (&sides) |*side| {
             side.is_nowrap = around.is_nowrap;
             side.is_space_breaking = around.is_space_breaking;
         }
-        if (given.items.len == 0) _ = try line_break.opportunities(own_gpa, bytes, &given);
+        if (given.items.len == 0) _ = if (has_floats) try floatOpportunities(own_gpa, shaped, &given) else try line_break.opportunities(own_gpa, bytes, &given);
         const index = std.sort.binarySearch(line_break.Break, given.items, at, orderOpportunity);
         var place: ?line_break.Break = if (index) |i| given.items[i] else null;
         if (is_beside_atomic and (place == null or place.?.is_after_solidus) and
-            (before.is_atomic or line_break.isOpenBeforeAtomic(bytes[0..at])) and (unit.is_atomic or line_break.isOpenAfterAtomic(bytes[at..])))
+            (before.is_atomic or line_break.isOpenBeforeAtomic(bytes[0..before.text_end])) and (unit.is_atomic or line_break.isOpenAfterAtomic(bytes[at..])))
         {
             place = .{ .offset = at, .mandatory = false };
         }
-        if (try line_break.retailor(own_gpa, bytes, at, place, sides, &paragraphs.opportunities)) shaped.tailored.emergency = true;
+        if (try line_break.retailor(own_gpa, bytes, before.text_end, at, place, sides, &paragraphs.opportunities)) shaped.tailored.emergency = true;
     }
 }
 

@@ -569,9 +569,9 @@ pub const Band = struct {
 /// CSS 2.2 §9.5 shortens a line box beside a float, breaking only at mandatory
 /// breaks where `rule.wrap` is false. A row whose first unbreakable piece is
 /// wider than its band moves down past the floats beside it until it fits or
-/// none is left. A row that does not wrap and ends in an ellipsis stays beside
-/// the float, as WebKit keeps it, for `cutAround` to shorten. Writes each
-/// row's top to `tops` and leaves each row's `x` at its pen.
+/// none is left. A row that does not wrap stays beside the float, as browsers
+/// keep it. Writes each row's top to `tops` and leaves each row's `x` at its
+/// pen.
 ///
 /// `around` declares `band(top, bottom) Band` and `below(top, bottom) ?f32`,
 /// where the first float beside that stretch ends. Asserts what `wrap.rows`
@@ -586,7 +586,6 @@ fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, arou
     var top: f32 = 0;
     var band: Band = around.band(top, top + line_height);
     var candidate: ?wrap.Break = null;
-    const moves = rule.wrap or rule.ellipsis == .none;
     for (breaks) |b| {
         if (!rule.wrap and !b.mandatory) continue;
         if (candidate) |cut| {
@@ -601,7 +600,7 @@ fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, arou
                 band = around.band(top, top + line_height);
             }
         }
-        if (moves and candidate == null) {
+        if (rule.wrap and candidate == null) {
             while (band.has_beside and b.content_end - x > band.width + wrap.tolerance) {
                 top = around.below(top, top + line_height) orelse break;
                 band = around.band(top, top + line_height);
@@ -1407,21 +1406,21 @@ test "a text that keeps a number of rows ends its last row in an ellipsis within
     try std.testing.expectEqual(geometry.Size{ .w = 96, .h = 32 }, line.wrapped);
 }
 
-test "a row that does not wrap moves down past a float that leaves it too little room, unless an ellipsis ends it within its band" {
+test "a row that does not wrap stays beside a float that leaves it too little room, and an ellipsis ends it within its band" {
     const gpa = std.testing.allocator;
     var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
 
-    // "aaa bbb" is 56 wide, where the float leaves 50 from 50. The row
-    // moves down past the float, or with an ellipsis 8 wide it stays and
-    // keeps "aaa b" and the ellipsis within the 50.
+    // "aaa bbb" is 56 wide, where the float leaves 50 from 50. The row goes
+    // past the edge, or with an ellipsis 8 wide it keeps "aaa b" and the
+    // ellipsis within the 50.
     const ref = try testInsert(&cache, gpa, "aaa bbb", testShaped(7, &.{4}));
     const line = cache.at(ref);
     line.ellipsis_width = 8;
     const around: TestAround = .{ .width = 100, .floats = &.{.{ .side = .left, .edge = 50, .top = 0, .bottom = 20 }} };
     try cache.cutAround(gpa, line, 100, .{ .wrap = false }, around);
-    try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 7, .x = 0, .width = 56 }}, line.rowSlice());
-    try std.testing.expectEqual(20, line.rowTop(0));
+    try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 7, .x = -50, .width = 56 }}, line.rowSlice());
+    try std.testing.expectEqual(0, line.rowTop(0));
     try cache.cutAround(gpa, line, 100, .{ .wrap = false, .ellipsis = .end }, around);
     try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 5, .x = -50, .width = 48, .ellipsis = .end }}, line.rowSlice());
     try std.testing.expectEqual(0, line.rowTop(0));

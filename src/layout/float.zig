@@ -452,7 +452,7 @@ fn declarePlainBeside(ui: *Ui) void {
 
 fn declarePlainBelow(ui: *Ui) void {
     ui.close(ui.open(box(80, 20, .{ .float = .left })));
-    ui.write("aaa bbb", .{ .wrap = .none });
+    ui.write("aaaabbb", .{ .wrap = .words });
 }
 
 test "a text written straight into a block stands beside a float, and one with no room beside it goes below (CSS 2.2 9.5)" {
@@ -475,7 +475,7 @@ test "a text written straight into a block stands beside a float, and one with n
         var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declarePlainBelow), .{}, .{});
         defer window.deinit();
         try window.frame();
-        // "aaa bbb" does not wrap and is 56 wide, where 20 is left.
+        // "aaaabbb" breaks nowhere and is 56 wide, where 20 is left.
         try testing.expectEqual(Rect{ .y = 20, .w = 100, .h = 16 }, rectsOf(&window)[2]);
         try testing.expectEqual(36, rectsOf(&window)[0].h);
     }

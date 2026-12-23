@@ -188,7 +188,7 @@ pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rul
             continue;
         };
         if (boundary >= text.len) continue;
-        if (decided(text, boundary, given, rules)) |opportunity| try made.append(gpa, opportunity);
+        if (decided(text, boundary, boundary, given, rules)) |opportunity| try made.append(gpa, opportunity);
     }
     while (next < to) : (next += 1) try made.append(gpa, out.items[next]);
     try out.replaceRange(gpa, from, to - from, made.items);
@@ -197,15 +197,16 @@ pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rul
 /// Decides again the place at byte `offset` of `text`, where Unicode's rules
 /// allow `given`, in `out`, a list in rising order: a line may break there
 /// where either of `sides` lets it, the rules of the texts before and after
-/// it. A mandatory one stays, and one inside a grapheme cluster too. Returns
+/// it. The text before it ends at `end`, ahead of what stands there out of the
+/// flow. A mandatory one stays, and one inside a grapheme cluster too. Returns
 /// whether the place is an emergency one.
-pub fn retailor(gpa: Allocator, text: []const u8, offset: u32, given: ?Break, sides: [2]Rules, out: *std.ArrayList(Break)) Allocator.Error!bool {
+pub fn retailor(gpa: Allocator, text: []const u8, end: u32, offset: u32, given: ?Break, sides: [2]Rules, out: *std.ArrayList(Break)) Allocator.Error!bool {
     if (offset == 0 or offset >= text.len or !grapheme.isBoundary(text, offset)) return false;
     const index = std.sort.partitionPoint(Break, out.items, offset, isBefore);
     const holds = index < out.items.len and out.items[index].offset == offset;
     if (holds and out.items[index].mandatory) return false;
-    var place = decided(text, offset, given, sides[0]);
-    if (place == null or place.?.is_emergency) place = decided(text, offset, given, sides[1]) orelse place;
+    var place = decided(text, end, offset, given, sides[0]);
+    if (place == null or place.?.is_emergency) place = decided(text, end, offset, given, sides[1]) orelse place;
     const found = place orelse {
         if (holds) _ = out.orderedRemove(index);
         return false;
@@ -245,13 +246,13 @@ fn isBefore(offset: u32, place: Break) bool {
 }
 
 /// The place to break at byte `offset` of `text`, between two grapheme
-/// clusters, that `rules` leave, where Unicode's rules allow `given` there,
-/// or null for none. A place after a solidus keeps its rank, but under
+/// clusters, that `rules` leave, where Unicode's rules allow `given` there and
+/// the text before it ends at `end`, or null for none. A place after a solidus keeps its rank, but under
 /// `word-break: break-all`, which css-text-3 §5.1 expects to rank no
 /// break below another, and `line-break: anywhere`, which forbids it.
-fn decided(text: []const u8, offset: u32, given: ?Break, rules: Rules) ?Break {
+fn decided(text: []const u8, end: u32, offset: u32, given: ?Break, rules: Rules) ?Break {
     if (rules.is_nowrap) return null;
-    const before_point = utf8.decodeLast(text[0..offset]).value;
+    const before_point = utf8.decodeLast(text[0..end]).value;
     const before = lookup(before_point).class;
     const after_point = utf8.decodeFirst(text[offset..]).value;
     const after = lookup(after_point).class;
@@ -259,13 +260,13 @@ fn decided(text: []const u8, offset: u32, given: ?Break, rules: Rules) ?Break {
     const is_letters = word_letters.contains(before) and word_letters.contains(after);
     if (rules.word_break == .keep_all and is_letters) is_soft = false;
     if (rules.word_break == .break_all and (is_letters or isBreakOfIdeographs(before, after))) is_soft = true;
-    if (rules.is_soft_hyphen_off and std.mem.endsWith(u8, text[0..offset], "\u{ad}")) is_soft = false;
+    if (rules.is_soft_hyphen_off and std.mem.endsWith(u8, text[0..end], "\u{ad}")) is_soft = false;
     if (rules.is_any) is_soft = true;
     if (!is_soft and strictness.allows(rules.strictness, rules.is_cj, rules.word_break == .break_all, .{ .code_point = before_point, .class = before }, .{ .code_point = after_point, .class = after })) is_soft = true;
     // A tab is a preserved white space as a space is (css-text-4 §4.1),
     // and Unicode's rules give it a class of its own.
     // U+2007 and U+202F are of the class GL, which no value tailors.
-    if (rules.is_space_breaking and before != .gl and white_space.isHanging(text, offset - utf8.decodeLast(text[0..offset]).len)) is_soft = true;
+    if (rules.is_space_breaking and before != .gl and white_space.isHanging(text, end - utf8.decodeLast(text[0..end]).len)) is_soft = true;
     if (is_soft) {
         const is_after_solidus = if (given) |found| found.is_after_solidus and rules.isRanked() else false;
         return .{ .offset = offset, .mandatory = false, .is_after_solidus = is_after_solidus };
@@ -896,10 +897,10 @@ test retailor {
     const none: Rules = .{};
     const break_all: Rules = .{ .word_break = .break_all };
     // Either side lets a line break.
-    try std.testing.expect(!try retailor(gpa, text, 2, null, .{ none, break_all }, &places));
+    try std.testing.expect(!try retailor(gpa, text, 2, 2, null, .{ none, break_all }, &places));
     try std.testing.expectEqualSlices(Break, &.{ .{ .offset = 1, .mandatory = false }, .{ .offset = 2, .mandatory = false }, .{ .offset = 3, .mandatory = false } }, places.items);
-    try std.testing.expect(!try retailor(gpa, text, 3, null, .{ none, none }, &places));
-    try std.testing.expect(try retailor(gpa, text, 1, null, .{ .{ .emergency = .anywhere }, none }, &places));
+    try std.testing.expect(!try retailor(gpa, text, 3, 3, null, .{ none, none }, &places));
+    try std.testing.expect(try retailor(gpa, text, 1, 1, null, .{ .{ .emergency = .anywhere }, none }, &places));
     try std.testing.expectEqualSlices(Break, &.{ .{ .offset = 1, .mandatory = false, .is_emergency = true }, .{ .offset = 2, .mandatory = false } }, places.items);
 }
 
