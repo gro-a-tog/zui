@@ -109,6 +109,9 @@ pub const Plan = struct {
     is_filled: bool = false,
     /// Whether its content needs more room than the column around has left.
     skips: bool = false,
+    /// Whether it is only taken to fill its tier, and is to be balanced where
+    /// it does not.
+    is_tentative: bool = false,
     /// The least height that a walk at `height`, which broke elsewhere, found
     /// would hold one more thing.
     shortage: f32 = inf,
@@ -340,6 +343,29 @@ const Error = error{
     Again,
 } || Allocator.Error;
 
+/// The room for a row of columns that css-multicol-2 §3 has go on under each
+/// other, in the flow around. What spans the columns parts it into several of
+/// the rows that `Row` tells of.
+const Tier = struct {
+    top: f32 = 0,
+    end: f32 = inf,
+    /// How much of the flow around the container left out, where it went on in
+    /// a later column.
+    passed: f32 = 0,
+    is_empty: bool = false,
+    /// Where the container ends while the tier is empty, and the height of its
+    /// content there.
+    before: End = .{ .bottom = 0, .column = 0 },
+    held: f32 = 0,
+
+    /// Has what is left of the tier start `by` further on.
+    fn pass(tier: *Tier, by: f32) void {
+        tier.top += by;
+        tier.end += by;
+        tier.passed += by;
+    }
+};
+
 /// What of the walk belongs to the flow of one container.
 const State = struct {
     flow: u32 = none,
@@ -381,6 +407,8 @@ const State = struct {
     spent: f32 = 0,
     /// Whether the container is where no column around holds more of it.
     is_pinned: bool = false,
+    /// The last of its tiers, where it has them.
+    tier: Tier = .{},
 
     /// What of `over` the top of column `k` has.
     fn overAt(state: *const State, k: u32) f32 {
@@ -589,7 +617,9 @@ const Walk = struct {
         const row = c.rows.items[r];
         const plan = &c.plan.items[r];
         const last = &c.columns.items[c.columns.items.len - 1];
-        if (last.height == inf) {
+        if (last.height == inf and hasTiers(c) and c.columns.items.len - row.first >= c.count) {
+            _ = try walk.closeRow(y, k);
+        } else if (last.height == inf) {
             // Only a forced break ends a column that has no end.
             last.height = @max(y, walk.state.lowest) - last.start;
             last.room = last.height;
@@ -607,20 +637,14 @@ const Walk = struct {
                 }
                 plan.phase = .settled;
             }
-            const below = row.y + row.height + rowGap(c);
-            const wraps = c.declared.column_height != null and c.declared.column_wrap != .nowrap and c.rows.items.len < max_columns;
-            if (walk.state.outer) |outer| if (!outer.is_whole) {
-                const around = &walk.scratch.all()[outer.flow].columns.items[row.outer];
-                if (if (wraps) below >= around.start + around.room - outer.underAt(row.outer) - tolerance else walk.heightLeft(c) > tolerance) {
-                    try walk.nextRow(outer);
-                    return @intCast(c.columns.items.len - 1);
-                }
-            };
-            if (wraps) {
-                // The columns go on in a row of their own under this one.
-                try walk.openRow(below, row.outer);
+            if (hasTiers(c) and walk.fillsTier(&c.rows.items[r]) and c.rows.items.len < max_columns) {
+                try walk.nextTier(&c.rows.items[r]);
                 return @intCast(c.columns.items.len - 1);
             }
+            if (walk.state.outer) |outer| if (!outer.is_whole and (hasTiers(c) or walk.heightLeft(c) > tolerance)) {
+                try walk.nextRow(outer);
+                return @intCast(c.columns.items.len - 1);
+            };
         }
         const start = last.start + last.height;
         // The last of more columns than a view can use holds all that is
@@ -631,9 +655,96 @@ const Walk = struct {
         return k + 1;
     }
 
-    /// How far the rows of columns with a height of their own stand apart.
-    fn rowGap(c: *const Container) f32 {
-        return if (c.declared.column_height == null) 0 else @max(c.declared.row_gap.px, 0);
+    /// The column after `k` for content under a forced break at `y`.
+    fn force(walk: *Walk, k: u32, y: f32) Error!u32 {
+        const c = walk.container();
+        const r = c.rows.items.len - 1;
+        const plan = &c.plan.items[r];
+        if (plan.is_tentative and k + 1 == c.columns.items.len and k + 1 - c.rows.items[r].first >= c.count) {
+            plan.* = .{ .skips = plan.skips };
+            return walk.restart(walk.state.flow);
+        }
+        return walk.next(k, y);
+    }
+
+    /// Whether columns that do not fit beside each other in `c` go on in
+    /// another tier.
+    fn hasTiers(c: *const Container) bool {
+        return switch (c.declared.column_wrap) {
+            .auto => c.declared.column_height != null,
+            .nowrap => false,
+            .wrap => true,
+        };
+    }
+
+    /// How high the tiers of `c` are, or endless where each is as high as its
+    /// columns.
+    fn heightOfTier(walk: *const Walk, c: *const Container) f32 {
+        return c.declared.column_height orelse if (walk.hasOwnHeight(c.node)) walk.ownLimit(c) else inf;
+    }
+
+    /// Whether `row` goes down to the end of its tier, and not only to that of
+    /// the column around it.
+    fn fillsTier(walk: *const Walk, row: *const Row) bool {
+        const end = walk.state.tier.end;
+        return if (end < inf) row.y + row.limit >= end - tolerance else row.limit == inf or row.height + tolerance < row.limit;
+    }
+
+    /// Goes on with a row of columns in the tier after that of `row`.
+    fn nextTier(walk: *Walk, row: *const Row) Error!void {
+        const at = try walk.tierAfter(row.y + row.height, row.outer);
+        try walk.openRow(at.bottom, at.column);
+    }
+
+    /// Starts the next tier for content at `y` in column `k` around, and
+    /// returns where that goes. What spans the columns may reach over the gap
+    /// into the tier, and the content then goes under it.
+    fn tierAfter(walk: *Walk, y: f32, k: u32) Error!End {
+        const c = walk.container();
+        const tier = &walk.state.tier;
+        const gap = @max(c.declared.row_gap.px, 0);
+        const height = tier.end - tier.top;
+        const bottom = if (height < inf) @max(y, tier.end) else y;
+        var top = (if (height < inf) tier.end else y) + gap;
+        if (y > top) {
+            const pitch = @max(height + gap, least_height);
+            top += @floor((y - top) / pitch) * pitch;
+            if (y > top and y >= top + height - tolerance) top += pitch;
+        }
+        if (height == inf) walk.state.spent += gap;
+        tier.* = .{
+            .top = top,
+            .end = top + height,
+            .passed = tier.passed,
+            .before = .{ .bottom = bottom, .column = k },
+            .held = bottom - c.rows.items[0].y - tier.passed,
+        };
+        var at: End = .{ .bottom = @max(y, top), .column = k };
+        const outer = walk.state.outer orelse return at;
+        if (outer.is_whole or y > top) return at;
+        // One that the column around has no room for goes into the next.
+        const over = (if (height < inf) tier.end else top + least_height) - walk.endAround(k);
+        const inner = walk.state;
+        walk.state = outer.*;
+        const is_moved = over > tolerance and top > walk.startOf(k) + tolerance;
+        if (is_moved) {
+            walk.noteShortage(over);
+            at.column = try walk.next(k, top);
+            at.bottom = walk.startOf(at.column);
+            walk.state.best = null;
+        }
+        outer.* = walk.state;
+        walk.state = inner;
+        if (is_moved) walk.state.tier.pass(at.bottom - top);
+        return at;
+    }
+
+    /// Where the content of column `k` around the container ends.
+    fn endAround(walk: *const Walk, k: u32) f32 {
+        const outer = walk.state.outer orelse return inf;
+        if (outer.is_whole) return inf;
+        const around = &walk.scratch.all()[outer.flow].columns.items[k];
+        return around.start + around.height - outer.underAt(k);
     }
 
     /// Goes on with a row of columns in the next column around.
@@ -648,6 +759,7 @@ const Walk = struct {
         walk.state.best = null;
         outer.* = walk.state;
         walk.state = inner;
+        walk.state.tier.pass(y - (row.y + if (walk.state.tier.end < inf) row.limit else row.height));
         try walk.openRow(y, k);
     }
 
@@ -658,7 +770,17 @@ const Walk = struct {
         const r = c.rows.items.len;
         var at = y;
         var k = outer_column;
-        if (r < c.plan.items.len and c.plan.items[r].skips) {
+        if (r == 0) {
+            const height = if (hasTiers(c)) walk.heightOfTier(c) else inf;
+            walk.state.tier = .{ .top = y, .end = y + height };
+        }
+        const skips = r < c.plan.items.len and c.plan.items[r].skips;
+        const tier = &walk.state.tier;
+        if (tier.end < inf and y > tier.top and (y >= tier.end - tolerance or (skips and tier.end <= walk.endAround(k) + tolerance))) {
+            const start = try walk.tierAfter(y, k);
+            at = start.bottom;
+            k = start.column;
+        } else if (skips) {
             const outer = walk.state.outer.?;
             const inner = walk.state;
             walk.state = outer.*;
@@ -666,21 +788,19 @@ const Walk = struct {
             at = walk.startOf(k);
             outer.* = walk.state;
             walk.state = inner;
+            tier.pass(at - y);
         }
-        var limit = walk.heightLeft(c);
-        if (walk.state.outer) |outer| if (!outer.is_whole) {
-            const around = &walk.scratch.all()[outer.flow].columns.items[k];
-            limit = @min(limit, around.start + around.height - outer.underAt(k) - at);
-        };
-        if (c.declared.column_height) |own| limit = @min(limit, own);
+        var limit = @min(if (tier.end < inf) tier.end - at else walk.heightLeft(c), walk.endAround(k) - at);
+        if (!hasTiers(c)) limit = @min(limit, c.declared.column_height orelse inf);
         limit = @max(limit, 0);
         if (r == c.plan.items.len) try c.plan.append(gpa, .{ .phase = .unknown });
         const plan = &c.plan.items[r];
         if (plan.phase == .unknown) {
             const is_measured = if (walk.state.outer) |outer| walk.isMeasured(outer) else false;
-            const skips = plan.skips;
             plan.* = if (walk.is_out)
                 .{ .phase = .settled, .height = if (limit < inf) limit else c.rows.items[r - 1].height, .is_filled = true }
+            else if (tier.end < inf and c.declared.column_fill == .balance)
+                .{ .phase = .settled, .height = limit, .is_filled = true, .is_tentative = true }
             else if (c.declared.column_fill == .balance or (limit == inf and is_measured))
                 .{}
             else if (limit < inf)
@@ -766,6 +886,10 @@ const Walk = struct {
         const row = &c.rows.items[r];
         const plan = &c.plan.items[r];
         const last_bottom = @max(y, walk.state.lowest);
+        if (plan.is_tentative) {
+            plan.* = .{ .skips = plan.skips };
+            return walk.restart(walk.state.flow);
+        }
         switch (plan.phase) {
             .unknown => unreachable,
             // A row that nothing filled is as high as its content.
@@ -807,6 +931,7 @@ const Walk = struct {
     /// Whether a later column around has more room for a row than the one that
     /// `row` stands in.
     fn hasMoreRoom(walk: *const Walk, row: Row) bool {
+        if (walk.state.tier.end < inf and walk.fillsTier(&row)) return row.y > walk.state.tier.top + tolerance;
         const outer = walk.state.outer orelse return false;
         if (outer.is_whole) return false;
         const around = &walk.scratch.all()[outer.flow].columns.items[row.outer];
@@ -827,7 +952,7 @@ const Walk = struct {
         if (plan.height + tolerance < row.limit) return null;
         if (k != row.first) {
             _ = c.columns.pop();
-            try walk.nextRow(walk.state.outer.?);
+            if (walk.state.tier.end < inf and walk.fillsTier(&row)) try walk.nextTier(&row) else try walk.nextRow(walk.state.outer.?);
             return @intCast(c.columns.items.len - 1);
         }
         if (r != 0) {
@@ -1670,7 +1795,7 @@ const Walk = struct {
             if (previous != null or is_apart) {
                 const joint = if (previous) |last| walk.before(c, walk.after(last, .{})) else Joint{};
                 if (joint.is_forced and !walk.state.is_whole) {
-                    column = try walk.next(column, cursor.natural + cursor.shift);
+                    column = try walk.force(column, cursor.natural + cursor.shift);
                     walk.state.best = null;
                     top = walk.startOf(column) + walk.topMargin(c) + lead;
                     pinned = true;
@@ -1918,7 +2043,7 @@ const Walk = struct {
                 if (joint.is_forced) {
                     const bottom = cursor.natural + cursor.shift;
                     const last = column;
-                    column = try walk.next(last, bottom);
+                    column = try walk.force(last, bottom);
                     const above = walk.cutOf().bands.items[b - 1];
                     if (above.row != none or walk.displayOf(walk.cutOf().items.items[above.first].node).isRowGroup()) walk.container().columns.items[last].stop = bottom;
                     walk.state.best = null;
@@ -2405,31 +2530,42 @@ const Walk = struct {
         const above = if (is_empty) walk.state.margin else 0;
         const margin = @max(top_margin, above, 0) + @min(top_margin, above, 0);
         const outer = walk.state.outer.?;
-        const inner = walk.state;
-        walk.state = outer.*;
-        const gap = if (is_empty) 0 else rowGap(m);
-        var at = if (is_empty and inner.spent != 0) inner.edge + margin else bottom + gap + margin;
+        var at = if (is_empty and walk.state.spent != 0) walk.state.edge + margin else bottom + margin;
         var column = row.outer;
+        if (walk.state.tier.end < inf) {
+            const tier = walk.state.tier;
+            at = @max(at, tier.top);
+            if (at > tier.top + tolerance and at + walk.rects[c].h > tier.end + tolerance) {
+                const start = try walk.tierAfter(bottom, column);
+                at = start.bottom;
+                column = start.column;
+            }
+        }
+        const placed = at;
+        var inner = walk.state;
+        walk.state = outer.*;
         const is_first = m.rows.items.len == 1 and is_empty;
         if (!walk.state.is_whole and (at > walk.endOf(column) - tolerance or (is_forced and !is_first and at > walk.startOf(column) + tolerance))) {
             // A forced break is one of the columns around these, and the one
             // before the first child goes before the container.
             column = try walk.next(column, at);
             at = walk.startOf(column);
+            inner.tier.pass(at - placed);
         }
         var end = try walk.box(c, at, column, is_first and !walk.state.is_whole and at <= walk.startOf(column) + tolerance) orelse try walk.afterBreak(c, column, at);
         const is_ended = !walk.state.is_whole and walk.endsForced(c, m);
         if (is_ended) {
             const next_column = try walk.next(end.column, end.bottom);
+            inner.tier.pass(walk.startOf(next_column) - end.bottom);
             end = .{ .bottom = walk.startOf(next_column), .column = next_column };
         }
         outer.* = walk.state;
         walk.state = inner;
         walk.state.margin = if (is_ended) 0 else walk.marginOf(c, .bottom);
         walk.state.edge = end.bottom;
-        walk.state.spent += margin + gap + walk.rects[c].h + walk.state.margin - above;
+        walk.state.spent += margin + walk.rects[c].h + walk.state.margin - above;
         walk.state.is_after_span = true;
-        try walk.openRow(end.bottom + walk.state.margin + rowGap(m), end.column);
+        try walk.openRow(end.bottom + walk.state.margin, end.column);
         m.rows.items[m.rows.items.len - 1].is_under_span = true;
         const first: u32 = @intCast(m.columns.items.len - 1);
         return .{ .bottom = walk.startOf(first), .column = first };
@@ -2497,21 +2633,33 @@ const Walk = struct {
             held += row.height;
             row.shown = row.height;
         }
+        var end: End = .{ .bottom = bottom, .column = last.outer };
+        const is_wrapped = hasTiers(c);
+        if (is_wrapped) {
+            const tier = walk.state.tier;
+            if (tier.end < inf) end.bottom = @max(bottom, tier.end);
+            held = end.bottom - c.rows.items[0].y - tier.passed;
+            if (tier.is_empty) {
+                end = tier.before;
+                held = tier.held;
+            }
+        }
         walk.state = outer;
         cut.floats.shrinkRetainingCapacity(mark[1]);
-        var end: End = .{ .bottom = bottom, .column = last.outer };
         const inner = top + padding.top;
         if (walk.hasOwnHeight(n)) {
             end = .{ .bottom = inner + height, .column = k };
             // A cell aligns its content in the height it has.
             if (walk.displayOf(n) == .table_cell) c.held = held;
         } else {
-            c.held = held;
-            end.bottom = @max(end.bottom, inner + walk.leastHeight(n));
+            // Columns with a height keep it where their content is less.
+            const least = if (is_wrapped) 0 else c.declared.column_height orelse 0;
+            c.held = @max(held, least);
+            end.bottom = @max(end.bottom, inner + @max(walk.leastHeight(n), least));
         }
         end = try walk.slide(end);
         const bottom_around = if (end.column == last.outer) end.bottom else if (end.column > last.outer) walk.cutOffOf(last.outer) else last.y;
-        if (bottom_around < inf) last.shown = @max(last.shown, bottom_around - last.y);
+        if (bottom_around < inf and !is_wrapped) last.shown = @max(last.shown, bottom_around - last.y);
         walk.state.over = around.over;
         walk.state.under = around.under;
         walk.state.until = around.until;
@@ -2535,6 +2683,9 @@ const Walk = struct {
         const end = natural + cursor.shift;
         const margin = if (content == .children and cursor.has_content and !walk.state.is_after_span) walk.bottomMargin(n) else 0;
         const y = @max(if (margin > 0) @max(@min(end + margin, walk.endOf(cursor.column)), end) else end, walk.state.lowest);
+        const c = walk.container();
+        const last = c.rows.items[c.rows.items.len - 1];
+        walk.state.tier.is_empty = c.rows.items.len > 1 and cursor.column == last.first and y <= c.columns.items[last.first].start + tolerance and last.y == walk.state.tier.top;
         return walk.closeRow(y, cursor.column);
     }
 
@@ -4068,6 +4219,128 @@ test "a box that spans the columns stands under their floats and not beside them
 test "columns with a height go on in rows of their own, css-multicol-2 §3.4" {
     const lengths: style.Lengths = .{ .columns = .{ .column_count = 2, .column_fill = .auto, .column_height = 20, .row_gap = .{ .px = 5 } } };
     try expectCut(&.{&.{ .{ 0, 0, 100, 20 }, .{ 100, 0, 100, 20 }, .{ 0, 25, 100, 20 } }}, .block(.{}, &lengths, &.{.high(60)}));
+}
+
+/// Two columns `height` high, whose rows stand `gap` apart.
+fn tiered(height: ?f32, gap: f32, fill: style.columns.Fill) style.Lengths {
+    return .{ .columns = .{ .column_count = 2, .column_fill = fill, .column_height = height, .column_wrap = .wrap, .row_gap = .{ .px = gap } } };
+}
+
+fn spanningHigh(height: f32) Tree {
+    return .block(.{ .height = .{ .fixed = height } }, &spanning, &.{});
+}
+
+test "the last row of columns with a height shares its content out and keeps its room, css-multicol-2 §3.3" {
+    const lengths = tiered(20, 5, .balance);
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 45 }},
+        &.{ .{ 0, 0, 100, 20 }, .{ 100, 0, 100, 20 }, .{ 0, 25, 100, 5 }, .{ 100, 25, 100, 5 } },
+        &.{.{ 0, 45, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &lengths, &.{.high(50)}), .high(10) } });
+    const single: style.Lengths = .{ .columns = .{ .column_count = 2, .column_height = 40, .column_wrap = .nowrap } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 40 }},
+        &.{ .{ 0, 0, 100, 10 }, .{ 100, 0, 100, 10 } },
+        &.{.{ 0, 40, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &single, &.{.high(20)}), .high(10) } });
+}
+
+test "what spans the columns starts the next row where it does not fit, and may reach into the one after, css-multicol-2 §3.3" {
+    const shared = tiered(20, 10, .balance);
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 110 }},
+        &.{ .{ 0, 0, 100, 10 }, .{ 100, 0, 100, 10 } },
+        &.{.{ 0, 30, 200, 25 }},
+        &.{ .{ 0, 60, 100, 20 }, .{ 100, 60, 100, 20 }, .{ 0, 90, 100, 10 }, .{ 100, 90, 100, 10 } },
+        &.{.{ 0, 110, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &shared, &.{ .high(20), spanningHigh(25), .high(60) }), .high(10) } });
+    const filled = tiered(10, 5, .auto);
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 40 }},
+        &.{.{ 0, 0, 200, 22 }},
+        &.{ .{ 0, 22, 100, 3 }, .{ 100, 22, 100, 3 }, .{ 0, 30, 100, 10 } },
+        &.{.{ 0, 40, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &filled, &.{ spanningHigh(22), .high(16) }), .high(10) } });
+}
+
+test "two boxes that span the columns share a row, and none follows the last" {
+    const lengths = tiered(20, 10, .balance);
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 80 }},
+        &.{ .{ 0, 0, 100, 5 }, .{ 100, 0, 100, 5 } },
+        &.{.{ 0, 5, 200, 10 }},
+        &.{.{ 0, 30, 200, 20 }},
+        &.{.{ 0, 60, 200, 15 }},
+        &.{.{ 0, 80, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &lengths, &.{ .high(10), spanningHigh(10), spanningHigh(20), spanningHigh(15) }), .high(10) } });
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 50 }},
+        &.{ .{ 0, 0, 100, 10 }, .{ 100, 0, 100, 10 } },
+        &.{.{ 0, 30, 200, 20 }},
+        &.{.{ 0, 50, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &lengths, &.{ .high(20), spanningHigh(20) }), .high(10) } });
+}
+
+test "what cannot be cut goes to the next row where it does not fit under what spans the columns" {
+    const lengths = tiered(40, 10, .auto);
+    try expectCut(&.{ &.{.{ 0, 0, 200, 10 }}, &.{.{ 0, 50, 100, 40 }} }, .block(.{}, &lengths, &.{ spanningHigh(10), .kept(40) }));
+    try expectCut(&.{ &.{.{ 0, 0, 200, 10 }}, &.{.{ 0, 10, 100, 20 }}, &.{.{ 0, 50, 100, 40 }} }, .block(.{}, &lengths, &.{ spanningHigh(10), .kept(20), .kept(40) }));
+}
+
+test "a row that the column around has no room for goes to the next, and one higher than that column goes on in it" {
+    const around: style.Lengths = two_filled;
+    const shared = tiered(60, 13, .auto);
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 60 } },
+        &.{ .{ 0, 0, 50, 50 }, .{ 50, 0, 50, 50 } },
+        &.{.{ 100, 0, 100, 20 }},
+        &.{ .{ 100, 20, 50, 40 }, .{ 150, 20, 50, 40 } },
+    }, .block(.{ .height = .{ .fixed = 100 } }, &around, &.{.block(.{}, &shared, &.{ .high(100), spanningHigh(20), .high(80) })}));
+    const high = tiered(150, 10, .auto);
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{ .{ 0, 0, 50, 100 }, .{ 50, 0, 50, 100 }, .{ 100, 0, 50, 50 } },
+        &.{.{ 100, 50, 100, 10 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &around, &.{ .block(.{}, &high, &.{.high(250)}), .high(10) }));
+}
+
+test "column-wrap: wrap takes the height of the container, or that of the columns up to a forced break, css-multicol-2 §3.4" {
+    const lengths = tiered(null, 10, .balance);
+    try expectCut(&.{&.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 50 }, .{ 0, 60, 100, 40 }, .{ 100, 60, 100, 40 } }}, .block(.{ .height = .{ .fixed = 50 } }, &lengths, &.{.high(180)}));
+    const after: style.Lengths = .{ .columns = .{ .break_after = .column } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 80 }},
+        &.{.{ 0, 0, 100, 20 }},
+        &.{.{ 100, 0, 100, 10 }},
+        &.{.{ 0, 30, 100, 50 }},
+        &.{.{ 100, 30, 100, 5 }},
+        &.{.{ 0, 80, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &lengths, &.{
+        .block(.{ .height = .{ .fixed = 20 } }, &after, &.{}),
+        .block(.{ .height = .{ .fixed = 10 } }, &after, &.{}),
+        .block(.{ .height = .{ .fixed = 50 } }, &after, &.{}),
+        .high(5),
+    }), .high(10) } });
+}
+
+test "a row whose columns end in forced breaks is as high as they are, css-multicol-2 §3.3" {
+    const lengths = tiered(20, 5, .balance);
+    const before: Tree = .block(.{ .height = .{ .fixed = 1 } }, &.{ .columns = .{ .break_before = .column } }, &.{});
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 1 }, .{ 100, 0, 100, 1 }, .{ 0, 25, 100, 1 } },
+        &.{.{ 0, 0, 100, 1 }},
+        &.{.{ 100, 0, 100, 1 }},
+        &.{.{ 0, 25, 100, 1 }},
+    }, .block(.{}, &lengths, &.{.{ .box = .{ .display = .block }, .of = &.{ before, before, before } }}));
+}
+
+test "rows of columns without a height stand their gap apart, and each holds something" {
+    const lengths = tiered(0, 49, .auto);
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 98 }},
+        &.{ .{ 0, 0, 100, 1 }, .{ 100, 0, 100, 1 }, .{ 0, 49, 100, 1 }, .{ 100, 49, 100, 1 }, .{ 0, 98, 100, 1 } },
+        &.{.{ 0, 98, 200, 10 }},
+    }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &lengths, &.{.high(5)}), .high(10) } });
 }
 
 test "each fragment of box-decoration-break: clone keeps its padding, css-break-3 §5.4" {
