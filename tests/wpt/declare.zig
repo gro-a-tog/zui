@@ -22,6 +22,9 @@ pub const Display = struct {
     is_out_of_flow: bool = false,
     /// Whether it is positioned in flow: `relative` or `sticky`.
     is_offset: bool = false,
+    /// Whether it is a part of a table, which CSS makes a table around where
+    /// none holds it: an inline table in an inline box (CSS 2.2 §17.2.1).
+    is_part: bool = false,
 
     pub const Outer = enum {
         /// No box: the element is declared, and its children are not.
@@ -39,8 +42,11 @@ pub const Display = struct {
     pub const Inner = enum {
         /// Its children are blocks and paragraphs.
         flow,
-        /// Its children are items: a flex, grid or table container's.
+        /// Its children are items: a flex or grid container's.
         direct,
+        /// Its children are boxes of a table: parts of one, and other boxes
+        /// around which the table makes cells.
+        tabular,
     };
 
     pub fn of(display: ComputedDisplay, float: style.Float, position: style.Position) Display {
@@ -51,9 +57,13 @@ pub const Display = struct {
             .contents => .{ .outer = .contents },
             .@"inline" => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
             .inline_block => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
-            .inline_flex, .inline_grid, .inline_table, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
-            .block, .flow_root, .list_item, .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
-            .flex, .grid, .webkit_box, .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .inline_flex, .inline_grid, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .inline_table => .{ .outer = .atomic, .inner = .tabular, .is_out_of_flow = is_out_of_flow },
+            .block, .flow_root, .list_item => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
+            .flex, .grid, .webkit_box => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .table => .{ .outer = .block, .inner = .tabular, .is_out_of_flow = is_out_of_flow },
+            .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
+            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .tabular, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
         };
         var result = of_display;
         result.is_offset = result.outer != .none and (position == .relative or position == .sticky);
@@ -61,7 +71,7 @@ pub const Display = struct {
     }
 
     fn eql(a: Display, b: Display) bool {
-        return a.outer == b.outer and a.inner == b.inner and a.is_out_of_flow == b.is_out_of_flow;
+        return a.outer == b.outer and a.inner == b.inner and a.is_out_of_flow == b.is_out_of_flow and a.is_part == b.is_part;
     }
 };
 
@@ -242,16 +252,22 @@ pub const Plan = struct {
         return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node);
     }
 
-    /// Whether inline box `node` holds a block-level box in flow.
+    /// Whether `node`, an inline box or an element of `display: contents`,
+    /// holds a block-level box in flow. In an inline box, a part of a table is
+    /// in an inline table.
     fn hasBlockInside(plan: *const Plan, node: Document.Index) bool {
+        return plan.hasBlockAmong(node, plan.displays[node].outer == .inline_box);
+    }
+
+    fn hasBlockAmong(plan: *const Plan, node: Document.Index, is_inline: bool) bool {
         var children = plan.page.document.children(node);
         while (children.next()) |child| {
             if (plan.page.document.kind(child) != .element) continue;
             const display = plan.displays[child];
             if (display.outer == .none or display.is_out_of_flow) continue;
             switch (display.outer) {
-                .block => return true,
-                .inline_box, .contents => if (plan.hasBlockInside(child)) return true,
+                .block => if (!is_inline or !display.is_part) return true,
+                .inline_box, .contents => if (plan.hasBlockAmong(child, is_inline or display.outer == .inline_box)) return true,
                 .none, .atomic => {},
             }
         }
@@ -394,20 +410,17 @@ const Walk = struct {
     }
 
     /// Declares element `node` as a block-level box, or as an item of a
-    /// flex, grid or table container.
+    /// flex or grid container.
     fn block(walk: *Walk, node: Document.Index) void {
         const display = walk.plan.displays[node];
         if (display.outer == .none or walk.isHidden(node)) {
             walk.ui.close(walk.open(node));
             return;
         }
-        if (display.inner == .direct) {
-            const opened = walk.open(node);
-            defer walk.ui.close(opened);
-            walk.items(node);
-            return;
-        }
-        walk.flow(node);
+        if (display.inner == .flow) return walk.flow(node);
+        const opened = walk.open(node);
+        defer walk.ui.close(opened);
+        if (display.inner == .direct) walk.items(node) else walk.blocks(node);
     }
 
     /// Whether the walk declares `node` with no children: the head and
@@ -442,14 +455,18 @@ const Walk = struct {
         walk.blocks(node);
     }
 
-    /// Declares the children of `node`, one of which is block-level: each
-    /// block, and a paragraph around each run of inline content.
+    /// Declares the children of `node`, one of which is block-level or which
+    /// is of a table: each block, and a paragraph around each run of inline
+    /// content. A table has no line for a box out of flow to stand on, which
+    /// so ends a run.
     fn blocks(walk: *Walk, node: Document.Index) void {
+        const is_tabular = walk.plan.displays[node].inner == .tabular;
         var run_start: ?Document.Index = null;
         var run_has_inline = false;
         var it = walk.document.children(node);
         while (it.next()) |child| {
-            if (walk.classOf(child) == .block_level) {
+            const class = walk.classOf(child);
+            if (class == .block_level or (class == .neutral and is_tabular)) {
                 if (run_start) |start| walk.run(start, child, run_has_inline);
                 run_start = null;
                 run_has_inline = false;
@@ -460,7 +477,7 @@ const Walk = struct {
                 continue;
             }
             if (run_start == null) run_start = child;
-            if (walk.classOf(child) == .inline_level) run_has_inline = true;
+            if (class == .inline_level) run_has_inline = true;
         }
         if (run_start) |start| walk.run(start, walk.document.end(node), run_has_inline);
     }
@@ -491,7 +508,7 @@ const Walk = struct {
         }
     }
 
-    /// Declares the children of flex, grid or table container `node`: each
+    /// Declares the children of flex or grid container `node`: each
     /// element an item, and each text that is not white space an anonymous
     /// paragraph.
     fn items(walk: *Walk, node: Document.Index) void {
@@ -537,8 +554,38 @@ const Walk = struct {
             walk.ui.write("\n", .{});
             return;
         }
-        var children = document.children(node);
-        while (children.next()) |child| walk.inlineItem(child);
+        var child = node + 1;
+        const stop = document.end(node);
+        while (child < stop) {
+            if (walk.isPart(child)) {
+                child = walk.inlineTable(child, stop);
+            } else {
+                walk.inlineItem(child);
+                child = document.end(child);
+            }
+        }
+    }
+
+    /// Declares an inline table around the parts of one from `start` up to the
+    /// first sibling that is none, or up to `stop`, without the white space
+    /// between them, and returns where they end.
+    fn inlineTable(walk: *Walk, start: Document.Index, stop: Document.Index) Document.Index {
+        const document = walk.document;
+        const opened = walk.ui.open(anonymous.with(.{ .display = .inline_table }));
+        defer walk.ui.close(opened);
+        var end = start;
+        var child = start;
+        while (child < stop) : (child = document.end(child)) {
+            if (document.kind(child) == .text and isSpace(document.text(child))) continue;
+            if (!walk.isPart(child)) break;
+            walk.block(child);
+            end = document.end(child);
+        }
+        return end;
+    }
+
+    fn isPart(walk: *const Walk, node: Document.Index) bool {
+        return walk.document.kind(node) == .element and walk.plan.displays[node].is_part;
     }
 
     fn classOf(walk: *const Walk, node: Document.Index) Class {

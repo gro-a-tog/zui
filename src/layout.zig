@@ -336,7 +336,7 @@ noinline fn runScratch(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     if (is_whole) forgetLast(tape);
-    if (needsCopy(tape)) {
+    if (try needsCopy(tape)) {
         try prepareCorners(Error, tape, context);
         return runBoxes(Error, tape, space, context, leafSize);
     }
@@ -1828,15 +1828,6 @@ fn Pass(
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, inner);
             }
-        }
-
-        /// Gives block `c` the share of `inner`, the definite height of its
-        /// containing block, that its height is, and holds it to those that
-        /// its limits are.
-        fn takeShares(pass: Self, c: usize, inner: f32) Error!void {
-            const columns = pass.columns;
-            if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, inner);
-            pass.holdHeight(c, inner);
         }
 
         /// What child `c` of a block container declares across a content
@@ -3352,7 +3343,7 @@ fn Pass(
                 const held = columns.clampLimits(.horizontal, flexbox, extra, null, sized);
                 // A table is never narrower than its columns, whatever it
                 // declares (CSS 2.2 §17.5.2).
-                columns.rect[i].x = if (flexible and pass.isTableBox(i) and pass.tables.?.placeOf(i).role == .table) @max(held, padded) else held;
+                columns.rect[i].x = if (flexible and pass.isTableBox(i)) @max(held, padded) else held;
             }
             unreachable;
         }
@@ -3692,13 +3683,10 @@ fn Pass(
             }
         }
 
-        /// Whether element `n` lays out the grid of a table: a table, or an
-        /// element that holds only parts of one, around which CSS makes a
-        /// table (CSS 2.2 section 17.2.1).
+        /// Whether element `n` is a table, whose grid it lays out.
         inline fn isTableBox(pass: Self, n: usize) bool {
             const tables = pass.tables orelse return false;
-            const role = tables.placeOf(n).role;
-            return role == .table or role == .host;
+            return tables.placeOf(n).role == .table;
         }
 
         /// What the table of element `n` needs along `axis` inside its
@@ -3739,9 +3727,8 @@ fn Pass(
         /// least, nor shorter than its rows, and its captions lie outside
         /// the height it declares (CSS 2.2 sections 17.4 and 17.5.3).
         noinline fn tableExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
-            const tables = pass.tables.?;
-            if (tables.placeOf(i).role != .table) return extent;
-            const table = tables.tableOf(i);
+            if (!pass.isTableBox(i)) return extent;
+            const table = pass.tables.?.tableOf(i);
             const used = pass.columns.layout[i].padding;
             return switch (axis) {
                 .horizontal => @max(extent, table.leastWidth(used)),
@@ -3760,9 +3747,8 @@ fn Pass(
         /// no width of its own the width that shrinks to fit its columns in
         /// `inner`, never past their largest (CSS 2.2 section 17.5.2).
         fn boundTable(pass: Self, c: usize, inner: f32, declared: *block.Declared) void {
-            const tables = pass.tables.?;
-            if (tables.placeOf(c).role != .table) return;
-            const least = tables.tableOf(c).leastWidth(pass.columns.layout[c].padding);
+            if (!pass.isTableBox(c)) return;
+            const least = pass.tables.?.tableOf(c).leastWidth(pass.columns.layout[c].padding);
             declared.least = @max(declared.least, least);
             if (pass.columns.layout[c].width != .fit) return;
             const around = (declared.margin_left orelse 0) + (declared.margin_right orelse 0);
@@ -3770,34 +3756,15 @@ fn Pass(
         }
 
         /// Fills in the least and the largest width of each cell of
-        /// `table`, from the content of the cell's element, or of the boxes
-        /// a cell that CSS makes holds. A cell's own width
-        /// is the most it takes where its content needs less, as
-        /// css-tables-3 §computing-cell-measures has it.
+        /// `table`, from the cell's content. A cell's own width is the most it
+        /// takes where its content needs less, as css-tables-3
+        /// §computing-cell-measures has it.
         fn measureCells(pass: Self, table: *css_table.Table) Error!void {
-            const columns = pass.columns;
             table.caption_min = 0;
             for (table.captions.items) |caption| {
                 table.caption_min = @max(table.caption_min, try pass.minContribution(caption.node));
             }
             for (table.cells.items) |*cell| {
-                if (cell.node == css_table.none) {
-                    var least: f32 = 0;
-                    var most: f32 = 0;
-                    for (table.contents.items[cell.first_content..][0..cell.content_count]) |k| {
-                        const around = pass.margins(.horizontal, k, null);
-                        const own = columns.rect[k].w;
-                        const min = switch (columns.layout[k].width) {
-                            .fit, .min_content, .fit_content => try pass.minContent(k),
-                            .grow, .fixed, .percent, .max_content => own,
-                        };
-                        least = @max(least, min + around);
-                        most = @max(most, own + around);
-                    }
-                    cell.min = least;
-                    cell.max = @max(most, least);
-                    continue;
-                }
                 const c = cell.node;
                 const least = @max(try pass.minContent(c), cell.min_width);
                 const most = @min(try pass.contentOf(.horizontal, c), cell.max_width);
@@ -3829,15 +3796,6 @@ fn Pass(
         fn measureRows(pass: Self, table: *css_table.Table) Error!void {
             const columns = pass.columns;
             for (table.cells.items) |*cell| {
-                if (cell.node == css_table.none) {
-                    var height: f32 = 0;
-                    const contents = table.contents.items[cell.first_content..][0..cell.content_count];
-                    for (contents) |k| height += columns.rect[k].h + pass.margins(.vertical, k, null);
-                    cell.content = height;
-                    const first = contents[0];
-                    cell.ascent = columns.marginOn(columns.rareLayoutOf(first), .top, null, 0) + pass.ascentOf(first);
-                    continue;
-                }
                 const c = cell.node;
                 cell.content = try pass.contentOf(.vertical, c);
                 cell.ascent = if (columns.end[c] > c + 1) pass.cellAscent(c, cell.content) else null;
@@ -3864,13 +3822,12 @@ fn Pass(
         }
 
         /// Places what element `n` holds as a part of a table along `axis`,
-        /// and returns whether it did: a table's or a host's parts, a
-        /// cell's content, and a caption's. A row, a group and a column
+        /// and returns whether it did: a table's parts, a cell's content, and a caption's. A row, a group and a column
         /// hold nothing the table does not place.
         fn tablePartArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!bool {
             switch (pass.tables.?.placeOf(n).role) {
-                .none, .content, .block => return false,
-                .table, .host => try pass.tableArrange(axis, n),
+                .none, .block => return false,
+                .table => try pass.tableArrange(axis, n),
                 .cell => try pass.cellArrange(axis, n),
                 .caption => try pass.blockArrange(axis, n, start, inner),
                 .row, .row_group, .column, .column_group => {},
@@ -3883,8 +3840,7 @@ fn Pass(
         /// rows, columns and cells. Down the page, the edge `n` was given
         /// is that of the table wrapper box, and `n` keeps the table box
         /// alone, under its top captions and over its bottom ones (CSS 2.2
-        /// section 17.4). A table CSS makes around the parts in a host
-        /// shrinks to fit them in the host's content box.
+        /// section 17.4).
         fn tableArrange(pass: Self, comptime axis: Axis, n: usize) Error!void {
             const columns = pass.columns;
             const table = pass.tables.?.tableOf(n);
@@ -3893,27 +3849,15 @@ fn Pass(
             switch (axis) {
                 .horizontal => {
                     const left = rect.x + insets.left;
-                    var width = @max(rect.w - insets.left - insets.right, 0);
-                    if (table.is_anonymous) width = @max(@min(width, table.max), table.min);
-                    table.sizeColumns(width);
+                    table.sizeColumns(@max(rect.w - insets.left - insets.right, 0));
                     for (table.captions.items) |caption| {
                         const used = block.widths(rect.w, try pass.declaredAcross(caption.node, rect.w));
                         columns.rect[caption.node].x = rect.x + used.margin_left;
                         columns.rect[caption.node].w = used.width;
                     }
                     for (table.cells.items, 0..) |cell, i| {
-                        const x = left + table.cellLeft(i);
-                        const w = table.cellWidth(i);
-                        if (cell.node != css_table.none) {
-                            columns.rect[cell.node].x = x;
-                            columns.rect[cell.node].w = w;
-                            continue;
-                        }
-                        for (table.contents.items[cell.first_content..][0..cell.content_count]) |k| {
-                            const used = block.widths(w, try pass.declaredAcross(k, w));
-                            columns.rect[k].x = x + used.margin_left;
-                            columns.rect[k].w = used.width;
-                        }
+                        columns.rect[cell.node].x = left + table.cellLeft(i);
+                        columns.rect[cell.node].w = table.cellWidth(i);
                     }
                     pass.placeTableParts(.horizontal, table, left, 0);
                 },
@@ -3934,29 +3878,16 @@ fn Pass(
                         columns.rect[caption.node].y = bottom + columns.marginOn(columns.rareLayoutOf(caption.node), .top, null, 0);
                         bottom += columns.rect[caption.node].h + pass.margins(.vertical, caption.node, null);
                     }
-                    const content_top = if (table.is_anonymous) rect.y + insets.top else top + insets.top;
-                    if (!table.is_anonymous) table.stretchRows(box_height - insets.top - insets.bottom);
-                    const is_definite = !table.is_anonymous and (columns.layout[n].height == .fixed or pass.isDefiniteLate(n));
+                    const content_top = top + insets.top;
+                    table.is_height_definite = columns.layout[n].height == .fixed or pass.isDefiniteLate(n);
+                    table.stretchRows(box_height - insets.top - insets.bottom);
                     for (table.cells.items, 0..) |cell, i| {
-                        const y = content_top + table.cellTop(i);
-                        if (cell.node != css_table.none) {
-                            columns.rect[cell.node].y = y;
-                            columns.rect[cell.node].h = table.cellHeight(i);
-                            continue;
-                        }
-                        var at = y + table.cellShift(i);
-                        for (table.contents.items[cell.first_content..][0..cell.content_count]) |k| {
-                            const flexbox = columns.rareLayoutOf(k);
-                            if (is_definite) try pass.takeShares(k, table.cellHeight(i));
-                            columns.rect[k].y = at + columns.marginOn(flexbox, .top, null, 0);
-                            at = columns.rect[k].y + columns.rect[k].h + columns.marginOn(flexbox, .bottom, null, 0);
-                        }
+                        columns.rect[cell.node].y = content_top + table.cellTop(i);
+                        columns.rect[cell.node].h = table.cellHeight(i);
                     }
                     pass.placeTableParts(.vertical, table, 0, content_top);
-                    if (!table.is_anonymous) {
-                        rect.y = top;
-                        rect.h = box_height;
-                    }
+                    rect.y = top;
+                    rect.h = box_height;
                 },
             }
         }
@@ -4000,7 +3931,10 @@ fn Pass(
 
         /// Places the children of cell `n` as blocks in its content box, and
         /// down the page where its `vertical_align` puts them in its
-        /// rows (CSS 2.2 section 17.5.3).
+        /// rows (CSS 2.2 section 17.5.3). A child whose height is a percent
+        /// takes it of the height the rows gave the cell, where the cell, a
+        /// row of its or the table declares one (css-tables-3
+        /// §computing-the-table-height), and starts at its top.
         fn cellArrange(pass: Self, comptime axis: Axis, n: usize) Error!void {
             const tables = pass.tables.?;
             const at = tables.placeOf(n);
@@ -4010,10 +3944,25 @@ fn Pass(
             switch (axis) {
                 .horizontal => try pass.blockArrange(.horizontal, n, rect.x + insets.left, @max(rect.w - insets.left - insets.right, 0)),
                 .vertical => {
-                    const shift = table.cellShift(at.index);
-                    try pass.blockArrange(.vertical, n, rect.y + insets.top + shift, @max(rect.h - insets.top - insets.bottom - shift, 0));
+                    const height = @max(rect.h - insets.top - insets.bottom, 0);
+                    var shift = table.cellShift(at.index);
+                    if (table.isDefiniteCell(at.index) and pass.hasShares(n)) {
+                        try pass.resolvePercentHeights(n, height);
+                        shift = 0;
+                    }
+                    try pass.blockArrange(.vertical, n, rect.y + insets.top + shift, @max(height - shift, 0));
                 },
             }
+        }
+
+        /// Whether the height of a child of block container `n` is a percent.
+        fn hasShares(pass: Self, n: usize) bool {
+            const columns = pass.columns;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (columns.layout[c].height == .percent) return true;
+            }
+            return false;
         }
 
         /// The hypothetical main size of child `c`, which `prepare` left
@@ -5017,18 +4966,13 @@ fn FloatLeaf(
 /// paragraph is a leaf with nothing inside it, and notes the paragraphs.
 /// A paragraph is a box whose first child is the anchor of a paragraph the
 /// tape declared with the box's key, which holds in a part of the tape as
-/// in the tape itself. A table cell that is a paragraph stays a box, with a
-/// leaf for its lines inside it, so that the table places them in it.
+/// in the tape itself. A table or a part of one that is a paragraph stays
+/// a box, with a leaf for its lines inside it, so that a table places them.
 fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Allocator.Error!void {
     const has_parts = for (tape.rare_layouts.items) |*record| {
-        if (isTablePart(record.display)) break true;
+        if (record.display.isTableKind()) break true;
     } else false;
     return if (has_parts) gatherParagraphsOf(true, paragraphs, tape) else gatherParagraphsOf(false, paragraphs, tape);
-}
-
-/// Whether a paragraph of this `display` is a cell or a caption of a table.
-fn isTablePart(display: style.Display) bool {
-    return display == .table_cell or display == .table_caption;
 }
 
 /// `gatherParagraphs` for a tape with parts of a table when `tabled` is true,
@@ -5048,7 +4992,7 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
     if (tabled) {
         @memset(before, 0);
         for (tape.rare_layouts.items) |*record| {
-            if (isTablePart(record.display)) before[record.node] = 1;
+            if (record.display.isTableKind()) before[record.node] = 1;
         }
     }
     var inside_end: u32 = 0;
@@ -5207,7 +5151,7 @@ fn leastOfBoxes(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     const scratch = tape.layout_scratch orelse return leastOf(false, false, Error, tape, space, context, leafSize);
-    if (!needsCopy(tape)) {
+    if (!try needsCopy(tape)) {
         if (tape.grids.items.len != 0) return leastOf(true, true, Error, tape, space, context, leafSize);
         return leastOf(true, false, Error, tape, space, context, leafSize);
     }
@@ -5506,13 +5450,38 @@ noinline fn markReversed(scratch: *Tape.LayoutScratch, tape: *const Tape, column
 }
 
 /// Whether layout runs on a copy of `tape`: an element of it declares a
-/// `display` that makes no box of its own, or a `margin-trim`.
-fn needsCopy(tape: *const Tape) bool {
-    if (tape.layout_scratch.?.trims_margins) return true;
-    for (tape.rare_layouts.items) |flexbox| {
-        if (flexbox.display == .contents or flexbox.display == .none) return true;
+/// `display` that makes no box of its own, a `margin-trim`, or a part of a
+/// table around which CSS makes a box.
+fn needsCopy(tape: *const Tape) Allocator.Error!bool {
+    const scratch = tape.layout_scratch.?;
+    if (scratch.tables) |tables| tables.missing.clearRetainingCapacity();
+    for (tape.rare_layouts.items) |record| {
+        if (record.display == .contents or record.display == .none or record.display.isTableKind()) return needsCopyOf(tape);
     }
-    return false;
+    return scratch.trims_margins;
+}
+
+/// `needsCopy` for a tape with an element that makes no box or is of a table.
+noinline fn needsCopyOf(tape: *const Tape) Allocator.Error!bool {
+    const scratch = tape.layout_scratch.?;
+    var needs_copy = scratch.trims_margins;
+    var has_table = false;
+    for (tape.rare_layouts.items) |record| {
+        if (record.display == .contents or record.display == .none) needs_copy = true;
+        if (record.display.isTableKind()) has_table = true;
+    }
+    if (has_table and try (try tablesOf(scratch)).findMissing(tape)) needs_copy = true;
+    return needs_copy;
+}
+
+/// What layout keeps for the tables of a tape, which it makes the first time.
+fn tablesOf(scratch: *Tape.LayoutScratch) Allocator.Error!*css_table.Scratch {
+    return scratch.tables orelse {
+        const made = try scratch.gpa.create(css_table.Scratch);
+        made.* = .{ .gpa = scratch.gpa };
+        scratch.tables = made;
+        return made;
+    };
 }
 
 /// `run` for a tape that `needsCopy`: gathers the elements that make a box
@@ -5540,7 +5509,9 @@ fn runBoxes(
     else
         try runAs(true, false, comptime Corners.of(Leaf), Error, boxes, space, leaf, Leaf.size);
     const rects = tape.nodes.items(.rect);
-    for (kept.nodes.items, boxes.nodes.items(.rect)) |node, rect| rects[node] = rect;
+    for (kept.nodes.items, boxes.nodes.items(.rect)) |node, rect| {
+        if (node != css_table.none) rects[node] = rect;
+    }
     if (scratch.has_padding_share) copyPadding(tape, boxes, kept.nodes.items);
     return size;
 }
@@ -5579,8 +5550,9 @@ fn BoxLeaf(
 /// Gathers the elements of `tape` that make a box into the tape of boxes of
 /// the block scratch, where an element's children are those that make a
 /// box, and the children of any of them whose `display` is `contents`, as
-/// css-display-3 has it. Notes each element whose `display` is `none` and
-/// that is inside no other, which paint passes over.
+/// css-display-3 has it, and the boxes that `needsCopy` found missing around
+/// parts of a table. Notes each element whose `display` is `none` and that is
+/// inside no other, which paint passes over.
 fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const gpa = scratch.gpa;
     const kept = &scratch.block;
@@ -5589,6 +5561,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
     const kinds = nodes.items(.kind);
+    const missing: []css_table.Missing = if (scratch.tables) |tables| tables.missing.items else &.{};
     // A tape's records need not follow its elements, so each element finds
     // its own through an index.
     const index = &scratch.flexbox_index;
@@ -5600,8 +5573,14 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     kept.hidden.clearRetainingCapacity();
     try kept.before.resize(gpa, nodes.len + 1);
     var hidden_end: u32 = 0;
+    var next: usize = 0;
     for (0..nodes.len) |i| {
         kept.before.items[i] = @intCast(kept.nodes.items.len);
+        while (next < missing.len and missing[next].inside.at == i) : (next += 1) {
+            missing[next].box = @intCast(kept.nodes.items.len);
+            // A box that CSS makes reads as what holds it does.
+            try kept.nodes.append(gpa, parents[i]);
+        }
         const display: style.Display = if (index.items[i] == Tape.RareLayout.none) .flex else tape.rare_layouts.items[index.items[i]].display;
         if (i >= hidden_end and display == .none) {
             hidden_end = ends[i];
@@ -5623,27 +5602,34 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     boxes.rare_layouts.clearRetainingCapacity();
     boxes.grids.clearRetainingCapacity();
     try boxes.nodes.ensureTotalCapacity(gpa, kept.nodes.items.len);
-    for (kept.nodes.items) |node| {
-        var element = nodes.get(node);
-        element.end = before[element.end];
-        var parent = element.parent;
-        while (before[parent + 1] == before[parent]) parent = parents[parent];
-        element.parent = before[parent];
+    next = 0;
+    for (kept.nodes.items, 0..) |node, i| {
+        const is_missing = next < missing.len and missing[next].box == i;
+        var element = if (is_missing) css_table.missing_element else nodes.get(node);
+        element.end = before[if (is_missing) missing[next].inside.limit else element.end];
+        element.parent = @intCast(i -| 1);
+        if (i != 0) {
+            while (boxes.nodes.items(.end)[element.parent] <= i) element.parent = boxes.nodes.items(.parent)[element.parent];
+        }
         boxes.nodes.appendAssumeCapacity(element);
+        next += @intFromBool(is_missing);
     }
+    // An element's own box is the last one made at it.
     for (tape.rare_layouts.items) |flexbox| {
         if (before[flexbox.node + 1] == before[flexbox.node]) continue;
         var copy = flexbox;
-        copy.node = before[flexbox.node];
+        copy.node = before[flexbox.node + 1] - 1;
         try boxes.rare_layouts.append(gpa, copy);
     }
+    for (missing) |box| try boxes.rare_layouts.append(gpa, .{ .node = box.box, .display = box.display });
     for (tape.grids.items) |record| {
         if (before[record.node + 1] == before[record.node]) continue;
         var copy = record;
-        copy.node = before[record.node];
+        copy.node = before[record.node + 1] - 1;
         try boxes.grids.append(gpa, copy);
     }
     try boxes.copyDirections(gpa, tape, .{ .nodes = kept.nodes.items });
+    for (missing) |box| kept.nodes.items[box.box] = css_table.none;
     if (scratch.trims_margins) {
         @memset(index.items[0..boxes.nodes.len], Tape.RareLayout.none);
         for (boxes.rare_layouts.items, 0..) |flexbox, i| index.items[flexbox.node] = @intCast(i);
@@ -5656,13 +5642,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
 /// collapse the padding they lay out with. Returns the scratch, or null when
 /// the tape has no table after all.
 noinline fn prepareTables(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Columns, scale: f32) Allocator.Error!?*css_table.Scratch {
-    const gpa = scratch.gpa;
-    const tables = scratch.tables orelse made: {
-        const made = try gpa.create(css_table.Scratch);
-        made.* = .{ .gpa = gpa };
-        scratch.tables = made;
-        break :made made;
-    };
+    const tables = try tablesOf(scratch);
     for (columns.rare_layouts) |*record| {
         const layout = &columns.layout[record.node];
         if (!record.has_padding_share and record.hasAddedPadding()) {
@@ -5680,7 +5660,7 @@ noinline fn prepareTables(scratch: *Tape.LayoutScratch, tape: *const Tape, colum
         .decors = tape.decors.items,
         .scale = scale,
         .tape = tape,
-    });
+    }, &.{});
     if (!has_table) return null;
     if (tables.useInsets(columns.layout, columns.flexbox, columns.rare_layouts)) scratch.has_padding_share = true;
     return tables;

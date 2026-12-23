@@ -2781,7 +2781,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
             try tape.appendRareLayout(gpa, record, next.lengths);
             moveIntoPlace(Tape.RareLayout, tape.rare_layouts.items);
         }
-        if (record.display.isTable()) try tape.markTable(gpa);
+        if (record.display.isTableKind()) try tape.markTable(gpa);
     } else if (current.flexbox != null) _ = tape.rare_layouts.orderedRemove(find(Tape.RareLayout, tape.rare_layouts.items, node).?);
 
     if (next.grid) |record| {

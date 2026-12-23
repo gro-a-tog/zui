@@ -113,8 +113,11 @@ pub const Row = struct {
     /// have none.
     node: u32 = none,
     group: u32 = 0,
-    /// The height it declares, a fixed one, or null.
+    /// The height it declares, a fixed one, or null. `sizeRows` raises it to
+    /// what its cells declare.
     height: ?f32 = null,
+    /// Written by `startRow`: whether it declares a height itself.
+    declares_height: bool = false,
     border: Border = .{},
     /// Whether it or its group is `visibility: collapse`, which takes its
     /// height and the spacing after it out of the table (CSS 2.2 §17.5.5).
@@ -127,11 +130,9 @@ pub const Row = struct {
 };
 
 pub const Cell = struct {
-    /// The cell's element. A cell CSS makes around boxes that are not
-    /// cells has none, and holds those boxes from `first_content`.
+    /// The cell's element, or `none` for one that CSS makes and that has no
+    /// box on the tape.
     node: u32 = none,
-    first_content: u32 = 0,
-    content_count: u32 = 0,
     /// Written by `addCell`: its first row and column.
     row: u32 = 0,
     column: u32 = 0,
@@ -197,10 +198,9 @@ pub const Edge = struct {
 
 pub const Table = struct {
     options: Options = .{},
-    /// The table's element, and whether CSS made the table around boxes
-    /// that have none, which then fills the content box of the element.
+    /// The table's element, or `none` for one that CSS makes and that has no
+    /// box on the tape.
     node: u32 = none,
-    is_anonymous: bool = false,
     border: Border = .{},
     column_groups: std.ArrayList(ColumnGroup) = .empty,
     columns: std.ArrayList(Column) = .empty,
@@ -208,8 +208,6 @@ pub const Table = struct {
     rows: std.ArrayList(Row) = .empty,
     cells: std.ArrayList(Cell) = .empty,
     captions: std.ArrayList(Caption) = .empty,
-    /// The boxes the anonymous cells hold, by `Cell.first_content`.
-    contents: std.ArrayList(u32) = .empty,
     /// While rows are added, for each column, the first row that no cell
     /// above covers.
     covered: std.ArrayList(u32) = .empty,
@@ -239,6 +237,9 @@ pub const Table = struct {
     /// after each take of the grid's least and largest width.
     collapsed_min: f32 = 0,
     collapsed_max: f32 = 0,
+    /// Filled in by the caller before it places the cells: whether the table
+    /// has a definite height.
+    is_height_definite: bool = false,
     /// Filled in by the caller before `measure`: the least width of its
     /// widest caption, with the caption's margins.
     caption_min: f32 = 0,
@@ -252,7 +253,6 @@ pub const Table = struct {
         table.rows.deinit(gpa);
         table.cells.deinit(gpa);
         table.captions.deinit(gpa);
-        table.contents.deinit(gpa);
         table.covered.deinit(gpa);
         table.slots.deinit(gpa);
         table.across.deinit(gpa);
@@ -264,7 +264,6 @@ pub const Table = struct {
     pub fn reset(table: *Table, options: Options) void {
         table.options = options;
         table.node = none;
-        table.is_anonymous = false;
         table.border = .{};
         table.column_groups.clearRetainingCapacity();
         table.columns.clearRetainingCapacity();
@@ -272,12 +271,12 @@ pub const Table = struct {
         table.rows.clearRetainingCapacity();
         table.cells.clearRetainingCapacity();
         table.captions.clearRetainingCapacity();
-        table.contents.clearRetainingCapacity();
         table.covered.clearRetainingCapacity();
         table.slots.clearRetainingCapacity();
         table.across.clearRetainingCapacity();
         table.down.clearRetainingCapacity();
         table.used = .{};
+        table.is_height_definite = false;
         table.min = 0;
         table.max = 0;
         table.height = 0;
@@ -344,6 +343,7 @@ pub const Table = struct {
         assert(table.row_groups.items.len != 0);
         var added = row;
         added.group = @intCast(table.row_groups.items.len - 1);
+        added.declares_height = row.height != null;
         try table.rows.append(gpa, added);
         table.row_groups.items[added.group].count += 1;
         table.collapsed_rows += @intFromBool(added.is_collapsed);
@@ -562,7 +562,7 @@ pub const Table = struct {
                 const group = table.column_groups.items[column.group];
                 chosen.offer(if (y == 0) group.border.top else group.border.bottom, .column_group);
             }
-            if (!table.is_anonymous) chosen.offer(if (y == 0) table.border.top else table.border.bottom, .table);
+            if (table.node != none) chosen.offer(if (y == 0) table.border.top else table.border.bottom, .table);
         }
         return chosen.result();
     }
@@ -605,7 +605,7 @@ pub const Table = struct {
                 if (owner.first == x) chosen.offer(owner.border.left, .column_group);
             }
         }
-        if ((x == 0 or x == count) and !table.is_anonymous) chosen.offer(if (x == 0) table.border.left else table.border.right, .table);
+        if ((x == 0 or x == count) and table.node != none) chosen.offer(if (x == 0) table.border.left else table.border.right, .table);
         return chosen.result();
     }
 
@@ -1318,21 +1318,15 @@ pub const Table = struct {
         return .{ .x = columns[first].offset, .y = top, .w = last.offset + last.size - columns[first].offset, .h = bottom - top };
     }
 
-    /// The rectangle a part of the table takes, as `rowRect`,
-    /// `rowGroupRect` and `columnsRect` give it, a column with the columns
-    /// after it that its element stands for.
-    fn partRect(table: *const Table, part: Scratch.Part) geometry.Rect {
-        return switch (part) {
-            .row => |r| table.rowRect(r),
-            .row_group => |g| table.rowGroupRect(g),
-            .column_group => |g| table.columnsRect(table.column_groups.items[g].first, table.column_groups.items[g].count),
-            .column => |c| {
-                const columns = table.columns.items;
-                var count: usize = 1;
-                while (c + count < columns.len and columns[c + count].node == columns[c].node) count += 1;
-                return table.columnsRect(c, count);
-            },
-        };
+    /// Whether cell `i` has a definite height once its rows have theirs: it
+    /// declares one, or a row it spans or the table does.
+    pub fn isDefiniteCell(table: *const Table, i: usize) bool {
+        const cell = table.cells.items[i];
+        if (table.is_height_definite or cell.height != null) return true;
+        for (table.rows.items[cell.row..][0..cell.rows]) |row| {
+            if (row.declares_height) return true;
+        }
+        return false;
     }
 
     /// Whether `cell` starts in a part of the table: its first row is the
@@ -1460,20 +1454,15 @@ pub const Role = enum(u4) {
     none,
     /// The table's element: the table wrapper box and the table box.
     table,
-    /// An element that is no table but holds only parts of one, around
-    /// which CSS makes a table that fills its content box.
-    host,
     caption,
     column_group,
     column,
     row_group,
     row,
     cell,
-    /// A box that a cell CSS makes holds.
-    content,
     /// A part of a table whose parent lays its children out as flex or
     /// grid items, which css-display-3 §2.7 makes a block: no part of a
-    /// table around it, and a host where it holds only parts of one.
+    /// table around it.
     block,
 };
 
@@ -1576,9 +1565,16 @@ pub const Scratch = struct {
     pieces: std.ArrayList(geometry.Rect) = .empty,
     /// Scratch of `preparePaint`: where each line of a grid lies.
     lines: std.ArrayList(f32) = .empty,
+    /// Scratch of `preparePaint`: where each cell of a table lies, or null for
+    /// one that nothing shows, and where its columns and then its rows do.
+    cell_rects: std.ArrayList(?geometry.Rect) = .empty,
+    spans: std.ArrayList(Span) = .empty,
     /// Written by `gather`: what each element of the tape takes of what CSS
     /// inherits and a table reads.
     handed: std.ArrayList(inherit.TableValues) = .empty,
+    /// Written by `findMissing`: the boxes that the tape lacks, by the first
+    /// box each holds, and one before what it holds.
+    missing: std.ArrayList(Missing) = .empty,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -1590,8 +1586,96 @@ pub const Scratch = struct {
         scratch.segments.deinit(gpa);
         scratch.pieces.deinit(gpa);
         scratch.lines.deinit(gpa);
+        scratch.cell_rects.deinit(gpa);
+        scratch.spans.deinit(gpa);
         scratch.handed.deinit(gpa);
+        scratch.missing.deinit(gpa);
         scratch.* = undefined;
+    }
+
+    /// Adds a table to those of the tape and returns its index.
+    fn addTable(scratch: *Scratch) Allocator.Error!u32 {
+        const index = scratch.count;
+        if (index == scratch.tables.items.len) try scratch.tables.append(scratch.gpa, .empty);
+        scratch.count += 1;
+        return index;
+    }
+
+    /// Finds the boxes that `tape`, a tape of layout, lacks around boxes of a
+    /// table out of their place. Returns whether it lacks any.
+    pub fn findMissing(scratch: *Scratch, tape: *const Tape) Allocator.Error!bool {
+        const nodes = tape.nodes.slice();
+        try scratch.indexRecords(tape);
+        try scratch.places.resize(scratch.gpa, nodes.len);
+        @memset(scratch.places.items, .{});
+        const source: Source = .{
+            .kinds = nodes.items(.kind),
+            .ends = nodes.items(.end),
+            .layouts = nodes.items(.layout),
+            .paints = nodes.items(.paint),
+            .flexbox = scratch.index.items,
+            .rare_layouts = tape.rare_layouts.items,
+        };
+        markBlocks(scratch.places.items, &source);
+        try scratch.findMissingOf(&source);
+        return scratch.missing.items.len != 0;
+    }
+
+    fn indexRecords(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+        try scratch.index.resize(scratch.gpa, tape.nodes.len);
+        @memset(scratch.index.items, Tape.RareLayout.none);
+        for (tape.rare_layouts.items, 0..) |record, i| scratch.index.items[record.node] = @intCast(i);
+    }
+
+    /// `findMissing` of the tape `source` describes, once `markBlocks` marked
+    /// `places`. A column holds no box.
+    fn findMissingOf(scratch: *Scratch, source: *const Source) Allocator.Error!void {
+        scratch.missing.clearRetainingCapacity();
+        const len = source.kinds.len;
+        var n: usize = 0;
+        while (n < len) {
+            const at = n;
+            n += 1;
+            if (source.kinds[at] != .box or source.ends[at] == at + 1) continue;
+            const display = source.displayOf(at);
+            const is_block = scratch.places.items[at].role == .block;
+            if (display == .none or (!is_block and (display == .table_column or display == .table_column_group))) {
+                n = source.ends[at];
+                continue;
+            }
+            // The runs of a paragraph are no boxes of its layout.
+            if (source.isParagraph(at)) continue;
+            const level = if (is_block) null else Level.of(display);
+            if (level) |found| {
+                try scratch.addMissingCells(source, .init(source, at), found);
+            } else if (is_block or display.isBlockContainer() or (at == 0 and display == .contents)) {
+                try scratch.addMissingTables(source, .init(source, at));
+            }
+        }
+        std.mem.sort(Missing, scratch.missing.items, {}, Missing.isBefore);
+    }
+
+    /// Adds a cell around each run of the boxes of `inside`, which are the
+    /// children of a `level`, that needs one, and the tables that the boxes
+    /// in it need.
+    fn addMissingCells(scratch: *Scratch, source: *const Source, inside: Children, level: Level) Allocator.Error!void {
+        var children = inside;
+        while (children.next(source)) |c| {
+            if (level.takes(source.displayOf(c))) continue;
+            const run = children.run(source, c, level, false);
+            try scratch.missing.append(scratch.gpa, .{ .inside = run, .display = .table_cell });
+            try scratch.addMissingTables(source, run);
+        }
+    }
+
+    /// Adds a table around each run of parts of one among the boxes of
+    /// `inside`, which a block container holds.
+    fn addMissingTables(scratch: *Scratch, source: *const Source, inside: Children) Allocator.Error!void {
+        var children = inside;
+        while (children.next(source)) |c| {
+            if (!Level.table.takes(source.displayOf(c))) continue;
+            try scratch.missing.append(scratch.gpa, .{ .inside = children.run(source, c, .table, true), .display = .table });
+        }
     }
 
     /// The substitute of element `n`, or null when it paints what it
@@ -1616,10 +1700,10 @@ pub const Scratch = struct {
         scratch.segments.clearRetainingCapacity();
         scratch.pieces.clearRetainingCapacity();
         const nodes = tape.nodes.slice();
-        try scratch.index.resize(gpa, nodes.len);
-        @memset(scratch.index.items, Tape.RareLayout.none);
-        for (tape.rare_layouts.items, 0..) |flexbox, i| scratch.index.items[flexbox.node] = @intCast(i);
-        const has_table = try gather(scratch, .{
+        try scratch.indexRecords(tape);
+        try scratch.places.resize(gpa, nodes.len);
+        @memset(scratch.places.items, .{});
+        const source: Source = .{
             .kinds = nodes.items(.kind),
             .ends = nodes.items(.end),
             .layouts = nodes.items(.layout),
@@ -1629,10 +1713,15 @@ pub const Scratch = struct {
             .decors = tape.decors.items,
             .scale = scale,
             .tape = tape,
-        });
-        if (!has_table) return false;
+            .positions = tape.declaredPositions(),
+            .paragraphs = tape.declaredParagraphs(),
+        };
+        markBlocks(scratch.places.items, &source);
+        try scratch.findMissingOf(&source);
+        if (!try gather(scratch, source, scratch.missing.items)) return false;
         const rects = nodes.items(.rect);
         for (scratch.tables.items[0..scratch.count]) |*table| {
+            try scratch.placeCells(table, rects);
             // A row, a group or a column draws no border of its own in
             // either model: in the separated one it has none, and in the
             // collapsing one its border is a candidate of the grid's edges
@@ -1643,7 +1732,6 @@ pub const Scratch = struct {
             for (table.columns.items, 0..) |column, c| {
                 if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.underCells(tape, table, column.node, .{ .column = @intCast(c) });
             }
-            if (table.is_anonymous) continue;
             if (table.options.is_collapsed) {
                 try scratch.collapsedSubstitutes(table, rects);
                 continue;
@@ -1660,6 +1748,84 @@ pub const Scratch = struct {
         }.lessThan);
         return scratch.substitutes.items.len != 0;
     }
+
+    /// Writes where each cell of `table` lies into `cell_rects`, from the
+    /// `rects` of the elements. One that CSS made has none of its own, and
+    /// lies between the edges of its row and its column that the other cells,
+    /// the rows and the columns show.
+    fn placeCells(scratch: *Scratch, table: *const Table, rects: []const geometry.Rect) Allocator.Error!void {
+        const gpa = scratch.gpa;
+        const cells = table.cells.items;
+        try scratch.cell_rects.resize(gpa, cells.len);
+        var has_missing = false;
+        for (cells, scratch.cell_rects.items) |cell, *rect| {
+            rect.* = if (cell.node != none) rects[cell.node] else null;
+            if (cell.node == none) has_missing = true;
+        }
+        if (!has_missing) return;
+        const count = table.column_count;
+        const rows = table.rows.items;
+        const columns = table.columns.items;
+        try scratch.spans.resize(gpa, count + rows.len);
+        @memset(scratch.spans.items, .{});
+        const across = scratch.spans.items[0..count];
+        const down = scratch.spans.items[count..];
+        for (cells) |cell| {
+            if (cell.node == none) continue;
+            const rect = rects[cell.node];
+            across[cell.column].start = rect.x;
+            across[cell.column + cell.columns - 1].end = rect.x + rect.w;
+            down[cell.row].start = rect.y;
+            down[cell.row + cell.rows - 1].end = rect.y + rect.h;
+        }
+        for (columns, across, 0..) |column, *span, c| {
+            if (column.node == none) continue;
+            const rect = rects[column.node];
+            if (c == 0 or columns[c - 1].node != column.node) span.start = rect.x;
+            if (c + 1 == count or columns[c + 1].node != column.node) span.end = rect.x + rect.w;
+        }
+        for (table.row_groups.items) |group| {
+            if (group.node == none or group.count == 0) continue;
+            const rect = rects[group.node];
+            across[0].start = rect.x;
+            across[count - 1].end = rect.x + rect.w;
+            down[group.first].start = rect.y;
+            down[group.first + group.count - 1].end = rect.y + rect.h;
+        }
+        for (rows, down) |row, *span| {
+            if (row.node == none) continue;
+            const rect = rects[row.node];
+            span.* = .{ .start = rect.y, .end = rect.y + rect.h };
+            across[0].start = rect.x;
+            across[count - 1].end = rect.x + rect.w;
+        }
+        const is_spaced = !table.options.is_collapsed;
+        Span.fill(across, if (is_spaced) table.options.spacing.horizontal else 0);
+        Span.fill(down, if (is_spaced) table.options.spacing.vertical else 0);
+        for (cells, scratch.cell_rects.items) |cell, *rect| {
+            if (rect.* != null) continue;
+            const x = across[cell.column];
+            const y = down[cell.row];
+            if (std.math.isNan(x.start + x.end + y.start + y.end)) continue;
+            rect.* = .{ .x = x.start, .y = y.start, .w = x.end - x.start, .h = y.end - y.start };
+        }
+    }
+
+    /// Where a column or a row lies along its axis, or NaN for an edge that
+    /// nothing shows.
+    const Span = struct {
+        start: f32 = std.math.nan(f32),
+        end: f32 = std.math.nan(f32),
+
+        /// Fills in each edge that only the span beside it shows, `spacing`
+        /// away.
+        fn fill(spans: []Span, spacing: f32) void {
+            for (1..spans.len) |i| {
+                if (std.math.isNan(spans[i].start)) spans[i].start = spans[i - 1].end + spacing;
+                if (std.math.isNan(spans[i - 1].end)) spans[i - 1].end = spans[i].start - spacing;
+            }
+        }
+    };
 
     /// A part of a table that holds cells: a row, a group of rows, the
     /// column at an index with the columns after it that its element
@@ -1687,21 +1853,11 @@ pub const Scratch = struct {
         }
         const has_look = if (tape.targetOf(n)) |found| tape.targets.items[found].flags.hasAny(.looks) else false;
         if (paint.background.a == 0 and !has_look and !has_border) return;
-        // The part's rectangle less the one its table gave it is the corner
-        // of the table's content box, from which a cell CSS made sits.
-        const own = table.partRect(part);
-        const x = rects[n].x - own.x;
-        const y = rects[n].y - own.y;
         const first: u32 = @intCast(scratch.pieces.items.len);
         for (table.cells.items, 0..) |cell, i| {
             if (!table.holds(part, cell)) continue;
             if (!table.options.is_collapsed and cell.hides_empty and !cell.has_children) continue;
-            try scratch.pieces.append(gpa, if (cell.node != none) rects[cell.node] else .{
-                .x = x + table.cellLeft(i),
-                .y = y + table.cellTop(i),
-                .w = table.cellWidth(i),
-                .h = table.cellHeight(i),
-            });
+            if (scratch.cell_rects.items[i]) |rect| try scratch.pieces.append(gpa, rect);
         }
         try scratch.substitutes.append(gpa, .{
             .node = n,
@@ -1883,6 +2039,27 @@ pub const Source = struct {
     /// The tape, whose records of `Tape.Inherited` say which rows, groups
     /// and columns collapse, or none for a tape gathered without them.
     tape: ?*const Tape = null,
+    /// The elements that are positioned, and those that are paragraphs, in
+    /// their order, or none for a tape of layout, which has neither.
+    positions: []const Tape.Position = &.{},
+    paragraphs: []const Tape.Paragraph = &.{},
+
+    fn isOutOfFlow(source: *const Source, n: u32) bool {
+        const at = std.sort.binarySearch(Tape.Position, source.positions, n, struct {
+            fn order(key: u32, record: Tape.Position) std.math.Order {
+                return std.math.order(key, record.node);
+            }
+        }.order) orelse return false;
+        return source.positions[at].position.isOutOfFlow();
+    }
+
+    fn isParagraph(source: *const Source, n: usize) bool {
+        return std.sort.binarySearch(Tape.Paragraph, source.paragraphs, @as(u32, @intCast(n)), struct {
+            fn order(key: u32, record: Tape.Paragraph) std.math.Order {
+                return std.math.order(key, record.node);
+            }
+        }.order) != null;
+    }
 
     /// Whether element `n` is `visibility: collapse`, from the nearest
     /// element at or above it that declares a visibility.
@@ -1974,25 +2151,26 @@ fn findDecor(decors: []const Tape.Decor, node: u32) ?*const Tape.Decor {
 
 /// The children of an element as a table sees them: those whose `display`
 /// is `contents` give their children in their place, and those whose
-/// `display` is `none` are left out, as css-display-3 has it.
+/// `display` is `none` or that are out of flow are left out, as css-display-3
+/// and css-position-3 have it.
 const Children = struct {
-    source: *const Source,
     /// The ends of the elements whose children the walk is in, innermost
     /// last.
     stack: [8]u32 = undefined,
     depth: u32 = 0,
     at: u32,
+    /// The walk gives no child from here on.
+    limit: u32,
 
     fn init(source: *const Source, n: usize) Children {
-        var children: Children = .{ .source = source, .at = @intCast(n + 1) };
+        var children: Children = .{ .at = @intCast(n + 1), .limit = source.ends[n] };
         children.stack[0] = source.ends[n];
         children.depth = 1;
         return children;
     }
 
-    fn next(children: *Children) ?u32 {
-        const source = children.source;
-        while (children.depth != 0) {
+    fn next(children: *Children, source: *const Source) ?u32 {
+        while (children.depth != 0 and children.at < children.limit) {
             const end = children.stack[children.depth - 1];
             if (children.at >= end) {
                 children.depth -= 1;
@@ -2008,25 +2186,101 @@ const Children = struct {
                     children.at = c + 1;
                     continue;
                 } else continue,
-                else => return c,
+                else => if (!source.isOutOfFlow(c)) return c,
             }
         }
         return null;
     }
 
     /// The next child without moving past it.
-    fn peek(children: Children) ?u32 {
+    fn peek(children: Children, source: *const Source) ?u32 {
         var copy = children;
-        return copy.next();
+        return copy.next(source);
+    }
+
+    /// Moves past the children after `c`, the last one the walk gave, up to
+    /// the next that `level` takes, or up to the next it does not when
+    /// `is_taken`, and returns the walk of `c` and those.
+    fn run(children: *Children, source: *const Source, c: u32, level: Level, is_taken: bool) Children {
+        var inside = children.*;
+        inside.at = c;
+        inside.limit = source.ends[c];
+        while (children.peek(source)) |k| {
+            if (level.takes(source.displayOf(k)) != is_taken) break;
+            _ = children.next(source);
+            inside.limit = source.ends[k];
+        }
+        return inside;
     }
 };
 
+/// What holds boxes of a table, by which of them it takes without a cell
+/// around them.
+const Level = enum {
+    /// A table, which takes every part. It makes the row around a cell itself.
+    table,
+    /// A group of rows, which makes the row around a cell itself.
+    group,
+    row,
+
+    fn of(display: style.Display) ?Level {
+        if (display.isTable()) return .table;
+        if (display.isRowGroup()) return .group;
+        return if (display == .table_row) .row else null;
+    }
+
+    fn takes(level: Level, display: style.Display) bool {
+        return switch (level) {
+            .table => display.isTablePart(),
+            .group => display == .table_row or display == .table_cell,
+            .row => display == .table_cell,
+        };
+    }
+};
+
+/// A box that no element has and that CSS makes around boxes of a table out of
+/// their place: a table around parts that no table holds, or a cell around
+/// boxes that no cell holds (CSS 2.2 §17.2.1). A table makes the rows and the
+/// groups it lacks itself, and they have no box.
+pub const Missing = struct {
+    /// The walk of the boxes it holds, from the first of them up to one past
+    /// the last descendant of the last.
+    inside: Children,
+    display: style.Display,
+    /// Written by layout: its index on the tape of boxes.
+    box: u32 = none,
+
+    fn isBefore(_: void, a: Missing, b: Missing) bool {
+        return a.inside.at < b.inside.at;
+    }
+};
+
+/// The element of a `Missing` box, whose parent and end layout fills in.
+pub const missing_element: Tape.Element = .{
+    .kind = .box,
+    .parent = 0,
+    .end = 0,
+    .key = @fromBackingInt(0),
+    .layout = .{
+        .direction = .column,
+        .align_main = .start,
+        .align_cross = .stretch,
+        .width = .{ .fit = .{} },
+        .height = .{ .fit = .{} },
+        .padding = .{},
+        .gap = 0,
+        .scroll = .none,
+    },
+    .paint = .{ .background = .transparent, .border_color = .transparent, .border_widths = .{}, .radius = .{} },
+    .payload = 0,
+    .rect = .{},
+};
+
 /// Finds the tables of the tape `source` describes and builds each, and
-/// notes every element's place in them in `scratch`. An element whose
-/// `display` is a table's is one, and so is an element that holds only
-/// parts of a table, which CSS 2.2 §17.2.1 wraps in an anonymous table.
-/// Returns whether the tape has a table.
-pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
+/// notes every element's place in them in `scratch`: each element whose
+/// `display` is a table's, and each table that is `missing`. Returns whether
+/// the tape has a table.
+pub fn gather(scratch: *Scratch, source: Source, missing: []const Missing) Allocator.Error!bool {
     const gpa = scratch.gpa;
     const len = source.kinds.len;
     scratch.count = 0;
@@ -2036,58 +2290,42 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
     inherit.handDownTable(source.ends, source.flexbox, source.rare_layouts, scratch.handed.items);
     markBlocks(scratch.places.items, &source);
     for (0..len) |n| {
-        if (source.kinds[n] != .box) continue;
-        const display = source.displayOf(n);
-        const is_table = display.isTable();
-        if (!is_table and !isHost(&source, scratch.places.items, n)) continue;
-        if (scratch.count == scratch.tables.items.len) try scratch.tables.append(gpa, .empty);
-        const index = scratch.count;
-        scratch.count += 1;
-        scratch.places.items[n] = .{ .role = if (is_table) .table else .host, .table = index, .index = 0 };
-        try build(scratch, &scratch.tables.items[index], index, source, n, is_table);
+        if (source.kinds[n] != .box or !source.displayOf(n).isTable()) continue;
+        const index = try scratch.addTable();
+        scratch.places.items[n] = .{ .role = .table, .table = index, .index = 0 };
+        try build(scratch, &scratch.tables.items[index], index, source, @intCast(n), .init(&source, n));
+    }
+    for (missing) |box| {
+        if (box.display != .table) continue;
+        const index = try scratch.addTable();
+        try build(scratch, &scratch.tables.items[index], index, source, none, box.inside);
     }
     return scratch.count != 0;
 }
 
 /// Marks each part of a table whose parent lays its children out as flex
 /// or grid items with the role `block`, as css-display-3 §2.7 blockifies a
-/// flex item. zui's default box is a flex container, and a grid container
-/// has its `display`. A parent whose `display` is `contents` gives its
-/// children to its own parent.
+/// flex item, and so the first element, as it does the root. A parent whose
+/// `display` is `contents` gives its children to its own parent.
 fn markBlocks(places: []Place, source: *const Source) void {
+    if (places.len != 0 and source.displayOf(0).isTablePart()) places[0].role = .block;
     for (0..source.kinds.len) |n| {
-        if (source.kinds[n] != .box or source.ends[n] == n + 1 or source.displayOf(n) != .flex) continue;
+        if (source.kinds[n] != .box or source.ends[n] == n + 1) continue;
+        const display = source.displayOf(n);
+        if (display != .flex and display != .inline_flex) continue;
         var children: Children = .init(source, n);
-        while (children.next()) |c| {
+        while (children.next(source)) |c| {
             if (source.kinds[c] == .box and source.displayOf(c).isTablePart()) places[c].role = .block;
         }
     }
 }
 
-/// Whether element `n`, which is no table, holds only parts of a table and
-/// at least one, so that CSS makes a table around them. Only a block
-/// container does, a part that `markBlocks` made a block among them: the
-/// children of a flex or a grid container are its items, whose `display`
-/// CSS makes a block's (css-display-3 §2.7). So does a row or a group out
-/// of place, which is what a cell that CSS makes holds.
-fn isHost(source: *const Source, places: []const Place, n: usize) bool {
-    if (!source.displayOf(n).isBlockContainer() and places[n].role != .block and places[n].role != .content) return false;
-    var children: Children = .init(source, n);
-    var has_part = false;
-    while (children.next()) |c| {
-        if (source.kinds[c] != .box) return false;
-        const display = source.displayOf(c);
-        if (!display.isTablePart()) return false;
-        has_part = true;
-    }
-    return has_part;
-}
-
-fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize, is_table: bool) Allocator.Error!void {
+/// Builds `table`, whose element is `n`, or `none` where CSS makes it, around
+/// the boxes that `inside` walks.
+fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: u32, inside: Children) Allocator.Error!void {
     const gpa = scratch.gpa;
-    const flexbox = source.rareLayoutOf(n);
     var options: Options = .{ .scale = source.scale };
-    if (is_table) if (flexbox) |own| {
+    if (n != none) if (source.rareLayoutOf(n)) |own| {
         options.is_collapsed = own.border_collapse == .collapse;
         options.spacing = own.border_spacing;
         // Fixed layout needs a width to share, and a table with none lays
@@ -2095,17 +2333,14 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
         if (own.table_layout == .fixed and source.layouts[n].width != .fit) options.layout = .fixed;
     };
     table.reset(options);
-    table.node = @intCast(n);
-    table.is_anonymous = !is_table;
-    if (is_table) {
-        table.border = source.borderOf(n);
-    }
+    table.node = n;
+    if (n != none) table.border = source.borderOf(n);
     const places = scratch.places.items;
     const handed = scratch.handed.items;
 
     // The columns and the captions, in the order they come.
-    var children: Children = .init(&source, n);
-    while (children.next()) |c| {
+    var children = inside;
+    while (children.next(&source)) |c| {
         switch (source.displayOf(c)) {
             .table_caption => {
                 places[c] = .{ .role = .caption, .table = index, .index = @intCast(table.captions.items.len) };
@@ -2116,7 +2351,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
                 try table.startColumnGroup(gpa, c, boundedWidthOf(source, c), source.borderOf(c));
                 var has_column = false;
                 var inner: Children = .init(&source, c);
-                while (inner.next()) |k| {
+                while (inner.next(&source)) |k| {
                     if (source.displayOf(k) != .table_column) continue;
                     has_column = true;
                     places[k] = .{ .role = .column, .table = index, .index = @intCast(table.columns.items.len) };
@@ -2139,17 +2374,17 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
     // makes around rows and cells that have none (§17.2.1).
     var header: u32 = none;
     var footer: u32 = none;
-    children = .init(&source, n);
-    while (children.next()) |c| {
+    children = inside;
+    while (children.next(&source)) |c| {
         const display = source.displayOf(c);
         if (display == .table_header_group and header == none) header = c;
         if (display == .table_footer_group and footer == none) footer = c;
     }
     if (header != none) try addGroup(gpa, table, places, handed, index, source, header);
-    children = .init(&source, n);
+    children = inside;
     var is_open = false;
     var is_row_open = false;
-    while (children.next()) |c| {
+    while (children.next(&source)) |c| {
         const display = source.displayOf(c);
         if (display.isRowGroup()) {
             is_open = false;
@@ -2177,7 +2412,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
             try table.startRow(gpa, .{});
             is_row_open = true;
         }
-        try addCellOrContent(gpa, table, places, handed, index, source, c, &children, false);
+        try addCell(gpa, table, places, handed, index, source, c, &children, .table);
     }
     if (footer != none) try addGroup(gpa, table, places, handed, index, source, footer);
     try table.finish(gpa);
@@ -2214,7 +2449,7 @@ fn addGroup(gpa: Allocator, table: *Table, places: []Place, handed: []const inhe
     const is_collapsed = source.isCollapsed(g);
     var children: Children = .init(&source, g);
     var is_open = false;
-    while (children.next()) |c| {
+    while (children.next(&source)) |c| {
         if (source.displayOf(c) == .table_row) {
             is_open = false;
             try addRow(gpa, table, places, handed, index, source, c, is_collapsed);
@@ -2224,7 +2459,7 @@ fn addGroup(gpa: Allocator, table: *Table, places: []Place, handed: []const inhe
             try table.startRow(gpa, .{ .is_collapsed = is_collapsed });
             is_open = true;
         }
-        try addCellOrContent(gpa, table, places, handed, index, source, c, &children, false);
+        try addCell(gpa, table, places, handed, index, source, c, &children, .group);
     }
 }
 
@@ -2233,31 +2468,20 @@ fn addRow(gpa: Allocator, table: *Table, places: []Place, handed: []const inheri
     places[r] = .{ .role = .row, .table = index, .index = @intCast(table.rows.items.len) };
     try table.startRow(gpa, .{ .node = r, .height = source.heightOf(r), .border = source.borderOf(r), .is_collapsed = is_group_collapsed or source.isCollapsed(r) });
     var children: Children = .init(&source, r);
-    while (children.next()) |c| try addCellOrContent(gpa, table, places, handed, index, source, c, &children, true);
+    while (children.next(&source)) |c| try addCell(gpa, table, places, handed, index, source, c, &children, .row);
 }
 
-/// Adds element `c` as a cell, or, when it is no cell, a cell that CSS
-/// makes around it and the boxes after it up to the next cell, and up to
-/// the next row, group, caption or column unless `in_row`.
-fn addCellOrContent(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, c: u32, children: *Children, in_row: bool) Allocator.Error!void {
+/// Adds element `c`, a child of a `level`, as a cell, or, when it is no cell,
+/// the cell that CSS makes around it and the boxes after it, which
+/// `findMissing` names.
+fn addCell(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, c: u32, children: *Children, level: Level) Allocator.Error!void {
     if (source.displayOf(c) == .table_cell) {
         const cell = cellOf(source, c, handed[c]);
         places[c] = .{ .role = .cell, .table = index, .index = try table.addCell(gpa, cell) };
         return;
     }
-    const first: u32 = @intCast(table.contents.items.len);
-    try table.contents.append(gpa, c);
-    while (children.peek()) |k| {
-        const display = source.displayOf(k);
-        if (display == .table_cell) break;
-        if (!in_row and (display == .table_row or display.isRowGroup() or display == .table_caption or
-            display == .table_column or display == .table_column_group)) break;
-        _ = children.next();
-        try table.contents.append(gpa, k);
-    }
-    const count: u32 = @as(u32, @intCast(table.contents.items.len)) - first;
-    const cell_index = try table.addCell(gpa, .{ .first_content = first, .content_count = count });
-    for (table.contents.items[first..]) |k| places[k] = .{ .role = .content, .table = index, .index = cell_index };
+    _ = children.run(&source, c, level, false);
+    _ = try table.addCell(gpa, .{});
 }
 
 /// The cell element `c` declares, which takes `handed` of what CSS
@@ -2512,6 +2736,7 @@ test "the collapsed borders of the example in CSS 2.2 §17.6.2.1" {
     };
     var table = testTable(.{ .is_collapsed = true });
     defer table.deinit(gpa);
+    table.node = 0;
     table.border = sides.all(5, .solid, yellow);
     try table.addColumn(gpa, .{ .border = sides.all(3, .solid, black) }, 1, false);
     try table.addColumn(gpa, .{}, 2, false);
@@ -3203,6 +3428,85 @@ test "a row group inside another makes a table of its own in the cell that CSS m
     const second = (try driver.find(.{ .id = .index(1) })).rect;
     try testing.expectEqual(first.y, second.y);
     try testing.expectEqual(20, second.x - first.x);
+}
+
+const cell_box: style.Box = .{ .display = .table_cell, .vertical_align = .top };
+const row_box: style.Box = .{ .display = .table_row };
+
+fn blockOf(comptime id: []const u8, w: f32, h: f32) Node {
+    return .{ .box = .{ .id = .named(id), .display = .block, .width = .{ .fixed = w }, .height = .{ .fixed = h } } };
+}
+
+test "CSS makes a table around the parts beside other boxes of a block, and the boxes stay in its flow (CSS 2.2 §17.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Boxes(&.{
+        comptime blockOf("before", 10, 10),
+        .{ .box = row_box, .inside = &.{ .{ .box = cell_box, .inside = &.{comptime blockOf("a", 30, 20)} }, .{ .box = cell_box, .inside = &.{comptime blockOf("b", 40, 10)} } } },
+        // An element that makes no box gives its row to the same table.
+        .{ .box = .{ .display = .contents }, .inside = &.{.{ .box = .{ .id = .named("row"), .display = .table_row }, .inside = &.{.{ .box = cell_box, .inside = &.{comptime blockOf("c", 50, 5)} }} }} },
+        comptime blockOf("between", 10, 10),
+        .{ .box = cell_box, .inside = &.{comptime blockOf("d", 15, 15)} },
+    }), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("a"), .{ .y = 10, .w = 30, .h = 20 });
+    try expectRect(driver, .named("b"), .{ .x = 50, .y = 10, .w = 40, .h = 10 });
+    try expectRect(driver, .named("row"), .{ .y = 30, .w = 90, .h = 5 });
+    try expectRect(driver, .named("between"), .{ .y = 35, .w = 10, .h = 10 });
+    try expectRect(driver, .named("d"), .{ .y = 45, .w = 15, .h = 15 });
+}
+
+test "boxes in a row that are no cell share a cell, where their margins collapse (CSS 2.2 §17.2.1, §8.3.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Boxes(&.{rowOf(.{ .id = .named("table"), .display = .table }, &.{
+        .{ .box = .{ .id = .named("first"), .display = .block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .margin = .{ .bottom = .{ .fixed = 8 } } } },
+        .{ .box = .{ .id = .named("second"), .display = .block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .margin = .{ .top = .{ .fixed = 5 } } } },
+        .{ .box = cell_box, .inside = &.{comptime blockOf("cell", 30, 5)} },
+    })}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("table"), .{ .w = 50, .h = 28 });
+    try expectRect(driver, .named("second"), .{ .y = 18, .w = 20, .h = 10 });
+    try expectRect(driver, .named("cell"), .{ .x = 20, .w = 30, .h = 5 });
+}
+
+const LooseText = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *LooseText, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .border_spacing = .all(4) });
+        defer ui.close(table);
+        const row = ui.openParagraph(.{ .id = .named("row"), .display = .table_row, .background = .rgb(0xff0000) }, .{});
+        defer ui.closeParagraph(row);
+        ui.write("ab", .{});
+    }
+};
+
+test "a row that holds text alone has a cell around it, and paints its background under that (CSS 2.2 §17.2.1, §17.5.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(LooseText, .{}, .{ .size = .{ .w = 100, .h = 50 } });
+    const row = (try driver.find(.{ .id = .named("row") })).rect;
+    try testing.expectEqual(4, row.x);
+    try testing.expect(row.w > 0 and row.h > 0);
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(Color.rgb(0xff0000), records[0].color);
+    try testing.expectEqual(row, records[0].rect);
+}
+
+test "a row beside a block paints its background under a cell that CSS makes in it (CSS 2.2 §17.2.1, §17.5.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Boxes(&.{
+        comptime blockOf("before", 10, 10),
+        .{ .box = .{ .display = .table_row, .background = .rgb(0xff0000) }, .inside = &.{ .{ .box = cell_box, .inside = &.{comptime blockOf("a", 30, 20)} }, comptime blockOf("b", 40, 10) } },
+    }), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(2, records.len);
+    try testing.expectEqual(geometry.Rect{ .y = 10, .w = 30, .h = 20 }, records[0].rect);
+    try testing.expectEqual(geometry.Rect{ .x = 30, .y = 10, .w = 40, .h = 20 }, records[1].rect);
 }
 
 const Narrow = struct {

@@ -2017,7 +2017,7 @@ pub fn cornerOf(tape: *const Tape, n: usize) text.LineCache.Corner {
 /// that the records of the render before named.
 pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, lengths: ?*const style.Lengths) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
-    if (flexbox.display.isTable()) try tape.markTable(gpa);
+    if (flexbox.display.isTableKind()) try tape.markTable(gpa);
     const scratch = tape.layout_scratch.?;
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
@@ -2072,7 +2072,7 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
     return scratch.lengths.items;
 }
 
-/// Gives a tape that declares a table a list of transforms, as
+/// Gives a tape that declares a table or a part of one a list of transforms, as
 /// `appendPosition` does, so that paint takes it out of the common walk
 /// into one where collapsed borders paint, at no cost to other tapes.
 pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
