@@ -313,10 +313,12 @@ fn runPositioned(
 
 /// Forgets what the last layout of `tape` noted for paint, as a layout of
 /// the whole tape starts, so that the parts it lays out note it again: the
-/// texts it cut around floats, and whether an element has an `order`.
+/// texts it cut around floats, whether an element has an `order`, and
+/// whether the tape has a block container.
 fn forgetLast(tape: *Tape) void {
     const scratch = tape.layout_scratch.?;
     scratch.is_ordered = false;
+    scratch.has_block = false;
     if (scratch.floats) |floats| floats.forgetTexts();
 }
 
@@ -5354,6 +5356,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
     entries.items[0].has_definite_height = isRootDefinite(columns, room);
     scratch.parents = parents;
     scratch.has_parents = true;
+    scratch.has_block = true;
     var has_float = false;
     for (rare_layouts) |flexbox| {
         has_float = has_float or flexbox.float != .none;

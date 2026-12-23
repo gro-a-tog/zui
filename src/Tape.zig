@@ -1888,6 +1888,10 @@ pub const LayoutScratch = struct {
     /// Whether an element of the tape ever had a negative margin above or below,
     /// for which `position.isLayered` looks only on a tape that has had one.
     may_overlap: bool = false,
+    /// Whether the last layout met a container that is no flex container, such
+    /// as a block container. Only such a one has blocks to stand over one
+    /// another.
+    has_block: bool = false,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,

@@ -204,27 +204,35 @@ pub const Shift = struct {
 
 /// Where the lines of paragraph box `paragraph` of `tape` start for element
 /// `n` among its runs: at the corner of the content box, moved with each
-/// `relative` inline box around `n` (CSS 2.2 §9.4.3). `nodes` is the slice of
-/// the tape's columns that the caller made.
-pub inline fn lineOrigin(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, paragraph: u32, n: u32) Point {
+/// `relative` inline box around `n` (CSS 2.2 §9.4.3).
+pub fn lineOrigin(tape: *const Tape, paragraph: u32, n: u32) Point {
+    const nodes = tape.nodes.slice();
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
-    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
-    const scratch = tape.positionScratch() orelse return origin;
-    return if (scratch.shifts.items.len == 0) origin else shiftedOrigin(scratch, tape, paragraph, n, origin);
+    const by = if (hasShift(tape)) shiftAround(tape, paragraph, n) else Point{};
+    return .{ .x = box.x + padding.left + by.x, .y = box.y + padding.top + by.y };
 }
 
-noinline fn shiftedOrigin(scratch: *const Scratch, tape: *const Tape, paragraph: u32, n: u32, origin: Point) Point {
+/// Whether the last layout of `tape` moved a `relative` inline box.
+pub inline fn hasShift(tape: *const Tape) bool {
+    const scratch = tape.positionScratch() orelse return false;
+    return scratch.shifts.items.len != 0;
+}
+
+/// How far the `relative` inline boxes around element `n` among the runs of
+/// paragraph box `paragraph` of `tape` move it.
+pub fn shiftAround(tape: *const Tape, paragraph: u32, n: u32) Point {
+    var by: Point = .{};
+    const scratch = tape.positionScratch() orelse return by;
     // A view that positions nothing any more is laid out without `run`.
-    if (scratch.records.items.len == 0) return origin;
+    if (scratch.records.items.len == 0) return by;
     const ends = tape.nodes.items(.end);
-    var result = origin;
     for (scratch.shifts.items) |shift| {
         if (shift.node <= paragraph or shift.node > n or ends[shift.node] <= n) continue;
-        result.x += shift.by.x;
-        result.y += shift.by.y;
+        by.x += shift.by.x;
+        by.y += shift.by.y;
     }
-    return result;
+    return by;
 }
 
 /// A positioned element or a stacking context of a view mounted in a slot,
@@ -2553,20 +2561,26 @@ fn isParagraphBox(tape: *const Tape, n: u32) bool {
 
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
 /// 2.2 Appendix E, by `plan`: an element floats, a negative margin pulls a
-/// block, or a paragraph reaches out of its box. A tape with no rare layout
-/// record has no block container, and pays two tests.
+/// block, or a paragraph reaches out of its box. A tape with neither a float
+/// nor a block container pays three tests.
 pub fn isLayered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    if (tape.rare_layouts.items.len == 0) return false;
-    if ((scratch.floats != null or scratch.may_overlap) and hasMovedBlock(tape)) return true;
+    if (scratch.floats != null and hasFloat(tape)) return true;
+    if (!scratch.has_block) return false;
+    if (scratch.may_overlap and hasPulledBlock(tape)) return true;
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
 }
 
-/// Whether an element of `tape` floats, or a block has a negative margin
-/// above or below.
-noinline fn hasMovedBlock(tape: *const Tape) bool {
-    for (tape.rare_layouts.items) |*flexbox| {
+fn hasFloat(tape: *const Tape) bool {
+    for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.float != .none) return true;
+    }
+    return false;
+}
+
+/// Whether a block of `tape` has a negative margin above or below.
+noinline fn hasPulledBlock(tape: *const Tape) bool {
+    for (tape.rare_layouts.items) |*flexbox| {
         if (flexbox.node != 0 and isPulled(tape, flexbox)) return true;
     }
     return false;

@@ -2913,12 +2913,14 @@ fn paintOwn(
                 // paints from that paragraph's lines, where the cursor
                 // starts.
                 if (holder == .paragraph) paragraphs.next = holder.paragraph;
-                const text_rect = if (tape.decorations != null or tape.text_shadows != null)
+                const start = segment.records.items.len;
+                var text_rect = if (tape.decorations != null or tape.text_shadows != null)
                     try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
                 else if (in_float)
                     try paintText(scene, gpa, system, frame, tape, segment, n)
                 else
                     try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
+                if (!in_float and position.hasShift(tape)) text_rect = moveRun(tape, segment, &paragraphs, n, start, text_rect);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
                 try reserveAll(gpa, tape, segment);
             },
@@ -2967,12 +2969,14 @@ inline fn paintLaidText(
     // A run of a paragraph inside a float or an atomic inline paints from
     // that paragraph's lines, where the cursor starts.
     if (holder == .paragraph) paragraphs.next = holder.paragraph;
-    return if (tape.decorations != null or tape.text_shadows != null)
+    const start = segment.records.items.len;
+    const drawn = if (tape.decorations != null or tape.text_shadows != null)
         try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
     else if (in_float)
         try paintText(scene, gpa, system, frame, tape, segment, n)
     else
         try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
+    return if (!in_float and position.hasShift(tape)) moveRun(tape, segment, &paragraphs, n, start, drawn) else drawn;
 }
 
 /// Forgets where the records of every element inside an element whose
@@ -3685,7 +3689,9 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
             .paragraph => |holder| holder,
             .none => own.declared.len,
         };
+        const start = segment.records.items.len;
         _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
+        if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
     }
     const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {
@@ -4466,6 +4472,22 @@ noinline fn paintLinedText(
     return drawn;
 }
 
+/// Moves the records from `start` on, which text element `n` of `tape` drew
+/// where its line stands, as far as the `relative` inline boxes around it
+/// move it (CSS 2.2 §9.4.3). Returns a rectangle that holds them, where
+/// `drawn` held them before. Paint does it and not the text, since only a
+/// tape with positions has such a box, and each run of text would ask.
+noinline fn moveRun(tape: *const Tape, segment: *Segment, paragraphs: *InlineCursor, n: usize, start: usize, drawn: Rect) Rect {
+    const p = paragraphs.find(n) orelse return drawn;
+    const by = position.shiftAround(tape, paragraphs.declared[p].node, @intCast(n));
+    if (by.x == 0 and by.y == 0) return drawn;
+    for (segment.records.items[start..]) |*record| {
+        record.rect.x += by.x;
+        record.rect.y += by.y;
+    }
+    return hull(drawn, .{ .x = drawn.x + by.x, .y = drawn.y + by.y, .w = drawn.w, .h = drawn.h });
+}
+
 /// Which paragraph of a tape the elements of a walk in declaration order
 /// are inside.
 const InlineCursor = struct {
@@ -4537,7 +4559,8 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
 
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
 /// nothing, a run draws its part of the paragraph's lines, and any other
-/// text paints as a text does.
+/// text paints as a text does. Where a `relative` inline box around the run
+/// moves it, `moveRun` moves what it drew.
 noinline fn paintInlineText(
     scene: *Scene,
     gpa: Allocator,
@@ -4558,7 +4581,9 @@ noinline fn paintInlineText(
         anchor.end_record = anchor.first_record;
         return rect;
     }
-    const origin = position.lineOrigin(tape, nodes, paragraph, @intCast(n));
+    const box = nodes.items(.rect)[paragraph];
+    const padding = nodes.items(.layout)[paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller keeps LLVM from inlining it there.
@@ -4618,7 +4643,7 @@ noinline fn paintInlineBox(
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
     if (b == boxes.len or !kept.is_shaped) return null;
-    const origin = position.lineOrigin(tape, nodes, paragraph, @intCast(n));
+    const origin = position.lineOrigin(tape, paragraph, @intCast(n));
     const at = kept.corner.offset();
     const scale = scene.scale;
 
