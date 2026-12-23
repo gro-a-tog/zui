@@ -812,11 +812,12 @@ pub const Lines = struct {
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
         const side = text_align.physical(content.isRightToLeft(0));
-        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or lines.is_rare) return @call(.never_inline, layOutRare, .{ lines, gpa, content, limit, text_align });
+        // Lines at the left stand there whatever `overhang` is.
+        const is_rare = lines.is_rare or (lines.overhang != 0 and side != .left);
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or is_rare) return @call(.never_inline, layOutRare, .{ lines, gpa, content, limit, text_align });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
-        const edge = limit - lines.overhang;
         var top: f32 = 0;
         var widest: f32 = 0;
         const last = lines.lines.items.len - 1;
@@ -827,7 +828,7 @@ pub const Lines = struct {
             line.top = top;
             on.advance(content.units, line.*);
             @call(.always_inline, stack, .{ lines, content, line, index == last, on, false });
-            @call(.always_inline, alignLine, .{ content, line, edge, side, index == last });
+            @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
             try @call(.always_inline, place, .{ lines, gpa, content, line.*, index == last, on });
             top += line.height;
             widest = @max(widest, line.width);
@@ -1530,17 +1531,20 @@ pub const Lines = struct {
         if (std.math.isInf(limit)) return;
         const free = limit - line.width;
         // The start of a line too long for its width is at the right in a
-        // paragraph that reads right to left. A width that layout rounded up
-        // from the line's own leaves less than a pixel, which is no space.
-        if (free < 1) {
-            if (free < 0 and content.isRightToLeft(line.first)) line.offset = free;
+        // paragraph that reads right to left.
+        if (free <= 0) {
+            if (content.isRightToLeft(line.first)) line.offset = free;
             return;
         }
+        // A width that layout rounded up from the line's own leaves less than
+        // a pixel, which is no space.
+        const is_full = free < 1;
         switch (text_align) {
             .left, .start => {},
-            .right, .end => line.offset = free,
-            .center => line.offset = free / 2,
+            .right, .end => line.offset = if (is_full) 0 else free,
+            .center => line.offset = if (is_full) 0 else free / 2,
             .justify => {
+                if (is_full) return;
                 if (content.isRightToLeft(line.first)) line.offset = free;
                 if (is_last or !line.is_soft) return;
                 var separators: u32 = 0;

@@ -2874,11 +2874,7 @@ fn paintOwn(
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
         const run: Runs.Run = .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look };
-        const broken = if (tape.declaredParagraphs().len != 0) brokenAt(tape, n) else null;
-        drawn = if (broken) |fragments|
-            try paintBrokenDecorated(false, scene, gpa, system, frame, tape, segment, 0, run, fragments)
-        else
-            try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, run, alpha);
+        drawn = try paintOwnDecorated(scene, gpa, system, frame, tape, segment, segments, run, alpha);
     } else if (inlineBoxOf(tape, n)) |p| {
         drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
     } else {
@@ -4400,17 +4396,7 @@ noinline fn paintText(
     run.first_record = @intCast(first);
     run.end_record = @intCast(segment.records.items.len);
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
-    const holder: Rect = .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
-    return if (scene.has_damage) withInk(holder, segment.records.items[first..]) else holder;
-}
-
-/// `rect` grown to hold what `glyphs`, the records of a text, draw past its
-/// line boxes, which are lower than its font where `line-height` is. Damage
-/// alone needs it, to draw again all that a text drew.
-noinline fn withInk(rect: Rect, glyphs: []const Record) Rect {
-    var grown = rect;
-    for (glyphs) |glyph| grown = hull(grown, glyph.rect);
-    return grown;
+    return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
 /// Paints the run of kind `lined` at text element `n` of `tape`: its quad,
@@ -4579,12 +4565,11 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
-    const first = segment.records.items.len;
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller keeps LLVM from inlining it there.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-    return if (scene.has_damage) withInk(rect, segment.records.items[first..]) else rect;
+    return rect;
 }
 
 /// The quad of one fragment of an inline box that `look` paints, at `rect`,
@@ -4628,6 +4613,26 @@ noinline fn brokenAt(tape: *const Tape, n: usize) ?inline_layout.Fragments {
     return if (fragments.count() > 1) fragments else null;
 }
 
+/// `paintDecorated` for an element that `paintOwn` paints, whether or not it
+/// is an inline box on more than one line. Out of line, since a second call
+/// in `paintOwn` costs each element that has no decor a register.
+noinline fn paintOwnDecorated(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    segments: []const u32,
+    run: Runs.Run,
+    alpha: f32,
+) @TypeOf(system.*).Error!?Rect {
+    if (tape.declaredParagraphs().len != 0) if (brokenAt(tape, run.start)) |fragments| {
+        return paintBrokenDecorated(false, scene, gpa, system, frame, tape, segment, 0, run, fragments);
+    };
+    return paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, run, alpha);
+}
+
 /// `paintDecorated` for an inline box that reaches the lines of `fragments`:
 /// its shadows, its background, its border and its outline on each. The
 /// outline of a fragment is closed on every side (css-ui-4 §3.1), and a
@@ -4665,7 +4670,8 @@ noinline fn paintBrokenDecorated(
         if (!is_first) insets.left = 0;
         if (!is_last) insets.right = 0;
         const has_look = run.has_look and is_first;
-        try segment.records.ensureUnusedCapacity(gpa, 2);
+        // Not `ensureUnusedCapacity`, for the reason `paintInlineText` gives.
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
         const part = if (hasOwnEffect(decor.effect))
             try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, look, insets, decor, has_look)
         else
@@ -5718,6 +5724,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     const offset = placement.offset;
     const clip = placement.clip;
     const opacity = placement.opacity;
+    if (drawn.is_painted) segment.bounds = withInk(segment.bounds, segment.records.items);
     const covered: Rect = if (is_visible) intersect(.{
         .x = offset.x + segment.bounds.x,
         .y = offset.y + segment.bounds.y,
@@ -5743,6 +5750,18 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     // A scroll moves a run without a paint, and with one, when the
     // segment's records were set aside after the scroll had moved them.
     damageScrolls(scene, index, is_damaged or is_whole);
+}
+
+/// `bounds` grown to hold what the glyphs of `records` draw past the line
+/// boxes of their texts, which are lower than the font where `line-height`
+/// is. Damage alone needs it, to draw again all that a text drew.
+noinline fn withInk(bounds: Rect, records: []const Record) Rect {
+    var grown = bounds;
+    for (records) |record| switch (record.kind) {
+        .glyph, .image => grown = hull(grown, record.rect),
+        else => {},
+    };
+    return grown;
 }
 
 /// Adds to the damage the part of the window that each run of segment
