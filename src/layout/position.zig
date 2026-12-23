@@ -511,17 +511,21 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 
 /// The element around `n`, which is `absolute` or `fixed` by `position`,
 /// whose padding box is its containing block: the nearest positioned
-/// element or transform container for an `absolute` element, and the
-/// nearest transform container for a `fixed` one (css-position-3 §2.1,
-/// css-transforms-1 §2). Null for the initial containing block.
+/// element, transform container or filtered element for an `absolute`
+/// element, and the nearest of the last two for a `fixed` one
+/// (css-position-3 §2.1, css-transforms-1 §2, filter-effects-1 §5). Null for
+/// the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     const parents = tape.nodes.items(.parent);
-    if (tape.declaredTransforms().len == 0) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
+    const has_filter = tape.hasFilter();
+    if (tape.declaredTransforms().len == 0 and !has_filter) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
     if (n == 0) return null;
     var at = parents[n];
     while (true) : (at = parents[at]) {
         if (position == .absolute and scratch.positionOf(at) != .static) return at;
         if (isTransformContainer(tape, at)) return at;
+        // The filter of the root element makes no containing block.
+        if (has_filter and at != 0) if (tape.decorOf(at)) |found| if (tape.decors.items[found].effect.isFilter()) return at;
         if (at == 0) return null;
     }
 }
@@ -531,14 +535,15 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
 /// transform other than `none` (css-transforms-1 section 2), an individual
 /// transform (css-transforms-2 section 5), a perspective,
 /// or `preserve-3d` (css-transforms-2 sections 8 and 9), or by layout or
-/// paint containment (css-contain-2 section 3). A transition or an animation
+/// paint containment (css-contain-2 section 3). None of it applies to an
+/// inline box, which cannot be transformed. A transition or an animation
 /// of its transform, with none declared, makes it no containing block, as
 /// `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
     const declared = tape.declaredTransforms()[found];
-    if (declared.individual.isSet() or declared.is_contained) return true;
-    return declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
+    const is_container = declared.individual.isSet() or declared.is_contained or declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
+    return is_container and !(rareLayoutOf(tape, n).display == .@"inline" and isInlineBox(tape, n));
 }
 
 /// The nearest positioned element around `n`, or null when none is.
@@ -4374,6 +4379,44 @@ test "a transformed element is the containing block of an absolute element insid
     const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
     // Against the box from 40,20 to 140,80, and not the positioned root.
     try testing.expectEqual(Rect{ .x = 65, .y = 50, .w = 50, .h = 15 }, rects[2]);
+}
+
+/// A box 40 from the left and 20 from the top of the window, in a root,
+/// which holds a red box in its bottom right corner.
+const Filtered = struct {
+    pub const Props = struct {
+        root: []const style.Filter = &.{},
+        filter: []const style.Filter = &.{},
+        backdrop_filter: []const style.Filter = &.{},
+        position: style.Position,
+    };
+
+    pub fn render(_: *Filtered, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block, .filter = props.root });
+        defer ui.close(root);
+        const box = ui.open(sized(100, 60, gray, .{ .display = .block, .margin = .{ .left = fixed(40), .top = fixed(20) }, .filter = props.filter, .backdrop_filter = props.backdrop_filter }));
+        defer ui.close(box);
+        declare(ui, sized(30, 20, red, .{ .position = props.position, .inset = &.{ .right = fixed(0), .bottom = fixed(0) } }));
+    }
+};
+
+test "an element with a filter or a backdrop filter is the containing block of an absolute and of a fixed element inside it, except the root (filter-effects-1 5)" {
+    const dim: []const style.Filter = &.{.{ .brightness = 0.5 }};
+    for ([_]style.Position{ .absolute, .fixed }) |position| {
+        for ([_]Filtered.Props{
+            .{ .position = position },
+            .{ .position = position, .root = dim },
+            .{ .position = position, .filter = dim },
+            .{ .position = position, .backdrop_filter = dim },
+        }, 0..) |props, i| {
+            var harness: Harness = .init(testing.allocator, testing.io, .{});
+            defer harness.deinit();
+            const driver = try harness.openWindow(Filtered, props, small);
+            const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+            const expected: Rect = if (i < 2) .{ .x = 170, .y = 80, .w = 30, .h = 20 } else .{ .x = 110, .y = 60, .w = 30, .h = 20 };
+            try testing.expectEqual(expected, rects[2]);
+        }
+    }
 }
 
 /// A page that scrolls, with a box 20 from its top left corner moved 10

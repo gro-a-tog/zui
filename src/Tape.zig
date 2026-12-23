@@ -870,6 +870,11 @@ pub const Effect = struct {
         return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
     }
 
+    /// Whether it filters the element or what is behind it.
+    pub fn isFilter(effect: *const Effect) bool {
+        return effect.filter.len != 0 or effect.backdrop_filter.len != 0;
+    }
+
     /// Whether it makes the element a stacking context, as an effect that
     /// is a group does and `isolation` too (compositing-1 §isolation).
     pub fn isContext(effect: Effect) bool {
@@ -1930,6 +1935,10 @@ pub const LayoutScratch = struct {
     /// Whether paint takes the tape through the steps of `position.plan`
     /// whatever it positions, as `markStepped` says.
     is_stepped: bool = false,
+    /// Whether an element of the tape ever had a filter or a backdrop filter,
+    /// for which `position.containerAround` looks only on a tape that has had
+    /// one.
+    has_filter: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -2110,6 +2119,21 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;
+}
+
+/// Notes that an element of `tape` has the filters of `effect`, which make
+/// it the containing block of what is positioned inside it, and marks a tape
+/// with one that spreads. Out of line, as few elements have any.
+pub noinline fn markFilter(tape: *Tape, gpa: Allocator, effect: Effect) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.has_filter = true;
+    if (style.Filter.spreads(effect.filter)) try tape.markStepped(gpa);
+}
+
+/// Whether `markFilter` marked the tape.
+pub fn hasFilter(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_filter;
 }
 
 /// Whether `markStepped` marked the tape.
