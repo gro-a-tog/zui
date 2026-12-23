@@ -984,6 +984,7 @@ pub const System = @import("text/system.zig").System;
 pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
 pub const autospace = @import("text/autospace.zig");
+pub const hanging = @import("text/hanging.zig");
 pub const bidi = @import("text/bidi.zig");
 pub const emphasis = @import("text/emphasis.zig");
 pub const line_break = @import("text/line_break.zig");
@@ -1232,6 +1233,7 @@ test {
     _ = @import("text/test.zig");
     _ = @import("text/spacing_test.zig");
     _ = @import("text/clamp_test.zig");
+    _ = @import("text/hanging_test.zig");
     _ = @import("text/white_space_test.zig");
     _ = spacing;
     _ = transform;

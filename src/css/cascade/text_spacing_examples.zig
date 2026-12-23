@@ -106,6 +106,29 @@ test "text-autospace takes its boundaries in any order, insert or replace alone 
     try testing.expectEqual(Autospace.normal, spacing(&window, .named("d")).autospace);
 }
 
+test "hanging-punctuation takes each keyword once and one of the two ends, and inherits (css-text-3 §8.2)" {
+    const Hanging = style.text_spacing.Hanging;
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
+    } };
+    const outer: Hanging = .{ .last = true };
+    const cases = [_]struct { []const u8, Hanging }{
+        .{ "none", .none },
+        .{ "last allow-end first", .{ .first = true, .last = true, .end = .allow } },
+        .{ "force-end", .{ .end = .force } },
+        .{ "first first", outer },
+        .{ "first none", outer },
+        .{ "allow-end first force-end", outer },
+    };
+    var buffer: [128]u8 = undefined;
+    for (cases) |case| {
+        const value, const expected = case;
+        var window = try examples.open(&root, try std.fmt.bufPrint(&buffer, ".outer {{ hanging-punctuation: last }} .inner {{ hanging-punctuation: {s} }}", .{value}));
+        defer window.deinit();
+        try testing.expectEqual(expected, spacing(&window, .named("inner")).hanging);
+    }
+}
+
 test "an indent takes its keywords in either order, and a tab size a length" {
     const root: Element = .{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) }, .text = "a" };
     var window = try examples.open(&root, ".p { text-indent: each-line 5% hanging; tab-size: 20px }");

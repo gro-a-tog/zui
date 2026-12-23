@@ -456,6 +456,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-decoration-line", .target = .box, .fields = &.{} },
     .{ .property = "text-autospace", .target = .box, .fields = &.{} },
     .{ .property = "text-autospace-size", .target = .box, .fields = &.{} },
+    .{ .property = "hanging-punctuation", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-thickness", .target = .box, .fields = &.{} },

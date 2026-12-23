@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px 24px; gap: 8px; font-family: Inter; font-size: 15px }
+.line { width: 210px; line-height: 20px; background: #e0f2fe }
+.first { hanging-punctuation: first }
+.last { hanging-punctuation: last }
+.allow { hanging-punctuation: first allow-end last }
+.force { hanging-punctuation: force-end; text-align: right }
+.rtl { direction: rtl; hanging-punctuation: first last }
+.indented { text-indent: 24px }
+</style>
+<div class="column">
+<p class="line first">“Quoted words that reach a second line,” and more words after them.</p>
+<p class="line last">(The words of this paragraph reach a second line, which ends in a mark)</p>
+<p class="line first allow">“Words that fill, a line to its edge. And a comma, that hangs.”</p>
+<p class="line force">Every line, ends in a mark, on the right side, of the box.</p>
+<p class="line first last rtl">«מילים בעברית שמגיעות לשורה שנייה»</p>
+<p class="line first indented">“Quoted words after an indent, on two lines of the box.”</p>
+</div>

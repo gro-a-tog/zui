@@ -13,6 +13,7 @@ const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
 const text_overflow = @import("../text/wrapping.zig").text_overflow;
 pub const Emphasis = @import("../text/emphasis.zig").Emphasis;
 pub const Autospace = @import("../text/autospace.zig").Autospace;
+pub const Hanging = @import("../text/hanging.zig").Hanging;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -35,6 +36,8 @@ pub const TextSpacing = struct {
     /// `text-autospace-size`.
     autospace: Autospace = .none,
     autospace_size: f32 = 0.125,
+    /// The marks that hang outside a line: CSS's `hanging-punctuation`.
+    hanging: Hanging = .none,
     /// How far the first line of a paragraph starts in from its start edge,
     /// as `Indent` says.
     text_indent: Indent = .{},
@@ -298,6 +301,8 @@ pub const Table = struct {
     /// opens any around punctuation.
     has_autospace: bool = false,
     has_autospaced_punctuation: bool = false,
+    /// Whether a value it met hangs a mark.
+    has_hanging: bool = false,
 
     pub const empty: Table = .{};
 
@@ -336,6 +341,7 @@ pub const Table = struct {
             table.has_autospace = true;
             if (value.autospaceIn().punctuation) table.has_autospaced_punctuation = true;
         }
+        if (value.hanging != Hanging.none) table.has_hanging = true;
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});
@@ -372,6 +378,7 @@ const Key = extern struct {
     /// of the over edge and one of the under edge.
     text_box: u8,
     autospace: u8,
+    hanging: u8,
     autospace_size: u32,
     start_owner: u16,
     end_owner: u16,
@@ -404,6 +411,7 @@ const Key = extern struct {
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4),
             .autospace = @bitCast(spacing.autospace),
+            .hanging = @bitCast(spacing.hanging),
             .autospace_size = bits(spacing.autospace_size),
             // An edge that none trims has no owner, so that two values
             // that differ only there are one.
@@ -432,6 +440,7 @@ const Key = extern struct {
                 .language = @fromBackingInt(key.language),
             },
             .autospace = @bitCast(key.autospace),
+            .hanging = @bitCast(key.hanging),
             .autospace_size = @bitCast(key.autospace_size),
             .variant = key.variant,
             .wrapping = @bitCast(key.wrapping),

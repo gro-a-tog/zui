@@ -25,6 +25,7 @@ const justify = @import("justify.zig");
 const line_break = @import("line_break.zig");
 const LineCache = @import("LineCache.zig");
 const autospace = @import("autospace.zig");
+const hanging = @import("hanging.zig");
 const emphasis = @import("emphasis.zig");
 const spacing = @import("spacing.zig");
 const text_system = @import("system.zig");
@@ -1597,6 +1598,9 @@ fn buildParagraph(
         if (autospace.isOn(tape)) try autospace.openParagraph(system, gpa, tape, paragraphs, p, firsts, scale);
         if (emphasis.isOn(tape)) try emphasis.makeRoom(system, gpa, tape, paragraphs, p, firsts, scale);
         if (std.mem.findScalar(u8, shaped.text.items, '\t') != null) try gatherTabs(system, gpa, tape, paragraphs, p, scale);
+        kept.lines.start_hang = 0;
+        kept.lines.hangs.clearRetainingCapacity();
+        if (hanging.isOn(tape)) try hanging.gather(own_gpa, tape, paragraphs, p);
     }
 }
 
@@ -1986,7 +1990,11 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
         .ellipsis => marks.ellipsis,
         .string => |string| try marks.append(paragraphs.gpa, try system.shapeString(gpa, string, anchor.font, px, direction)),
     };
-    if (block_string) |string| marks.ellipsis = try marks.append(paragraphs.gpa, try system.shapeString(gpa, string.mark().string, anchor.font, px, direction));
+    if (block_string) |string| {
+        const shaped = try system.shapeString(gpa, string.mark().string, anchor.font, px, direction);
+        marks.ellipsis = try marks.append(paragraphs.gpa, shaped);
+        marks.ellipsis_hang = value.hanging.ofString(string.mark().string, shaped.glyphs);
+    }
     if (overflow == .string and autospace.isOn(tape)) {
         marks.overflow_room = try .of(system, gpa, overflow.string, value.autospaceIn(), value.autospace_size, anchor.font, px);
     }
@@ -2254,9 +2262,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.lines.has_ideographs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
     // Content with a break after a solidus takes the rare path, whose
     // cutters rank it below the others, and so does a first line whose look
-    // changes the metrics of its boxes, and a box held by its right edge.
+    // changes the metrics of its boxes, a box held by its right edge, and a
+    // mark that hangs.
     kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
-    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0) kept.lines.is_rare = true;
+    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();
@@ -2312,7 +2321,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.wrapping = wrapping;
     kept.lines.has_patterns = kept.shaped.tailored.patterns;
     kept.lines.hyphen_width = kept.marks.widthOf(.hyphen);
-    kept.lines.ellipsis_width = kept.marks.widthOf(.ellipsis);
+    kept.lines.ellipsis_width = kept.marks.widthOf(.ellipsis) - kept.marks.ellipsis_hang;
     kept.lines.overflow_width = kept.marks.widthOf(.overflow);
     kept.lines.overflow_room = kept.marks.overflow_room;
     kept.lines.is_phantom = kept.shaped.is_phantom;
@@ -2534,7 +2543,8 @@ noinline fn appendMark(
 ) @TypeOf(system.*).Error!bool {
     const mark = kept.marks.of(kind) orelse return true;
     // An ellipsis stands after the hyphen.
-    const beside = if (kind == .hyphen and line.mark == .hyphen_ellipsis) kept.marks.widthOf(.ellipsis) else 0;
+    const hang = if (line.mark.hasEllipsis()) kept.marks.ellipsis_hang else 0;
+    const beside = (if (kind == .hyphen and line.mark == .hyphen_ellipsis) kept.marks.widthOf(.ellipsis) else 0) - hang;
     const content_view = kept.shaped.content();
     const at = kept.corner.offset();
     const x = at.x + line.offset + if (content_view.isRightToLeft(line.first)) beside else line.stretchedWidth(content_view) - mark.width - beside;
@@ -2615,7 +2625,7 @@ noinline fn shownWidth(kept: *const inline_layout.Kept, line: inline_layout.Line
     if (kept.lines.wrapping.overflow != .ellipsis or std.math.isInf(kept.limit)) return null;
     // The right edge of a line stands on a whole pixel.
     const limit = if (is_right_to_left) line.offset + line.width + kept.limit - @floor(kept.limit) else kept.limit - line.offset;
-    if (width <= limit + wrap.tolerance) return null;
+    if (width - kept.marks.ellipsis_hang <= limit + wrap.tolerance) return null;
     const room = limit - kept.marks.widthOf(.overflow);
     var shown: f32 = 0;
     var nearest = std.math.inf(f32);

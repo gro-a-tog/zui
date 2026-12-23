@@ -15,7 +15,7 @@ const Record = @import("../scene.zig").Record;
 
 /// What `Page` declares, in order. Each that opens is of a class, and holds
 /// what follows it up to its `close`.
-const Item = union(enum) {
+pub const Item = union(enum) {
     block: []const u8,
     paragraph: []const u8,
     inside: []const u8,
@@ -23,7 +23,7 @@ const Item = union(enum) {
     close,
 };
 
-fn Page(comptime items: []const Item) type {
+pub fn Page(comptime items: []const Item) type {
     return struct {
         pub const Props = struct {};
 
@@ -55,7 +55,7 @@ fn Page(comptime items: []const Item) type {
 
 /// A window of `items` under `sheet`, with a font of 16 pixels that keeps the
 /// line breaks of its text.
-fn open(comptime items: []const Item, comptime sheet: []const u8) !Window {
+pub fn open(comptime items: []const Item, comptime sheet: []const u8) !Window {
     var window: Window = try .init(testing.allocator, testing.io, Page(items), .{}, .{ .sheet = ".c { font-size: 16px; white-space: pre; width: 200px }" ++ sheet, .size = .{ .w = 800, .h = 600 } });
     errdefer window.deinit();
     try window.frame();
@@ -77,7 +77,7 @@ fn linesOf(window: *const Window, p: usize) []const inline_layout.Line {
 
 /// Checks the text of each line of paragraph `p`, and the mark its last one
 /// ends in.
-fn expectLines(window: *const Window, p: usize, expected: []const []const u8, mark: inline_layout.Marks.Kind) !void {
+pub fn expectLines(window: *const Window, p: usize, expected: []const []const u8, mark: inline_layout.Marks.Kind) !void {
     const content = tapeOf(window).paragraphScratch().?.kept.items[p].shaped.content();
     const lines = linesOf(window, p);
     try testing.expectEqual(expected.len, lines.len);
@@ -90,7 +90,7 @@ fn expectLines(window: *const Window, p: usize, expected: []const []const u8, ma
 }
 
 /// The left edge of each glyph the window painted, in the order of the paint.
-fn glyphsOf(window: *const Window, buffer: []Record) ![]const Record {
+pub fn glyphsOf(window: *const Window, buffer: []Record) ![]const Record {
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     var glyphs: std.ArrayList(Record) = .initBuffer(buffer);

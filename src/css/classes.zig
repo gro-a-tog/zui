@@ -595,6 +595,8 @@ pub const Longhands = struct {
     /// css-text-4's `text-autospace` (§8.4) and `text-autospace-size` (§8.5).
     text_autospace: ?text.autospace.Autospace = null,
     text_autospace_size: ?f32 = null,
+    /// css-text-3's `hanging-punctuation` (§8.2).
+    hanging_punctuation: ?style.text_spacing.Hanging = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -722,7 +724,7 @@ pub const Longhands = struct {
         .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
         .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
         .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
-        .box_orient,          .block_ellipsis,          .continues,
+        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2594,6 +2596,8 @@ const Builder = struct {
             const size = values.number() orelse return false;
             if (size < 0) return false;
             setLonghand(entry, .text_autospace_size, size, at);
+        } else if (eql(u8, property, "hanging-punctuation")) {
+            setLonghand(entry, .hanging_punctuation, values.hangingPunctuation() orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -3883,6 +3887,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "word-spacing", &[_]Longhands.Name{.word_spacing} },
     .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
     .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
+    .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
@@ -5228,6 +5233,29 @@ const Values = struct {
     /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
     /// takes for `normal`, or `no-autospace`, each alone, or the places that
     /// take room with `insert` or `replace`, each at most once in any order.
+    /// `hanging-punctuation`: `none`, or any of `first`, `last` and one of
+    /// `force-end` and `allow-end`.
+    fn hangingPunctuation(v: *Values) ?style.text_spacing.Hanging {
+        if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        const Keyword = enum { first, last, force_end, allow_end };
+        const keywords: []const struct { []const u8, Keyword } = &.{
+            .{ "first", .first },         .{ "last", .last },
+            .{ "force-end", .force_end }, .{ "allow-end", .allow_end },
+        };
+        var read: std.EnumSet(Keyword) = .empty;
+        while (!v.isEnd()) {
+            const found = v.maybeKeyword(Keyword, keywords) orelse return null;
+            if (read.contains(found)) return null;
+            read.insert(found);
+        }
+        if (read.eql(.empty) or (read.contains(.force_end) and read.contains(.allow_end))) return null;
+        return .{
+            .first = read.contains(.first),
+            .last = read.contains(.last),
+            .end = if (read.contains(.force_end)) .force else if (read.contains(.allow_end)) .allow else .none,
+        };
+    }
+
     fn textAutospace(v: *Values) ?text.autospace.Autospace {
         if (v.isKeyword("no-autospace")) return if (v.isEnd()) .none else null;
         if (v.isKeyword("normal") or v.isKeyword("auto")) return if (v.isEnd()) .normal else null;

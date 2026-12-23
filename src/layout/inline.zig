@@ -20,6 +20,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const autospace = @import("../text/autospace.zig");
+const hanging = @import("../text/hanging.zig");
 const wrap = @import("../text/wrap.zig");
 const text_wrap = @import("../text/wrapping.zig");
 const white_space = @import("../text/white_space.zig");
@@ -753,6 +754,10 @@ pub const Lines = struct {
     /// layout reads one comparison of it.
     wrapping: text_wrap.Wrapping = .none,
     hyphen_width: f32 = 0,
+    /// The marks that `hanging-punctuation` hangs at the start of the first
+    /// line, by its width, and at each break where one may (css-text-3 §8.2).
+    start_hang: f32 = 0,
+    hangs: std.ArrayList(hanging.Hang) = .empty,
     ellipsis_width: f32 = 0,
     overflow_width: f32 = 0,
     /// The room before the string of `text-overflow` beside each class of
@@ -838,6 +843,7 @@ pub const Lines = struct {
         lines.row_ranks.deinit(gpa);
         lines.row_gaps.deinit(gpa);
         lines.gaps.deinit(gpa);
+        lines.hangs.deinit(gpa);
         lines.first_boxes.deinit(gpa);
         lines.float_sizes.deinit(gpa);
         lines.own.deinit(gpa);
@@ -986,7 +992,7 @@ pub const Lines = struct {
         const wrapping = lines.wrapping;
         lines.hidden.clearRetainingCapacity();
         const uses_emergency = usesEmergency(wrapping, limit);
-        const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit };
+        const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit, .start_hang = lines.start_hang };
         const hyphen: Hyphen = .of(lines, content);
         try cutWrapped(gpa, content.breaks, rooms, uses_emergency, hyphen, .{}, &lines.lines);
         if (wrapping.style == .pretty) prettyLines(content.breaks, rooms.of(false, false), lines.lines.items);
@@ -1003,11 +1009,11 @@ pub const Lines = struct {
         var on: OnLine = .start;
         var is_after_break = false;
         for (lines.lines.items, 0..) |*line, index| {
-            const by = lines.indent.of(limit, index == 0, is_after_break);
+            const by = lines.startOf(limit, index == 0, is_after_break);
             const room = limit - by;
             is_after_break = !line.is_soft;
             const is_last = index == last;
-            hyphen.mark(line);
+            hyphen.mark(line, room);
             if (!line.is_soft) holdEndSpaces(content, line, room);
             const end = line.end;
             try lines.endLine(gpa, content, line, room, is_last and (is_clamped or lines.goes_on));
@@ -1073,7 +1079,7 @@ pub const Lines = struct {
         if (spreads) line.stretch = 0;
         const first_fragment = lines.fragments.items.len;
         if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
-        if (spreads and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, contentEnd(content, line.*), room, line.offset - left, reach, first_fragment);
+        if (spreads and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
     }
 
     /// The most lines that `line-clamp` and `max_lines` leave the
@@ -1267,6 +1273,27 @@ pub const Lines = struct {
         line.mark = mark;
     }
 
+    /// How far the mark at the end of `line` hangs past the line's width.
+    fn hungBy(lines: *const Lines, content: Content, line: Line) f32 {
+        if (lines.hangs.items.len == 0) return 0;
+        const hang = hanging.Hang.find(lines.hangs.items, line.end) orelse return 0;
+        const glyph = content.glyphs[hang.glyph];
+        return if (glyph.x + glyph.advance > line.x + line.width + wrap.tolerance) hang.width else 0;
+    }
+
+    /// The glyph after the last that `justify` spreads `line` to: a mark that
+    /// hangs is past its edge.
+    fn spreadEnd(lines: *const Lines, content: Content, line: Line) u32 {
+        if (lines.hungBy(content, line) != 0) return hanging.Hang.find(lines.hangs.items, line.end).?.glyph;
+        return contentEnd(content, line);
+    }
+
+    /// How far in from the start edge a line starts, as `Indent.of` says for
+    /// a paragraph `width` wide, less the mark that hangs before the first.
+    fn startOf(lines: *const Lines, width: f32, is_first: bool, is_after_break: bool) f32 {
+        return lines.indent.of(width, is_first, is_after_break) - if (is_first) lines.start_hang else 0;
+    }
+
     /// The width of `mark` at the end of a line.
     fn markWidth(lines: *const Lines, mark: Marks.Kind) f32 {
         return switch (mark) {
@@ -1287,8 +1314,9 @@ pub const Lines = struct {
         const room = limit - lines.ellipsis_width;
         const hyphen: Hyphen = .of(lines, content);
         const has_hyphen = line.mark == .hyphen;
-        const width = line.width - if (has_hyphen) lines.hyphen_width else 0;
-        if (line.width <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
+        // A mark before the ellipsis is no longer at the line's end.
+        const width = line.width - if (has_hyphen) lines.hyphen_width else -lines.hungBy(content, line);
+        if (width + (if (has_hyphen) lines.hyphen_width else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
         for (content.breaks[from..]) |b| {
@@ -1511,7 +1539,7 @@ pub const Lines = struct {
     fn nextIndent(lines: *const Lines, limit: f32, is_right_to_left: bool) LineIndent {
         const count = lines.lines.items.len;
         const is_after_break = count != 0 and !lines.lines.items[count - 1].is_soft;
-        return .{ .by = lines.indent.of(limit, count == 0, is_after_break), .is_right_to_left = is_right_to_left };
+        return .{ .by = lines.startOf(limit, count == 0, is_after_break), .is_right_to_left = is_right_to_left };
     }
 
     /// Places a float of the paragraph whose margin box is `size`, where the
@@ -1843,6 +1871,7 @@ pub const Lines = struct {
         if (content.isRightToLeft(line.first)) {
             pen += lines.markWidth(line.mark);
             if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content.glyphs, shown, line.end);
+            pen -= lines.hungBy(content, line);
         }
         for (order) |g| {
             pen += gaps[g][0];
@@ -2136,7 +2165,7 @@ inline fn contentEnd(content: Content, line: Line) u32 {
 
 /// `contentEnd` of the line from glyph `first` to `last`. It takes no
 /// `Content`, whose address would have each line of `Lines.layOut` copy it.
-fn hangStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, first: u32, last: u32) u32 {
+pub fn hangStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, first: u32, last: u32) u32 {
     var end = last;
     while (end > first and white_space.isHanging(bytes, glyphs[end - 1].cluster)) end -= 1;
     return end;
@@ -2249,11 +2278,12 @@ const Rooms = struct {
     limit: f32,
     indent: style.text_spacing.Indent = .{},
     width: f32 = 0,
+    start_hang: f32 = 0,
 
     /// The room of the line that `is_first` says is first, or follows a
     /// forced break, which `is_after_break` says.
     fn of(rooms: Rooms, is_first: bool, is_after_break: bool) f32 {
-        return rooms.limit - rooms.indent.of(rooms.width, is_first, is_after_break);
+        return rooms.limit - rooms.indent.of(rooms.width, is_first, is_after_break) + if (is_first) rooms.start_hang else 0;
     }
 };
 
@@ -2275,7 +2305,7 @@ const Wraps = struct {
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
         return .{
-            .is_wrapped = !wrapping.isNone() or lines.has_after_solidus,
+            .is_wrapped = !wrapping.isNone() or lines.has_after_solidus or lines.hangs.items.len != 0,
             .uses_emergency = usesEmergency(wrapping, limit),
             .moves = wrapping.mode != .nowrap and (wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks)),
             .most = lines.mostLines(),
@@ -2289,7 +2319,7 @@ const Wraps = struct {
     fn next(wraps: Wraps, cutter: *Cutter, room: f32) ?Line {
         if (!wraps.is_wrapped) return cutter.next(room);
         var line = cutter.nextWrapped(room, wraps.uses_emergency, wraps.hyphen) orelse return null;
-        wraps.hyphen.mark(&line);
+        wraps.hyphen.mark(&line, room);
         return line;
     }
 };
@@ -2323,16 +2353,21 @@ const Hyphen = struct {
     glyphs: []const text.ShapedGlyph = &.{},
     /// The paragraph's breaks, where one is by the patterns.
     breaks: []const wrap.Break = &.{},
+    /// The marks that hang at a break in its place.
+    hangs: []const hanging.Hang = &.{},
 
     fn of(lines: *const Lines, content: Content) Hyphen {
-        if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{};
-        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{} };
+        const hangs = lines.hangs.items;
+        if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{ .glyphs = content.glyphs, .hangs = hangs };
+        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs };
     }
 
     /// The room the hyphen takes at the end of a line that `b` ends: its
     /// width where `b` follows a soft hyphen or is a break by the
-    /// patterns, and forces no break, or 0.
+    /// patterns, and forces no break, or 0. A mark that hangs there gives
+    /// its room back.
     fn after(hyphen: Hyphen, b: wrap.Break) f32 {
+        if (hyphen.hangs.len != 0) if (hanging.Hang.find(hyphen.hangs, b.glyph)) |hang| return -hang.width;
         if (hyphen.width == 0 or b.mandatory or b.glyph >= hyphen.glyphs.len) return 0;
         if (b.kind == .hyphen) return hyphen.width;
         const cluster = hyphen.glyphs[b.glyph].cluster;
@@ -2350,9 +2385,13 @@ const Hyphen = struct {
         return std.math.order(glyph, b.glyph);
     }
 
-    /// Ends `line` in the hyphen where a soft hyphen or a break by the
-    /// patterns ends it.
-    fn mark(hyphen: Hyphen, line: *Line) void {
+    /// Ends `line`, cut to `room`, in the hyphen where a soft hyphen or a
+    /// break by the patterns ends it, or hangs the mark at its end.
+    fn mark(hyphen: Hyphen, line: *Line, room: f32) void {
+        if (hyphen.hangs.len != 0) if (hanging.Hang.find(hyphen.hangs, line.end)) |hang| {
+            if (hang.is_forced or line.width > room + wrap.tolerance) line.width = @max(0, line.width - hang.width);
+            return;
+        };
         if (!line.is_soft or hyphen.width == 0) return;
         const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false, .kind = if (hyphen.isPattern(line.end)) .hyphen else .soft });
         if (width == 0) return;
@@ -2388,7 +2427,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
         const is_end = i + 1 == breaks.len;
         const b = if (is_end) ending.last orelse breaks[i] else breaks[i];
         if (b.kind == .emergency and !uses_emergency) continue;
-        const mark = if (is_end) ending.room else hyphen.after(b);
+        const mark = if (is_end and ending.last != null) ending.room else hyphen.after(b);
         if (b.content_end + mark - x > room + wrap.tolerance) {
             if (candidate orelse after_solidus orelse emergency) |at| {
                 // The content after a soft hyphen may fit where the
@@ -2776,7 +2815,7 @@ pub const Shaped = struct {
         var is_after_break = false;
         while (next_tab < shaped.tabs.items.len) {
             const before = cutter;
-            const indent = lines.indent.of(limit, is_first, is_after_break);
+            const indent = lines.startOf(limit, is_first, is_after_break);
             const line = wraps.next(&cutter, limit - indent) orelse return;
             const tab = shaped.tabs.items[next_tab];
             if (tab.glyph >= line.end) {
@@ -3091,6 +3130,8 @@ pub const Marks = struct {
     overflow: ?Mark = null,
     /// The room before `overflow` where it is a string.
     overflow_room: autospace.BeforeString = .none,
+    /// How far the end of `ellipsis` hangs past the line.
+    ellipsis_hang: f32 = 0,
 
     pub const empty: Marks = .{};
 
