@@ -87,6 +87,12 @@ has_font_metrics: bool = false,
 /// takes the parent's or one that waits for the element, so that the
 /// cascade marks the size (`Style.markCalcSize`).
 has_calc_size: bool = false,
+/// Whether a rule sets `zoom`, by which the cascade then multiplies the
+/// lengths of each element inside one (`cascade/zoom.zig`).
+has_zoom: bool = false,
+/// Whether a rule sets `border-spacing` or `border-collapse`, which a table
+/// inherits.
+hands_table: bool = false,
 /// The `media()` and `supports()` tests of the `if()` functions of the
 /// contextual values and the custom properties (css-values-5 §if), sorted
 /// by where each is written, with whether each holds, which a
@@ -758,7 +764,9 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_border_style = for (rules.applications) |application| {
         if (Style.borderWidthOf(application.property) != null) break true;
     } else false;
-    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
+    rules.has_zoom = rules.sets.contains(.zoom);
+    rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
+    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }

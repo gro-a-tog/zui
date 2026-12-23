@@ -20,6 +20,7 @@ const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const zooming = @import("zoom.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 const Resolver = @This();
@@ -30,6 +31,10 @@ kept: std.ArrayList(Rules.OneClass) = .empty,
 /// The classes `forget` took from `kept`, which tapes point into until the
 /// cascade restyled every view.
 forgotten: std.ArrayList(Rules.OneClass) = .empty,
+/// The lists of the values that `zoom` multiplied.
+zoomed: zooming.Kept = .{},
+/// The lists that `forget` took from `zoomed`.
+forgotten_zoomed: std.ArrayList(zooming.Kept) = .empty,
 /// Room for the sheet of one class that a value is read from.
 text: std.ArrayList(u8) = .empty,
 /// How many values the memo keeps before `trim` forgets them all.
@@ -115,8 +120,10 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.deinit(gpa);
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.deinit(gpa);
+    resolver.zoomed.deinit(gpa);
     resolver.freeForgotten(gpa);
     resolver.forgotten.deinit(gpa);
+    resolver.forgotten_zoomed.deinit(gpa);
     resolver.text.deinit(gpa);
     resolver.forgetTemplates(gpa);
     resolver.templates.deinit(gpa);
@@ -130,6 +137,8 @@ pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.clearRetainingCapacity();
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
+    resolver.zoomed.deinit(gpa);
+    resolver.zoomed = .{};
     resolver.forgetTemplates(gpa);
     if (resolver.named) |*named| named.deinit();
     resolver.named = null;
@@ -148,16 +157,18 @@ fn forgetTemplates(resolver: *Resolver, gpa: Allocator) void {
     resolver.templates.clearRetainingCapacity();
 }
 
-/// Whether more classes are kept than `kept_limit`, after which the
-/// cascade forgets them.
+/// Whether more classes and zoomed lists are kept than `kept_limit`, after
+/// which the cascade forgets them.
 pub fn isFull(resolver: *const Resolver) bool {
-    return resolver.kept.items.len > resolver.kept_limit;
+    return resolver.kept.items.len + resolver.zoomed.values.items.len > resolver.kept_limit;
 }
 
 /// Forgets every value while the sheet stays, and the classes kept for
 /// them, which tapes point into until the cascade has restyled every view
 /// and calls `freeForgotten`.
 pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
+    try resolver.forgotten_zoomed.append(gpa, resolver.zoomed);
+    resolver.zoomed = .{};
     try resolver.forgotten.appendSlice(gpa, resolver.kept.items);
     resolver.kept.clearRetainingCapacity();
     resolver.memo.clearRetainingCapacity();
@@ -167,6 +178,8 @@ pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
 pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
     for (resolver.forgotten.items) |*one| one.deinit(gpa);
     resolver.forgotten.clearRetainingCapacity();
+    for (resolver.forgotten_zoomed.items) |*zoomed| zoomed.deinit(gpa);
+    resolver.forgotten_zoomed.clearRetainingCapacity();
 }
 
 /// Forgets every value once the memo holds more than `limit`, so that

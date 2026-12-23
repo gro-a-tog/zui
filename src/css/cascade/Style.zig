@@ -193,6 +193,8 @@ pub const Transforms = struct {
     scale: ?style.Scale = null,
     transform_box: style.TransformBox = .view_box,
     will_change: style.WillChange = .none,
+    /// `zoom`, which `zoom.zig` takes up once the cascade computed the element.
+    zoom: f32 = 1,
     /// The motion path and where along it, which `style.Offset` and
     /// `style.Individual.distance` hold: null for `none`, `auto` and
     /// `normal`.
@@ -532,6 +534,7 @@ pub const Property = enum(u8) {
     scale,
     transform_box,
     will_change,
+    zoom,
     offset_path,
     offset_distance,
     offset_rotate,

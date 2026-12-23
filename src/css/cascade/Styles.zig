@@ -33,6 +33,7 @@ const LiveReaders = @import("LiveReaders.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const zooming = @import("zoom.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
@@ -3230,6 +3231,9 @@ pub const Parent = struct {
     /// The element's font, once the cascade computed it, where the sheet's
     /// values measure fonts (`Rules.has_font_metrics`).
     font: ?Font = null,
+    /// The effective zoom of the element's parent, once `zooming.enter` found
+    /// it, by which what the element takes from it is divided.
+    zoom: ?f32 = null,
     /// The element's used color scheme, once a contextual value asked for
     /// it.
     scheme: ?css_color.Scheme = null,
@@ -3335,7 +3339,11 @@ pub const Parent = struct {
         const line_height = parent.line_height orelse around.line_height;
         const font: css_values.Font = switch (property) {
             .font_size => fontOf(around.size, around.line_height, proportions),
-            .line_height => fontOf(size, style.line_height.of(around.line_height, around.size), proportions),
+            .line_height => font: {
+                var own = fontOf(size, 0, proportions);
+                own.line_height = fontOf(around.size, around.line_height, proportions).line_height;
+                break :font own;
+            },
             else => fontOf(size, line_height, proportions),
         };
         const root_font: css_values.Font = if (!parent.isRoot())
@@ -3406,6 +3414,11 @@ pub const Parent = struct {
                 parent.failure = err;
                 break :failed Style.initial;
             } else Style.initial;
+            if (parent.zoom) |zoom| if (zoom != 1) {
+                zooming.scaleStyle(parent.arena, &parent.style.?, 1 / zoom) catch |err| {
+                    parent.failure = err;
+                };
+            };
         }
         return &parent.style.?;
     }
@@ -3592,6 +3605,21 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
             .initial => {
                 own.value = null;
                 i += 1;
+                continue;
+            },
+            // One that its `@property` keeps from inheriting takes its
+            // parent's value by name.
+            .inherit => {
+                const held = for (styles.customs.get(outer)) |property| {
+                    if (css_values.eqlCustomName(property.name, own.name)) break property.value;
+                } else null;
+                if (held) |value| {
+                    own.value = value;
+                    i += 1;
+                    continue;
+                }
+                _ = styles.own_customs.swapRemove(i);
+                _ = styles.own_ranks.swapRemove(i);
                 continue;
             },
             .revert_layer => customBelow(styles, &.{ .core = core, .element = element }, entries, now, own.name, if (is_attached) Rules.Rank.attached else rules.layerStart(rules.layerOf(winner.rank)), null),
@@ -4016,13 +4044,14 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
 /// (`Rules.has_rare_cascade`). Out of line, as few sheets need it, so that
 /// the plain cascade keeps the instructions and the registers it has.
 noinline fn cascadeRare(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
+    if (rules.has_zoom) zooming.enter(parent);
     return cascadeIn(true, rules, entries, declared, parent, computed);
 }
 
 /// The body of `cascade`, compiled once for a plain sheet and once, with
 /// `is_rare`, for one that holds a rule inside `@scope`, a flow-relative
-/// property, a value that measures the element's font or a size that
-/// `calc-size()` may write.
+/// property, a value that measures the element's font, a size that
+/// `calc-size()` may write or a `zoom`.
 inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     // A rank and a value are read only where `set` holds their property, so
     // they stay undefined: a table of defaults would be filled for each
@@ -4069,6 +4098,8 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         computed.border_color = computed.color orelse parent.color;
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
+    if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
+    if (is_rare and rules.has_zoom) try zooming.apply(rules, parent, computed);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
 }
 
@@ -4260,24 +4291,49 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
     return .of(inline_layout.TextAlign, if (parent.own) |own| own.text_align else .start);
 }
 
-/// The `clip` that the element `parent` describes inherits, by the rules of
-/// the elements around it, since a tape keeps the `clip` of an absolutely
-/// positioned element alone.
-noinline fn inheritedClip(rules: *const Rules, parent: *Parent) Style.Value {
-    const initial = Style.initial.get(.clip);
-    const styles = parent.styles orelse return initial;
+/// What the element of `parent` takes for `inherit` in `property`, which CSS
+/// does not inherit by itself. A tape keeps no value that does nothing on its
+/// element, such as an inset of a static one, so where the parent's reads as
+/// the initial value the rules around say what it is. The width of a border
+/// is computed by its style, and stays.
+noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
+    const held = parent.get().inheritedOf(property);
+    if (property == .border_widths or property.whole() == .border_widths) return held;
+    if (!parent.get().eqlProperty(&Style.initial, property)) return held;
+    return inheritedFrom(rules, property, parent) orelse held;
+}
+
+/// The value of `property` that the rules of the elements around the one of
+/// `parent` hand down to it: the parent's, and for a property that CSS
+/// inherits the nearest one's that a rule gives a value. Null where it is the
+/// initial value.
+pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, parent: *Parent) ?Style.Value {
+    const styles = parent.styles orelse return null;
+    const passes = property.isInherited() or property == .border_spacing or property == .border_collapse;
     var above = parent.*;
     // An `em` of the element above measures the font that the element inherits.
     above.font_size = null;
     above.font = null;
     while (tree.parent(parent.core, above.element)) |up| {
         above.element = up;
-        const found = winnerBelow(rules, styles.matched.rulesOf(up), .clip, .highest, null, &above) orelse return initial;
+        const found = winnerBelow(rules, styles.matched.rulesOf(up), property, .highest, null, &above) orelse if (passes) continue else return null;
         if (rules.isInherit(found.value)) continue;
-        const value = valueAt(rules, found.value, &above) orelse return initial;
-        return if (value.isKeyword()) initial else value;
+        const value = valueAt(rules, found.value, &above) orelse return null;
+        if (passes and value == .unset) continue;
+        return if (value.isKeyword()) null else value;
     }
-    return initial;
+    return null;
+}
+
+/// Gives a table the `border-spacing` and the `border-collapse` that no rule
+/// gives it itself, which CSS inherits (CSS 2.2 §17.6.1), and which only a
+/// table reads. Out of line, as few sheets set either.
+noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
+    if (computed.display != .table and computed.display != .inline_table) return;
+    for ([_]Style.Property{ .border_spacing, .border_collapse }) |property| {
+        if (winners.set.contains(property)) continue;
+        if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
+    }
 }
 
 /// The value the cascade gives `property`, with its keywords resolved, or
@@ -4338,7 +4394,7 @@ noinline fn resolveFrom(
             // The root has no parent, and inherits the initial values
             // (css-cascade-5 §inheriting). `text-align` inherits, though
             // the style holds it whole.
-            .inherit => return if (property == .text_align) inheritedAlign(parent) else if (property == .clip) inheritedClip(rules, parent) else if (!property.isInherited()) parent.get().inheritedOf(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
+            .inherit => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited()) inheritedByName(rules, property, parent) else if (parent.isRoot()) initialOf(property, color) else .inherit,
             .unset => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited() or parent.isRoot()) initialOf(property, color) else .inherit,
             .revert => {
                 // What the user agent origin says: the look of a component
@@ -4418,7 +4474,7 @@ fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, r
 /// The value an application's `value` names, with a value in container
 /// query units or a contextual value computed for the element `parent` is
 /// the parent of, or null when zui cannot compute it.
-fn valueAt(rules: *const Rules, value: u32, parent: *Parent) ?Style.Value {
+pub fn valueAt(rules: *const Rules, value: u32, parent: *Parent) ?Style.Value {
     if (value & Rules.scaled_value != 0) return rules.scaledOf(value).resolve(parent.units());
     if (value & Rules.contextual_value != 0) return parent.contextual(rules, value);
     return rules.values[value];
