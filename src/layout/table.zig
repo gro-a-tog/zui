@@ -14,6 +14,10 @@ const Tape = @import("../Tape.zig");
 const visibility = @import("../visibility.zig");
 const Color = geometry.Color;
 
+/// The largest width of a table where the percentages it declares leave none,
+/// which the room it has cuts.
+pub const endless: f32 = 1e6;
+
 /// No element, no group, or no cell.
 pub const none = std.math.maxInt(u32);
 
@@ -738,7 +742,7 @@ pub const Table = struct {
         };
         is_endless = is_endless or (left < least and others > 0);
         if (is_endless and table.options.widening == .finite) return 0;
-        return @min(@max(width, others / @max(left, least)), 1e6);
+        return @min(@max(width, others / @max(left, least)), endless);
     }
 
     fn groupWidth(table: *const Table, group: u32) Width {
@@ -3561,6 +3565,22 @@ test "a table out of flow takes no more room than its containing block has, wher
     // Its three floats take 120, and it has 180 before the right edge of the
     // containing block.
     try expectRect(driver, .named("table"), .{ .w = 100, .h = 20 });
+}
+
+test "a percent width of a table counts as auto in a box that shrinks to fit it (css-sizing-3 §5.2.1), and a fixed layout fills the room" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const floating: style.Box = comptime .{ .display = .block, .float = .left };
+    const cell: Node = comptime .{ .box = .{ .display = .table_cell }, .inside = &.{blockOf("content", 40, 10)} };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = floating, .inside = &.{rowOf(.{ .id = .named("auto"), .display = .table, .width = .{ .percent = 0.5 } }, &.{ cell, cell })} },
+        .{ .box = floating, .inside = &.{rowOf(.{ .id = .named("whole"), .display = .table, .width = .{ .percent = 1 } }, &.{ cell, cell })} },
+        .{ .box = floating, .inside = &.{rowOf(.{ .id = .named("fixed"), .display = .table, .table_layout = .fixed, .width = .{ .percent = 1 } }, &.{ cell, cell })} },
+    }), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    // Half of 80 is less than its two cells take.
+    try testing.expectEqual(80, (try driver.find(.{ .id = .named("auto") })).rect.w);
+    try testing.expectEqual(80, (try driver.find(.{ .id = .named("whole") })).rect.w);
+    try testing.expectEqual(300, (try driver.find(.{ .id = .named("fixed") })).rect.w);
 }
 
 /// A table whose column and group of columns hold text, and one whose column

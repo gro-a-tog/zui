@@ -1248,7 +1248,7 @@ fn Pass(
                     .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
                 };
                 axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, extent, padded) else extent;
-                if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, axis.extent(rect).*);
+                if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, if (axis == .horizontal and layout.width == .percent) pass.percentTableWidth(i, padded) else axis.extent(rect).*);
             }
             // What a root that grows or is a percent takes where the space
             // has no bound.
@@ -3825,6 +3825,15 @@ fn Pass(
                     };
                 },
             };
+        }
+
+        /// What table `i`, whose width is a percentage, takes of a box that
+        /// shrinks to fit it, with its columns `largest` wide: the
+        /// percentage counts as `auto` there (css-sizing-3 §5.2.1), and a
+        /// table of fixed layout then fills the room that box has, in every
+        /// browser.
+        fn percentTableWidth(pass: Self, i: usize, largest: f32) f32 {
+            return if (pass.tables.?.tableOf(i).options.layout == .fixed) css_table.endless else largest;
         }
 
         /// Holds a table among blocks to its least width, and gives one with

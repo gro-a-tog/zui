@@ -5993,6 +5993,7 @@ css/css-flexbox/fit-content-item-001.html
 css/css-flexbox/fit-content-item-002.html
 css/css-flexbox/fit-content-item-003.html
 css/css-flexbox/fit-content-item-004.html
+css/css-flexbox/fixed-table-layout-with-percentage-width-in-flex-item.html
 css/css-flexbox/flex-001.htm
 css/css-flexbox/flex-002.htm
 css/css-flexbox/flex-003.htm
