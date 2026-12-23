@@ -906,7 +906,7 @@ const Lit = struct {
 /// Adds to the damage the records that looks rewrote, `patched` of them,
 /// since the elements that could show a look were last taken. When those
 /// elements' segments moved on `patched` generations past their paints, only
-/// their records changed, and otherwise `compose` damages the segments whole.
+/// their records changed, and otherwise the segments are damaged whole.
 fn damageLooks(core: *Self, patched: u32) void {
     // With no rewrite since they were last taken, every record stands as it
     // was then, so the elements taken then still account for what changed.
@@ -929,9 +929,10 @@ fn damageLooks(core: *Self, patched: u32) void {
         changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
     };
     if (sets[0] == null or sets[1] == null or changes != patched) {
-        if (core.hasWork()) return;
+        // A paint sets aside records that the looks have already rewritten,
+        // so `compose` would find no difference in them.
         for (segments, drawn) |segment, *was| {
-            if (segment.generation == was.generation) continue;
+            if (was.is_painted or segment.generation == was.generation) continue;
             core.scene.damageRect(was.covered);
             was.generation = segment.generation;
         }
