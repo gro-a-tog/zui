@@ -396,6 +396,12 @@ pub const AlignCross = enum(u8) {
         return @backingInt(alignment) >= @backingInt(AlignCross.center_unsafe);
     }
 
+    /// Whether the child lines up with others by a baseline.
+    pub inline fn isBaseline(alignment: AlignCross) bool {
+        comptime std.safety.assert(@backingInt(AlignCross.last_baseline) == @backingInt(AlignCross.baseline) + 1);
+        return @backingInt(alignment) -% @backingInt(AlignCross.baseline) <= 1;
+    }
+
     /// Whether a child that fits its content takes the whole of its line.
     pub inline fn isStretch(alignment: AlignCross) bool {
         return alignment == .stretch or alignment == .fill;
