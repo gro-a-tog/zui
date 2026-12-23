@@ -193,12 +193,11 @@ fn over(outer: ?inline_layout.FirstLine, inner: inline_layout.FirstLine) inline_
 /// A block that a line holds is one of its own, and stands in a paragraph.
 fn reachesFirst(tape: *const Tape, block: u32, paragraph: u32) bool {
     const parents = tape.nodes.items(.parent);
-    const paragraphs = tape.paragraphScratch().?;
     var at = paragraph;
     while (at != block) {
         const parent = parents[at];
         if (parent == at or !isFirstInFlow(tape, parent, at)) return false;
-        if (parent != block and (!isBlockContainer(tape, parent) or paragraphs.paragraphOfNode(parent) != null)) return false;
+        if (parent != block and !isBlockContainer(tape, parent)) return false;
         at = parent;
     }
     return true;

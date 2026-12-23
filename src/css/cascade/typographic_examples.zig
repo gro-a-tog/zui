@@ -166,7 +166,7 @@ test "the first line of a block is inside its paragraph, whose own values it goe
         \\.outer { display: block }
         \\.outer::first-line { color: #ff0000 }
         \\.outer::first-letter { background-color: #00ff00; font-weight: bold }
-        \\.lead { color: #0000ff }
+        \\.lead { display: block; color: #0000ff }
         \\.lead::first-letter { font-size: 40px }
     , .size = .{ .w = 400, .h = 300 } });
     defer window.deinit();
