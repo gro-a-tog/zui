@@ -4583,6 +4583,7 @@ css/css-backgrounds/background-repeat-round-1b.html
 css/css-backgrounds/background-repeat-round-1c.html
 css/css-backgrounds/background-repeat-round-1d.html
 css/css-backgrounds/background-repeat-round-1e.html
+css/css-backgrounds/background-repeat-round-2.html
 css/css-backgrounds/background-repeat-round-3.html
 css/css-backgrounds/background-repeat-round-4.html
 css/css-backgrounds/background-repeat-space-10.html
@@ -4673,6 +4674,9 @@ css/css-backgrounds/box-shadow/box-shadow-table-row-display.html
 css/css-backgrounds/box-shadow/inset-shadow-large-spread-clipped-to-padding-box.html
 css/css-backgrounds/box-shadow/inset-shadow-large-spread-cloned-inline.html
 css/css-backgrounds/box-shadow/inset-shadow-large-spread-fragmented-inline.html
+css/css-backgrounds/box-shadow/slice-inline-fragmentation-001.html
+css/css-backgrounds/box-shadow/slice-inline-fragmentation-002.html
+css/css-backgrounds/box-shadow/slice-inline-fragmentation-003.html
 css/css-backgrounds/css3-background-clip-border-box.html
 css/css-backgrounds/css3-background-clip-content-box.html
 css/css-backgrounds/css3-background-clip-padding-box.html
@@ -7614,6 +7618,8 @@ css/css-masking/clip-path/clip-path-circle-007.html
 css/css-masking/clip-path/clip-path-circle-008.html
 css/css-masking/clip-path/clip-path-circle-009.html
 css/css-masking/clip-path/clip-path-circle-010.html
+css/css-masking/clip-path/clip-path-circle-closest-corner.html
+css/css-masking/clip-path/clip-path-circle-farthest-corner.html
 css/css-masking/clip-path/clip-path-ellipse-001.html
 css/css-masking/clip-path/clip-path-ellipse-002.html
 css/css-masking/clip-path/clip-path-ellipse-003.html
@@ -7639,6 +7645,7 @@ css/css-masking/clip-path/clip-path-reference-box-002.html
 css/css-masking/clip-path/clip-path-reference-box-003.html
 css/css-masking/clip-path/clip-path-reference-box-004.html
 css/css-masking/clip-path/clip-path-rotated-will-change-transform.html
+css/css-masking/clip-path/clip-path-round-zero-size.html
 css/css-masking/clip-path/clip-path-shape-003.html
 css/css-masking/clip-path/clip-path-shape-004.html
 css/css-masking/clip/clip-no-clipping-001.html
@@ -9987,6 +9994,7 @@ css/css-transforms/preserve3d-and-flattening-001.html
 css/css-transforms/preserve3d-and-flattening-002.html
 css/css-transforms/preserve3d-and-flattening-003.html
 css/css-transforms/preserve3d-and-flattening-z-order-001.html
+css/css-transforms/preserve3d-and-flattening-z-order-002.html
 css/css-transforms/preserve3d-and-flattening-z-order-003.html
 css/css-transforms/preserve3d-and-flattening-z-order-004.html
 css/css-transforms/preserve3d-and-flattening-z-order-005.html
@@ -10764,12 +10772,16 @@ css/filter-effects/blur-clip-stacking-context-002.html
 css/filter-effects/clip-under-filter-001.html
 css/filter-effects/clip-under-filter-002.html
 css/filter-effects/clip-under-filter-003.html
+css/filter-effects/drop-shadow-clipped-001.html
+css/filter-effects/drop-shadow-outsets-sample-composited-child-preserve-3d.html
+css/filter-effects/drop-shadow-outsets-sample-composited-child.html
 css/filter-effects/drop-shadow-perspective-rotation.html
 css/filter-effects/drop-shadow-perspective-scale.html
 css/filter-effects/drop-shadow-perspective.html
 css/filter-effects/drop-shadow-scale.html
 css/filter-effects/drop-shadow-transform-in-opacity-overlap.html
 css/filter-effects/drop-shadow-transform.html
+css/filter-effects/drop-shadow-with-3d-transform.html
 css/filter-effects/filter-3d-child-behind-eye-plane.html
 css/filter-effects/filter-3d-child-in-3d-filtered-layer.html
 css/filter-effects/filter-3d-child-spanning-eye-plane.html
@@ -10794,6 +10806,7 @@ css/filter-effects/filter-in-3d-transformed-ancestor-child-near-eye-plane.html
 css/filter-effects/filter-in-3d-transformed-ancestor.html
 css/filter-effects/filter-invert-001-test.html
 css/filter-effects/filter-invert-002-test.html
+css/filter-effects/filter-outsets-clipped-by-document-edge.html
 css/filter-effects/filter-outsets-do-not-escape-ancestor-clip.html
 css/filter-effects/filter-overflow-transformed-child-001.html
 css/filter-effects/filter-saturate-001-test.html
@@ -10803,6 +10816,7 @@ css/filter-effects/filtered-inline-applies-to-block.html
 css/filter-effects/filtered-inline-applies-to-float.html
 css/filter-effects/filters-drop-shadow-001.html
 css/filter-effects/filters-drop-shadow-002.html
+css/filter-effects/filters-drop-shadow-003.html
 css/filter-effects/filters-grayscale-001-test.html
 css/filter-effects/filters-opacity-001-test.html
 css/filter-effects/filters-opacity-002-test.html
@@ -10810,9 +10824,12 @@ css/filter-effects/filters-sepia-001-test.html
 css/filter-effects/filters-test-brightness-001.html
 css/filter-effects/filters-test-brightness-002.html
 css/filter-effects/filters-test-brightness-003.html
+css/filter-effects/fixed-pos-filter-clip-001.html
+css/filter-effects/fixed-pos-filter-clip-002.html
 css/filter-effects/grayscale-clip-border-radius.html
 css/filter-effects/hidpi-invert-filter-background.html
 css/filter-effects/invert-scale.html
+css/filter-effects/will-change-blur-filter-under-clip.html
 css/mediaqueries/aspect-ratio-001.html
 css/mediaqueries/aspect-ratio-002.html
 css/mediaqueries/aspect-ratio-003.html
