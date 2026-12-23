@@ -1469,8 +1469,12 @@ pub const Layout = struct {
                 // padding there as margin, and one away from it half of what
                 // the gap differs from that between the tracks.
                 const half = (layout.subgrids.items[owner.child].gap[index] - layout.sizerGap(items, placed.owner, axis)) / 2;
-                if (before == 0) owner.has_edge[index][0] = true;
-                if (after == 0) owner.has_edge[index][1] = true;
+                // Where that half and the item's own margins come to less than
+                // nothing, the item may take less than the edge does alone.
+                const own = (item.margin.start(axis).resolve(null) orelse 0) + (item.margin.end(axis).resolve(null) orelse 0);
+                const holds_edge = own + (if (before == 0 and after == 0) 0 else half) >= 0;
+                if (before == 0 and holds_edge) owner.has_edge[index][0] = true;
+                if (after == 0 and holds_edge) owner.has_edge[index][1] = true;
                 const margin = items[placed.owner].margin;
                 placed.extra[index] = .{
                     if (before == 0) owner.extra[index][0] + (margin.start(axis).resolve(null) orelse 0) + subgrid.insets.start(axis) else half,
@@ -4634,6 +4638,18 @@ test "§subgrid-size-contribution: a subgrid sizes the tracks at its edges where
     // The first track holds the item past the padding before it, and the
     // last one the padding and the margin after it.
     try expectTracks(&layout, .horizontal, &.{ 80, 15 });
+}
+
+test "§subgrid-size-contribution: an item that a smaller gap reaches past its track leaves the padding at its edge to the subgrid" {
+    const parent: Template = .{ .columns = trackList(&.{ .auto, .auto }), .column_gap = .{ .fixed = 60 }, .justify_content = .start };
+    const subgrid: Subgrid = .{ .columns = true, .template = .{ .column_gap = .{ .fixed = 40 } }, .insets = .{ .left = 5, .right = 10 }, .count = 2 };
+    const items = [_]Item{ .{ .column = .lines(1, 3), .subgrid = &subgrid }, .{ .column = .at(1) }, .{ .column = .at(2) } };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &parent, &items, .{ .definite(300), .max_content }, Boxes{ .contents = &.{ .{}, .{}, .{ .min = 100, .max = 100 } } });
+    // Each item reaches 10 into the gap between the tracks. The first is
+    // empty, and its padding alone keeps the first track 5 wide.
+    try expectTracks(&layout, .horizontal, &.{ 5, 100 });
 }
 
 test "§min-size-auto: an item is no smaller than its border and padding, which size the tracks it spans" {
