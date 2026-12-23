@@ -187,6 +187,32 @@ test "a border with a color for each side draws each side in its color, the left
     try drawn.expect(37, 37, blue);
 }
 
+test "a side beside a transparent one ends in a smooth edge, as the triangle such a border draws has" {
+    // A box of no size, 20 by 20 with its border, whose diagonals halve the
+    // pixels they cross. Each case shows one side, in the pixel on the edge
+    // before it, on it and after it.
+    const clear: Color = .transparent;
+    const half: Color = .{ .r = 255, .g = 128, .b = 128, .a = 255 };
+    for ([_]style.BorderColors{
+        .{ .top = red, .right = clear, .bottom = clear, .left = clear },
+        .{ .top = clear, .right = red, .bottom = clear, .left = clear },
+        .{ .top = clear, .right = clear, .bottom = red, .left = clear },
+        .{ .top = clear, .right = clear, .bottom = clear, .left = red },
+    }, [_][2]usize{ .{ 4, 3 }, .{ 16, 4 }, .{ 4, 16 }, .{ 3, 4 } }) |colors, inner| {
+        const corner: [2]usize = .{ if (inner[0] < 10) 4 else 15, if (inner[1] < 10) 4 else 15 };
+        for ([_]f32{ 0, 1 }) |radius| {
+            var drawn = try draw(.{ .box = &.{ .border = .{ .widths = .all(10), .color = .transparent, .colors = colors }, .radius = .all(radius) } }, .{ .w = 24, .h = 24 });
+            defer drawn.deinit();
+            try expectNear(red, drawn.at(inner[0], inner[1]), 2);
+            try expectNear(half, drawn.at(corner[0], corner[1]), 2);
+        }
+    }
+    // Two sides alone make one line across the box.
+    var drawn = try draw(.{ .box = &.{ .border = .{ .widths = .{ .right = 20, .bottom = 20 }, .color = .transparent, .colors = .{ .top = clear, .right = clear, .bottom = red, .left = clear } } } }, .{ .w = 24, .h = 24 });
+    defer drawn.deinit();
+    for ([_]usize{ 2, 9, 11, 17 }) |along| try expectNear(half, drawn.at(along, along), 2);
+}
+
 test "an outline draws outside the border box by its offset and takes no space" {
     const outline: style.Box = sized(20, 20, .{ .background = blue, .outline = &.{ .width = 2, .color = red, .offset = 3 } });
     const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10) };

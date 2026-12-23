@@ -4641,12 +4641,17 @@ pub fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, ef
     }
 }
 
-/// A side that no record of its border draws.
+/// A side that no record of its border draws, since it has no width or no
+/// style.
 const no_owner = std.math.maxInt(u8);
 
+/// A side with a width and a style that no record draws, since its color is
+/// transparent.
+const clear_owner = no_owner - 1;
+
 /// Which record of an element's border draws each side, top, right, bottom
-/// and left, numbered in the order they paint, or `no_owner` for a side
-/// that shows nothing. With `in_quad`, the element's quad draws the sides
+/// and left, numbered in the order they paint, or `clear_owner` or `no_owner`
+/// for a side that shows nothing. With `in_quad`, the element's quad draws the sides
 /// of the border's own color, as record 0, and `appendSides` the other
 /// colors after it, in the order it meets them.
 fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
@@ -4658,8 +4663,7 @@ fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
     var done: [4]bool = @splat(false);
     for (colors, 0..) |color, side| {
         if (done[side]) continue;
-        if (color.a == 0) continue;
-        const owner = if (in_quad and std.meta.eql(color, look.border_color)) 0 else owner: {
+        const owner = if (color.a == 0) clear_owner else if (in_quad and std.meta.eql(color, look.border_color)) 0 else owner: {
             next += 1;
             break :owner next - 1;
         };
@@ -4682,6 +4686,8 @@ fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
 /// antialiased, even between two sides of one color, which leaves a seam
 /// that WebKit's picture shows. A square corner stays hard, as `sideAt`
 /// gives each pixel to one side: WebKit draws one so between solid sides.
+/// The line beside a transparent side is antialiased at every corner, unlike
+/// WebKit's, as it is the edge of the triangle that such a border draws.
 /// Between sides of two styles WebKit draws a seam at some corners, by a
 /// rule this does not follow.
 fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geometry.Corners) u8 {
@@ -4694,7 +4700,7 @@ fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geo
     var first_owner: u8 = no_owner;
     var several = false;
     for (owners) |owner| {
-        if (owner == no_owner) continue;
+        if (owner >= clear_owner) continue;
         if (first_owner == no_owner) first_owner = owner else if (owner != first_owner) several = true;
     }
     var flags: u8 = 0;
@@ -4706,12 +4712,15 @@ fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geo
         if (owner_h != record and owner_v != record) continue;
         const is_apart = owner_h != owner_v;
         const shades_differ = !is_apart and sides[h] == sides[v] and isShaded(sides[h]) and corner % 2 == 1;
-        const blends = rounded[corner] and (is_apart or shades_differ or several);
+        const is_edge = owner_h == clear_owner or owner_v == clear_owner;
+        const blends = is_edge or (rounded[corner] and (is_apart or shades_differ or several));
         if (!blends) continue;
         const bit = @as(u8, 1) << @intCast(corner);
         flags |= bit;
         const other = if (owner_h == record) owner_v else owner_h;
-        if (is_apart and other < record) flags |= bit << 4;
+        // Beside a transparent side, each draws its own share of the pixel:
+        // the top or the bottom as if it came first, the others last.
+        if (if (is_edge) owner_v == record else is_apart and other < record) flags |= bit << 4;
     }
     return flags;
 }

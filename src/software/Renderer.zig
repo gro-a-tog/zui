@@ -1921,7 +1921,9 @@ const Styled = struct {
     /// `paintBorderSides` does. The record's bit for the corner orders it.
     fn borderAt(styled: Styled, point: Vec2) Premultiplied {
         const background = styled.quad.background;
-        const from_center = point - styled.quad.outer.center;
+        // The line of a corner ends at the inner box, however far the sides'
+        // widths put that from the middle of the outer one.
+        const from_center = point - styled.quad.inner.center;
         const corner: u3 = if (from_center[0] < 0) (if (from_center[1] < 0) 0 else 3) else (if (from_center[1] < 0) 1 else 2);
         if (styled.corners & (@as(u8, 1) << corner) != 0) {
             const h: usize = if (corner < 2) 0 else 2;
