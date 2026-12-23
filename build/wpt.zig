@@ -5,7 +5,8 @@
 //! `zig-out/wpt/`, and fails naming each test that `tests/wpt/passes.txt`
 //! records and that no longer passes, and each test that crashes zui.
 //! `-Dwpt-quick` runs only the recorded tests and those of
-//! `tests/wpt/crashes.txt`, and `-Dwpt-gains` adds each new pass to the record.
+//! `tests/wpt/crashes.txt`, and `-Dwpt-gains` adds each new pass to the record
+//! and takes it out of `tests/wpt/waiting.txt`.
 
 const std = @import("std");
 
@@ -35,7 +36,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     b.package.root.access(b.graph.io, "tests/wpt/main.zig", .{}) catch return;
 
     const quick = b.option(bool, "wpt-quick", "Make zig build wpt run only the tests tests/wpt/passes.txt records and those tests/wpt/crashes.txt lists") orelse false;
-    const gains = b.option(bool, "wpt-gains", "Make zig build wpt add each test that newly passes to tests/wpt/passes.txt") orelse false;
+    const gains = b.option(bool, "wpt-gains", "Make zig build wpt add each test that newly passes to tests/wpt/passes.txt and take it out of tests/wpt/waiting.txt") orelse false;
     const jobs = b.option(u32, "wpt-jobs", "How many tests zig build wpt runs at once, by default one for each processor");
     const step = b.step("wpt", "Run the CSS reference tests of web-platform-tests and fail on a test tests/wpt/passes.txt records that no longer passes or a test that crashes zui");
     const draw_step = b.step("wpt-draw", "Draw one page of web-platform-tests as the wpt step does: zig build wpt-draw -- <page> <out.png> [<root of the page>]");
@@ -118,8 +119,11 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         // tree, as `std/Build/Step/UpdateSourceFiles.zig` describes.
         run.addArg("--gains");
         const record = run.addOutputFileArg("passes.txt");
+        run.addFileArg(b.path("tests/wpt/waiting.txt"));
+        const waiting = run.addOutputFileArg("waiting.txt");
         const write = b.addUpdateSourceFiles();
         write.addCopyFileToSource(record, "tests/wpt/passes.txt");
+        write.addCopyFileToSource(waiting, "tests/wpt/waiting.txt");
         step.dependOn(&write.step);
     } else {
         step.dependOn(&run.step);
