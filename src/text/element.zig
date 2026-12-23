@@ -624,7 +624,9 @@ noinline fn findStyled(
     frame: u32,
 ) @TypeOf(system.*).Error!void {
     const distance = style_line_height.of(run.line_height, run.size);
-    const line_height: ?f32 = if (distance > 0) distance * scale else null;
+    // A line's key tells apart line heights a 64th of a pixel apart, of
+    // which 0 is the font's own.
+    const line_height: ?f32 = if (distance > 0) @max(distance * scale, 1.0 / 64.0) else null;
     if (run.spacing == .none) {
         run.unwrap();
         run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, run.bidi);

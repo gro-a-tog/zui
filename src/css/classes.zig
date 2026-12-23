@@ -4425,16 +4425,15 @@ const Values = struct {
         const basis: ?f64 = if (v.font) |font| font.size else null;
         const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .percentages = .dimension, .min = 0 };
         const numeric = v.numericOf(accepts, basis) orelse return null;
-        switch (numeric.unit) {
-            .percent => {
-                v.context = true;
-                return null;
-            },
-            // `line-height: 0` is a number, a line of no height, which the
-            // smallest number that is not 0 stands for, since 0 is `normal`.
-            .number => return style.line_height.times(@max(@as(f32, @floatCast(numeric.value)), std.math.floatTrueMin(f32))),
-            else => return @floatCast(numeric.value),
+        if (numeric.unit == .percent) {
+            v.context = true;
+            return null;
         }
+        // A line of no height is a number whatever its unit, the smallest
+        // that is not 0, since 0 is `normal`.
+        const height: f32 = @floatCast(numeric.value);
+        if (height == 0) return style.line_height.times(std.math.floatTrueMin(f32));
+        return if (numeric.unit == .number) style.line_height.times(height) else height;
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,

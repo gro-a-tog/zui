@@ -611,6 +611,16 @@ test "an inherited property takes the parent's computed value, not its specified
     try testing.expectEqual(20, inherited(&window, .named("inner")).line_height);
 }
 
+test "a line height of no length leaves a line no height, as the number 0 does (CSS 2.2 §10.8.1)" {
+    for ([_][]const u8{ ".p { line-height: 0px }", ".p { line-height: 0 }", ".p { font-size: 0; font: 20px/0% Ahem }" }) |sheet| {
+        const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) }, .text = "a" }} };
+        var window = try open(&root, sheet);
+        defer window.deinit();
+        errdefer std.debug.print("{s}\n", .{sheet});
+        try testing.expectEqual(0, rect(&window, .named("p")).h);
+    }
+}
+
 test "the root inherits the initial values (css-cascade-4 §inheriting)" {
     const root: Element = .{ .box = .{ .id = .named("root"), .classes = classes(&.{"root"}) }, .text = "a" };
     var window = try open(&root, ".root { font-size: inherit; color: unset; padding: inherit }");
