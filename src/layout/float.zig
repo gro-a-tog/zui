@@ -163,8 +163,9 @@ pub fn placeCleared(stack: *block.Stack, margins: block.Margins, height: f32, at
 /// its capacity from one layout to the next, so a steady frame allocates
 /// nothing.
 pub const Scratch = struct {
-    /// Whether the tape being laid out has a float in a block container,
-    /// which the passes ask before they look for one.
+    /// Whether the tape being laid out has a float in a block container, or
+    /// a block container that reads from right to left, which the passes
+    /// ask before they look for one.
     is_active: bool = false,
     /// The floats of the block formatting contexts being walked, with x in
     /// the view's coordinates and y from the top of the root's content box.

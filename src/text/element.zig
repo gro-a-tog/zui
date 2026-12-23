@@ -552,6 +552,7 @@ pub fn assignDirections(tape: *Tape) void {
 /// down, as `assignDirections` does, or `base` where none declared one:
 /// the direction the slot of the tape's view hands it.
 pub fn assignDirectionsFrom(tape: *Tape, base: bidi.Direction) void {
+    if (tape.layout_scratch) |scratch| scratch.is_right_to_left = base == .right_to_left;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);

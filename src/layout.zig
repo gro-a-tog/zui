@@ -414,7 +414,7 @@ fn runAs(
     }
     if (flexible and !displays.intersectWith(table_displays).eql(.empty)) pass.tables = try prepareTables(scratch, tape, pass.columns, space.scale);
     if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
-    if (!displays.subsetOf(.initOne(.flex))) try prepareBlocks(scratch, tape.rare_layouts.items, pass.columns, nodes.items(.parent), space.height);
+    if (!displays.subsetOf(.initOne(.flex))) try prepareBlocks(scratch, tape, pass.columns, space.height);
 
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     try pass.placeRoot(.horizontal, space.width, content, space.width);
@@ -1975,7 +1975,8 @@ fn Pass(
             return @max(widest, lefts + rights);
         }
 
-        /// `blockArrange` for a block container whose children may float.
+        /// `blockArrange` for a block container whose children may float, or
+        /// that reads from right to left.
         /// Across, a float takes the width CSS 2.2 section 10.3.5 gives it
         /// and goes to its side of the content box, until the walk of its
         /// block formatting context moves it beside the floats before it.
@@ -1984,10 +1985,12 @@ fn Pass(
             const columns = pass.columns;
             switch (axis) {
                 .horizontal => {
+                    const is_reversed = pass.scratch.block.entries.items[n].is_right_to_left;
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         if (!pass.isFloat(c)) {
-                            const used = block.widths(inner, try pass.declaredAcross(c, inner));
+                            const declared = try pass.declaredAcross(c, inner);
+                            const used = if (is_reversed) block.widthsReversed(inner, declared) else block.widths(inner, declared);
                             columns.rect[c].x = start + used.margin_left;
                             columns.rect[c].w = used.width;
                             pass.scratch.block.entries.items[c].width = used.width;
@@ -4622,6 +4625,7 @@ fn sizeFloat(
         record.node -= n;
         try part.grids.append(gpa, record);
     }
+    try part.copyDirections(gpa, tape, .{ .first = n });
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
     const leaf: Leaf = floatLeaf(Error, context, leafSize, n);
     const limit = kept.part_limit;
@@ -4895,6 +4899,7 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         record.node = before[grid.node];
         try copy.grids.append(gpa, record);
     }
+    try copy.copyDirections(gpa, tape, .{ .nodes = kept.items });
 }
 
 /// The leaf callback of the copy that `gatherParagraphs` makes, which hands
@@ -5178,7 +5183,9 @@ fn shiftedCorner(corner: LineCache.Corner, shift: LineCache.Corner) LineCache.Co
 /// block formatting context, and empties what block flow keeps of each
 /// element but whether the first has a definite height, in a space `room`
 /// high.
-fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, room: f32) Allocator.Error!void {
+fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Columns, room: f32) Allocator.Error!void {
+    const rare_layouts = tape.rare_layouts.items;
+    const parents = tape.nodes.items(.parent);
     const entries = &scratch.block.entries;
     try entries.resize(scratch.gpa, columns.end.len);
     @memset(entries.items, .{});
@@ -5194,7 +5201,12 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLa
         var c = n + 1;
         while (c < columns.end[n]) : (c = columns.end[c]) entries.items[c].is_in_flow = true;
     }
-    if (has_float) return prepareFloats(scratch, rare_layouts, columns, parents);
+    const is_reversed = tape.hasRightToLeft();
+    if (has_float or is_reversed) {
+        try prepareFloats(scratch, rare_layouts, columns, parents);
+        if (is_reversed) markReversed(scratch, tape, columns);
+        return;
+    }
     if (scratch.floats) |floats| floats.is_active = false;
 }
 
@@ -5234,6 +5246,16 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
             root = parents[root];
         }
         floats.roots.items[root] = true;
+    }
+}
+
+/// Marks each block container of `tape` that reads from right to left.
+noinline fn markReversed(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Columns) void {
+    for (tape.rare_layouts.items) |flexbox| {
+        const n = flexbox.node;
+        if (columns.end[n] == n + 1 or !columns.isBlock(n) or !tape.isRightToLeft(n)) continue;
+        scratch.block.entries.items[n].is_right_to_left = true;
+        scratch.floats.?.is_active = true;
     }
 }
 
@@ -5374,6 +5396,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
         copy.node = before[record.node];
         try boxes.grids.append(gpa, copy);
     }
+    try boxes.copyDirections(gpa, tape, .{ .nodes = kept.nodes.items });
 }
 
 /// Finds the tables of the tape and builds each, in the tape's table

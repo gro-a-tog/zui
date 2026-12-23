@@ -1773,6 +1773,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// Whether what holds the tape's view reads from right to left, which the
+    /// view's elements do until one declares a direction.
+    is_right_to_left: bool = false,
     /// Written by layout: the largest main size of each flex item whose maximum
     /// along its container's direction is a size of content, which only a
     /// measure finds. A container takes away what its items noted, as a stack.
@@ -2436,6 +2439,71 @@ pub fn customsOf(tape: *const Tape, node: u32) []const CustomValues.Entry {
 pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.bidi.Direction) Allocator.Error!void {
     const record = try tape.inheritedRecord(gpa, node);
     record.direction = direction;
+}
+
+/// Whether element `node` reads from right to left: the innermost element
+/// around it that declared a direction, itself among them, says which way,
+/// and where none did, what holds the tape's view does.
+pub inline fn isRightToLeft(tape: *const Tape, node: u32) bool {
+    if (tape.inherited.items.len == 0) return tape.isBaseRightToLeft();
+    return tape.isHandedRightToLeft(node);
+}
+
+fn isBaseRightToLeft(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.is_right_to_left;
+}
+
+noinline fn isHandedRightToLeft(tape: *const Tape, node: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    const records = tape.inherited.items;
+    var at = node;
+    while (true) : (at = parents[at]) {
+        if (std.sort.binarySearch(Inherited, records, at, orderInherited)) |found| {
+            if (records[found].direction) |direction| return direction == .right_to_left;
+        }
+        if (at == 0) return tape.isBaseRightToLeft();
+    }
+}
+
+/// Whether some element of the tape may read from right to left, which
+/// layout asks once before it asks of each block.
+pub fn hasRightToLeft(tape: *const Tape) bool {
+    if (tape.isBaseRightToLeft()) return true;
+    for (tape.inherited.items) |record| {
+        if (record.direction == .right_to_left) return true;
+    }
+    return false;
+}
+
+/// Which element of a tape each element of a copy of it was made from.
+pub const Sources = union(enum) {
+    /// Element `i` from the `i`th after this one.
+    first: u32,
+    /// Element `i` from element `nodes[i]`.
+    nodes: []const u32,
+
+    fn of(sources: Sources, i: usize) u32 {
+        return switch (sources) {
+            .first => |first| first + @as(u32, @intCast(i)),
+            .nodes => |nodes| nodes[i],
+        };
+    }
+};
+
+/// Gives each element of `copy`, which layout runs in the place of `tape`
+/// or of a part of it, the direction its source reads in.
+pub inline fn copyDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
+    copy.inherited.clearRetainingCapacity();
+    if (tape.hasRightToLeft()) try copy.gatherDirections(gpa, tape, sources);
+}
+
+noinline fn gatherDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
+    for (copy.nodes.items(.parent), 0..) |parent, i| {
+        const is_reversed = tape.isRightToLeft(sources.of(i));
+        if (i != 0 and is_reversed == tape.isRightToLeft(sources.of(parent))) continue;
+        try copy.declareDirection(gpa, @intCast(i), if (is_reversed) .right_to_left else .left_to_right);
+    }
 }
 
 /// Keeps the visibility element `node` declared, as `declareDirection`

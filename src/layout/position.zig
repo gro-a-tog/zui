@@ -340,7 +340,7 @@ const no_lengths: style.Lengths = .{};
 /// Whether element `n` lays out its children as blocks: a `block` or a
 /// `flow_root` with no grid template.
 fn isBlockContainer(tape: *const Tape, n: u32) bool {
-    if (!rareLayoutOf(tape, n).display.isBlock()) return false;
+    if (!rareLayoutOf(tape, n).display.isBlockContainer()) return false;
     const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return true;
     return tape.grids.items[found].template == null;
 }
@@ -569,6 +569,7 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
         copy.node = before[record.node];
         try part.grids.append(gpa, copy);
     }
+    try part.copyDirections(gpa, tape, .{ .nodes = scratch.part_nodes.items });
 }
 
 /// The walk of `gather`: notes in `scratch.part_nodes` each element of the
@@ -834,15 +835,17 @@ const Along = struct {
 
 /// The sizing that an element out of flow lays out by along one axis, by
 /// CSS 2.2 section 10.3.7 across and 10.6.4 down: an `auto` size between two
-/// insets fills what they leave, and one beside an `auto` inset shrinks to
-/// fit the room left from its leading edge. `basis` is the containing
-/// block's size, `lead` the leading inset, or the static position's
-/// distance from the containing block's edge, and `margins` the two margins
-/// that are not `auto`.
-fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32) Along {
+/// insets fills what they leave, and beside an `auto` inset, an `auto` width
+/// shrinks to fit the room left from its leading edge and an `auto` height is
+/// the content's. `basis` is the containing block's size, `lead` the leading
+/// inset, or the static position's distance from the containing block's edge,
+/// and `margins` the two margins that are not `auto`.
+fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32, is_across: bool) Along {
     return switch (sizing) {
         .fit => |fit| if (leading != null and trailing != null)
             .{ .sizing = .{ .grow = 1 }, .space = basis - leading.? - trailing.? }
+        else if (!is_across)
+            .{ .sizing = sizing, .space = basis }
         else
             .{ .sizing = .{ .fit = .{ .min = fit.min, .max = @min(fit.max, @max(basis - lead - (trailing orelse 0) - margins, 0)) } }, .space = basis },
         .grow => .{ .sizing = .{ .grow = 1 }, .space = basis - lead - (trailing orelse 0) },
@@ -854,26 +857,35 @@ fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: 
 /// border edge from the containing block's leading edge, by sections 10.3.7
 /// and 10.6.4: from its leading inset, from its trailing inset, or at its
 /// static position `static`. `size` is its border box and the margins are
-/// null for `auto`. With both insets and a size of its own, `auto` margins
-/// share the room left, which across is never negative.
-fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, is_sized: bool, size: f32, margin_leading: ?f32, margin_trailing: ?f32, static: f32, is_across: bool) f32 {
+/// null for `auto`. With both insets, `auto` margins share the room left, and
+/// where nothing is `auto` the side the containing block starts on holds,
+/// which is the right one across when it `is_reversed`. Two `auto` margins
+/// across are never negative.
+fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leading: ?f32, margin_trailing: ?f32, static: f32, is_across: bool, is_reversed: bool) f32 {
     const before = margin_leading orelse 0;
     const after = margin_trailing orelse 0;
     if (leading) |lead| {
         if (trailing) |trail| {
-            if (is_sized and margin_leading == null) {
-                const free = basis - lead - trail - size - after;
-                if (margin_trailing == null) {
-                    const half = (basis - lead - trail - size) / 2;
-                    return lead + if (is_across) @max(half, 0) else half;
-                }
-                return lead + if (is_across) @max(free, 0) else free;
+            const free = basis - lead - trail - size;
+            if (margin_leading == null) {
+                if (margin_trailing != null) return lead + free - after;
+                const half = free / 2;
+                if (!is_across or half >= 0) return lead + half;
+                return if (is_reversed) lead + free else lead;
             }
+            if (is_reversed and margin_trailing != null) return lead + free - after;
         }
         return lead + before;
     }
     if (trailing) |trail| return basis - trail - after - size;
     return static;
+}
+
+/// Whether the containing block of element `n`, which is out of flow by
+/// `position`, reads from right to left.
+inline fn isContainerReversed(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) bool {
+    if (tape.inherited.items.len == 0) return tape.isRightToLeft(0);
+    return tape.isRightToLeft(containerAround(scratch, tape, n, position) orelse 0);
 }
 
 /// The insets of an element of the top layer that stands against the
@@ -900,7 +912,7 @@ pub fn topMargin(margin: style.Margin) style.Margin {
 /// room inside its insets and its margins (CSS 2.2 §10.3.7's shrink-to-fit).
 /// `placeOut` keeps it no narrower than its content's least width.
 fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32, is_across: bool) Along {
-    if (!std.meta.eql(sizing, style.Sizing.auto)) return along(sizing, basis, leading, trailing, lead, margins);
+    if (!std.meta.eql(sizing, style.Sizing.auto)) return along(sizing, basis, leading, trailing, lead, margins, is_across);
     if (!is_across) return .{ .sizing = .auto, .space = basis };
     return .{ .sizing = .{ .fit = .{ .max = @max(basis - lead - (trailing orelse 0) - margins, 0) } }, .space = basis };
 }
@@ -959,13 +971,17 @@ fn placeOut(
 
     const root = &scratch.part.nodes.items(.layout)[0];
     const declared_width = root.width;
-    const declared_height = root.height;
-    const lead_across = left orelse if (right == null) start.x else 0;
+    // From where the block it stands in starts, the room across lies on
+    // that block's other side.
+    const is_reversed = tape.isRightToLeft(parent);
+    const lead_across = left orelse if (right != null) 0 else if (is_reversed) cb.w - (start.x + content.w) else start.x;
     const lead_down = top orelse if (bottom == null) start.y else 0;
     const margins_across = (margin_left orelse 0) + (margin_right orelse 0);
     const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
-    const across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across);
-    const down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
+    // A table fits its columns between two insets too (CSS 2.2 §17.5.2).
+    const is_fitted = is_top or flexbox.display == .table;
+    const across = if (is_fitted) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across, true);
+    const down = if (is_fitted) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down, false);
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
@@ -994,12 +1010,8 @@ fn placeOut(
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
     }, across_static, down_static);
     if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
-    // The top layer's `fit-content` is a size of its own, which `auto`
-    // margins center.
-    const is_wide = is_top or declared_width == .fixed or declared_width == .percent or declared_width.isIntrinsic();
-    const is_high = is_top or declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
-    const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
-    const y = cb.y + placeAlong(cb.h, top, bottom, is_high, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false);
+    const x = cb.x + placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, isContainerReversed(scratch, tape, n, record.position));
+    const y = cb.y + placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
     // Moved by whole device pixels, the edges layout snapped stay snapped.
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((x - placed.x) * scale) / scale, .y = @round((y - placed.y) * scale) / scale });
@@ -1188,8 +1200,8 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     const bottom = resolveLength(record.inset.bottom, offsets.bottom, cb.h);
     const parent = boxParent(tape, n);
     const content = inside(rects[parent], nodes.items(.layout)[parent].padding);
-    const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0);
-    const down = along(own.height, cb.h, top, bottom, top orelse if (bottom == null) content.y - cb.y else 0, 0);
+    const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0, true);
+    const down = along(own.height, cb.h, top, bottom, 0, 0, false);
     var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
     // Its least width is its padding, which shrinking to fit never goes
     // below (CSS 2.2 section 10.3.7).
@@ -1203,10 +1215,8 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
         lineStatic(tape, n, space.scale) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
-    const is_wide = own.width == .fixed or own.width == .percent or own.width.isIntrinsic();
-    const is_high = own.height == .fixed or own.height == .percent or own.height.isIntrinsic();
-    const x = cb.x + placeAlong(cb.w, left, right, is_wide, w, 0, 0, static.x - cb.x, true);
-    const y = cb.y + placeAlong(cb.h, top, bottom, is_high, h, 0, 0, static.y - cb.y, false);
+    const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, isContainerReversed(scratch, tape, n, record.position));
+    const y = cb.y + placeAlong(cb.h, top, bottom, h, 0, 0, static.y - cb.y, false, false);
     const scale = space.scale;
     const low_x = @round(x * scale) / scale;
     const low_y = @round(y * scale) / scale;
@@ -1267,8 +1277,9 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
     // the item's content box, beside its first line (css-lists-3 §3.4).
     if (Tape.generatedOf(nodes, n) == .marker) return .{ .x = content.x - outer.w, .y = content.y };
     if (isBlockContainer(tape, parent)) {
+        const x = if (tape.isRightToLeft(parent)) content.x + content.w - outer.w else content.x;
         var y = content.y;
-        if (!down) return .{ .x = content.x, .y = y };
+        if (!down) return .{ .x = x, .y = y };
         var c = parent + 1;
         while (c < n) {
             if (ends[c] > n) {
@@ -1284,7 +1295,7 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
             }
             c = ends[c];
         }
-        return .{ .x = content.x, .y = y };
+        return .{ .x = x, .y = y };
     }
     const own = &nodes.items(.layout)[parent];
     const parent_flexbox = rareLayoutOf(tape, parent);
@@ -1320,9 +1331,11 @@ fn share(alignment: style.AlignMain, reverse: bool) f32 {
 
 /// Moves each `relative` element from `begin` up to `end` by its insets,
 /// with everything inside it: css-position-3 section 3.1. `left` wins over
-/// `right` and `top` over `bottom`, and a percent is of the parent's content
-/// box. An outer element moves first, so an inner one moves from where the
-/// outer one took it.
+/// `right`, but where the parent reads from right to left, and `top` over
+/// `bottom`. A percent is of the parent's content box, and `auto` down where
+/// the parent's height comes from its content (CSS 2.2 §9.3.2). An outer
+/// element moves first, so an inner one moves from where the outer one took
+/// it.
 fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, space: layout.Space) void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -1339,8 +1352,15 @@ fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, spac
             break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
         };
         const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
-        const dx = if (resolveLength(record.inset.left, offsets.left, basis.w)) |left| left else if (resolveLength(record.inset.right, offsets.right, basis.w)) |right| -right else 0;
-        const dy = if (resolveLength(record.inset.top, offsets.top, basis.h)) |top| top else if (resolveLength(record.inset.bottom, offsets.bottom, basis.h)) |bottom| -bottom else 0;
+        const left = resolveLength(record.inset.left, offsets.left, basis.w);
+        const right = resolveLength(record.inset.right, offsets.right, basis.w);
+        const has_percent = record.inset.top == .percent or record.inset.bottom == .percent;
+        const height = if (has_percent and n != 0) heightBasis(scratch, tape, boxParent(tape, n)) else basis.h;
+        const top = if (record.inset.top == .percent and height == null) null else resolveLength(record.inset.top, offsets.top, height orelse 0);
+        const bottom = if (record.inset.bottom == .percent and height == null) null else resolveLength(record.inset.bottom, offsets.bottom, height orelse 0);
+        const prefers_right = left != null and right != null and tape.isRightToLeft(if (n == 0) 0 else boxParent(tape, n));
+        const dx = if (prefers_right) -right.? else left orelse if (right) |distance| -distance else 0;
+        const dy = top orelse if (bottom) |distance| -distance else 0;
         const x = @round(dx * space.scale) / space.scale;
         const y = @round(dy * space.scale) / space.scale;
         if (x == 0 and y == 0) continue;
@@ -1349,6 +1369,35 @@ fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, spac
             rect.y += y;
         }
     }
+}
+
+/// The height that a percentage down is of for a child of element `n`: of
+/// the content box of the nearest block container around it, or null where
+/// that height comes from its content (CSS 2.2 §10.5, css-flexbox-1 §9.8).
+fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
+    const layouts = tape.nodes.items(.layout);
+    // A block inside an inline box stands in the block around the inline
+    // box (CSS 2.2 §9.2.1.1).
+    var at = n;
+    while (at != 0 and rareLayoutOf(tape, at).display == .@"inline") at = boxParent(tape, at);
+    if (rareLayoutOf(tape, at).display.isTablePart()) return if (layouts[at].height == .fixed) layouts[at].height.fixed else null;
+    const height = inside(tape.nodes.items(.rect)[at], layouts[at].padding).h;
+    while (at != 0) : (at = boxParent(tape, at)) {
+        const is_out = scratch.positionOf(at).isOutOfFlow();
+        switch (layouts[at].height) {
+            .fixed, .grow => return height,
+            .percent => if (is_out) return height,
+            .fit, .min_content, .max_content, .fit_content => {
+                if (is_out) {
+                    const inset = scratch.recordOf(at).?.inset;
+                    return if (inset.top != .auto and inset.bottom != .auto) height else null;
+                }
+                const display = rareLayoutOf(tape, boxParent(tape, at)).display;
+                return if (display.isBlockOrPart() or display.isTableKind() or display == .@"inline") null else height;
+            },
+        }
+    }
+    return height;
 }
 
 /// Notes each sticky element, where it lies in flow, its parent's content
@@ -2810,6 +2859,114 @@ test "insets on both sides stretch an auto size, auto margins center a sized box
         .{ green, .{ .x = 70, .y = 30, .w = 60, .h = 40 } },
         .{ blue, .{ .x = 165, .y = 75, .w = 35, .h = 25 } },
         .{ yellow, .{ .x = 170, .y = 80, .w = 25, .h = 15 } },
+    });
+}
+
+const Reversed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Reversed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const holder = ui.open(sized(100, 60, gray, .{ .display = .block, .position = .relative }));
+        defer ui.close(holder);
+        ui.styleDirection(.right_to_left);
+        {
+            const p = ui.openParagraph(.{ .width = .fill, .height = .{ .fixed = 5 } }, .{});
+            defer ui.closeParagraph(p);
+        }
+        declare(ui, sized(20, 10, red, .{ .position = .absolute }));
+        declare(ui, sized(20, 10, green, .{ .position = .absolute, .inset = &.{ .left = fixed(10), .right = fixed(30), .top = fixed(20) } }));
+        declare(ui, sized(150, 10, yellow, .{ .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(40) }, .margin = .{ .left = .auto, .right = .auto } }));
+        declare(ui, sized(30, 10, blue, .{ .position = .relative, .inset = &.{ .left = fixed(5), .right = fixed(15) } }));
+    }
+};
+
+test "in a block that reads from right to left, positioned boxes start at the right and its right insets hold (CSS 2.2 10.3.7, 9.4.3)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Reversed, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 100, .h = 60 } },
+        // Its static position is the right edge.
+        .{ red, .{ .x = 80, .y = 5, .w = 20, .h = 10 } },
+        // Over-constrained, so `left` gives way.
+        .{ green, .{ .x = 50, .y = 20, .w = 20, .h = 10 } },
+        // Two `auto` margins are never negative, and the left one gives way.
+        .{ yellow, .{ .x = -50, .y = 40, .w = 150, .h = 10 } },
+        // In flow it stands at the right, 15 from which its inset moves it.
+        .{ blue, .{ .x = 55, .y = 5, .w = 30, .h = 10 } },
+    });
+}
+
+const Overconstrained = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Overconstrained, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const holder = ui.open(sized(100, 20, gray, .{ .position = .relative }));
+        defer ui.close(holder);
+        {
+            const tall = ui.open(.{ .position = .absolute, .inset = &.{ .left = fixed(0), .top = fixed(0) }, .background = red });
+            defer ui.close(tall);
+            declare(ui, sized(10, 50, green, .{}));
+        }
+        declare(ui, sized(120, 10, blue, .{ .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(0) }, .margin = .{ .left = .auto } }));
+        declare(ui, .{ .height = .{ .fixed = 10 }, .max_width = .{ .fixed = 40 }, .background = yellow, .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(10) }, .margin = .{ .left = .auto, .right = .auto } });
+        {
+            const table = ui.open(.{ .display = .table, .background = gray, .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(0) }, .margin = .{ .left = .auto, .right = .auto } });
+            defer ui.close(table);
+            const cell = ui.open(.{ .display = .table_cell });
+            defer ui.close(cell);
+            declare(ui, sized(30, 10, red, .{}));
+        }
+    }
+};
+
+test "an absolute box keeps its content's height past its containing block, and its auto margins take what a width leaves (CSS 2.2 10.3.7, 10.6.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Overconstrained, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 100, .h = 20 } },
+        .{ red, .{ .w = 10, .h = 50 } },
+        .{ green, .{ .w = 10, .h = 50 } },
+        // A lone `auto` margin may be negative.
+        .{ blue, .{ .x = -20, .w = 120, .h = 10 } },
+        // A maximum cut the width, which the margins then center.
+        .{ yellow, .{ .x = 30, .y = 10, .w = 40, .h = 10 } },
+        // A table fits its columns between its insets.
+        .{ gray, .{ .x = 35, .w = 30, .h = 10 } },
+        .{ red, .{ .x = 35, .w = 30, .h = 10 } },
+    });
+}
+
+const PercentTop = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PercentTop, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill });
+        defer ui.close(root);
+        for ([_]style.Sizing{ .auto, .{ .fixed = 40 } }) |height| {
+            const holder = ui.open(.{ .display = .block, .width = .{ .fixed = 50 }, .background = gray });
+            defer ui.close(holder);
+            const inner = ui.open(.{ .display = .block, .height = height });
+            defer ui.close(inner);
+            declare(ui, sized(10, 20, red, .{ .position = .relative, .inset = &.{ .top = .{ .percent = 0.5 } } }));
+        }
+    }
+};
+
+test "a percent of a height that comes from the content moves a relative box nowhere (CSS 2.2 9.3.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, PercentTop, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 50, .h = 20 } },
+        .{ gray, .{ .y = 20, .w = 50, .h = 40 } },
+        .{ red, .{ .w = 10, .h = 20 } },
+        .{ red, .{ .y = 40, .w = 10, .h = 20 } },
     });
 }
 

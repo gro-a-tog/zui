@@ -108,6 +108,16 @@ pub fn widths(containing: f32, declared: Declared) Used {
     return used;
 }
 
+/// `widths` in a containing block that reads from right to left, where the
+/// left margin of an over-constrained box gives way.
+pub fn widthsReversed(containing: f32, declared: Declared) Used {
+    var mirrored = declared;
+    mirrored.margin_left = declared.margin_right;
+    mirrored.margin_right = declared.margin_left;
+    const used = widths(containing, mirrored);
+    return .{ .margin_left = used.margin_right, .width = used.width, .margin_right = used.margin_left };
+}
+
 fn solve(containing: f32, margin_left: ?f32, width: ?f32, margin_right: ?f32, floor: f32) Used {
     const left = margin_left orelse 0;
     const right = margin_right orelse 0;
@@ -239,6 +249,8 @@ pub const Entry = struct {
     /// layout resolved against a definite height (CSS 2.2 section 10.5),
     /// or that of a flex item that stretched (css-flexbox-1 section 9.8).
     has_definite_height: bool = false,
+    /// For a block container, whether it reads from right to left.
+    is_right_to_left: bool = false,
 };
 
 /// What layout keeps for block flow and for the elements that make no box
@@ -506,6 +518,36 @@ test "auto margins center a block, and a percent width is of the content box (CS
     try built.expectRect(c, 30, 20, 150, 10);
     try built.expectRect(d, 50, 30, 200, 10);
     try built.expectRect(e, 0, 40, 400, 10);
+}
+
+test "in a block that reads from right to left, the left margin gives way (CSS 2.2 10.3.3)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 300 } });
+    try built.tape.declareDirection(testing.allocator, @backingInt(root), .right_to_left);
+    var held = Built.fixed(100, 10);
+    held.margin = .{ .left = .{ .fixed = 7 }, .right = .{ .fixed = 20 } };
+    const a = try built.box(root, held);
+    const b = try built.box(root, Built.fixed(350, 10));
+    var centered = Built.fixed(100, 10);
+    centered.margin = .{ .left = .auto, .right = .auto };
+    const c = try built.box(root, centered);
+    const inner = try built.box(root, .{ .display = .block, .width = .{ .fixed = 200 } });
+    try built.tape.declareDirection(testing.allocator, @backingInt(inner), .left_to_right);
+    const d = try built.box(inner, Built.fixed(50, 10));
+    // An element that makes no box hands its direction down.
+    const wrapper = try built.box(inner, .{ .display = .contents });
+    try built.tape.declareDirection(testing.allocator, @backingInt(wrapper), .right_to_left);
+    const e = try built.box(wrapper, .{ .display = .block, .width = .{ .fixed = 80 } });
+    const f = try built.box(e, Built.fixed(30, 10));
+    _ = try built.layOut(1000);
+    try built.expectRect(a, 180, 0, 100, 10);
+    try built.expectRect(b, -50, 10, 350, 10);
+    try built.expectRect(c, 100, 20, 100, 10);
+    try built.expectRect(inner, 100, 30, 200, 20);
+    try built.expectRect(d, 100, 30, 50, 10);
+    try built.expectRect(e, 100, 40, 80, 10);
+    try built.expectRect(f, 150, 40, 30, 10);
 }
 
 test "minimums and maximums bound a block, and box_sizing counts its padding (CSS 2.2 10.4, 10.7)" {
