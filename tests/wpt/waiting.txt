@@ -180,3 +180,21 @@ css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
 css/css-values/calc-width-table-auto-1.html
 css/css-values/calc-width-table-fixed-1.html
+
+# Waits for a column flexbox that wraps to be as wide as its lines together and not as its widest item (css-flexbox-1 §9.9.1).
+css/css-break/flexbox/multi-line-column-flex-fragmentation-012.html
+
+# Waits for a table to repeat its header in each column that it goes through (css-tables-3 §repeated-headers).
+css/css-break/table/repeated-section/background-001.tentative.html
+
+# Waits for vertical writing modes (css-writing-modes-4).
+css/css-multicol/column-fill-balance-orthog-block-001.html
+
+# Waits for the cells of its reference's table, which hold only text, to stand in a row and not below each other.
+css/css-multicol/multicol-fill-000.xht
+
+# Waits for ruby (css-ruby-1).
+css/css-multicol/multicol-fill-balance-031.html
+
+# Waits for `display: layout()` (css-layout-api-1), without which the box makes no columns.
+css/css-multicol/with-custom-layout-on-same-element.https.html
