@@ -1607,44 +1607,121 @@ pub const Layout = struct {
         }
     }
 
-    /// Resolves an item's placement along `axis` to lines of the explicit
-    /// grid, or to a span still to place (§line-placement), with the fixes
-    /// of §grid-placement-errors.
-    fn resolve(layout: *const Layout, axis: Axis, placement: Placement) Resolved {
-        var start: ?i32 = null;
-        var end: ?i32 = null;
-        var start_span: ?Line.Span = null;
-        var end_span: ?Line.Span = null;
+    /// The edges a placement gives along one axis: a line of the explicit
+    /// grid, or a span from the other edge.
+    const Edges = struct {
+        start: ?i32 = null,
+        end: ?i32 = null,
+        start_span: ?Line.Span = null,
+        end_span: ?Line.Span = null,
+    };
+
+    /// Reads the edges of `placement` along `axis` (§line-placement), with
+    /// the fixes of §grid-placement-errors.
+    fn edgesOf(layout: *const Layout, axis: Axis, placement: Placement) Edges {
+        var edges: Edges = .{};
         switch (placement.start) {
             .auto => {},
-            .nth => |nth| start = layout.nthLine(axis, nth),
-            .ident => |name| start = layout.identLine(axis, name, "-start"),
-            .span => |span| start_span = span,
+            .nth => |nth| edges.start = layout.nthLine(axis, nth),
+            .ident => |name| edges.start = layout.identLine(axis, name, "-start"),
+            .span => |span| edges.start_span = span,
         }
         switch (placement.end) {
             .auto => {},
-            .nth => |nth| end = layout.nthLine(axis, nth),
-            .ident => |name| end = layout.identLine(axis, name, "-end"),
-            .span => |span| end_span = span,
+            .nth => |nth| edges.end = layout.nthLine(axis, nth),
+            .ident => |name| edges.end = layout.identLine(axis, name, "-end"),
+            .span => |span| edges.end_span = span,
         }
-        if (start != null and end != null) {
-            if (start.? > end.?) std.mem.swap(?i32, &start, &end);
-            if (start.? == end.?) end = null;
+        if (edges.start != null and edges.end != null) {
+            if (edges.start.? > edges.end.?) std.mem.swap(?i32, &edges.start, &edges.end);
+            if (edges.start.? == edges.end.?) edges.end = null;
         }
-        if (start_span != null and end_span != null) end_span = null;
+        if (edges.start_span != null and edges.end_span != null) edges.end_span = null;
+        return edges;
+    }
 
-        if (start) |first| {
-            const last = end orelse if (end_span) |span| layout.spanEnd(axis, first, span) else first + 1;
+    /// Resolves an item's placement along `axis` to lines of the explicit
+    /// grid, or to a span still to place.
+    fn resolve(layout: *const Layout, axis: Axis, placement: Placement) Resolved {
+        const edges = layout.edgesOf(axis, placement);
+        if (edges.start) |first| {
+            const last = edges.end orelse if (edges.end_span) |span| layout.spanEnd(axis, first, span) else first + 1;
             return clampLines(first, last);
         }
-        if (end) |last| {
-            const first = if (start_span) |span| layout.spanStart(axis, last, span) else last - 1;
+        if (edges.end) |last| {
+            const first = if (edges.start_span) |span| layout.spanStart(axis, last, span) else last - 1;
             return clampLines(first, last);
         }
-        const span = start_span orelse end_span orelse return .{ .auto = 1 };
+        const span = edges.start_span orelse edges.end_span orelse return .{ .auto = 1 };
         // A span of a name with no line to count from is a span of 1.
         if (span.name != null) return .{ .auto = 1 };
         return .{ .auto = @min(@max(span.count, 1), line_limit) };
+    }
+
+    /// Where the area that `placement` gives a box out of flow starts and
+    /// ends along `axis`, from the start of its container's content box,
+    /// once `arrange` placed the tracks there. An edge that is `auto`, or a
+    /// line the grid does not have, is null (§abspos-items). The container
+    /// is item `subgrid`, or null for the one that this layout lays out.
+    pub fn edgesOut(root: *const Layout, items: []const Item, subgrid: ?usize, axis: Axis, placement: Placement) [2]?f32 {
+        const index = @backingInt(axis);
+        const layout = if (subgrid) |item| &root.subgrids.items[root.placed.items[item].child] else root;
+        var edges = layout.edgesOf(axis, placement);
+        if (edges.start) |first| {
+            if (edges.end_span) |span| edges.end = layout.spanEnd(axis, first, span);
+        } else if (edges.end) |last| {
+            if (edges.start_span) |span| edges.start = layout.spanStart(axis, last, span);
+        }
+
+        // A subgrid's lines are those of the layout that sizes them, with
+        // half of what its gutters differ at each side of a line, and at its
+        // edges its content box.
+        var sizer = layout;
+        var first: u32 = 0;
+        var count: u32 = @intCast(layout.tracks[index].items.len);
+        var base: f32 = 0;
+        var gap: f32 = 0;
+        var length: ?f32 = null;
+        if (subgrid) |item| {
+            const placed = &root.placed.items[item];
+            const declared = items[item].subgrid.?;
+            if (declared.axis(axis)) {
+                var owner = placed.owner;
+                sizer = root;
+                while (owner != Placed.none) : (owner = root.placed.items[owner].owner) {
+                    const above = &root.placed.items[owner];
+                    if (items[owner].subgrid.?.axis(axis)) continue;
+                    sizer = &root.subgrids.items[above.child];
+                    base = above.offset[index] + items[owner].subgrid.?.insets.start(axis);
+                    break;
+                }
+                first = placed.outer[index].start;
+                count = placed.outer[index].count();
+                gap = (layout.gap[index] - sizer.gap[index]) / 2;
+                const insets = declared.insets.start(axis) + declared.insets.end(axis);
+                length = @max(placed.size[index] - insets, 0);
+                base -= placed.offset[index] + declared.insets.start(axis);
+            }
+        }
+        const tracks = sizer.tracks[index].items[first..][0..count];
+        // The one line of a grid with no tracks is at its start.
+        const last: Track = if (count == 0) .{ .size = .auto } else tracks[count - 1];
+
+        var result: [2]?f32 = .{ null, null };
+        for (&result, [2]?i32{ edges.start, edges.end }, 0..) |*edge, explicit, side| {
+            const line = (explicit orelse continue) + @as(i32, @intCast(layout.offset[index]));
+            if (line < 0 or line > count) continue;
+            const at: usize = @intCast(line);
+            if (length) |whole| if (at == 0 or at == count) {
+                edge.* = if (at == 0) 0 else whole;
+                continue;
+            };
+            edge.* = base + if (side == 0)
+                (if (at < count) tracks[at].offset + gap else last.offset + last.base)
+            else
+                (if (at > 0) tracks[at - 1].offset + tracks[at - 1].base - gap else if (count == 0) 0 else tracks[0].offset);
+        }
+        return result;
     }
 
     /// The line `nth` names, or null for the invalid number 0.

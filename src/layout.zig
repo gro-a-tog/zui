@@ -15,6 +15,7 @@ const Ui = @import("Ui.zig");
 const block = @import("layout/block.zig");
 const css_float = @import("layout/float.zig");
 const css_grid = @import("layout/grid.zig");
+const css_grid_area = @import("layout/grid_area.zig");
 const css_position = @import("layout/position.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
@@ -3523,6 +3524,22 @@ fn Pass(
             if (flexible and axis == .vertical and pass.scratch.has_parents) {
                 @branchHint(.unlikely);
                 pass.markAreas(parts);
+            }
+            if (pass.scratch.grid_areas.areas.items.len != 0) {
+                @branchHint(.unlikely);
+                pass.markAreasOut(gridAxis(axis), n, parts);
+            }
+        }
+
+        /// Writes where the areas of the boxes out of flow lie in the grid
+        /// of element `n` and in its subgrids, once it is arranged along
+        /// `axis`.
+        noinline fn markAreasOut(pass: Self, axis: css_grid.Axis, n: usize, parts: GridParts) void {
+            const areas = pass.scratch.grid_areas.areas.items;
+            css_grid_area.mark(areas, pass.columns.gridOf(n).?.outs, parts.layout, parts.items, null, axis);
+            for (parts.nodes, parts.items, 0..) |node, *item, index| {
+                if (item.subgrid == null) continue;
+                css_grid_area.mark(areas, pass.columns.gridOf(node).?.outs, parts.layout, parts.items, index, axis);
             }
         }
 

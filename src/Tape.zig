@@ -13,6 +13,7 @@ const icon = @import("icon.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
+const grid_area = @import("layout/grid_area.zig");
 const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const image_fit = @import("image/fit.zig");
@@ -224,6 +225,9 @@ pub const Grid = struct {
     layout: u32 = 0,
     first: u32 = 0,
     last: u32 = 0,
+    /// Written by layout: the first of the boxes out of flow with an area in
+    /// its grid, as an index into the `areas` of its scratch, or `none`.
+    outs: u32 = none,
 
     pub const Role = enum(u2) { item, root, subgrid };
 
@@ -1757,6 +1761,9 @@ pub const LayoutScratch = struct {
     grid_items: std.ArrayList(grid.Item) = .empty,
     grid_nodes: std.ArrayList(u32) = .empty,
     grid_subgrids: std.ArrayList(grid.Subgrid) = .empty,
+    /// Written by layout: the areas of the boxes out of flow whose containing
+    /// block a grid container makes.
+    grid_areas: grid_area.Scratch = .{},
     /// What layout keeps for block flow and for the elements whose
     /// `display` makes no box.
     block: block.Scratch = .{},
@@ -1843,6 +1850,7 @@ pub const LayoutScratch = struct {
         scratch.grid_items.deinit(gpa);
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
+        scratch.grid_areas.deinit(gpa);
         scratch.block.deinit(gpa);
         if (scratch.position) |positions| {
             positions.deinit();
