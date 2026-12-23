@@ -4535,8 +4535,8 @@ fn boundParts(
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
-        const padding: geometry.Edges = if (found.is_cell) .{} else layouts[found.node].padding;
-        const at = paragraphs.before.items[found.node] + @intFromBool(found.is_cell);
+        const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[found.node].padding;
+        const at = paragraphs.before.items[found.node] + @intFromBool(found.is_table_part);
         const width = @max(copy_rects[at].w - padding.left - padding.right, 0);
         if (width == kept.part_limit) continue;
         kept.part_limit = width;
@@ -4855,24 +4855,24 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
     paragraphs.found.clearRetainingCapacity();
     try paragraphs.before.resize(gpa, nodes.len + 1);
     const before = paragraphs.before.items;
-    var has_cells = false;
+    var has_parts = false;
     for (tape.rare_layouts.items) |record| {
-        if (record.display != .table_cell) continue;
-        if (!has_cells) @memset(before, 0);
-        has_cells = true;
+        if (record.display != .table_cell and record.display != .table_caption) continue;
+        if (!has_parts) @memset(before, 0);
+        has_parts = true;
         before[record.node] = 1;
     }
     var inside_end: u32 = 0;
     for (0..nodes.len) |i| {
-        const is_cell = has_cells and before[i] == 1;
+        const is_part = has_parts and before[i] == 1;
         before[i] = @intCast(kept.items.len);
         if (i < inside_end) continue;
         try kept.append(gpa, @intCast(i));
         if (kinds[i] != .box or i + 1 >= ends[i] or kinds[i + 1] != .text) continue;
         const p = paragraphs.paragraphOfAnchor(payloads[i + 1]) orelse continue;
         if (paragraphs.declared.items[p].key != keys[i]) continue;
-        if (is_cell) try kept.append(gpa, @intCast(i));
-        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p, .is_cell = is_cell });
+        if (is_part) try kept.append(gpa, @intCast(i));
+        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p, .is_table_part = is_part });
         inside_end = ends[i];
     }
     before[nodes.len] = @intCast(kept.items.len);
@@ -4889,7 +4889,7 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         element.parent = before[element.parent];
         if (next_found < paragraphs.found.items.len and paragraphs.found.items[next_found].node == n) {
             const at: u32 = @intCast(copy.nodes.len);
-            if (paragraphs.found.items[next_found].is_cell and at == before[n]) {
+            if (paragraphs.found.items[next_found].is_table_part and at == before[n]) {
                 copy.nodes.appendAssumeCapacity(element);
                 continue;
             }
@@ -5161,11 +5161,11 @@ fn placeParagraphs(
     const ends = nodes.items(.end);
     for (paragraphs.found.items) |found| {
         const n = found.node;
-        const padding: geometry.Edges = if (found.is_cell) .{} else layouts[n].padding;
+        const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[n].padding;
         // The leaf of a cell, whose lines go in it, is the last that the
         // copy gave the cell's element.
         const rect = rects[n];
-        if (found.is_cell) rects[n] = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
+        if (found.is_table_part) rects[n] = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
         const width = @max(rect.w - padding.left - padding.right, 0);
         const kept = &paragraphs.kept.items[found.paragraph];
         // What is inside rounds from where the paragraph stands on the

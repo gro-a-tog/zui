@@ -2683,6 +2683,43 @@ test "a cell that is a paragraph takes a column of its own (css-tables-3 §2.1)"
     try testing.expectEqual(one.y, two.y);
 }
 
+/// A table 200 pixels wide with a caption of words over and one under a
+/// cell of a fixed size.
+const TextCaptions = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TextCaptions, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
+        defer ui.close(root);
+        const table = ui.open(.{ .id = .named("table"), .display = .table });
+        defer ui.close(table);
+        inline for (.{ .{ "over", style.CaptionSide.top }, .{ "under", style.CaptionSide.bottom } }) |caption| {
+            const name, const side = caption;
+            const words = ui.openParagraph(.{ .id = .named(name), .display = .table_caption, .caption_side = side, .padding = .all(3) }, .{});
+            defer ui.closeParagraph(words);
+            ui.write(name, .{});
+        }
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .id = .named("cell"), .display = .table_cell, .width = .{ .fixed = 200 }, .height = .{ .fixed = 50 } }));
+    }
+};
+
+test "a caption that is a paragraph goes over the table box or under it, as wide as it (CSS 2.2 §17.4)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextCaptions, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const over = (try driver.find(.{ .id = .named("over") })).rect;
+    const cell = (try driver.find(.{ .id = .named("cell") })).rect;
+    const under = (try driver.find(.{ .id = .named("under") })).rect;
+    try testing.expectEqual(0, over.y);
+    try testing.expect(over.h > 6);
+    try testing.expectEqual(200, over.w);
+    try testing.expectEqual(over.h, cell.y);
+    try testing.expectEqual(cell.y + cell.h, under.y);
+    try testing.expectEqual(200, under.w);
+}
+
 const Spans = struct {
     pub const Props = struct {
         layout: style.TableLayout = .auto,
