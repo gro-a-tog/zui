@@ -567,6 +567,19 @@ test "a parent with a height of its own keeps its last child's bottom margin ins
     try built.expectRect(after, 0, 46, 100, 10);
 }
 
+test "margins collapse through a parent whose percent height has no basis, which is auto (CSS 2.2 8.3.1, 10.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+    const share = try built.box(root, .{ .display = .block, .height = .{ .percent = 0.5 }, .margin = Built.margins(0, 6) });
+    _ = try built.box(share, Built.high(10, .{ .margin = Built.margins(0, 20) }));
+    _ = try built.box(root, .{ .display = .block, .height = .{ .percent = 0.5 }, .margin = Built.margins(4, 30) });
+    const after = try built.box(root, Built.high(10, .{}));
+    _ = try built.layOut(1000);
+    try built.expectRect(share, 0, 0, 100, 10);
+    try built.expectRect(after, 0, 40, 100, 10);
+}
+
 test "padding keeps a child's margins inside its parent, as in the list of CSS 2.2 section 8.1" {
     // The example's list has a margin of 12 and padding of 3, and its items
     // a margin of 12 and padding of 12 on every side but the right. Each
@@ -650,6 +663,23 @@ test "a percent height is of a parent with a height of its own, and is auto othe
     try built.expectRect(half, 0, 0, 100, 50);
     try built.expectRect(fitted, 0, 100, 100, 30);
     try built.expectRect(auto, 0, 100, 100, 30);
+}
+
+test "a float and a text take a percent height, beside floats and away from them (CSS 2.2 10.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 124.6 } });
+    // The text is on two lines at the 125 pixels its box snaps to and on
+    // three at 124.6.
+    const alone = try built.box(root, .{ .display = .flow_root, .height = .{ .fixed = 100 } });
+    const text = try built.add(.text, alone, .{ .height = .{ .percent = 0.5 } });
+    const beside = try built.box(root, .{ .display = .flow_root, .height = .{ .fixed = 100 } });
+    const float = try built.box(beside, .{ .float = .left, .width = .{ .fixed = 20 }, .height = .{ .percent = 0.7 } });
+    const around = try built.add(.text, beside, .{ .height = .{ .percent = 0.5 } });
+    _ = try built.layOut(1000);
+    try testing.expectEqual(50, built.rect(text).h);
+    try testing.expectEqual(70, built.rect(float).h);
+    try testing.expectEqual(50, built.rect(around).h);
 }
 
 test "a percent height is of every definite height of its containing block: a percent of one, a stretched flex item and a grown one (CSS 2.2 10.5, css-sizing-3 2.1, css-flexbox-1 9.8)" {

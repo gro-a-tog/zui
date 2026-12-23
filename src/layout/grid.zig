@@ -809,6 +809,19 @@ const Resolved = union(enum) {
             .auto => |tracks| tracks,
         };
     }
+
+    /// The lines clamped to a grid of `span` tracks with no implicit ones,
+    /// of which they hold at least one, or a span no larger than it.
+    fn within(resolved: Resolved, span: u32) Resolved {
+        const last: i32 = @intCast(span);
+        return switch (resolved) {
+            .definite => |lines| inside: {
+                const start = std.math.clamp(lines.start, 0, last - 1);
+                break :inside .{ .definite = .{ .start = start, .end = std.math.clamp(lines.end, start + 1, last) } };
+            },
+            .auto => |tracks| .{ .auto = @min(tracks, span) },
+        };
+    }
 };
 
 /// What layout keeps for one item.
@@ -1274,7 +1287,8 @@ pub const Layout = struct {
             if (!layout.owns(placed)) continue;
             for ([2]Axis{ .horizontal, .vertical }) |axis| {
                 const index = @backingInt(axis);
-                const resolved = layout.resolve(axis, item.placement(axis));
+                var resolved = layout.resolve(axis, item.placement(axis));
+                if (spans[index]) |span| resolved = resolved.within(span);
                 placed.resolved[index] = resolved;
                 switch (resolved) {
                     .definite => |lines| {
@@ -1346,11 +1360,11 @@ pub const Layout = struct {
             const span = spans[index] orelse continue;
             for (parent.names.items) |entry| {
                 if (entry.axis != axis) continue;
-                if (entry.suffix != .none) {
+                const far = if (entry.suffix == .none) null else parent.farEdge(entry);
+                if (far) |end| {
                     // An area the parent inherited: its edges, if it reaches
                     // into the span.
                     if (entry.suffix == .end) continue;
-                    const end = parent.areaEnd(entry) orelse continue;
                     const start = entry.line - first[index];
                     const stop = end - first[index];
                     if (stop <= 0 or start >= span) continue;
@@ -1372,8 +1386,14 @@ pub const Layout = struct {
                 const other_end = other_first + @as(i32, @intCast(placed.run[across].count()));
                 const start = @as(i32, @intCast(along.start)) - first[index];
                 const stop = @as(i32, @intCast(along.end)) - first[index];
+                if (other.end <= other_first or other.start >= other_end) {
+                    // It overlaps no such area, whose edges still name the
+                    // parent's lines (§implicit-named-lines).
+                    if (start >= 0 and start <= span) try layout.names.append(gpa, .{ .axis = axis, .line = start, .name = area.name, .suffix = .start });
+                    if (stop >= 0 and stop <= span) try layout.names.append(gpa, .{ .axis = axis, .line = stop, .name = area.name, .suffix = .end });
+                    continue;
+                }
                 if (stop <= 0 or start >= span) continue;
-                if (other.end <= other_first or other.start >= other_end) continue;
                 try layout.names.append(gpa, .{ .axis = axis, .line = start, .name = area.name, .suffix = .start });
                 try layout.names.append(gpa, .{ .axis = axis, .line = stop, .name = area.name, .suffix = .end });
             }
@@ -2013,10 +2033,11 @@ pub const Layout = struct {
         return false;
     }
 
-    /// The far edge of the inherited area whose near edge `start` names.
-    fn areaEnd(layout: *const Layout, start: Name) ?i32 {
+    /// The other edge of the inherited area whose edge `near` names, or null
+    /// where the grid inherited only the line.
+    fn farEdge(layout: *const Layout, near: Name) ?i32 {
         for (layout.names.items) |entry| {
-            if (entry.suffix == .end and entry.axis == start.axis and std.mem.eql(u8, entry.name, start.name)) return entry.line;
+            if (entry.suffix != .none and entry.suffix != near.suffix and entry.axis == near.axis and std.mem.eql(u8, entry.name, near.name)) return entry.line;
         }
         return null;
     }
@@ -2137,20 +2158,29 @@ pub const Layout = struct {
             const placed = &layout.view[position];
             const child = &layout.subgrids.items[placed.child];
             const own = items[position + 1 ..][0..subgridCount(items, position)];
-            try child.measureOwn(axis, &subgrid.template, own, context);
-            const insets = subgrid.insets.start(axis) + subgrid.insets.end(axis);
-            const largest = try child.sizeTracks(gpa, axis, &subgrid.template, own, .max_content) + insets;
-            const least = if (axis == .horizontal) try child.sizeTracks(gpa, axis, &subgrid.template, own, .min_content) + insets else largest;
-            placed.content[index] = .{ least, largest };
+            try child.measureOwn(layout, axis, &subgrid.template, own, context);
+            placed.content[index] = try child.subgridContent(gpa, axis, subgrid, own);
         }
-        try layout.measureOwn(axis, template, items, context);
+        try layout.measureOwn(layout, axis, template, items, context);
+        if (axis == .vertical or !layout.has_subgrids) return;
+        for (layout.subgrids.items) |child| layout.has_height_dependent = layout.has_height_dependent or child.has_height_dependent;
+    }
+
+    /// The least and the largest size along `axis` of `subgrid`, whose tracks
+    /// there this layout sizes from its `items`, with its insets.
+    fn subgridContent(layout: *Layout, gpa: Allocator, axis: Axis, subgrid: *const Subgrid, items: []const Item) Allocator.Error![2]f32 {
+        const insets = subgrid.insets.start(axis) + subgrid.insets.end(axis);
+        const largest = try layout.sizeTracks(gpa, axis, &subgrid.template, items, .max_content) + insets;
+        const least = if (axis == .horizontal) try layout.sizeTracks(gpa, axis, &subgrid.template, items, .min_content) + insets else largest;
+        return .{ least, largest };
     }
 
     /// Asks `context` for the content sizes of the items whose tracks along
     /// `axis` this layout sizes, other than subgrids, and down the rows for
     /// the baselines of those that align by one. `items` are this layout's
-    /// own, which `template` lays out.
-    fn measureOwn(layout: *Layout, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
+    /// own, which `template` lays out. `whole` is the layout of the grid that
+    /// this one is in, itself for a grid of its own.
+    fn measureOwn(layout: *Layout, whole: *const Layout, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
         switch (axis) {
             .horizontal => layout.has_height_dependent = false,
             .vertical => layout.has_baselines = false,
@@ -2160,7 +2190,7 @@ pub const Layout = struct {
             switch (axis) {
                 .horizontal => {
                     const item = &items[number - layout.base];
-                    var height = if (placed.sizer[1] == layout.depth) layout.fixedRows(placed.outer[1]) else null;
+                    var height = layout.fixedArea(placed) orelse whole.fixedArea(placed);
                     if (item.has_ratio) {
                         const is_dependent = item.isHeightDependent(layout.ownerTemplate(template, items, placed));
                         if (is_dependent) layout.has_height_dependent = true;
@@ -2204,6 +2234,13 @@ pub const Layout = struct {
         return placed.sizer[index] == layout.depth and !placed.is_empty[index];
     }
 
+    /// The height of the area of `placed` where this layout sizes its rows
+    /// and each of them has a fixed upper bound, or null.
+    fn fixedArea(layout: *const Layout, placed: *const Placed) ?f32 {
+        if (placed.sizer[1] != layout.depth) return null;
+        return (layout.fixedRows(placed.outer[1]) orelse return null) - placed.extra[1][0] - placed.extra[1][1];
+    }
+
     /// The height of the rows `run` with their gutters when every one has a
     /// fixed upper bound, or null.
     fn fixedRows(layout: *const Layout, run: Run) ?f32 {
@@ -2243,10 +2280,28 @@ pub const Layout = struct {
     /// `isHeightDependent` for its widths at the height its rows gave it, and
     /// returns whether one changed. The caller then sizes the columns and the
     /// rows again, as `layOut` does.
-    pub fn remeasureDependent(layout: *Layout, template: *const Template, items: []const Item, context: anytype) !bool {
+    pub fn remeasureDependent(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, context: anytype) !bool {
         if (!layout.has_height_dependent) return false;
         var is_changed = false;
-        for (layout.view, items, 0..) |*placed, *item, index| {
+        // As `measure`, the innermost subgrid first.
+        var position = if (layout.has_subgrids) items.len else 0;
+        while (position > 0) {
+            position -= 1;
+            const subgrid = items[position].subgrid orelse continue;
+            if (subgrid.columns) continue;
+            const placed = &layout.view[position];
+            const child = &layout.subgrids.items[placed.child];
+            const own = items[position + 1 ..][0..subgridCount(items, position)];
+            is_changed = try child.remeasureOwn(&subgrid.template, own, context) or is_changed;
+            if (is_changed) placed.content[0] = try child.subgridContent(gpa, .horizontal, subgrid, own);
+        }
+        return try layout.remeasureOwn(template, items, context) or is_changed;
+    }
+
+    /// `remeasureDependent` for the items whose columns this layout sizes.
+    fn remeasureOwn(layout: *Layout, template: *const Template, items: []const Item, context: anytype) !bool {
+        var is_changed = false;
+        for (layout.view, items, layout.base..) |*placed, *item, index| {
             if (!item.isHeightDependent(layout.ownerTemplate(template, items, placed)) or !layout.isSizing(placed, .horizontal) or placed.child != Placed.none) continue;
             const least = try context.width(index, .min_content, placed.size[1]);
             if (@abs(least - placed.content[0][0]) <= 1e-3) continue;
@@ -4213,17 +4268,19 @@ test "§intrinsic-sizes: the min-content and max-content widths of a grid" {
 }
 
 /// An item that keeps an aspect ratio of 2 to 1 when its height is known,
-/// and one of a fixed height.
+/// and others of a fixed height.
 const Aspect = struct {
-    pub fn width(_: Aspect, item: usize, _: Intrinsic, known: ?f32) error{}!f32 {
-        if (item == 0) {
+    ratio: usize = 0,
+
+    pub fn width(aspect: Aspect, item: usize, _: Intrinsic, known: ?f32) error{}!f32 {
+        if (item == aspect.ratio) {
             if (known) |tall| return tall * 2;
         }
         return 10;
     }
 
-    pub fn height(_: Aspect, item: usize, known: f32) error{}!f32 {
-        return if (item == 0) known / 2 else 100;
+    pub fn height(aspect: Aspect, item: usize, known: f32) error{}!f32 {
+        return if (item == aspect.ratio) known / 2 else 100;
     }
 };
 
@@ -4420,6 +4477,37 @@ test "§subgrid-implicit: a subgrid has no implicit tracks along the axis it tak
     try expectRect(&layout, 1, .{ .x = 10, .y = 0, .w = 20, .h = 0 });
 }
 
+test "§subgrid-implicit: an item past the end of a subgrid takes its last track before the automatic placement" {
+    const parent: Template = .{ .columns = trackList(&.{ .fixed(10), .fixed(20) }) };
+    const subgrid: Subgrid = .{ .columns = true, .count = 3 };
+    const items = [_]Item{ .{ .column = .lines(1, 3), .subgrid = &subgrid }, .{ .column = .at(3) }, .{}, .{} };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.place(testing.allocator, &parent, &items, fitting);
+    // `grid-column: 3` takes the second of two columns, so the items after
+    // it find one free cell in that row.
+    try expectRun(&layout, .horizontal, 1, 1, 2);
+    try expectRun(&layout, .horizontal, 2, 0, 1);
+    try expectRun(&layout, .vertical, 2, 1, 2);
+    try expectRun(&layout, .horizontal, 3, 1, 2);
+    try expectRun(&layout, .vertical, 3, 1, 2);
+}
+
+test "§implicit-named-lines: a subgrid that overlaps no part of an area inherits the lines of its edges" {
+    const parent: Template = .{ .columns = trackList(&.{ .fixed(10), .fixed(20), .fixed(30) }), .rows = trackList(&.{ .auto, .auto }), .areas = &.{ "a b c", ". . ." } };
+    const subgrid: Subgrid = .{ .columns = true, .count = 2 };
+    const items = [_]Item{
+        .{ .column = .lines(1, 4), .row = .at(2), .subgrid = &subgrid },
+        .{ .column = .{ .start = .{ .ident = "b-start" } } },
+        .{ .column = .{ .start = .{ .ident = "a-start" }, .end = .{ .ident = "a-end" } } },
+    };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.place(testing.allocator, &parent, &items, fitting);
+    try expectRun(&layout, .horizontal, 1, 1, 2);
+    try expectRun(&layout, .horizontal, 2, 0, 1);
+}
+
 test "§subgrid-size-contribution: a subgrid's items size its parent's tracks, and it sizes its own rows" {
     const parent: Template = .{ .columns = trackList(&.{ .auto, .auto }) };
     const subgrid: Subgrid = .{ .columns = true, .template = .{ .rows = trackList(&.{ .auto, .auto }) }, .insets = .{ .top = 5, .bottom = 5 }, .count = 2 };
@@ -4440,6 +4528,18 @@ test "§subgrid-size-contribution: a subgrid's items size its parent's tracks, a
     try expectRect(&layout, 0, .{ .x = 0, .y = 0, .w = 80, .h = 50 });
     try expectRect(&layout, 1, .{ .x = 0, .y = 5, .w = 30, .h = 20 });
     try expectRect(&layout, 2, .{ .x = 30, .y = 25, .w = 50, .h = 20 });
+}
+
+test "§algo-grid-sizing: an item of a subgrid takes its width from the rows of the grid around it" {
+    const subgrid: Subgrid = .{ .rows = true, .insets = .{ .top = 10, .bottom = 10 }, .count = 1 };
+    const items = [_]Item{ .{ .subgrid = &subgrid }, .{} };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    // A row of a fixed height is known before the columns are sized, less
+    // the subgrid's padding.
+    const fixed: Template = .{ .columns = trackList(&.{.auto}), .rows = trackList(&.{.fixed(100)}) };
+    _ = try layout.layOut(testing.allocator, &fixed, &items, fitting, Aspect{ .ratio = 1 });
+    try expectTracks(&layout, .horizontal, &.{160});
 }
 
 test "§subgrids: a subgrid inside a subgrid sizes the outermost grid's tracks" {

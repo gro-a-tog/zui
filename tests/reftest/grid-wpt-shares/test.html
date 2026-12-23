@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Shares of a height that nothing makes definite, which are `auto` and let
+   margins through (css-sizing-3 §5.2.1, CSS 2.2 §8.3.1), floats with a share
+   of a definite height, the lines and the last track of a subgrid
+   (css-grid-2 §7.1 and §9), and a column whose item takes its width from the
+   height it is flexed to (css-flexbox-1 §9.8). */
+.page { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 16px 30px; padding: 16px; width: 400px }
+.flow { display: block; width: 80px; background: #cbd5e1 }
+.share { display: block; height: 50%; margin-bottom: 6px; background: #bae6fd }
+.deep { display: block; height: 14px; margin-bottom: 20px; background: #0f766e }
+.bare { display: block; height: 50%; margin: 4px 0 26px }
+.sum { display: block; height: calc(12px + 0%); background: #f59e0b }
+.last { display: block; height: 14px; background: #0f766e }
+.root { display: flow-root; width: 100px; height: 80px; background: #cbd5e1 }
+.left { float: left; width: 30px; height: 75%; background: #0f766e }
+.right { float: right; width: 20px; height: 25%; background: #f59e0b }
+.beside { display: flow-root; height: 50%; background: #bae6fd }
+.grid { display: grid; grid-template: "a b c" 20px ". . ." auto / 40px 50px 60px; gap: 6px; background: #cbd5e1 }
+.sub { display: grid; grid-area: 2 / 1 / 3 / 4; grid-template-columns: subgrid; grid-auto-rows: 14px; row-gap: 4px; background: #bae6fd }
+.named { grid-column-start: b-start; background: #0f766e }
+.area { grid-area: c; background: #f59e0b }
+.past { grid-column: 4; background: #ef4444 }
+.item { background: #3b82f6 }
+.column { flex-direction: column; flex-wrap: wrap; align-content: flex-start; height: 60px; background: #cbd5e1 }
+.square { aspect-ratio: 1; min-height: 0; height: 20px; flex: 1; background: #a855f7 }
+</style>
+<div class="page">
+  <div class="flow">
+    <div class="share">
+      <div class="deep"></div>
+    </div>
+    <div class="last"></div>
+    <div class="bare"></div>
+    <div class="last"></div>
+    <div class="sum"></div>
+  </div>
+  <div class="root">
+    <div class="left"></div>
+    <div class="right"></div>
+    <div class="beside"></div>
+  </div>
+  <div class="column">
+    <div class="square"></div>
+  </div>
+  <div class="grid">
+    <div class="area"></div>
+    <div class="sub">
+      <div class="named"></div>
+      <div class="past"></div>
+      <div class="item"></div>
+      <div class="item"></div>
+      <div class="item"></div>
+    </div>
+  </div>
+</div>

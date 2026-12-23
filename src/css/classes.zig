@@ -4286,15 +4286,21 @@ const Values = struct {
 
     /// A calculation of lengths and a percentage that the token just read
     /// starts, as the sum of a length and a fraction that layout resolves,
-    /// which it reads past. Null, with nothing read past the token, for any
-    /// other value and for a sum with no percentage in it.
+    /// which it reads past. A percentage of nothing counts, since a size with
+    /// one waits for its basis too (css-sizing-3 §5.2.1). Null, with nothing
+    /// read past the token, for any other value and for a sum with no
+    /// percentage in it.
     fn calcSum(v: *Values) ?css_values.LengthPercentage {
         var reader = v.readerAt(v.index - 1);
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
-        const sum = value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null;
-        if (sum.fraction == 0) return null;
+        const parsed = nodes[0..@min(table.len, nodes.len)];
+        const sum = value.lengthPercentage(parsed, .{ .font = v.font }) orelse return null;
+        const has_percentage = for (parsed) |node| {
+            if (node.tag == .value and node.value.unit == .percent) break true;
+        } else false;
+        if (!has_percentage) return null;
         v.index = @intCast(reader.index);
         return sum;
     }
@@ -7909,6 +7915,7 @@ test "a calculation of a length and a percentage is a size of both, and one that
     const app = comptime sheet(
         \\.a { width: calc(500px + 50%); height: calc(100% - 10px) } .b { width: calc(10px + 5px) } .c { width: calc(50% + 0px) }
         \\.d { width: calc((25% - 4px) * 2) } .e { width: min(50%, 20px) }
+        \\.f { height: calc(40px + 0%) }
     );
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("a").box.width);
     try std.testing.expectEqual(500, lengthsOf(app.class("a").box).width);
@@ -7920,6 +7927,9 @@ test "a calculation of a length and a percentage is a size of both, and one that
     try std.testing.expectEqual(0, lengthsOf(app.class("c").box).width);
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("d").box.width);
     try std.testing.expectEqual(-8, lengthsOf(app.class("d").box).width);
+    // A share of nothing keeps the size waiting for its basis.
+    try expectSome(style.Sizing, .{ .percent = 0 }, app.class("f").box.height);
+    try std.testing.expectEqual(40, lengthsOf(app.class("f").box).height);
     // A later percent takes away what the sum added, in a class and on a
     // box.
     try std.testing.expectEqual(0, lengthsOf(app.class("a").with(app.class("c")).box).width);
