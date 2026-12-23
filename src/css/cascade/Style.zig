@@ -354,6 +354,56 @@ pub const Table = struct {
     empty_cells: ?style.EmptyCells = null,
     contain_intrinsic_width: ?f32 = null,
     contain_intrinsic_height: ?f32 = null,
+    /// The columns and the breaks, which few elements set, out of line. A
+    /// style that has them has `lengths` too, which every element looks for.
+    columns: ?*const Columns = null,
+};
+
+/// The properties of css-multicol-1 and css-break-3, as `style.Columns`
+/// holds them. `column_em` is what `column-gap: normal` is, and `column_ink`
+/// the color of a rule that declares none.
+pub const Columns = struct {
+    column_width: ?f32 = null,
+    column_count: i32 = 0,
+    column_em: f32 = 16,
+    column_fill: style.columns.Fill = .balance,
+    column_height: ?f32 = null,
+    column_wrap: style.columns.Wrap = .auto,
+    column_span: style.columns.Span = .none,
+    column_rule_width: f32 = style.columns.Columns.medium,
+    column_rule_style: style.BorderStyle = .none,
+    column_rule_color: ?Color = null,
+    column_ink: Color = .rgb(0x000000),
+    break_before: style.columns.Break = .auto,
+    break_after: style.columns.Break = .auto,
+    break_inside: style.columns.Inside = .auto,
+    orphans: ?i32 = null,
+    widows: ?i32 = null,
+    box_decoration_break: style.columns.Decoration = .slice,
+
+    /// What a tape keeps of them, for a box whose `column-gap` is `gap` and
+    /// whose `row-gap` is `row_gap`.
+    fn declared(c: *const Columns, gap: style.Distance, row_gap: style.Distance) style.columns.Columns {
+        return .{
+            .column_width = c.column_width,
+            .column_count = c.column_count,
+            .gap = if (style.columns.isNormal(gap)) .{ .px = c.column_em } else gap,
+            .column_fill = c.column_fill,
+            .column_height = c.column_height,
+            .column_wrap = c.column_wrap,
+            .row_gap = if (style.columns.isNormal(row_gap)) .{ .px = c.column_em } else row_gap,
+            .column_span = c.column_span,
+            .column_rule_width = c.column_rule_width,
+            .column_rule_style = c.column_rule_style,
+            .column_rule_color = c.column_rule_color orelse c.column_ink,
+            .break_before = c.break_before,
+            .break_after = c.break_after,
+            .break_inside = c.break_inside,
+            .orphans = c.orphans,
+            .widows = c.widows,
+            .box_decoration_break = c.box_decoration_break,
+        };
+    }
 };
 
 /// What a box that clips asks of its clip and its scrollbars:
@@ -381,7 +431,7 @@ pub const Scrollbars = struct {
 pub const Scrolling = scroll.Properties;
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, text_spacing, text_wrap, emphasis };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, text_spacing, text_wrap, emphasis };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
@@ -389,6 +439,7 @@ fn parentOf(comptime name: Rare) ?Rare {
     return switch (name) {
         .more_layers, .scrollbars, .scrolling => .layers,
         .text_wrap, .emphasis => .text_spacing,
+        .columns => .table,
         else => null,
     };
 }
@@ -499,6 +550,7 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
         made.* = group;
         break :made made;
     };
+    if (name == .columns and made != null and s.lengths == null) s.lengths = &.{};
     if (comptime parentOf(name)) |parent| {
         if (made == null and !s.hasRare(parent)) return;
         var holder = s.rare(parent).*;
@@ -740,6 +792,23 @@ pub const Property = enum(u8) {
     scroll_margin_right,
     scroll_margin_bottom,
     scroll_margin_left,
+    column_width,
+    column_count,
+    column_em,
+    column_fill,
+    column_height,
+    column_wrap,
+    column_span,
+    column_rule_width,
+    column_rule_style,
+    column_rule_color,
+    column_ink,
+    break_before,
+    break_after,
+    break_inside,
+    orphans,
+    widows,
+    box_decoration_break,
     // The parts of a field that a longhand sets on its own, one side of the
     // padding or of a border's widths, after the fields. A part cascades on
     // its own, and goes over its field only where it ranks above the
@@ -799,6 +868,7 @@ pub const Property = enum(u8) {
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => true,
             .scrollbar_color => true,
+            .orphans, .widows => true,
             else => false,
         };
     }
@@ -1223,6 +1293,12 @@ pub const Value = union(enum) {
     snap_type: scroll.SnapType,
     snap_align: scroll.SnapAlign,
     snap_stop: scroll.snap.Stop,
+    column_fill: style.columns.Fill,
+    column_wrap: style.columns.Wrap,
+    column_span: style.columns.Span,
+    @"break": style.columns.Break,
+    break_inside: style.columns.Inside,
+    decoration_break: style.columns.Decoration,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -1345,7 +1421,10 @@ pub const Value = union(enum) {
             .{ scroll.Behavior, .scroll_behavior },                  .{ scroll.Overscroll, .overscroll },
             .{ scroll.SnapType, .snap_type },                        .{ scroll.SnapAlign, .snap_align },
             .{ scroll.snap.Stop, .snap_stop },                       .{ ?text.LanguageSystem, .font_language_override },
-            .{ style.ClipMargin.Side, .clip_margin },                .{ ?text.white_space_trim.Trim, .white_space_trim },
+            .{ style.ClipMargin.Side, .clip_margin },                .{ style.columns.Fill, .column_fill },
+            .{ style.columns.Wrap, .column_wrap },                   .{ style.columns.Span, .column_span },
+            .{ style.columns.Break, .@"break" },                     .{ style.columns.Inside, .break_inside },
+            .{ style.columns.Decoration, .decoration_break },        .{ ?text.white_space_trim.Trim, .white_space_trim },
             .{ style.text_decoration.Inset, .decoration_inset },     .{ ?*const OverflowSides, .text_overflow_strings },
             .{ ?*const text.emphasis.Mark, .text_emphasis_style },   .{ ?Emphasis.Tint, .text_emphasis_color },
             .{ ?text.autospace.Autospace, .text_autospace },         .{ ?text.emphasis.Position, .text_emphasis_position },
@@ -1369,7 +1448,8 @@ pub const agent: Style = .{};
 /// width computes to 0 (css-backgrounds-3 §border-width). `display` keeps
 /// zui's default in place of `inline`.
 pub const initial: Style = .{
-    .table = &.{ .caption_side = .top, .empty_cells = .show },
+    .table = &.{ .caption_side = .top, .empty_cells = .show, .columns = &.{ .orphans = 2, .widows = 2 } },
+    .lengths = &.{},
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .scrollbars = &.{ .scrollbar_color = .{} } },
     .text_spacing = &Spacing.initial,
     .direction = .row,
@@ -2272,10 +2352,10 @@ noinline fn setClipMargin(s: *Style, arena: Allocator, margin: style.ClipMargin)
 }
 
 /// Gives this style `lengths`, written into `arena`, or none when every
-/// part of it is zero.
+/// part of it is zero and the style has no columns.
 fn setLengths(s: *Style, arena: Allocator, lengths: style.Lengths) Allocator.Error!void {
     if (std.meta.eql(lengths, style.Lengths{})) {
-        s.lengths = null;
+        s.lengths = if (s.hasRare(.columns)) &.{} else null;
         return;
     }
     if (s.lengths) |found| if (std.meta.eql(found.*, lengths)) return;
@@ -2296,6 +2376,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
+        inline .orphans, .widows => |tag| if (@field(s.rare(.columns), @tagName(tag))) |count| .{ .level = count } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
@@ -2354,7 +2435,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color, .orphans, .widows => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(name) and field == null) return;
@@ -2549,13 +2630,18 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 }
 
 /// What the rare layout record of an element of this style holds past its
-/// fields, with the insets of `placement`, or null for none.
-fn recordLengths(s: *const Style, placement: *const Placement) ?style.Lengths {
+/// fields, with the insets of `placement`, written into `arena`, or null for
+/// none. Out of line, so that an element with neither keeps no room for it.
+noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
     const inset = placement.offsets();
     if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or std.meta.eql(s.containedSize(), style.IntrinsicSize{}))) return null;
-    var result: style.Lengths = if (s.lengths) |found| found.* else .{};
+    const result = try arena.create(style.Lengths);
+    result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
-    result.contained = if (s.table == null) .{} else s.containedSize();
+    if (s.table) |table| {
+        result.contained = s.containedSize();
+        if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
+    }
     return result;
 }
 
@@ -2638,12 +2724,16 @@ pub fn nextRecords(
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
-    const lengths = s.recordLengths(placement);
+    const lengths = if (s.lengths == null and s.table == null and !s.hasRare(.placement)) null else try s.recordLengths(arena, placement);
     if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node }) or
         s.align_main.isRare() or s.align_cross.isRare())
     {
         result.flexbox = flexbox;
-        if (lengths) |found| result.lengths = try Records.copyOne(arena, found);
+        if (lengths) |found| {
+            result.lengths = found;
+            // A container of columns starts a formatting context, as `Tape` has it.
+            if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
+        }
     }
 
     var record: Tape.Grid = .{

@@ -187,9 +187,16 @@ test "an inline box on a line that holds nothing stands at the top of the line, 
 }
 
 test "a flow root holds the float of a paragraph whose lines hold nothing (CSS 2.2 §10.6.7)" {
-    var window = try open(&.{ .{ .open = "f" }, .close }, ".p { display: flow-root } .f { float: left; width: 30px; height: 40px }");
+    const items: []const Item = &.{ .{ .open = "f" }, .close };
+    const sheet = ".p { white-space: normal } .f { float: left; width: 30px; height: 40px }";
+    var window = try open(items, sheet ++ ".p { overflow: hidden }");
     defer window.deinit();
     try testing.expectEqual(40, rectOf(&window, 1).h);
+    // The root of the page holds that of a paragraph that is none.
+    var plain = try open(items, sheet);
+    defer plain.deinit();
+    try testing.expectEqual(0, rectOf(&plain, 1).h);
+    try testing.expectEqual(40, rectOf(&plain, 0).h);
 }
 
 test "an atomic inline out of flow takes no room on the line, and stands where the pen was (CSS 2.2 §9.7)" {
@@ -607,10 +614,16 @@ test "a float after a forced break stands on the line that the break starts (CSS
 }
 
 test "a line that holds a float alone after a forced break has no height (CSS 2.2 §9.4.2)" {
-    var window = try open(&.{ .{ .text = "a\n" }, .{ .open = "f" }, .close }, ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }");
+    const items: []const Item = &.{ .{ .text = "a\n" }, .{ .open = "f" }, .close };
+    const sheet = ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }";
+    var window = try open(items, sheet);
     defer window.deinit();
     try testing.expectEqual(16, rectOf(&window, 4).y);
-    try testing.expectEqual(20, rectOf(&window, 1).h);
+    try testing.expectEqual(16, rectOf(&window, 1).h);
+    // A paragraph that starts a context of its own holds the float.
+    var held = try open(items, sheet ++ ".p { overflow: hidden }");
+    defer held.deinit();
+    try testing.expectEqual(20, rectOf(&held, 1).h);
 }
 
 test "the lines after a paragraph that loses its float take the room it had" {

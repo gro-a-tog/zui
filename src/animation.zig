@@ -12,6 +12,7 @@ const hit = @import("hit.zig");
 const looks = @import("looks.zig");
 const motion = @import("motion.zig");
 const scene = @import("scene.zig");
+const scene_fragments = @import("scene/fragments.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -1962,6 +1963,7 @@ fn rewrite(core: *Core, element: Moved) bool {
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
     const segment = &core.scene.segments.items[views.items(.segment)[element.view]];
+    if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
 }
@@ -2095,6 +2097,9 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     if (target.record == Tape.Target.no_record) return recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
+    if (tape.transforms != null) {
+        if (scene_fragments.repaint(tape, segment, node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |changed| return changed or recolored;
+    }
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }
 

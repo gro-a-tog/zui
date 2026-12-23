@@ -623,14 +623,34 @@ pub const Fragment = struct {
 /// What `text-box-trim` leaves of a paragraph's line boxes (css-inline-3
 /// §5.3): how far above the baseline of its first line the content box
 /// starts, and how far below the baseline of its last line it ends, in
-/// device pixels, each null for an edge that is not cut. `text-box-edge`
+/// device pixels, each `none` for an edge that is not cut. `text-box-edge`
 /// chooses the metric of the font that each is (§5.2).
 pub const Trim = struct {
-    over: ?f32 = null,
-    under: ?f32 = null,
+    over: Distance = .none,
+    under: Distance = .none,
+    /// The same edges for a line that starts or ends a column, where an
+    /// element around the text trims that side.
+    column_over: Distance = .none,
+    column_under: Distance = .none,
+
+    /// A distance from a baseline in the four bytes of its `f32`. Every
+    /// paragraph copies a `Trim`, which fits one vector register so.
+    pub const Distance = enum(u32) {
+        /// The bits of a NaN, which no distance has.
+        none = std.math.maxInt(u32),
+        _,
+
+        pub fn unwrap(distance: Distance) ?f32 {
+            return if (distance == .none) null else @bitCast(@backingInt(distance));
+        }
+
+        pub fn fromPixels(pixels: f32) Distance {
+            return @fromBackingInt(@as(u32, @bitCast(pixels)));
+        }
+    };
 
     pub fn isNone(trim: Trim) bool {
-        return trim.over == null and trim.under == null;
+        return trim.over == .none and trim.under == .none;
     }
 };
 
@@ -690,6 +710,9 @@ pub const Lines = struct {
     /// layout with floats left, which only a paragraph with floats reads.
     float_sizes: std.ArrayList(geometry.Size) = .empty,
     own: std.ArrayList(float.Area) = .empty,
+    /// How much further down each of those goes than the flow puts it, where
+    /// the columns around take it over a break. Empty where none does.
+    float_drops: std.ArrayList(f32) = .empty,
     /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
     areas: std.ArrayList(float.Area) = .empty,
     /// How far the paragraph's lines start in from its start edge, in
@@ -783,6 +806,7 @@ pub const Lines = struct {
         lines.gaps.deinit(gpa);
         lines.first_boxes.deinit(gpa);
         lines.float_sizes.deinit(gpa);
+        lines.float_drops.deinit(gpa);
         lines.own.deinit(gpa);
         lines.areas.deinit(gpa);
         lines.* = undefined;
@@ -901,8 +925,8 @@ pub const Lines = struct {
         const items = lines.lines.items;
         if (items.len == 0) return;
         const last = items[items.len - 1];
-        const start = if (lines.trim.over) |over| items[0].top + items[0].baseline - over else 0;
-        const end = if (lines.trim.under) |under| last.height - last.baseline - under else 0;
+        const start = if (lines.trim.over.unwrap()) |over| items[0].top + items[0].baseline - over else 0;
+        const end = if (lines.trim.under.unwrap()) |under| last.height - last.baseline - under else 0;
         lines.size.h -= start + end;
         if (start == 0) return;
         for (items) |*line| line.top -= start;
@@ -1309,7 +1333,8 @@ pub const Lines = struct {
     /// goes to the top of its line where the room there holds it beside the
     /// content before it, and to the top of the next line otherwise. The height
     /// holds the floats unless the walk of the block formatting context asked
-    /// for it. Floats past the lines a clamp keeps go below, outside the height.
+    /// for it or a clamp counts the lines, whose floats make no box taller
+    /// (css-overflow-4 §5). Floats past the lines a clamp keeps go below.
     fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
@@ -1386,7 +1411,8 @@ pub const Lines = struct {
             last.height = 0;
             top = last.top;
         }
-        const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
+        const is_apart = lines.is_asked or lines.wrapping.isClamped();
+        const total = if (is_apart) top else @max(top, float.lowest(lines.own.items));
         while (floats.peek()) |unit| {
             lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
             floats.advance();
@@ -1409,7 +1435,8 @@ pub const Lines = struct {
     /// flow puts its top at `top`, among the floats placed before it, as
     /// `float.place` does, and has the lines after it go around it.
     fn placeFloat(lines: *Lines, side: style.Float, size: geometry.Size, top: f32, limit: f32) void {
-        const area = float.place(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top }, 0, limit);
+        const drop = if (lines.own.items.len < lines.float_drops.items.len) lines.float_drops.items[lines.own.items.len] else 0;
+        const area = float.placeLower(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top }, 0, limit, drop);
         lines.own.appendAssumeCapacity(area);
         lines.areas.appendAssumeCapacity(area);
     }
@@ -3305,6 +3332,8 @@ pub const Scratch = struct {
     /// The paragraphs layout found in the tape it lays out, which is the
     /// tape or a part of it.
     found: std.ArrayList(Found) = .empty,
+    /// Whether one of them has a float on its lines.
+    has_floats: bool = false,
     /// What building a paragraph's content works in.
     opportunities: std.ArrayList(line_break.Break) = .empty,
     edges: std.ArrayList(Edge) = .empty,
@@ -3340,6 +3369,7 @@ pub const Scratch = struct {
         copy_nodes: std.ArrayList(u32) = .empty,
         before: std.ArrayList(u32) = .empty,
         found: std.ArrayList(Found) = .empty,
+        has_floats: bool = false,
 
         /// Exchanges what the level holds with what `scratch` gathers in,
         /// as `std.mem.swap` exchanges two values.
@@ -3349,6 +3379,7 @@ pub const Scratch = struct {
             std.mem.swap(std.ArrayList(u32), &level.copy_nodes, &scratch.copy_nodes);
             std.mem.swap(std.ArrayList(u32), &level.before, &scratch.before);
             std.mem.swap(std.ArrayList(Found), &level.found, &scratch.found);
+            std.mem.swap(bool, &level.has_floats, &scratch.has_floats);
         }
 
         fn deinit(level: *Level, gpa: Allocator) void {
@@ -5258,6 +5289,30 @@ test "a clamp hides an atomic inline on a line it cut, with the text inside it (
     defer testing.allocator.free(glyphs);
     // Four glyphs on the first line, and four and an ellipsis on the second.
     try testing.expectEqual(9, glyphs.len);
+}
+
+/// A paragraph that a sheet clamps to two lines, with a tall float on its
+/// first line.
+const ClampedFloat = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ClampedFloat, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .fill });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .display = .block, .classes = comptime &.{.fromName("clamp")} }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 200 }, .float = .left }));
+        ui.write("ab cd ef gh ij kl", .{});
+    }
+};
+
+test "a float on the lines of a clamped paragraph makes it no taller (css-overflow-4 §5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ClampedFloat, .{}, .{ .size = .{ .w = 400, .h = 400 }, .sheet =
+        \\.clamp { font-size: 16px; width: 58px; line-clamp: 2 }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(32, window.core.tapeOf(Core.root).nodes.items(.rect)[1].h);
 }
 
 fn declareClipped(ui: *Ui, props: TestProps) void {

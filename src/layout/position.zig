@@ -19,6 +19,7 @@ const alignment = @import("alignment.zig");
 const grid_area = @import("grid_area.zig");
 const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
+const fragments = @import("fragments.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 
@@ -58,6 +59,9 @@ pub const Scratch = struct {
     hidden: std.ArrayList(u32) = .empty,
     /// Written by layout: the elements out of flow, in declaration order.
     outs: std.ArrayList(u32) = .empty,
+    /// Written by layout: whether the tape has columns, which cut what is in
+    /// flow before what is out of it is placed.
+    is_cut: bool = false,
     /// Written by layout: the sticky elements, in declaration order.
     stickies: std.ArrayList(Sticky) = .empty,
     /// Scratch of layout: a part of the tape laid out on its own, the
@@ -517,6 +521,19 @@ fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Sl
     return rect;
 }
 
+/// `containingBlock` of an `absolute` or `fixed` element in a tape with
+/// columns.
+noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
+    const nodes = tape.nodes.slice();
+    if (containerPastSpans(scratch, tape, n, position)) |at| {
+        const rect = exactRect(scratch, nodes, at);
+        const padding_box = inside(rect, nodes.items(.paint)[at].border_widths);
+        if (tape.grids.items.len == 0) return padding_box;
+        return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, inside(rect, nodes.items(.layout)[at].padding), space.scale);
+    }
+    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    return initialBlock(space, nodes.items(.rect)[0]);
+}
 /// The containing block of an element of the top layer that stands against
 /// the window, whatever stands around it (css-position-4 §2): the window's
 /// viewport, as `containingBlock` gives a nested view's `fixed` element,
@@ -540,6 +557,27 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
         if (position == .absolute and scratch.positionOf(at) != .static) return at;
         if (isTransformContainer(tape, at)) return at;
         if (at == 0) return null;
+    }
+}
+
+/// `containerAround` in a tape with columns, whose layout and paint ask it.
+/// The containing block of an element that spans the columns is their
+/// container (css-multicol-1 §6.1), so what stands between the two contains
+/// nothing of the element.
+pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
+    if (n == 0) return null;
+    const columns = tape.columnScratch().?;
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (true) {
+        if (position == .absolute and scratch.positionOf(at) != .static) return at;
+        if (isTransformContainer(tape, at)) return at;
+        if (at == 0) return null;
+        const spanned = columns.spannedBy(&rareLayoutOf(tape, at));
+        at = parents[at];
+        if (spanned) |container| while (!columns.isSpanned(&rareLayoutOf(tape, at), container)) {
+            at = parents[at];
+        };
     }
 }
 
@@ -627,6 +665,7 @@ pub fn run(
     // against in a view mounted in another.
     scratch.viewport = if (comptime std.meta.hasMethod(@TypeOf(context), "viewport")) context.viewport() else null;
 
+    scratch.is_cut = if (tape.layout_scratch.?.columns) |columns| columns.is_running else false;
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
@@ -647,7 +686,10 @@ pub fn run(
     }
 
     var size: geometry.Size = undefined;
-    if (scratch.outs.items.len == 0) {
+    if (scratch.is_cut) {
+        @branchHint(.unlikely);
+        size = try runCut(Error, scratch, tape, space, context, leafSize) orelse return .{};
+    } else if (scratch.outs.items.len == 0) {
         // Through a leaf type of its own, so that the passes keep the one caller
         // with `context` that LLVM inlines: a second costs the benchmark's text
         // scene about 2,000 instructions a frame, on tapes that position nothing.
@@ -675,6 +717,54 @@ pub fn run(
     if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
     if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, kept);
     return size;
+}
+
+/// Lays out a tape with columns: what is in flow, which is cut before what is
+/// out of flow takes its place from it, and then each element out of flow,
+/// cut before the next, which may stand in it. Returns the root's size with
+/// its margins, or null where the passes have to run again.
+noinline fn runCut(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!?geometry.Size {
+    const has_grid = tape.grids.items.len != 0;
+    if (has_grid) try grid_area.gather(scratch, tape);
+    try gather(scratch, tape, 0);
+    const size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
+    try fragments.cutFlow(tape, space.scale, &.{});
+    const columns = tape.layout_scratch.?.columns.?;
+    if (columns.is_changed and !columns.is_last) return null;
+    try moveRelative(scratch, tape, 0, @intCast(tape.nodes.len), space);
+    for (scratch.outs.items) |n| {
+        if (has_grid) try grid_area.markEmpty(scratch, tape, n);
+        try placeOut(.columns, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize);
+        try cutOut(scratch, tape, n, space);
+    }
+    try hideCutAway(scratch, tape);
+    return size;
+}
+
+/// Cuts element `n`, which is out of flow and placed, in the columns that
+/// hold its containing block (css-break-3 §4.4), and moves what is relative
+/// in it, which goes after the cut.
+noinline fn cutOut(scratch: *Scratch, tape: *Tape, n: u32, space: layout.Space) Allocator.Error!void {
+    const record = scratch.recordOf(n).?;
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
+    const inset = record.inset;
+    const is_static: [2]bool = .{
+        resolveLength(inset.left, offsets.left, 0) == null and resolveLength(inset.right, offsets.right, 0) == null,
+        resolveLength(inset.top, offsets.top, 0) == null and resolveLength(inset.bottom, offsets.bottom, 0) == null,
+    };
+    const is_placed = record.position == .absolute or record.position == .fixed;
+    try fragments.cutOut(tape, space.scale, n, .{
+        .around = if (is_placed) containerPastSpans(scratch, tape, n, record.position) else null,
+        .is_static = if (is_placed) is_static else .{ false, false },
+    });
+    try moveRelative(scratch, tape, n, tape.nodes.items(.end)[n], space);
 }
 
 /// Notes the elements whose `display` is `none` and that are inside no
@@ -1130,8 +1220,15 @@ const Against = enum {
     boxes,
     /// A box or the grid area of one.
     grids,
+    /// Either, on a tape with columns, which something may span.
+    columns,
     /// The window, as an element of the top layer, which `placeTop` lays out.
     window,
+
+    /// Whether a grid of `tape` may set where an element stands.
+    inline fn hasGrid(comptime against: Against, tape: *const Tape) bool {
+        return against == .grids or (against == .columns and tape.grids.items.len != 0);
+    }
 };
 
 /// Places the elements out of flow of a tape with a grid, whose areas `gather`
@@ -1190,7 +1287,11 @@ fn placeOut(
         else => {},
     };
     try gather(scratch, tape, n);
-    const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(against, scratch, tape, nodes, n, record.position, space);
+    const cb = switch (against) {
+        .boxes, .grids => containingBlock(against, scratch, tape, nodes, n, record.position, space),
+        .columns => blockPastSpans(scratch, tape, n, record.position, space),
+        .window => topBlock(scratch, space, nodes.items(.rect)[0]),
+    };
     const rects = nodes.items(.rect);
     const flexbox = rareLayoutOf(tape, n);
 
@@ -1214,7 +1315,7 @@ fn placeOut(
     // of its parent's content box, which is where the room it may take
     // across starts.
     const parent = boxParent(tape, n);
-    const content = if (against == .grids) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
+    const content = if (against.hasGrid(tape)) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
     const start: Point = .{ .x = content.x - cb.x, .y = content.y - cb.y };
 
     const root = &scratch.part.nodes.items(.layout)[0];
@@ -1283,7 +1384,7 @@ fn placeOut(
         placed = scratch.part.nodes.items(.rect)[0];
     }
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
-    try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// Takes the `flex` of the element whose part `gather` made last: a box out
@@ -1348,7 +1449,7 @@ fn placeAnchored(
     const target = rects[anchorOf(tape, n, anchored)];
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
     copyBack(scratch, tape, wayTo(.{ .x = at.x, .y = at.y }, .{ .x = placed.x, .y = placed.y }, space.scale));
-    try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    if (!scratch.is_cut) try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// The insets and the margins that anchored element `n` keeps from its
@@ -1497,7 +1598,7 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
     const bottom = resolveLength(record.inset.bottom, offsets.bottom, cb.h);
     const parent = boxParent(tape, n);
     // The box of `staticBox`, from the columns that are at hand here.
-    const content = if (against == .grids) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
+    const content = if (against.hasGrid(tape)) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
     const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0, true);
     const down = along(own.height, cb.h, top, bottom, 0, 0, false);
     var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
@@ -1536,19 +1637,27 @@ fn isMarkerOnRight(tape: *const Tape, n: u32) bool {
 /// holds no text in flow, or `context` gives no baseline for it.
 fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32) ?f32 {
     const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const payloads = nodes.items(.payload);
-    const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
-    const layouts = nodes.items(.layout);
     const part = scratch.part.nodes.slice();
     if (part.len < 2 or part.items(.kind)[1] != .text) return null;
     const own = part.items(.rect)[1];
     const own_line = layout.leafBaselines(context, @fromBackingInt(n + 1), own.w) orelse return null;
     const below_top = own.y - part.items(.rect)[0].y + part.items(.layout)[1].padding.top + own_line.first;
+    const c = firstTextIn(scratch, tape, item) orelse return null;
+    const padding = nodes.items(.layout)[c].padding;
+    const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
+    return rects[c].y + padding.top + line.first - below_top - margin_top;
+}
+
+/// The first text in flow inside element `item` that has a line box, which a
+/// marker of `item` stands beside, or null.
+pub fn firstTextIn(scratch: *const Scratch, tape: *const Tape, item: u32) ?u32 {
+    const kinds = tape.nodes.items(.kind);
+    const payloads = tape.nodes.items(.payload);
+    const ends = tape.nodes.items(.end);
     var c = item + 1;
     while (c < ends[item]) {
-        if (c == n or scratch.positionOf(c).isOutOfFlow() or scratch.isHidden(ends, c) or isFloating(tape, c)) {
+        if (scratch.positionOf(c).isOutOfFlow() or scratch.isHidden(ends, c) or isFloating(tape, c)) {
             c = ends[c];
             continue;
         }
@@ -1557,9 +1666,7 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
                 c += 1;
                 continue;
             }
-            const padding = layouts[c].padding;
-            const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
-            return rects[c].y + padding.top + line.first - below_top - margin_top;
+            return c;
         }
         c += 1;
     }
