@@ -39,8 +39,9 @@ const Renderer = run_test.Renderer(Backend);
 const batch_size = 16;
 
 /// How long a worker may print nothing before the test it runs counts as
-/// hung.
-const test_timeout_seconds = 30;
+/// hung. A debug build needs over 20 seconds for some tests on a machine
+/// with three times the load it has cores for.
+const test_timeout_seconds = 180;
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
