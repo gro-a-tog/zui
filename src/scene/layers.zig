@@ -394,8 +394,12 @@ pub fn tilesAlong(repeat: style.paint.Repeat, start: f32, length: f32, position:
         .space => {
             const fits = @floor(length / tile);
             if (fits < 2) return .{ .first = position, .step = tile, .count = 1 };
-            const gap = (length - fits * tile) / (fits - 1);
-            return .{ .first = start, .step = tile + gap, .count = @min(@as(u32, @trunc(fits)), max_tiles) };
+            // The tiles go on at the same gaps to the ends of the box they
+            // paint in.
+            const step = tile + (length - fits * tile) / (fits - 1);
+            const first = start - @ceil((start - paint_start) / step) * step;
+            const count = @ceil((paint_start + paint_length - first) / step);
+            return .{ .first = first, .step = step, .count = @trunc(std.math.clamp(count, 0, max_tiles)) };
         },
         .repeat, .round => {
             const back = @ceil((position - paint_start) / tile);
@@ -1100,6 +1104,9 @@ test tilesAlong {
     // `space` puts whole tiles at both ends with the space between them.
     try testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 3 }, tilesAlong(.space, 0, 100, 0, 30, 0, 100));
     try testing.expectEqual(Tiles{ .first = 30, .step = 20, .count = 1 }, tilesAlong(.no_repeat, 0, 100, 30, 20, 0, 100));
+    // Tiles that spread out go on under a border at the same gaps.
+    const under = tilesAlong(.space, 35, 65, 35, 30, 0, 135);
+    try std.testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 4 }, under);
 }
 
 /// The color the ramps of `records`, a gradient drawn across one tile from
