@@ -411,6 +411,52 @@ test "pseudo-classes the tree cannot answer, pseudo-elements, namespaces and col
     try outline.expect(":not(:hover) > td {}", &.{"td"});
 }
 
+test "a prefix, a default namespace and *| pick elements and attributes by namespace (css-namespaces-3 §css-qnames)" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .tag = "p", .name = "program", .attributes = &.{.{ "n", "1" }} },
+        .{ .depth = 1, .tag = "p", .name = "a", .namespace = "a", .classes = &.{"c"} },
+        .{ .depth = 1, .tag = "q", .name = "aq", .namespace = "a", .namespaced_attributes = &.{.{ "b", "n", "1" }} },
+        .{ .depth = 1, .tag = "p", .name = "b", .namespace = "b", .classes = &.{"c"} },
+        .{ .depth = 1, .tag = "p", .name = "none", .namespace = "", .attributes = &.{.{ "n", "2" }} },
+    });
+    defer outline.deinit(testing.allocator);
+    // With no default, a type selector names every namespace, and an element
+    // that declares none is in the default one.
+    try outline.expect("p {}", &.{ "program", "a", "b", "none" });
+    try outline.expect("|p {}", &.{ "program", "none" });
+    try outline.expect("@namespace url(a); p {}", &.{ "program", "a" });
+    try outline.expect("@namespace url(a); *|p {}", &.{ "program", "a", "b", "none" });
+    try outline.expect("@namespace url(a); |p {}", &.{"none"});
+    // The default reaches a compound with no type selector.
+    try outline.expect("@namespace url(a); .c {}", &.{"a"});
+    try outline.expect("@namespace \"b\"; .c {}", &.{"b"});
+    try outline.expect("@namespace b url(b); b|p {}", &.{"b"});
+    try outline.expect("@namespace b url(b); b|* {}", &.{"b"});
+    // A name is compared exactly, a prefix that is not declared makes the
+    // selector invalid, and the last of two rules for one prefix holds.
+    try outline.expect("@namespace b url(B); b|p {}", &.{});
+    try testing.expectError(error.ParseCss, outline.expect("@namespace b url(b); B|p {}", &.{}));
+    try outline.expect("@namespace x url(a); @namespace x url(b); x|p {}", &.{"b"});
+    // The default is not for attributes (§prefixes).
+    try outline.expect("@namespace url(b); *|*[n] {}", &.{ "program", "none" });
+    try outline.expect("@namespace b url(b); [b|n] {}", &.{"aq"});
+    try outline.expect("[*|n=\"1\"] {}", &.{ "program", "aq" });
+    // One inside :is() or :not() takes the default only where it names a
+    // type (selectors-4 §type-nmsp).
+    try outline.expect("@namespace url(a); *|*:is(.c) {}", &.{ "a", "b" });
+    try outline.expect("@namespace url(a); *|*:not(*) {}", &.{ "b", "none" });
+}
+
+test "each sheet inside a window's text has the namespaces of its own rules (css-namespaces-3 §scope)" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .tag = "p", .name = "a", .namespace = "a" },
+        .{ .depth = 1, .tag = "p", .name = "b", .namespace = "b" },
+    });
+    defer outline.deinit(testing.allocator);
+    try outline.expect("@-zui-sheet { @namespace url(a); } @-zui-sheet { @namespace url(b); p {} }", &.{"b"});
+    try outline.expect("@-zui-sheet { @namespace url(a); } p {}", &.{ "a", "b" });
+}
+
 test ":lang() and :dir() read the language and the direction an element takes from the elements around it" {
     var outline: Outline = try .init(testing.allocator, &.{
         .{ .depth = 0, .name = "root" },

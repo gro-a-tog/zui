@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* rect() measures from the top left corner of the border box, auto stands
+   for an edge, the older syntax has no commas, and clip does nothing to an
+   element that is not absolutely positioned. */
+.page { position: relative; width: 400px; height: 300px }
+.tile { position: absolute; width: 80px; height: 80px; border: 8px solid #1d4ed8; background-color: #bfdbfe }
+.in { width: 90px; height: 30px; background-color: #ea580c }
+.all { left: 16px; top: 16px; clip: rect(10px, 70px, 60px, 4px) }
+.auto { left: 116px; top: 16px; clip: rect(auto, 50px, auto, auto) }
+.spaces { left: 216px; top: 16px; clip: rect(20px 60px 70px 20px) }
+.outside { left: 16px; top: 116px; clip: rect(-10px, 120px, 40px, 0) }
+.relative { position: relative; left: 116px; top: 116px; clip: rect(10px, 20px, 20px, 10px) }
+.empty { left: 216px; top: 116px; clip: rect(40px, 60px, 20px, 0) }
+.percent { left: 16px; top: 208px; clip: rect(10%, 50px, 50px, 0) }
+.round { left: 216px; top: 208px; border-radius: 30px; clip: rect(0, 60px, 60px, 0) }
+</style>
+<div class="page">
+  <div class="tile all"><div class="in"></div></div>
+  <div class="tile auto"><div class="in"></div></div>
+  <div class="tile spaces"><div class="in"></div></div>
+  <div class="tile outside"><div class="in"></div></div>
+  <div class="tile relative"><div class="in"></div></div>
+  <div class="tile empty"><div class="in"></div></div>
+  <div class="tile percent"><div class="in"></div></div>
+  <div class="tile round"><div class="in"></div></div>
+</div>
