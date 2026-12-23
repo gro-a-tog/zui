@@ -398,9 +398,16 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 /// nearest transform container for a `fixed` one (css-position-3 §2.1,
 /// css-transforms-1 §2). Null for the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
-    const parents = tape.nodes.items(.parent);
-    if (tape.declaredTransforms().len == 0) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
+    if (tape.declaredTransforms().len != 0) return transformedAround(scratch, tape, n, position);
+    return if (position == .absolute) positionedAround(scratch, tape.nodes.items(.parent), n) else null;
+}
+
+/// `containerAround` for a tape that declares some of CSS's 3D space. Out
+/// of line, since most tapes declare none, and in line its calls cost each
+/// absolute box of those the registers they save.
+noinline fn transformedAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     if (n == 0) return null;
+    const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (true) : (at = parents[at]) {
         if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
@@ -440,7 +447,7 @@ fn isTransformable(tape: *const Tape, n: u32) bool {
 
 /// Whether the `will-change` of element `n`, whose position is `position`,
 /// makes it a stacking context (css-will-change-1 section 3).
-fn willMakeContext(tape: *const Tape, n: u32, position: style.Position) bool {
+noinline fn willMakeContext(tape: *const Tape, n: u32, position: style.Position) bool {
     const will = willChangeOf(tape, n);
     if (will == style.WillChange.none) return false;
     return will.makes_context or (will.transforms and isTransformable(tape, n)) or
@@ -1570,6 +1577,15 @@ pub fn cutOf(tape: *const Tape, n: u32) ?Rect {
     return path.inset.within(tape.nodes.items(.rect)[n]);
 }
 
+/// Whether `decor`, which has a clip path, makes its element a stacking
+/// context. Notes in `scratch` one whose path is a `clip`, which cuts the
+/// element in place.
+noinline fn isFadedOrCut(scratch: *Scratch, decor: *const Tape.Decor) bool {
+    const is_group = decor.isGroup();
+    if (!is_group) scratch.has_cuts = true;
+    return decor.opacity < 1 or is_group;
+}
+
 /// The opacity of element `n`, between 0 and 1.
 fn opacityOf(tape: *const Tape, n: u32) f32 {
     const found = tape.decorOf(n) orelse return 1;
@@ -1732,20 +1748,20 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
         const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
         const is_faded = decor_node == n and faded: {
-            const is_group = decors[d].isGroup();
-            if (decors[d].effect.clip_path != null and !is_group) scratch.has_cuts = true;
-            break :faded decors[d].opacity < 1 or is_group;
+            if (decors[d].effect.clip_path != null) break :faded isFadedOrCut(scratch, &decors[d]);
+            break :faded decors[d].opacity < 1 or decors[d].isGroup();
         };
         // css-transforms-1 section 2 and css-transforms-2 section 3.1: an
         // element with a plane, and one that contains what is positioned
         // inside it by what it declares of 3D space, makes a stacking
         // context, which keeps what its plane draws together.
-        const position: style.Position = if (record) |found| found.position else .static;
-        const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n) or willMakeContext(tape, n, position));
+        const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n) or
+            willMakeContext(tape, n, if (record) |found| found.position else .static));
         if (record_node == n) r += 1;
         if (decor_node == n) d += 1;
         if (transform_node == n) t += 1;
         if (n == 0 or scratch.isHidden(ends, n) or rareLayoutOf(tape, n).display == .contents) continue;
+        const position: style.Position = if (record) |found| found.position else .static;
         const z_index: ?i32 = if (record) |found| found.z_index else null;
         // css-position-3 section 4: a level makes a positioned element a
         // stacking context, as it does a flex or grid item, and `fixed` and
@@ -2044,19 +2060,14 @@ const Planner = struct {
     fn member(planner: *Planner, comptime has_cuts: bool, index: u32, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
-        if (stacked.proxy != none) return planner.proxy(stacked, around, alpha);
+        if (stacked.proxy != none) return planner.proxy(has_cuts, stacked, around, alpha);
         const mark = scratch.pending.items.len;
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
         if (has_cuts) {
             try planner.pushCuts(stacked.node, around);
         } else if (planner.tape.clips.items.len != 0) {
-            var walk: Applying = .init(scratch, planner.tape, stacked.node);
-            while (walk.next()) |outer| {
-                if (outer.node == around) break;
-                const clip = scratch.clip_of.items[outer.node];
-                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
-            }
+            try planner.pushClips(stacked.node, around);
         }
         var opened: u32 = 0;
         var i = scratch.pending.items.len;
@@ -2097,6 +2108,18 @@ const Planner = struct {
         try planner.step(.copy, pending);
     }
 
+    /// Pushes the clips that apply to element `n` between it and `around`,
+    /// from the innermost out.
+    inline fn pushClips(planner: *Planner, n: u32, around: u32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        var walk: Applying = .init(scratch, planner.tape, n);
+        while (walk.next()) |outer| {
+            if (outer.node == around) break;
+            const clip = scratch.clip_of.items[outer.node];
+            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+        }
+    }
+
     /// Pushes what cuts element `n` between it and `around`, from the
     /// innermost out: the clips that apply to it, and every element that
     /// `clip` cuts, which cuts what it holds wherever its containing block is
@@ -2117,19 +2140,19 @@ const Planner = struct {
     /// clips that apply to its slot's content: the slot's own, when the
     /// slot is not `around`, whose run is open already, and those between
     /// the slot and `around`. No clip applies to a `fixed` element.
-    fn proxy(planner: *Planner, stacked: Stacked, around: u32, alpha: f32) Allocator.Error!void {
+    fn proxy(planner: *Planner, comptime has_cuts: bool, stacked: Stacked, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const slot = stacked.node;
         const mark = scratch.pending.items.len;
         if (stacked.position != .fixed and slot != around) {
             if (scratch.clip_of.items[slot] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[slot]);
-            try planner.pushCuts(slot, around);
+            if (has_cuts) try planner.pushCuts(slot, around) else try planner.pushClips(slot, around);
         }
         var opened: u32 = 0;
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.copy(scratch.pending.items[i]);
+            if (has_cuts) try planner.copy(scratch.pending.items[i]) else try planner.step(.copy, scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
