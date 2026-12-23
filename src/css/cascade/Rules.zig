@@ -940,6 +940,9 @@ pub const Feature = enum {
     scrolling,
     /// A rule sets `text-overflow`, which no element hands down.
     text_overflow,
+    /// A rule sets `white-space-trim`, which the paragraphs read from the
+    /// records of their boxes.
+    white_space_trim,
     /// A rule sets `line-clamp`, which counts the lines of one formatting
     /// context.
     line_clamp,
@@ -969,6 +972,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
         } else false,
         .text_overflow => rules.sets.contains(.text_overflow),
+        .white_space_trim => rules.sets.contains(.white_space_trim),
         .line_clamp => rules.sets.contains(.line_clamp),
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;
@@ -1642,6 +1646,12 @@ const Builder = struct {
     /// Whether a custom property's value holds a system color or
     /// `light-dark()`, which a `var()` may take.
     has_scheme_customs: bool = false,
+    /// Whether a declaration names a trim of `white-space-trim`. Where none
+    /// does, the `none` that `white-space` resets it to applies nothing.
+    is_trimming: bool = false,
+    /// Whether a declaration aligns the last line of a block by itself. Where
+    /// none does, the `auto` that `text-align` resets it to applies nothing.
+    aligns_last: bool = false,
     has_control_colors: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
@@ -2036,6 +2046,8 @@ const Builder = struct {
         b.scheme_rules = try .initEmpty(b.gpa, sheet.rules.len);
         b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.declarations) |d| {
+            if (isTrimming(sheet, d)) b.is_trimming = true;
+            if (isAligningLast(sheet, d)) b.aligns_last = true;
             if (d.property != .custom) continue;
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
             if (needs.contains(.viewport)) b.has_viewport_customs = true;
@@ -2129,6 +2141,7 @@ const Builder = struct {
         if (value.len == 1 and value[0].tag == .ident) {
             const word = value[0].loc.slice(b.sheet.source);
             if (Style.Value.keyword(word)) |keyword| return .{ .keyword = keyword };
+            if (std.mem.startsWith(u8, mapping.property, "text-align") and tokenizer.eqlKeyword(word, "match-parent")) return .{ .keyword = .match_parent };
             // `bolder` and `lighter` step from the inherited weight, and
             // `smaller` and `larger` are of the parent's font size.
             if (std.mem.eql(u8, mapping.property, "font-weight") and needsOf(value, b.sheet.source, .font_weight).count() != 0) return .contextual;
@@ -2382,6 +2395,7 @@ const Builder = struct {
     }
 
     fn add(b: *Builder, property: Style.Property, is_important: bool, order: u22, value: Style.Value) Allocator.Error!void {
+        if (b.isIdle(property)) return;
         try b.values.append(b.gpa, value);
         try b.applications.append(b.gpa, .{
             .property = property,
@@ -2391,7 +2405,18 @@ const Builder = struct {
         });
     }
 
+    /// Whether `property` holds its initial value in every element, though a
+    /// shorthand of it is declared.
+    fn isIdle(b: *const Builder, property: Style.Property) bool {
+        return switch (property) {
+            .white_space_trim => !b.is_trimming,
+            .text_align_last => !b.aligns_last,
+            else => false,
+        };
+    }
+
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
+        if (b.isIdle(property)) return;
         // A `var()` may bring a system color or `light-dark()` where a
         // custom property holds one, so the value needs the scheme.
         var all = needs;
@@ -2434,6 +2459,37 @@ pub fn isControlColor(d: Sheet.Declaration) bool {
 pub fn isUserSelect(d: Sheet.Declaration) bool {
     const name = d.property.text() orelse return false;
     return std.mem.eql(u8, name, user_select.name);
+}
+
+/// Whether `d` may give an element a `white-space-trim` other than `none`:
+/// whether it is that property, `white-space` or a custom property, and its
+/// value names a trim.
+fn isTrimming(sheet: *const Sheet, d: Sheet.Declaration) bool {
+    if (d.property != .custom) {
+        const name = d.property.text() orelse return false;
+        if (!std.mem.startsWith(u8, name, "white-space")) return false;
+    }
+    for (sheet.tokens[d.value.start..d.value.end]) |token| {
+        if (token.tag == .ident and std.ascii.startsWithIgnoreCase(token.loc.slice(sheet.source), "discard-")) return true;
+    }
+    return false;
+}
+
+/// Whether `d` may give an element a `text-align-last` other than `auto`:
+/// whether it is that property, or `text-align` or a custom property whose
+/// value names one of the two keywords that set both.
+fn isAligningLast(sheet: *const Sheet, d: Sheet.Declaration) bool {
+    if (d.property != .custom) {
+        const name = d.property.text() orelse return false;
+        if (std.mem.eql(u8, name, "text-align-last")) return true;
+        if (!std.mem.eql(u8, name, "text-align")) return false;
+    }
+    for (sheet.tokens[d.value.start..d.value.end]) |token| {
+        if (token.tag != .ident) continue;
+        const word = token.loc.slice(sheet.source);
+        if (tokenizer.eqlKeyword(word, "match-parent") or tokenizer.eqlKeyword(word, "justify-all")) return true;
+    }
+    return false;
 }
 
 /// Whether `tokens` are a value `caret-color` or `accent-color` takes:

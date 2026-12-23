@@ -497,6 +497,7 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
 /// or a mask, an image's stops, a clip path or a list of filters. Such a
 /// value keeps its class, since the tape points into it.
 fn holdsLists(value: Style.Value) bool {
+    @setEvalBranchQuota(10_000);
     return switch (value) {
         inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),
     };

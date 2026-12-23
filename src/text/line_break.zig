@@ -10,6 +10,10 @@ const table = @import("line_break/table.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
 const hyphenation = @import("hyphenation.zig");
+const white_space = @import("white_space.zig");
+const strictness = @import("line_break/strictness.zig");
+
+pub const Strictness = strictness.Strictness;
 
 /// The version of Unicode whose rules and data this follows.
 pub const unicode_version = table.unicode_version;
@@ -114,12 +118,12 @@ pub const WordBreak = enum(u2) { normal, break_all, keep_all };
 pub const Emergency = enum(u2) { none, anywhere, break_word };
 
 /// What a sheet asks of line breaking past Unicode's rules: css-text-3's
-/// `word-break` (§5.2), `line-break: anywhere` (§5.3), `hyphens: none`
-/// (§5.4), `overflow-wrap` (§5.5), and of css-text-4 the breaks after the
-/// spaces of `white-space-collapse: break-spaces` (§4.1) and none at all
-/// under `text-wrap-mode: nowrap` (§6.1). Every field at its default asks
-/// nothing, and `opportunitiesUnder` gives what `opportunities` gives.
-pub const Rules = bitpack struct(u8) {
+/// `word-break` (§5.2), `line-break` (§5.3), `hyphens: none` (§5.4),
+/// `overflow-wrap` (§5.5), and of css-text-4 the breaks after the spaces of
+/// `white-space-collapse: break-spaces` (§4.1) and none at all under
+/// `text-wrap-mode: nowrap` (§6.1). Every field at its default asks nothing,
+/// and `opportunitiesUnder` gives what `opportunities` gives.
+pub const Rules = bitpack struct(u16) {
     word_break: WordBreak = .normal,
     /// Whether a line may start at every place between two grapheme
     /// clusters, as `line-break: anywhere` lets it.
@@ -127,11 +131,16 @@ pub const Rules = bitpack struct(u8) {
     /// Whether a line may not start after a soft hyphen.
     is_soft_hyphen_off: bool = false,
     emergency: Emergency = .none,
-    /// Whether a line may start after each space and each tab, and between
-    /// two of them.
+    /// Whether a line may start after each space, each tab and each other
+    /// space separator, and between two of them.
     is_space_breaking: bool = false,
     /// Whether a line may start only where it must.
     is_nowrap: bool = false,
+    strictness: Strictness = .auto,
+    /// Whether the text is written in Chinese or Japanese, which only
+    /// `normal` and `loose` read.
+    is_cj: bool = false,
+    _: u5 = 0,
 
     /// Whether a place after a solidus keeps the rank that
     /// `Break.is_after_solidus` gives it: not under `word-break:
@@ -179,37 +188,103 @@ pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rul
             continue;
         };
         if (boundary >= text.len) continue;
-        if (decided(text, boundary, given, rules)) |opportunity| try made.append(gpa, opportunity);
+        if (decided(text, boundary, boundary, given, rules)) |opportunity| try made.append(gpa, opportunity);
     }
     while (next < to) : (next += 1) try made.append(gpa, out.items[next]);
     try out.replaceRange(gpa, from, to - from, made.items);
 }
 
+/// Decides again the place at byte `offset` of `text`, where Unicode's rules
+/// allow `given`, in `out`, a list in rising order: a line may break there
+/// where either of `sides` lets it, the rules of the texts before and after
+/// it. The text before it ends at `end`, ahead of what stands there out of the
+/// flow. A mandatory one stays, and one inside a grapheme cluster too. Returns
+/// whether the place is an emergency one.
+pub fn retailor(gpa: Allocator, text: []const u8, end: u32, offset: u32, given: ?Break, sides: [2]Rules, out: *std.ArrayList(Break)) Allocator.Error!bool {
+    if (offset == 0 or offset >= text.len or !grapheme.isBoundary(text, offset)) return false;
+    const index = std.sort.partitionPoint(Break, out.items, offset, isBefore);
+    const holds = index < out.items.len and out.items[index].offset == offset;
+    if (holds and out.items[index].mandatory) return false;
+    var place = decided(text, end, offset, given, sides[0]);
+    if (place == null or place.?.is_emergency) place = decided(text, end, offset, given, sides[1]) orelse place;
+    const found = place orelse {
+        if (holds) _ = out.orderedRemove(index);
+        return false;
+    };
+    if (holds) out.items[index] = found else try out.insert(gpa, index, found);
+    return found.is_emergency;
+}
+
+/// Whether a line may start at an atomic inline that follows `text`, as it
+/// may after any character but one of the classes GL, WJ and ZWJ, and after
+/// a no-break space (css-text-3 §5.1).
+pub fn isOpenBeforeAtomic(text: []const u8) bool {
+    return isOpenBesideAtomic(utf8.decodeLast(text).value);
+}
+
+/// Whether a line may start at `text` after an atomic inline, as
+/// `isOpenBeforeAtomic` has it. White space stays on the line it ends.
+pub fn isOpenAfterAtomic(text: []const u8) bool {
+    if (white_space.isHanging(text, 0)) return false;
+    const code_point = utf8.decodeFirst(text).value;
+    return switch (lookup(code_point).class) {
+        .bk, .cr, .lf, .nl, .sp, .zw => false,
+        else => isOpenBesideAtomic(code_point),
+    };
+}
+
+fn isOpenBesideAtomic(code_point: u21) bool {
+    if (code_point == 0xa0) return true;
+    return switch (lookup(code_point).class) {
+        .gl, .wj, .zwj => false,
+        else => true,
+    };
+}
+
+fn isBefore(offset: u32, place: Break) bool {
+    return place.offset < offset;
+}
+
 /// The place to break at byte `offset` of `text`, between two grapheme
-/// clusters, that `rules` leave, where Unicode's rules allow `given` there,
-/// or null for none. A place after a solidus keeps its rank, but under
+/// clusters, that `rules` leave, where Unicode's rules allow `given` there and
+/// the text before it ends at `end`, or null for none. A place after a solidus keeps its rank, but under
 /// `word-break: break-all`, which css-text-3 §5.1 expects to rank no
 /// break below another, and `line-break: anywhere`, which forbids it.
-fn decided(text: []const u8, offset: u32, given: ?Break, rules: Rules) ?Break {
+fn decided(text: []const u8, end: u32, offset: u32, given: ?Break, rules: Rules) ?Break {
     if (rules.is_nowrap) return null;
-    const before = lookup(utf8.decodeLast(text[0..offset]).value).class;
+    const before_point = utf8.decodeLast(text[0..end]).value;
+    const before = lookup(before_point).class;
     const after_point = utf8.decodeFirst(text[offset..]).value;
     const after = lookup(after_point).class;
     var is_soft = given != null;
     const is_letters = word_letters.contains(before) and word_letters.contains(after);
     if (rules.word_break == .keep_all and is_letters) is_soft = false;
-    if (rules.word_break == .break_all and is_letters) is_soft = true;
-    if (rules.is_soft_hyphen_off and std.mem.endsWith(u8, text[0..offset], "\u{ad}")) is_soft = false;
+    if (rules.word_break == .break_all and (is_letters or isBreakOfIdeographs(before, after))) is_soft = true;
+    if (rules.is_soft_hyphen_off and std.mem.endsWith(u8, text[0..end], "\u{ad}")) is_soft = false;
     if (rules.is_any) is_soft = true;
+    if (!is_soft and strictness.allows(rules.strictness, rules.is_cj, rules.word_break == .break_all, .{ .code_point = before_point, .class = before }, .{ .code_point = after_point, .class = after })) is_soft = true;
     // A tab is a preserved white space as a space is (css-text-4 §4.1),
     // and Unicode's rules give it a class of its own.
-    if (rules.is_space_breaking and (before == .sp or text[offset - 1] == '\t')) is_soft = true;
+    // U+2007 and U+202F are of the class GL, which no value tailors.
+    if (rules.is_space_breaking and before != .gl and white_space.isHanging(text, end - utf8.decodeLast(text[0..end]).len)) is_soft = true;
     if (is_soft) {
         const is_after_solidus = if (given) |found| found.is_after_solidus and rules.isRanked() else false;
         return .{ .offset = offset, .mandatory = false, .is_after_solidus = is_after_solidus };
     }
-    if (rules.emergency == .none or before == .sp or after == .sp or hard_breaks.contains(after)) return null;
+    if (rules.emergency == .none or hard_breaks.contains(after)) return null;
+    // A space that hangs leaves its word no wider, so only one that takes
+    // room starts a line of its own.
+    if (after == .sp and !rules.is_space_breaking) return null;
     return .{ .offset = offset, .mandatory = false, .is_emergency = true };
+}
+
+/// Whether a line may break between `before` and `after` once `word-break:
+/// break-all` has each letter among them count as an ideograph (css-text-3
+/// §5.2), where Unicode's rules LB24, LB25, LB29 and LB30 keep a letter
+/// beside the other.
+fn isBreakOfIdeographs(before: Class, after: Class) bool {
+    if (word_letters.contains(before)) return after == .pr or after == .op;
+    return word_letters.contains(after) and (before == .po or before == .is or before == .cp);
 }
 
 /// Adds to the places in `out`, from index `first` on, each place inside a
@@ -774,6 +849,59 @@ test opportunitiesUnder {
         .{ .offset = 1, .mandatory = false },
         .{ .offset = 2, .mandatory = false },
     });
+}
+
+test "break-spaces breaks after each other space separator" {
+    try expectTailored("a\u{3000}\u{3000}b", .{}, &.{.{ .offset = 7, .mandatory = false }});
+    try expectTailored("a\u{3000}\u{3000}b", .{ .is_space_breaking = true }, &.{
+        .{ .offset = 4, .mandatory = false },
+        .{ .offset = 7, .mandatory = false },
+    });
+    try expectTailored("a\u{2007}b", .{ .is_space_breaking = true }, &.{});
+}
+
+test "a word too long for its line breaks before a space that takes room" {
+    try expectTailored("a b", .{ .emergency = .anywhere }, &.{.{ .offset = 2, .mandatory = false }});
+    try expectTailored("a b", .{ .emergency = .anywhere, .is_space_breaking = true }, &.{
+        .{ .offset = 1, .mandatory = false, .is_emergency = true },
+        .{ .offset = 2, .mandatory = false },
+    });
+    // Unicode's rules keep a closing bracket with the space before it.
+    try expectTailored(" )", .{}, &.{});
+    try expectTailored(" )", .{ .emergency = .anywhere }, &.{.{ .offset = 1, .mandatory = false, .is_emergency = true }});
+}
+
+test "break-all has a letter beside a prefix or a bracket break as an ideograph does" {
+    try expectTailored("a\\b", .{}, &.{});
+    try expectTailored("a\\b", .{ .word_break = .break_all }, &.{.{ .offset = 1, .mandatory = false }});
+    try expectTailored("a(b)c", .{ .word_break = .break_all }, &.{
+        .{ .offset = 1, .mandatory = false },
+        .{ .offset = 4, .mandatory = false },
+    });
+}
+
+test "line-break: normal and loose break before a small kana" {
+    try expectTailored("\u{6587}\u{3041}", .{}, &.{});
+    try expectTailored("\u{6587}\u{3041}", .{ .strictness = .strict }, &.{});
+    try expectTailored("\u{6587}\u{3041}", .{ .strictness = .normal }, &.{.{ .offset = 3, .mandatory = false }});
+    try expectTailored("\u{6587}\u{ff01}", .{ .strictness = .loose }, &.{});
+    try expectTailored("\u{6587}\u{ff01}", .{ .strictness = .loose, .is_cj = true }, &.{.{ .offset = 3, .mandatory = false }});
+}
+
+test retailor {
+    const gpa = std.testing.allocator;
+    var places: std.ArrayList(Break) = .empty;
+    defer places.deinit(gpa);
+    try places.appendSlice(gpa, &.{ .{ .offset = 1, .mandatory = false }, .{ .offset = 3, .mandatory = false } });
+    const text = "abcd";
+    const none: Rules = .{};
+    const break_all: Rules = .{ .word_break = .break_all };
+    // Either side lets a line break.
+    try std.testing.expect(!try retailor(gpa, text, 2, 2, null, .{ none, break_all }, &places));
+    try std.testing.expectEqualSlices(Break, &.{ .{ .offset = 1, .mandatory = false }, .{ .offset = 2, .mandatory = false }, .{ .offset = 3, .mandatory = false } }, places.items);
+    try std.testing.expect(!try retailor(gpa, text, 3, 3, null, .{ none, none }, &places));
+    try std.testing.expect(try retailor(gpa, text, 1, 1, null, .{ .{ .emergency = .anywhere }, none }, &places));
+    try std.testing.expectEqualSlices(Break, &.{ .{ .offset = 1, .mandatory = false, .is_emergency = true }, .{ .offset = 2, .mandatory = false } }, places.items);
 }
 
 test "opportunities appends to what the list holds" {
