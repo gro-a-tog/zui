@@ -1422,12 +1422,13 @@ const Walk = struct {
             return step(walk, walk.edgeChild(n, which) orelse return joint, joint);
         }
         const limit = walk.edgeOfItems(n, which);
+        const is_flex = !display.isTableKind() and !walk.isGrid(n);
+        const is_beside = is_flex and walk.layouts[n].direction == .row and (if (walk.recordOf(n)) |record| record.wrap == .nowrap else true);
         var result = joint;
         var c = n + 1;
         while (walk.nextInFlow(&c, walk.ends[n])) |child| {
-            const own = walk.itemEdge(child, which);
-            const is_beside = !display.isTableKind() and !walk.isGrid(n) and walk.layouts[n].direction == .row and (if (walk.recordOf(n)) |record| record.wrap == .nowrap else true);
-            if (is_beside or @abs(own - limit) <= tolerance) result = step(walk, child, result);
+            if (!is_beside and @abs(walk.itemEdge(child, which) - limit) > tolerance) continue;
+            result = step(walk, child, result);
         }
         return result;
     }
@@ -1830,12 +1831,22 @@ const Walk = struct {
             var end = first + 1;
             while (end < last and !walk.cutOf().bands.items[end].is_first) end += 1;
             walk.state.best = best;
-            const cursor = try walk.stack(n, .{ first, end }, shift, k, is_pinned) orelse moved: {
+            var top = shift;
+            var column = k;
+            var is_top = is_pinned;
+            // A line of a column starts at the top beside those before it, and
+            // a break before it moves it alone.
+            if (first != from and !walk.state.is_whole and walk.opens(first, shift, k)) {
+                column = try walk.next(k, walk.endOf(k));
+                top = walk.startOf(column) - walk.cutOf().bands.items[first].top;
+                is_top = true;
+            }
+            const cursor = try walk.stack(n, from, .{ first, end }, top, column, is_top) orelse moved: {
                 if (!result.has_content) return null;
                 try walk.takeBreak(if (walk.state.is_avoiding) .violates_avoid else .perfect);
-                const column = try walk.next(k, walk.endOf(k));
+                column = try walk.next(k, walk.endOf(k));
                 walk.state.best = null;
-                break :moved (try walk.stack(n, .{ first, end }, walk.startOf(column) - walk.cutOf().bands.items[first].top, column, true)).?;
+                break :moved (try walk.stack(n, from, .{ first, end }, walk.startOf(column) - walk.cutOf().bands.items[first].top, column, true)).?;
             };
             result.has_content = true;
             result.natural = @max(result.natural, cursor.natural);
@@ -1849,13 +1860,25 @@ const Walk = struct {
         return result;
     }
 
-    /// Places one band under the other.
-    fn stack(walk: *Walk, n: u32, range: [2]usize, shift: f32, k: u32, is_pinned: bool) Error!?Cursor {
+    /// Whether a break is forced before a box of band `b`, which `shift`
+    /// moves, and the box stands under the top of column `k`.
+    fn opens(walk: *const Walk, b: usize, shift: f32, k: u32) bool {
+        const cut = walk.cutOf();
+        for (cut.items.items[cut.bands.items[b].first..][0..cut.bands.items[b].count]) |item| {
+            if (walk.rects[item.node].y + shift > walk.startOf(k) + tolerance and walk.before(item.node, .{}).is_forced) return true;
+        }
+        return false;
+    }
+
+    /// Places the bands of `range` one under the other, among those of `n`
+    /// that start at `from`.
+    fn stack(walk: *Walk, n: u32, from: usize, range: [2]usize, shift: f32, k: u32, is_pinned: bool) Error!?Cursor {
         var cursor: Cursor = .{ .shift = shift, .column = k, .natural = walk.contentTop(n) };
         for (range[0]..range[1]) |b| {
             const band = walk.cutOf().bands.items[b];
-            const line: u32 = @intCast(b - range[0]);
+            const line: u32 = @intCast(b - from);
             var is_top = is_pinned and !cursor.has_content;
+            var is_cut = false;
             var top = band.top + cursor.shift;
             var column = cursor.column;
             var appeal: Appeal = .last_resort;
@@ -1869,7 +1892,10 @@ const Walk = struct {
                     top = walk.startOf(column);
                     is_top = true;
                 } else if (walk.isEarly(n, line) or top > end + tolerance or (top > end - tolerance and band.bottom - band.top > tolerance)) {
-                    if (!walk.isEarly(n, line)) {
+                    // What does not reach the end of its column is moved out
+                    // of it by the break alone.
+                    is_cut = walk.isEarly(n, line);
+                    if (!is_cut) {
                         walk.noteShortage(top - end + walk.leastOfBand(band));
                         try walk.takeBreak(appeal);
                     }
@@ -1882,22 +1908,30 @@ const Walk = struct {
                     if (!is_top) walk.offer(n, line, appeal);
                 }
             }
-            const end = try walk.bandAt(b, range[0], top, column, is_top) orelse moved: {
+            const end = try walk.bandAt(b, range[0], top, column, is_top, is_cut) orelse moved: {
                 if (!cursor.has_content) return null;
                 try walk.takeBreak(appeal);
                 column = try walk.next(column, top);
                 walk.state.best = null;
-                break :moved (try walk.bandAt(b, range[0], walk.startOf(column), column, true)).?;
+                break :moved (try walk.bandAt(b, range[0], walk.startOf(column), column, true, true)).?;
             };
             cursor = .{ .shift = end.bottom - band.bottom, .column = end.column, .natural = band.bottom, .has_content = true };
         }
         return cursor;
     }
 
+    /// The margin over flex item `item`, which a break before it that is not
+    /// forced cuts off (css-break-3 §5.2).
+    fn marginOver(walk: *const Walk, item: u32) f32 {
+        const parent = walk.parents[item];
+        if (walk.isGrid(parent) or walk.displayOf(parent).isTableKind()) return 0;
+        return @max(walk.marginOf(item, .top), 0);
+    }
+
     /// Places the boxes of band `b`, whose run starts at band `from`, each
     /// as a flow of its own, and returns where the lowest of those that end
     /// in the band ends. Null where the band has to start in another column.
-    fn bandAt(walk: *Walk, b: usize, from: usize, top: f32, k: u32, is_top: bool) Error!?End {
+    fn bandAt(walk: *Walk, b: usize, from: usize, top: f32, k: u32, is_top: bool, is_cut: bool) Error!?End {
         const cut = walk.cutOf();
         var band = cut.bands.items[b];
         if (band.solid == -inf) band.solid = band.bottom;
@@ -1919,13 +1953,17 @@ const Walk = struct {
         // it, with its line above (css-break-3 §4.1).
         var has_room = false;
         var has_placed = false;
+        // How much less the band takes with those margins cut off.
+        var least: f32 = if (is_cut and band.count != 0) std.math.inf(f32) else 0;
         for (band.first..band.first + band.count) |i| {
             walk.state.best = was.best;
-            const at = try walk.itemTop(cut.items.items[i].node, shift, k);
+            const over = if (is_cut) walk.marginOver(cut.items.items[i].node) else 0;
+            least = @min(least, over);
+            const at = try walk.itemTop(cut.items.items[i].node, shift - over, k);
             const is_pinned = (is_top and at.column == k and at.bottom <= top + tolerance) or at.bottom <= walk.startOf(at.column) + tolerance;
             const end = try walk.box(cut.items.items[i].node, at.bottom, at.column, is_pinned);
             // Its row goes to the next column whole, where that holds more.
-            if (end == null) has_room = has_room or at.column != k or walk.itemEdge(cut.items.items[i].node, .first) > band.top + tolerance;
+            if (end == null) has_room = has_room or at.column != k or walk.rects[cut.items.items[i].node].y > band.top + tolerance;
             if (end == null and !is_top and !has_room) {
                 cut.pieces.shrinkRetainingCapacity(mark[0]);
                 cut.floats.shrinkRetainingCapacity(mark[1]);
@@ -1950,7 +1988,7 @@ const Walk = struct {
             item.end = try walk.afterBreak(item.node, at.column, at.bottom);
             walk.state.best = was.best;
         }
-        var end = try walk.slideWithMargin(band.solid + shift, band.bottom + shift, k);
+        var end = try walk.slideWithMargin(band.solid + shift - least, band.bottom + shift - least, k);
         for (cut.bands.items[from .. b + 1], from..) |*earlier, e| {
             if (e + earlier.span <= b) continue;
             for (cut.items.items[earlier.first..][0..earlier.count]) |*item| {
@@ -3030,6 +3068,13 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
     if (noted.flow != none) by = .{ .y = noted.bottom };
     var at = noted.flow;
     var k = noted.first;
+    if (at != flow and at != none and out.is_static[1] and isAligned(tape, n)) {
+        // Its container may align it to a later column than the one that the
+        // container starts in.
+        const all = scratch.all()[at].columns.items;
+        const y = tape.nodes.items(.rect)[n].y + by.y;
+        while (k + 1 < all.len and y > all[k].start + all[k].height - tolerance) k += 1;
+    }
     // From the column where its siblings are to those of its containing
     // block, or to the view.
     while (at != flow and at != none) {
@@ -3070,6 +3115,15 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         putDown(tape, n, end, moved);
     }
     noteHeights(&walk, n);
+}
+
+/// Whether the static position of element `n` is where a flex or a grid
+/// container aligns it.
+fn isAligned(tape: *const Tape, n: u32) bool {
+    const parent = tape.nodes.items(.parent)[n];
+    const i = tape.columnScratch().?.records.items[parent];
+    if (i == none) return true;
+    return !tape.rare_layouts.items[i].display.isBlockContainer() or std.sort.binarySearch(Tape.Grid, tape.grids.items, parent, orderGrid) != null;
 }
 
 /// The element that the static position of `n` is measured from: the
