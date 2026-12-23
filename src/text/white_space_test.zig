@@ -178,6 +178,34 @@ test "a paragraph whose lines hold nothing has no height, and the margins around
     try testing.expectEqual(16, rectOf(&edged, 1).h);
 }
 
+test "a flow root holds the float of a paragraph whose lines hold nothing (CSS 2.2 §10.6.7)" {
+    var window = try open(&.{ .{ .open = "f" }, .close }, ".p { display: flow-root } .f { float: left; width: 30px; height: 40px }");
+    defer window.deinit();
+    try testing.expectEqual(40, rectOf(&window, 1).h);
+}
+
+test "an atomic inline out of flow takes no room on the line, and stands where the pen was (CSS 2.2 §9.7)" {
+    var window = try open(&.{ .{ .text = "aa" }, .{ .atomic = "o" }, .{ .text = "bb" } }, ".o { position: absolute }");
+    defer window.deinit();
+    try testing.expectEqual(0, keptOf(&window).atomics.items.len);
+    try testing.expectEqual(16, penOf(&window, 2).x);
+    try testing.expectEqual(16, rectOf(&window, 4).x);
+}
+
+test "a box out of flow after a forced break that nothing follows stands at the start of the next line" {
+    var window = try open(&.{ .{ .text = "aa\n" }, .{ .open = "o" }, .close }, ".p { white-space: pre-line } .o { position: absolute; width: 5px; height: 5px }");
+    defer window.deinit();
+    try testing.expectEqual(16, rectOf(&window, 1).h);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 5, .h = 5 }, rectOf(&window, 4));
+}
+
+test "the text of an element of `display: contents` is a run of the box around it (css-display-3 §2.5)" {
+    var window = try open(&.{ .{ .text = "aa" }, .{ .open = "c" }, .{ .text = "bb" }, .close, .{ .text = "cc" } }, ".c { display: contents; padding: 0 20px }");
+    defer window.deinit();
+    try testing.expectEqual(1, keptOf(&window).shaped.boxes.items.len);
+    try testing.expectEqual(32, penOf(&window, 4).x);
+}
+
 test "an empty inline box at the end of a paragraph has a fragment on its last line, and one a clamp cut away has none" {
     const items: []const Item = &.{ .{ .text = "aaaa bbbb" }, .{ .open = "b" }, .close };
     var window = try open(items, ".p { width: 40px } .b { padding-left: 6px }");

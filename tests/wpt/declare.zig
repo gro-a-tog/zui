@@ -180,7 +180,8 @@ pub const Plan = struct {
             const node: Document.Index = @intCast(i);
             if (plan.page.document.kind(node) != .element) continue;
             is_known.* = true;
-            plan.has_edges[i] = hasEdges(&try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node }));
+            // An element of `display: contents` has no box to have them.
+            plan.has_edges[i] = plan.displays[i].outer != .contents and hasEdges(&try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node }));
             if (plan.isBroken(node)) is_changed = true;
         }
         return is_changed;
@@ -532,30 +533,54 @@ const Walk = struct {
     /// block, and a paragraph around each run of inline content. An inline
     /// box that holds a block breaks around it (CSS 2.2 §9.2.1.1): what
     /// stands in each run is a part of it, and an element with no box holds
-    /// each block, for what the block inherits.
+    /// the blocks between two runs, for what they inherit.
     fn blocks(walk: *Walk, node: Document.Index) void {
         const steps = walk.stepsOf(node) catch @panic("OOM");
         var around: Around = .{};
+        var holders: Holders = .{};
         var start: usize = 0;
         for (steps, 0..) |step, i| switch (step) {
             .item, .enter, .leave => {},
             .block => |child| {
-                walk.run(steps[start..i], &around);
+                walk.run(steps[start..i], &around, &holders);
                 start = i + 1;
-                walk.blockAround(child, around);
+                walk.blockAround(child, around, &holders);
             },
         };
-        walk.run(steps[start..], &around);
+        walk.run(steps[start..], &around, &holders);
+        holders.keep(walk, 0);
     }
 
     /// Declares element `node`, which starts no line, inside the broken inline
-    /// boxes of `around`.
-    fn blockAround(walk: *Walk, node: Document.Index, around: Around) void {
-        var opened: [Around.max]Tape.Node = undefined;
-        for (around.slice(), 0..) |holder, depth| opened[depth] = walk.openBroken(holder, .blocks);
+    /// boxes of `around`, each of which stays open in `holders`.
+    fn blockAround(walk: *Walk, node: Document.Index, around: Around, holders: *Holders) void {
+        const nodes = around.slice();
+        holders.keep(walk, std.mem.findDiff(Document.Index, holders.nodes[0..holders.len], nodes) orelse nodes.len);
+        for (nodes[holders.len..]) |holder| holders.open(walk, holder);
         if (walk.classOf(node) == .block_level and walk.plan.isBroken(node) and !walk.isHidden(node)) walk.broken(node) else walk.block(node);
-        for (0..around.len) |depth| walk.ui.close(opened[around.len - 1 - depth]);
     }
+
+    /// The elements open around blocks for the broken inline boxes that hold
+    /// them, outermost first.
+    const Holders = struct {
+        nodes: [Around.max]Document.Index = undefined,
+        opened: [Around.max]Tape.Node = undefined,
+        len: usize = 0,
+
+        fn open(holders: *Holders, walk: *Walk, node: Document.Index) void {
+            holders.nodes[holders.len] = node;
+            holders.opened[holders.len] = walk.openBroken(node, .blocks);
+            holders.len += 1;
+        }
+
+        /// Closes each past the first `count`.
+        fn keep(holders: *Holders, walk: *Walk, count: usize) void {
+            while (holders.len > count) {
+                holders.len -= 1;
+                walk.ui.close(holders.opened[holders.len]);
+            }
+        }
+    };
 
     /// The children of `node` in order, with what each inline box that
     /// breaks around a block holds between its two ends.
@@ -597,7 +622,7 @@ const Walk = struct {
     /// Declares `steps`, none of them a block, inside the broken boxes of
     /// `around`: in an anonymous paragraph when one is inline or an end of a
     /// broken box, and otherwise each out-of-flow element alone.
-    fn run(walk: *Walk, steps: []const Step, around: *Around) void {
+    fn run(walk: *Walk, steps: []const Step, around: *Around, holders: *Holders) void {
         const has_inline = for (steps) |step| switch (step) {
             .item => |node| if (walk.classOf(node) == .inline_level) break true,
             .enter, .leave => |node| if (walk.plan.has_edges[node]) break true,
@@ -605,13 +630,14 @@ const Walk = struct {
         } else false;
         if (!has_inline) {
             for (steps) |step| switch (step) {
-                .item => |node| if (walk.document.kind(node) == .element) walk.blockAround(node, around.*),
+                .item => |node| if (walk.document.kind(node) == .element) walk.blockAround(node, around.*, holders),
                 .enter => |node| around.push(node),
                 .leave => around.len -= 1,
                 .block => unreachable,
             };
             return;
         }
+        holders.keep(walk, 0);
         const paragraph = walk.ui.openParagraph(anonymous, .{});
         defer walk.ui.closeParagraph(paragraph);
         var opened: [Around.max]Tape.Node = undefined;

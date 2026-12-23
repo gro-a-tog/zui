@@ -1373,10 +1373,16 @@ fn buildParagraph(
                     floated_end = ends[n];
                     continue;
                 }
-                if (inline_layout.isAtomic(tape, n)) {
-                    try appendAtomic(system, gpa, tape, paragraphs, kept, first, n, box, scale);
-                    floated_end = ends[n];
-                    continue;
+                switch (inline_layout.levelOf(tape, n)) {
+                    .box => {},
+                    .atomic => {
+                        try appendAtomic(system, gpa, tape, paragraphs, kept, first, n, box, scale);
+                        floated_end = ends[n];
+                        continue;
+                    },
+                    // What is inside it belongs to the box around it
+                    // (css-display-3 §2.5).
+                    .none => continue,
                 }
                 var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 // A box out of flow is a block container of its own, which

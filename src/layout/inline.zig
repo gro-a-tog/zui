@@ -795,7 +795,7 @@ pub const Lines = struct {
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) {
             for (lines.lines.items) |*line| line.height = 0;
-            lines.size.h = 0;
+            lines.size.h = if (lines.is_asked) 0 else @max(0, float.lowest(lines.own.items));
         }
     }
 
@@ -3133,10 +3133,13 @@ pub const Scratch = struct {
         if (standing.box >= lines.box_rects.items.len) return null;
         const rect = lines.box_rects.items[standing.box];
         const box = kept.shaped.boxes.items[standing.box];
+        const is_at_end = box.first == kept.shaped.glyphs.items.len;
+        // The line after a forced break that nothing follows is no line box,
+        // yet a box out of flow stands at its start.
+        if (is_at_end and lines.natural_count == lines.lines.items.len and std.mem.endsWith(u8, kept.shaped.text.items, "\n")) return .{ .x = 0, .y = lines.size.h };
         if (rect.w < 0) {
             if (lines.natural_count > lines.lines.items.len) return null;
-            if (box.first != kept.shaped.glyphs.items.len) return null;
-            if (std.mem.endsWith(u8, kept.shaped.text.items, "\n")) return .{ .x = 0, .y = lines.size.h };
+            if (!is_at_end) return null;
             const last = lines.lines.last() orelse return null;
             if (!is_block) return .{ .x = last.offset + last.width, .y = last.top };
             return .{ .x = 0, .y = if (box.first == last.first) last.top else last.top + last.height };
@@ -3316,16 +3319,27 @@ fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
 
 /// Whether element `n` of `tape` is an atomic inline where a paragraph's
 /// lines hold it: a box whose `display` is `inline_block`, `inline_flex` or
-/// `inline_table`, which floats nowhere (css-display-3 §2.1). An
-/// `inline_block` is a block container of its own (CSS 2.2 §9.2.4), which
-/// layout sizes on its own with the paragraphs it holds, as it sizes a
-/// float.
+/// `inline_table`, which floats nowhere (css-display-3 §2.1) and is in flow,
+/// since a box out of flow is a block (CSS 2.2 §9.7). An `inline_block` is a
+/// block container of its own (CSS 2.2 §9.2.4), which layout sizes on its own
+/// with the paragraphs it holds, as it sizes a float.
 pub fn isAtomic(tape: *const Tape, n: u32) bool {
-    if (tape.nodes.items(.kind)[n] != .box) return false;
+    return tape.nodes.items(.kind)[n] == .box and levelOf(tape, n) == .atomic;
+}
+
+/// What box `n` of `tape`, which a paragraph holds, is on its lines.
+pub fn levelOf(tape: *const Tape, n: u32) enum {
+    /// An inline box.
+    box,
+    atomic,
+    /// Nothing: `display: contents`.
+    none,
+} {
     const rare_layouts = tape.rare_layouts.items;
-    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .box;
     const record = rare_layouts[found];
-    return record.display.isAtomicInline() and record.float == .none;
+    if (record.display == .contents) return .none;
+    return if (record.display.isAtomicInline() and record.float == .none and !isOutOfFlow(tape, n)) .atomic else .box;
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`
