@@ -5820,6 +5820,7 @@ css/css-flexbox/flexbox-column-row-gap-001.html
 css/css-flexbox/flexbox-column-row-gap-003.html
 css/css-flexbox/flexbox-definite-sizes-001.html
 css/css-flexbox/flexbox-definite-sizes-002.html
+css/css-flexbox/flexbox-definite-sizes-003.html
 css/css-flexbox/flexbox-definite-sizes-004.html
 css/css-flexbox/flexbox-definite-sizes-005.html
 css/css-flexbox/flexbox-definite-sizes-006.html
@@ -6779,11 +6780,13 @@ css/css-grid/grid-items/grid-item-containing-block-002.html
 css/css-grid/grid-items/grid-item-containing-block-003.html
 css/css-grid/grid-items/grid-item-containing-block-004.html
 css/css-grid/grid-items/grid-item-direction-rtl-001.html
+css/css-grid/grid-items/grid-item-margins-and-writing-modes-001.html
 css/css-grid/grid-items/grid-item-min-height-overrides-fixed-height-001.html
 css/css-grid/grid-items/grid-item-min-size-auto-overflow-001.html
 css/css-grid/grid-items/grid-item-min-size-auto-overflow-002.html
 css/css-grid/grid-items/grid-item-min-width-overrides-fixed-width-001.html
 css/css-grid/grid-items/grid-item-overflow-auto-max-height-percentage.html
+css/css-grid/grid-items/grid-item-paddings-and-writing-modes-001.html
 css/css-grid/grid-items/grid-item-percentage-margins-intrinsic-tracks-001.html
 css/css-grid/grid-items/grid-item-percentage-margins-intrinsic-tracks-002.html
 css/css-grid/grid-items/grid-item-percentage-padding-auto-row-001.html
