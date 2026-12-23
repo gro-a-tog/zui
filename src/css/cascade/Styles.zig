@@ -3812,9 +3812,17 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(extended and computed.hasRadii(rules), gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
+    // Most elements paint as the body declared, whose decor then stays where
+    // it is: a copy of it costs more than the rest of the comparison.
+    const own_decor: ?*const Tape.Decor = if (declared.decor) |*own| own else null;
+    const has_radii = extended and computed.hasRadii(rules);
+    var made: Tape.Decor = undefined;
+    const next_decor = if (!has_radii and declared_style.paintsAs(computed)) own_decor else next: {
+        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
+        break :next &made;
+    };
 
-    const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
+    const decor: ?*const Tape.Decor = if (found) |index| &tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
     // what the element declared, and what changes it restyles it.
     const current: Style.Records = if (is_fresh) declared.records else .of(tape, node);
@@ -3834,8 +3842,8 @@ fn put(
         break :next next;
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
-    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
-    const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
+    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
+    const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     if (is_restyled) view.insertSavedAssumeCapacity(view.saved.items.len, declared);
@@ -3844,11 +3852,11 @@ fn put(
     paint.* = next_paint;
     if (next_decor) |record| {
         if (found) |index| {
-            tape.decors.items[index] = record;
+            tape.decors.items[index] = record.*;
         } else {
             // The decors stay in declaration order, which paint walks them in.
             const at = std.sort.lowerBound(Tape.Decor, tape.decors.items, node, orderDecor);
-            tape.decors.insertAssumeCapacity(at, record);
+            tape.decors.insertAssumeCapacity(at, record.*);
         }
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
@@ -3883,10 +3891,16 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(computed.hasRadii(rules), gpa, rules, tape, declared_style, node, declared.decor, current_color);
+    const own_decor: ?*const Tape.Decor = if (declared.decor) |*own| own else null;
+    const has_radii = computed.hasRadii(rules);
+    var made: Tape.Decor = undefined;
+    const next_decor = if (!has_radii and declared_style.paintsAs(computed)) own_decor else next: {
+        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared.decor, current_color);
+        break :next &made;
+    };
 
-    const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
-    const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
+    const decor: ?*const Tape.Decor = if (found) |index| &tape.decors.items[index] else null;
+    const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor);
     if (is_restyled and saved_at == null) {
         try view.ensureUnusedSaved(gpa, declared);
         view.insertSavedAssumeCapacity(std.sort.lowerBound(Kept, view.saved.items, node, orderSaved), declared);
@@ -3895,15 +3909,15 @@ fn putAlone(
     }
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     const is_moved = !std.meta.eql(next_layout, layout.*);
-    if (!is_moved and std.meta.eql(next_paint, paint.*) and eqlDecor(decor, next_decor)) return .none;
+    if (!is_moved and std.meta.eql(next_paint, paint.*) and Style.eqlDecor(decor, next_decor)) return .none;
     layout.* = next_layout;
     paint.* = next_paint;
     if (next_decor) |record| {
         if (found) |index| {
-            tape.decors.items[index] = record;
+            tape.decors.items[index] = record.*;
         } else {
             const at = std.sort.lowerBound(Tape.Decor, tape.decors.items, node, orderDecor);
-            tape.decors.insertAssumeCapacity(at, record);
+            tape.decors.insertAssumeCapacity(at, record.*);
         }
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
@@ -3923,13 +3937,6 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const has_contour = if (effect.images) |group| group.contour != null else false;
     if (has_contour or effect.blend != .normal or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
-}
-
-/// Whether two decors, or none, paint the same. It takes them by value: by
-/// pointer, `put` kept both in memory, which cost 0.4% of the benchmark's
-/// sheet scenes.
-fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
-    return Style.eqlDecor(&a, &b);
 }
 
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {

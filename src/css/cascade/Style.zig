@@ -1467,16 +1467,13 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     try s.setRare(arena, .layers, layers);
 }
 
-/// The decor of the element at `node` that this style computed, where
-/// `declared_style` is what its body declared and `declared_decor` its
-/// decor: that one when the two paint the same, and otherwise one that
-/// keeps its picture and its path. A sheet's layers are kept in `rules`
-/// while the sheet stands. A decoration the sheet gives goes into `tape`'s
-/// decorations, with `current_color` beside one in `currentcolor`.
-/// `has_radii` is what `hasRadii` says of this style, whose radius then no
-/// body declared.
-pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
-    if (!has_radii and declared_style.paintsAs(computed)) return declared_decor;
+/// The decor of the element at `node` that this style computed, which
+/// paints otherwise than `declared_style`, what its body declared. It keeps
+/// the picture and the path of `declared_decor`. A sheet's layers are kept in
+/// `rules` while the sheet stands. A decoration the sheet gives goes into
+/// `tape`'s decorations, with `current_color` beside one in `currentcolor`.
+/// `has_radii` is what `hasRadii` says of this style.
+pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!Tape.Decor {
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
         decor.image = own.image;
@@ -1608,8 +1605,9 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
 /// shadow, gradient, opacity and everything of `style/paint.zig`, whose
 /// outline the layers hold. The layers compare their rarer group by its
 /// pointer, so two styles that hold equal ones apart paint anew, which
-/// costs a decor and never a wrong picture.
-pub fn paintsAs(s: *const Style, other: *const Style) bool {
+/// costs a decor and never a wrong picture. Inlined, as the restyle asks it
+/// of every element.
+pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
     if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
     inline for (.{
         "border_top_style", "border_right_style", "border_bottom_style", "border_left_style",
@@ -1621,11 +1619,10 @@ pub fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint. By pointer, since by value each call loaded every field
-/// of both before it compared the first.
-pub fn eqlDecor(a: *const ?Tape.Decor, b: *const ?Tape.Decor) bool {
-    const x = if (a.*) |*found| found else return b.* == null;
-    const y = if (b.*) |*found| found else return false;
+/// what they paint.
+pub fn eqlDecor(a: ?*const Tape.Decor, b: ?*const Tape.Decor) bool {
+    const x = a orelse return b == null;
+    const y = b orelse return false;
     return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
