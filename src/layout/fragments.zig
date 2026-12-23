@@ -2331,7 +2331,10 @@ const Walk = struct {
         const appeal: Appeal = if (walk.state.is_avoiding) .violates_avoid else .perfect;
         const pieces = &walk.cutOf().pieces;
         const mark = pieces.items.len;
-        if (all.trims.is_first_row and all.count != 0 and @abs(all.top + by - walk.startOf(k)) <= tolerance) by = walk.shiftTo(all, 0, k);
+        if (all.trims.is_first_row and all.count != 0 and @abs(all.top + by - walk.startOf(k)) <= tolerance) {
+            by = walk.shiftTo(all, 0, k);
+            is_moved = by != shift;
+        }
         var i: u32 = 0;
         while (i < all.count) {
             const line = all.of(i, walk.scale);
@@ -3229,6 +3232,7 @@ test "text-box-trim cuts the lines at both ends of every column of the container
     for ([_]Case{
         .{ .props = .{}, .pieces = one_each },
         .{ .props = .{ .columns = trims }, .pieces = one_first },
+        .{ .props = .{ .top = 50, .columns = trims }, .pieces = &.{ .{ 0, 2, 1 }, .{ 2, 4, 2 } } },
         .{ .props = .{ .block = trims }, .pieces = one_each },
         .{ .props = .{ .columns = trims, .block = trims }, .pieces = one_each },
         .{ .props = .{ .block = comptime &.{ .fromName("trims"), .fromName("whole") } }, .pieces = two_each },
