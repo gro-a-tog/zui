@@ -1902,10 +1902,10 @@ const Walk = struct {
                 // rules than one before the line.
                 const inner = walk.state.best;
                 walk.state.best = was.best;
-                const n = cut.items.items[i].node;
-                if (inner) |best| if (n <= best.node and best.node < walk.ends[n]) walk.offer(best.node, best.line, best.appeal);
+                if (inner) |best| if (walk.isInside(best.node, cut.items.items[i].node)) walk.offer(best.node, best.line, best.appeal);
                 return null;
             }
+            if (end == null) if (walk.state.best) |best| if (walk.isInside(best.node, cut.items.items[i].node)) try walk.takeBreak(.last_resort);
             cut.items.items[i].end = end;
             has_placed = has_placed or end != null;
         }
@@ -1938,6 +1938,10 @@ const Walk = struct {
         walk.state.best = if (end.column == k) was.best else null;
         walk.state.is_after_span = false;
         return end;
+    }
+
+    fn isInside(walk: *const Walk, n: u32, around: u32) bool {
+        return around <= n and n < walk.ends[around];
     }
 
     /// Where box `n` of a band starts, moved by `shift` from column `k` on. The
@@ -3928,6 +3932,9 @@ const FourLines = struct {
         /// How high a float as wide as the column is above them.
         float: f32 = 0,
         avoids_before: bool = false,
+        /// How high a box on a line of a flexbox is that the paragraph stands
+        /// beside, at the bottom.
+        beside: ?f32 = null,
         /// The classes of the columns, and those of the paragraph.
         columns: []const Tape.Class = &.{},
         block: []const Tape.Class = &.{},
@@ -3943,7 +3950,13 @@ const FourLines = struct {
         defer ui.close(page);
         if (props.float != 0) ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = 100 }, .height = .{ .fixed = props.float } }));
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.top } }));
-        const paragraph = ui.openParagraph(.{ .classes = props.block, .display = .block, .lengths = if (props.avoids_before) &.{ .columns = .{ .break_before = .avoid } } else null }, .{});
+        const line = if (props.beside) |height| line: {
+            const line = ui.open(.{ .direction = .row, .align_cross = .end });
+            ui.close(ui.open(.{ .height = .{ .fixed = height } }));
+            break :line line;
+        } else null;
+        defer if (line) |opened| ui.close(opened);
+        const paragraph = ui.openParagraph(.{ .classes = props.block, .display = .block, .width = if (line != null) .{ .fixed = 100 } else .auto, .lengths = if (props.avoids_before) &.{ .columns = .{ .break_before = .avoid } } else null }, .{});
         defer ui.closeParagraph(paragraph);
         ui.write(props.text, .{ .size = 20, .line_height = props.line_height, .wrap = .words });
     }
@@ -3960,6 +3973,10 @@ test "a break leaves as many lines before it as orphans asks and after it as wid
         .{ .props = .{ .orphans = 2, .widows = 3 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         // The rule for lines goes before the one of `avoid` (§4.4).
         .{ .props = .{ .top = 20, .orphans = 3, .widows = 1, .avoids_before = true }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
+        // The same beside another box on a line of a flexbox, and where the
+        // line starts its column but the paragraph stands lower.
+        .{ .props = .{ .top = 20, .orphans = 3, .widows = 1, .avoids_before = true, .beside = 0 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
+        .{ .props = .{ .top = 0, .orphans = 3, .widows = 1, .beside = 100 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         // The box stays above a break between its top and the line that a
         // float holds down (§4.1).
         .{ .props = .{ .top = 10, .float = 55 }, .pieces = &.{ .{ 0, 3, 1 }, .{ 3, 4, 2 } } },
