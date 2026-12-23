@@ -162,13 +162,13 @@ pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Para
     if (text_out.items.len == 0 and firsts.letter != null) {
         if (letterRange(bytes)) |range| {
             const letter = firsts.letter.?.look.spacingOver(on_line);
-            try transform.append(gpa, text_out, bytes[0..range[0]], on_line.text_transform);
-            try transform.append(gpa, text_out, bytes[range[0]..range[1]], letter.text_transform);
+            try transform.appendAfter(gpa, text_out, text_out.items.len, bytes[0..range[0]], on_line.text_transform);
+            try transform.appendAfter(gpa, text_out, text_out.items.len, bytes[range[0]..range[1]], letter.text_transform);
             from = range[1];
         }
     }
     if (text_out.items.len < line_end) {
-        var it: transform.Iterator = .init(bytes[from..], on_line.text_transform);
+        var it: transform.Iterator = .initAfter(text_out.items, bytes[from..], on_line.text_transform);
         var to = bytes.len;
         while (it.next()) |mapped| {
             if (text_out.items.len >= line_end) {
@@ -179,7 +179,7 @@ pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Para
         }
         from = to;
     }
-    try transform.append(gpa, text_out, bytes[from..], own.text_transform);
+    try transform.appendAfter(gpa, text_out, text_out.items.len, bytes[from..], own.text_transform);
     shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(text_out.items.len);
 }
 
@@ -590,7 +590,8 @@ fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
         @bitCast(word.px),
         @bitCast(word.percent),
         @intFromBool(look.text_transform != null),
-        @backingInt(transform_of.case) | (@as(u32, @intFromBool(transform_of.full_width)) << 8),
+        @backingInt(transform_of.case) | (@as(u32, @intFromBool(transform_of.full_width)) << 8) |
+            (@as(u32, @intFromBool(transform_of.full_size_kana)) << 9) | (@as(u32, @intFromBool(transform_of.math_auto)) << 10),
         @backingInt(transform_of.language),
     });
 }

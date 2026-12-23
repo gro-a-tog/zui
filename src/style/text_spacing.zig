@@ -163,13 +163,17 @@ pub const Case = enum(u8) {
     capitalize,
 };
 
-/// A language whose case mappings differ from Unicode's default ones, as
-/// SpecialCasing.txt gives them: in Turkish and Azeri the dotted and the
-/// dotless i, and in Lithuanian the dot above an i with an accent.
+/// A language whose case mappings differ from Unicode's default ones. As
+/// SpecialCasing.txt gives them, in Turkish and Azeri the dotted and the
+/// dotless i, and in Lithuanian the dot above an i with an accent. As
+/// css-text-3 §2.1.2 asks besides, a Dutch word that starts with "ij"
+/// capitalizes both letters, and Greek capitals take no accent.
 pub const Language = enum(u8) {
     other,
     turkic,
     lithuanian,
+    dutch,
+    greek,
 
     /// The language of a BCP 47 tag, as an HTML `lang` attribute gives it,
     /// from its primary subtag.
@@ -177,20 +181,26 @@ pub const Language = enum(u8) {
         const primary = tag[0 .. std.mem.findAny(u8, tag, "-_") orelse tag.len];
         if (std.ascii.eqlIgnoreCase(primary, "tr") or std.ascii.eqlIgnoreCase(primary, "az")) return .turkic;
         if (std.ascii.eqlIgnoreCase(primary, "lt")) return .lithuanian;
+        if (std.ascii.eqlIgnoreCase(primary, "nl")) return .dutch;
+        if (std.ascii.eqlIgnoreCase(primary, "el")) return .greek;
         return .other;
     }
 };
 
-/// CSS's `text-transform`: a case, and `full-width`, which shows each
-/// character that has one in its full-width form. The language is that of
-/// the element that set the transform, whose rules of case it follows.
+/// CSS's `text-transform`: a case, `full-width`, which shows each character
+/// that has one in its full-width form, `full-size-kana`, which shows a small
+/// kana as the full-size one, and `math-auto`, which shows a text of one
+/// character in italics. The language is that of the element that set the
+/// transform, whose rules of case it follows.
 pub const Transform = struct {
     case: Case = .none,
     full_width: bool = false,
+    full_size_kana: bool = false,
+    math_auto: bool = false,
     language: Language = .other,
 
     pub fn isNone(transform: Transform) bool {
-        return transform.case == .none and !transform.full_width;
+        return transform.case == .none and !transform.full_width and !transform.full_size_kana and !transform.math_auto;
     }
 };
 
@@ -248,8 +258,8 @@ const Key = extern struct {
     tab_amount: u32,
     case: u8,
     language: u8,
-    /// One bit each: `full-width`, a tab size that is a length, `hanging`
-    /// and `each-line`.
+    /// One bit each: `full-width`, a tab size that is a length, `hanging`,
+    /// `each-line`, `full-size-kana` and `math-auto`.
     flags: u8,
     /// One bit each for a trimmed start and a trimmed end, then two bits
     /// of the over edge and one of the under edge.
@@ -274,7 +284,8 @@ const Key = extern struct {
             .case = @backingInt(transform.case),
             .language = @backingInt(transform.language),
             .flags = @as(u8, @intFromBool(transform.full_width)) | (@as(u8, @intFromBool(spacing.tab_size.is_length)) << 1) |
-                (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3),
+                (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3) |
+                (@as(u8, @intFromBool(transform.full_size_kana)) << 4) | (@as(u8, @intFromBool(transform.math_auto)) << 5),
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4),
             // An edge that none trims has no owner, so that two values
@@ -298,6 +309,8 @@ const Key = extern struct {
             .text_transform = .{
                 .case = @fromBackingInt(key.case),
                 .full_width = key.flags & 1 != 0,
+                .full_size_kana = key.flags & 16 != 0,
+                .math_auto = key.flags & 32 != 0,
                 .language = @fromBackingInt(key.language),
             },
             .variant = key.variant,
@@ -364,6 +377,8 @@ test "a language's case rules come from the primary subtag of its tag" {
     try testing.expectEqual(Language.turkic, Language.ofTag("tr"));
     try testing.expectEqual(Language.turkic, Language.ofTag("az-Latn"));
     try testing.expectEqual(Language.lithuanian, Language.ofTag("LT"));
+    try testing.expectEqual(Language.dutch, Language.ofTag("NL-be"));
+    try testing.expectEqual(Language.greek, Language.ofTag("el"));
     try testing.expectEqual(Language.other, Language.ofTag("en-US"));
     try testing.expectEqual(Language.other, Language.ofTag(""));
 }

@@ -5027,11 +5027,11 @@ const Values = struct {
         return .{ .amount = @floatCast(numeric.value), .is_length = numeric.unit != .number };
     }
 
-    /// A `text-transform`: `none`, or a case and `full-width`, each at most
-    /// once and in either order (css-text-3 §2.1). zui reads no
-    /// `full-size-kana` and no `math-auto`.
+    /// A `text-transform`: `none`, `math-auto`, or a case, `full-width` and
+    /// `full-size-kana`, each at most once and in any order (css-text-4 §2.1).
     fn textTransform(v: *Values) ?style.text_spacing.Transform {
         if (v.isKeyword("none")) return .{};
+        if (v.isKeyword("math-auto")) return .{ .math_auto = true };
         var read: style.text_spacing.Transform = .{};
         while (!v.isEnd()) {
             if (read.case == .none) if (v.maybeKeyword(style.text_spacing.Case, &.{
@@ -5040,8 +5040,11 @@ const Values = struct {
                 read.case = case;
                 continue;
             };
-            if (read.full_width or !v.isKeyword("full-width")) return null;
-            read.full_width = true;
+            if (!read.full_width and v.isKeyword("full-width")) {
+                read.full_width = true;
+            } else if (!read.full_size_kana and v.isKeyword("full-size-kana")) {
+                read.full_size_kana = true;
+            } else return null;
         }
         return if (read.isNone()) null else read;
     }
