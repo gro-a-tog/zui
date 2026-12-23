@@ -3499,8 +3499,7 @@ pub const Scratch = struct {
     /// that is asked at its exact width is as wide as its edges left it.
     pub fn holdFlowWidth(scratch: *Scratch, node: u32, exact: f32, asked: f32) f32 {
         if (@abs(exact - asked) >= 1) return asked;
-        const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, node, orderNode) orelse return asked;
-        const kept = &scratch.kept.items[found];
+        const kept = scratch.keptAt(node) orelse return asked;
         const held = &kept.flow_width;
         if (held.exact == exact) {
             if (asked == held.snapped) return asked;
@@ -3514,8 +3513,15 @@ pub const Scratch = struct {
     /// Whether the paragraph at element `node` holds nothing that makes a
     /// line box.
     pub fn isPhantom(scratch: *const Scratch, node: u32) bool {
-        const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, node, orderNode) orelse return false;
-        return scratch.kept.items[found].shaped.is_phantom;
+        const kept = scratch.keptAt(node) orelse return false;
+        return kept.shaped.is_phantom;
+    }
+
+    /// What is kept of the paragraph at element `node` of the tape that
+    /// layout gathered last, which can be a part of the whole one.
+    fn keptAt(scratch: *const Scratch, node: u32) ?*Kept {
+        const at = std.sort.binarySearch(Found, scratch.found.items, node, orderFound) orelse return null;
+        return &scratch.kept.items[scratch.found.items[at].paragraph];
     }
 
     /// What a sheet gives the first line and the first letter of the
@@ -3904,6 +3910,10 @@ pub const Found = struct {
     /// The paragraph, as an index into `declared`.
     paragraph: u32,
 };
+
+fn orderFound(node: u32, found: Found) std.math.Order {
+    return std.math.order(node, found.node);
+}
 
 fn orderFirsts(node: u32, firsts: Firsts) std.math.Order {
     return std.math.order(node, firsts.node);

@@ -4545,7 +4545,8 @@ fn boundParts(
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         const padding = layouts[found.node].padding;
-        const width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        const snapped = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        const width = if (snapped == kept.flow_width.snapped) kept.flow_width.exact else snapped;
         if (width == kept.part_limit) continue;
         kept.part_limit = width;
         kept.is_shaped = false;
@@ -4672,29 +4673,32 @@ fn sizePart(
         if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
         size = try runCopy(Error, part, space, leaf, leafSize);
     }
-    keepRootFraction(part, space.scale, &size);
+    keepRootFraction(part, space, &size);
     return size;
 }
 
-/// Gives the root of `part`, which a layout just placed, the width that a
-/// length declares for its border box, where that ends between device
-/// pixels, and `size` with it: a box in a line stands where the line put
-/// it, and the line goes on from where the box ends (CSS 2.2 section
-/// 10.3.9), so two boxes of 57.6 pixels take 115.2 of a line. What is
-/// inside the box was laid out in the box of whole pixels. A width that a
-/// minimum or a maximum changed is a pixel or more from the length, and
-/// stays.
-fn keepRootFraction(part: *Tape, scale: f32, size: *geometry.Size) void {
+/// Gives the root of `part`, which a layout just placed in `space`, the
+/// width that a length or a percentage declares for its border box, where
+/// that ends between device pixels, and `size` with it: a box in a line
+/// stands where the line put it, and the line goes on from where the box
+/// ends (CSS 2.2 section 10.3.9), so two boxes of 57.6 pixels take 115.2 of
+/// a line, and two halves fill it. What is inside the box was laid out in
+/// the box of whole pixels. A width that a minimum or a maximum changed is a
+/// pixel or more from the declared one, and stays.
+fn keepRootFraction(part: *Tape, space: Space, size: *geometry.Size) void {
     if (part.rare_layouts.items.len == 0 or part.rare_layouts.items[0].node != 0) return;
     const layout = &part.nodes.items(.layout)[0];
+    const record = &part.rare_layouts.items[0];
     const declared = switch (layout.width) {
         .fixed => |length| length,
+        .percent => |share| share * space.width + if (part.lengthsOf(record)) |lengths| lengths.width else 0,
         else => return,
     };
     const root = &part.nodes.items(.rect)[0];
-    const exact = declared + boxExtra(&part.rare_layouts.items[0], layout.padding.left + layout.padding.right);
-    const over = root.w - exact;
-    if (@abs(over) * scale <= wrap.tolerance or @abs(over) * scale >= 1) return;
+    const over = root.w - declared - boxExtra(record, layout.padding.left + layout.padding.right);
+    // The room of a line whose own box fits its content has no end, and
+    // then neither has `over`.
+    if (!(@abs(over) * space.scale > wrap.tolerance and @abs(over) * space.scale < 1)) return;
     size.w -= over;
     root.w -= over;
 }
@@ -4753,7 +4757,7 @@ noinline fn sizeParagraphPart(
             part.nodes.items(.rect)[0].w -= over / space.scale;
         }
     } else {
-        keepRootFraction(part, space.scale, &size);
+        keepRootFraction(part, space, &size);
     }
     return size;
 }
@@ -4931,7 +4935,7 @@ fn ParagraphLeaf(
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
-            const asked = if (width) |given| (if (leaf.scratch.has_parents) flowWidth(leaf.scratch, leaf.copy, at, @backingInt(node), given) else given) else null;
+            const asked = if (width) |given| (if (leaf.copy.rare_layouts.items.len != 0 or leaf.copy.grids.items.len != 0) flowWidth(leaf.scratch, leaf.copy, at, @backingInt(node), given) else given) else null;
             const held = try leafSize(leaf.context, @fromBackingInt(at + 1), asked);
             if (held.h == 0 and leaf.scratch.paragraphs.?.isPhantom(at)) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
             return held;
@@ -4963,18 +4967,27 @@ fn ParagraphLeaf(
 
 /// The width to ask the paragraph at element `at` for, which is element `n`
 /// of `copy`, where layout asks for `width`. Tells it the width that block
-/// flow gave its content box, when `width` is that with its edges on device
-/// pixels.
+/// flow, or its own length, gave its content box, when `width` is that with
+/// its edges on device pixels. `copy` holds a rare layout or a grid, and a
+/// tape of plain rows and columns has no such width.
 noinline fn flowWidth(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, n: u32, width: f32) f32 {
-    // A tape of plain rows and columns has no block flow, and leaves the
-    // entries of the layout before it.
-    if (copy.rare_layouts.items.len == 0 and copy.grids.items.len == 0) return width;
     // An element of the copy that makes no box is missing from the entries.
     const entries = scratch.block.entries.items;
-    const exact = entries[if (entries.len == copy.nodes.len) n else scratch.block.before.items[n]].width;
-    if (exact == 0) return width;
-    const padding = copy.nodes.items(.layout)[n].padding;
-    return scratch.paragraphs.?.holdFlowWidth(at, @max(exact - padding.left - padding.right, 0), width);
+    const exact = if (scratch.has_parents) entries[if (entries.len == copy.nodes.len) n else scratch.block.before.items[n]].width else 0;
+    const layout = &copy.nodes.items(.layout)[n];
+    const padding = layout.padding.left + layout.padding.right;
+    const paragraphs = scratch.paragraphs.?;
+    if (exact != 0) return paragraphs.holdFlowWidth(at, @max(exact - padding, 0), width);
+    // A box that block flow did not place, as an item of a flex container
+    // and a box out of flow are, is as wide as the length it declares.
+    const length = switch (layout.width) {
+        .fixed => |length| length,
+        else => return width,
+    };
+    if (scratch.flexbox_index.items.len != copy.nodes.len) return width;
+    const index = scratch.flexbox_index.items[n];
+    const record = if (index == Tape.RareLayout.none) &default_rare_layout else &copy.rare_layouts.items[index];
+    return paragraphs.holdFlowWidth(at, @max(length + boxExtra(record, padding) - padding, 0), width);
 }
 
 /// Lays out the copy of a tape that `gatherParagraphs` made.

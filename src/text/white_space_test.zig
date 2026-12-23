@@ -517,6 +517,25 @@ test "a line breaks around a float as it breaks with the float left out (css-tex
     try expectLines(&word, &.{ "aaa" ++ float, "bb" });
 }
 
+test "inline blocks whose widths add up to that of their box stand on one line" {
+    const two: []const Item = &.{ .{ .open = "i" }, .close, .{ .open = "i" }, .close };
+    inline for (.{
+        .{ "width: 101px", "50%", 1 },
+        .{ "width: 101px", "calc(50% - 0.25px)", 1 },
+        .{ "width: 101px", "51px", 2 },
+        .{ "width: 115.2px", "57.6px", 1 },
+        .{ "width: 115.2px; position: absolute", "57.6px", 1 },
+        .{ "width: 115.2px; float: left", "57.6px", 1 },
+        .{ "width: 115.2px; position: absolute; box-sizing: border-box; padding: 0 5px", "52.6px", 1 },
+        .{ "width: 115.2px; position: absolute", "57.7px", 2 },
+    }) |case| {
+        var window = try open(two, ".p { " ++ case[0] ++ " } .i { display: inline-block; height: 4px; width: " ++ case[1] ++ " }");
+        defer window.deinit();
+        if (case[2] != keptOf(&window).lines.lines.items.len) std.debug.print("{s} {s}: {d} limit {d} exact {d} snapped {d} widths {any}\n", .{ case[0], case[1], keptOf(&window).lines.lines.items.len, keptOf(&window).part_limit, keptOf(&window).flow_width.exact, keptOf(&window).flow_width.snapped, keptOf(&window).sizes.items });
+        try testing.expectEqual(case[2], keptOf(&window).lines.lines.items.len);
+    }
+}
+
 test "a paragraph that a clamp leaves no line has a first line that changes its font (css-overflow-4 §5)" {
     const Clamped = struct {
         pub const Props = struct {};
