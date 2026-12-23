@@ -2859,7 +2859,13 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
     const scratch = tape.layout_scratch.?.columns.?;
     const places = scratch.cut.places.items;
     const end = tape.nodes.items(.end)[n];
-    const noted = places[n];
+    var noted = places[n];
+    if (out.is_static[1] and Tape.generatedOf(tape.nodes.slice(), n) == .marker) {
+        // It stands beside the first line of its item (css-lists-3 §3.4).
+        if (position.firstTextIn(tape.positionScratch().?, tape, tape.nodes.items(.parent)[n])) |text| {
+            if (places[text].flow != none) noted = .{ .flow = places[text].flow, .first = places[text].first };
+        }
+    }
     @memset(places[n..end], .{});
     const flow = if (out.around) |around| flowAround(tape, around) else none;
     var by: Point = .{};
@@ -3854,6 +3860,42 @@ test "columns align by the highest line in any of them, css-align-3 §9.1" {
     const rects = tape.nodes.items(.rect);
     // The second line stands at the top of the second column.
     try testing.expectEqual(Point{ .x = rects[found[0].node].w + 100, .y = rects[found[0].node].y }, Point{ .x = rects[found[1].node].x, .y = rects[found[1].node].y });
+}
+
+const ItemOverColumns = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ItemOverColumns, ui: *Ui, _: Props) !void {
+        const columns = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &two_filled });
+        defer ui.close(columns);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 45 } }));
+        const item = ui.open(.{ .classes = &.{.named("item")} });
+        defer ui.close(item);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 } }));
+        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.write("aaaa", .{ .size = 20, .line_height = 20 });
+    }
+};
+
+test "the marker of a list item stands in the column of the item's first line, css-lists-3 §3.4" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(ItemOverColumns, .{}, .{ .size = .{ .w = 400, .h = 200 }, .sheet = ".item { display: list-item; list-style-type: disc; font-size: 20px; line-height: 20px }" });
+    const core = &driver.window.core;
+    const tape = &core.views.items(.tape)[0];
+    const nodes = tape.nodes.slice();
+    const marker: u32 = for (0..nodes.len) |n| {
+        if (Tape.generatedOf(nodes, @intCast(n)) == .marker) break @intCast(n);
+    } else return error.TestUnexpectedResult;
+    const rects = nodes.items(.rect);
+    try testing.expectEqual(Point{ .x = 0, .y = 45 }, Point{ .x = rects[nodes.items(.parent)[marker]].x, .y = rects[nodes.items(.parent)[marker]].y });
+    try testing.expectEqual(Point{ .x = 100, .y = 0 }, Point{ .x = rects[marker].x + rects[marker].w, .y = rects[marker].y });
+    // The bullet is painted before the item's content there as well.
+    const run = tape.texts.items[nodes.items(.payload)[marker + 1]];
+    const bullet = core.scene.segments.items[0].records.items[run.first_record];
+    try testing.expectEqual(.quad, bullet.kind);
+    try testing.expect(bullet.rect.x < 100 - 7);
 }
 
 const FloatInLines = struct {

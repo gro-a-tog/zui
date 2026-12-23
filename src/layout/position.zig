@@ -1265,19 +1265,27 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
 /// holds no text in flow, or `context` gives no baseline for it.
 fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32) ?f32 {
     const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const payloads = nodes.items(.payload);
-    const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
-    const layouts = nodes.items(.layout);
     const part = scratch.part.nodes.slice();
     if (part.len < 2 or part.items(.kind)[1] != .text) return null;
     const own = part.items(.rect)[1];
     const own_line = layout.leafBaselines(context, @fromBackingInt(n + 1), own.w) orelse return null;
     const below_top = own.y - part.items(.rect)[0].y + part.items(.layout)[1].padding.top + own_line.first;
+    const c = firstTextIn(scratch, tape, item) orelse return null;
+    const padding = nodes.items(.layout)[c].padding;
+    const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
+    return rects[c].y + padding.top + line.first - below_top - margin_top;
+}
+
+/// The first text in flow inside element `item` that has a line box, which a
+/// marker of `item` stands beside, or null.
+pub fn firstTextIn(scratch: *const Scratch, tape: *const Tape, item: u32) ?u32 {
+    const kinds = tape.nodes.items(.kind);
+    const payloads = tape.nodes.items(.payload);
+    const ends = tape.nodes.items(.end);
     var c = item + 1;
     while (c < ends[item]) {
-        if (c == n or scratch.positionOf(c).isOutOfFlow() or scratch.isHidden(ends, c) or isFloating(tape, c)) {
+        if (scratch.positionOf(c).isOutOfFlow() or scratch.isHidden(ends, c) or isFloating(tape, c)) {
             c = ends[c];
             continue;
         }
@@ -1286,9 +1294,7 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
                 c += 1;
                 continue;
             }
-            const padding = layouts[c].padding;
-            const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
-            return rects[c].y + padding.top + line.first - below_top - margin_top;
+            return c;
         }
         c += 1;
     }

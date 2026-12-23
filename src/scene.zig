@@ -1998,10 +1998,12 @@ noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *
         // inside one stands in it.
         const item = nodes.items(.parent)[box];
         const content_x = nodes.items(.rect)[item].x + nodes.items(.layout)[item].padding.left;
+        // One out of flow may stand in a later column than its item starts in.
+        const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
         const drawn = bulletRecord(bullet.shape, .{
             .rect = rect,
             .text = nodes.items(.rect)[n],
-            .is_inside = rect.x + rect.w > content_x + 0.5,
+            .is_inside = !is_out and rect.x + rect.w > content_x + 0.5,
             .metrics = metrics,
             .scale = scene.scale,
         }, glyph.color);
