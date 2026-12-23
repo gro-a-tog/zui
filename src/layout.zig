@@ -5866,7 +5866,10 @@ noinline fn markReversed(scratch: *Tape.LayoutScratch, tape: *const Tape, column
 /// table around which CSS makes a box.
 fn needsCopy(tape: *const Tape) Allocator.Error!bool {
     const scratch = tape.layout_scratch.?;
-    if (scratch.tables) |tables| tables.missing.clearRetainingCapacity();
+    if (scratch.tables) |tables| {
+        tables.missing.clearRetainingCapacity();
+        tables.unseen.clearRetainingCapacity();
+    }
     for (tape.rare_layouts.items) |record| {
         if (record.display == .contents or record.display == .none or record.display.isTableKind()) return needsCopyOf(tape);
     }
@@ -5967,8 +5970,8 @@ fn BoxLeaf(
 /// the block scratch, where an element's children are those that make a
 /// box, and the children of any of them whose `display` is `contents`, as
 /// css-display-3 has it, and the boxes that `needsCopy` found missing around
-/// parts of a table. Notes each element whose `display` is `none` and that is
-/// inside no other, which paint passes over.
+/// parts of a table. Notes each element whose `display` is `none`, or that a
+/// column drops, and that is inside no other, which paint passes over.
 fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const gpa = scratch.gpa;
     const kept = &scratch.block;
@@ -5978,6 +5981,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const rects = nodes.items(.rect);
     const kinds = nodes.items(.kind);
     const missing: []css_table.Missing = if (scratch.tables) |tables| tables.missing.items else &.{};
+    const unseen: []const u32 = if (scratch.tables) |tables| tables.unseen.items else &.{};
     // A tape's records need not follow its elements, so each element finds
     // its own through an index.
     const index = &scratch.flexbox_index;
@@ -5990,6 +5994,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     try kept.before.resize(gpa, nodes.len + 1);
     var hidden_end: u32 = 0;
     var next: usize = 0;
+    var next_unseen: usize = 0;
     for (0..nodes.len) |i| {
         kept.before.items[i] = @intCast(kept.nodes.items.len);
         while (next < missing.len and missing[next].inside.at == i) : (next += 1) {
@@ -5998,7 +6003,9 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
             try kept.nodes.append(gpa, parents[i]);
         }
         const display: style.Display = if (index.items[i] == Tape.RareLayout.none) .flex else tape.rare_layouts.items[index.items[i]].display;
-        if (i >= hidden_end and display == .none) {
+        const is_unseen = next_unseen < unseen.len and unseen[next_unseen] == i;
+        next_unseen += @intFromBool(is_unseen);
+        if (i >= hidden_end and (display == .none or is_unseen)) {
             hidden_end = ends[i];
             try kept.hidden.append(gpa, @intCast(i));
         }

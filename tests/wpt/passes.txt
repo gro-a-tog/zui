@@ -1047,6 +1047,8 @@ css/CSS2/generated-content/after-content-display-008.xht
 css/CSS2/generated-content/after-content-display-009.xht
 css/CSS2/generated-content/after-content-display-010.xht
 css/CSS2/generated-content/after-content-display-011.xht
+css/CSS2/generated-content/after-content-display-012.xht
+css/CSS2/generated-content/after-content-display-013.xht
 css/CSS2/generated-content/after-content-display-014.xht
 css/CSS2/generated-content/after-content-display-015.xht
 css/CSS2/generated-content/after-content-display-016.xht
@@ -1068,6 +1070,8 @@ css/CSS2/generated-content/before-content-display-008.xht
 css/CSS2/generated-content/before-content-display-009.xht
 css/CSS2/generated-content/before-content-display-010.xht
 css/CSS2/generated-content/before-content-display-011.xht
+css/CSS2/generated-content/before-content-display-012.xht
+css/CSS2/generated-content/before-content-display-013.xht
 css/CSS2/generated-content/before-content-display-014.xht
 css/CSS2/generated-content/before-content-display-015.xht
 css/CSS2/generated-content/before-content-display-016.xht

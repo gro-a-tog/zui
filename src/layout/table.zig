@@ -1688,6 +1688,9 @@ pub const Scratch = struct {
     /// Written by `findMissing`: the boxes that the tape lacks, by the first
     /// box each holds, and one before what it holds.
     missing: std.ArrayList(Missing) = .empty,
+    /// Written by `findMissing`: the elements whose boxes a column drops with
+    /// all inside, in the order of the tape.
+    unseen: std.ArrayList(u32) = .empty,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -1704,6 +1707,7 @@ pub const Scratch = struct {
         scratch.spans.deinit(gpa);
         scratch.handed.deinit(gpa);
         scratch.missing.deinit(gpa);
+        scratch.unseen.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -1716,7 +1720,8 @@ pub const Scratch = struct {
     }
 
     /// Finds the boxes that `tape`, a tape of layout, lacks around boxes of a
-    /// table out of their place. Returns whether it lacks any.
+    /// table out of their place, and the elements whose boxes a column drops.
+    /// Returns whether there are any.
     pub fn findMissing(scratch: *Scratch, tape: *const Tape) Allocator.Error!bool {
         const nodes = tape.nodes.slice();
         try scratch.indexRecords(tape);
@@ -1732,7 +1737,7 @@ pub const Scratch = struct {
         };
         markBlocks(scratch.places.items, &source);
         try scratch.findMissingOf(&source);
-        return scratch.missing.items.len != 0;
+        return scratch.missing.items.len + scratch.unseen.items.len != 0;
     }
 
     fn indexRecords(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
@@ -1742,9 +1747,10 @@ pub const Scratch = struct {
     }
 
     /// `findMissing` of the tape `source` describes, once `markBlocks` marked
-    /// `places`. A column holds no box.
+    /// `places`.
     fn findMissingOf(scratch: *Scratch, source: *const Source) Allocator.Error!void {
         scratch.missing.clearRetainingCapacity();
+        scratch.unseen.clearRetainingCapacity();
         const len = source.kinds.len;
         var n: usize = 0;
         while (n < len) {
@@ -1753,7 +1759,12 @@ pub const Scratch = struct {
             if (source.kinds[at] != .box or source.ends[at] == at + 1) continue;
             const display = source.displayOf(at);
             const is_block = scratch.places.items[at].role == .block;
-            if (display == .none or (!is_block and (display == .table_column or display == .table_column_group))) {
+            if (display == .none) {
+                n = source.ends[at];
+                continue;
+            }
+            if (!is_block and (display == .table_column or display == .table_column_group)) {
+                try scratch.findUnseen(source, at);
                 n = source.ends[at];
                 continue;
             }
@@ -1767,6 +1778,21 @@ pub const Scratch = struct {
             }
         }
         std.mem.sort(Missing, scratch.missing.items, {}, Missing.isBefore);
+    }
+
+    /// Notes the children of `at`, a column or a group of columns, that make no
+    /// box: a column holds none, and a group columns alone (css-tables-3
+    /// §2.1).
+    fn findUnseen(scratch: *Scratch, source: *const Source, at: usize) Allocator.Error!void {
+        const is_group = source.displayOf(at) == .table_column_group;
+        var c = at + 1;
+        while (c < source.ends[at]) : (c = source.ends[c]) {
+            if (is_group and source.displayOf(c) == .table_column) {
+                try scratch.findUnseen(source, c);
+            } else {
+                try scratch.unseen.append(scratch.gpa, @intCast(c));
+            }
+        }
     }
 
     /// Adds a cell around each run of the boxes of `inside`, which are the
@@ -3535,6 +3561,37 @@ test "a table out of flow takes no more room than its containing block has, wher
     // Its three floats take 120, and it has 180 before the right edge of the
     // containing block.
     try expectRect(driver, .named("table"), .{ .w = 100, .h = 20 });
+}
+
+/// A table whose column and group of columns hold text, and one whose column
+/// is a paragraph.
+const TextInColumns = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TextInColumns, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        for ([_]style.Display{ .table_column, .table_column_group }) |display| {
+            for ([_]bool{ false, true }) |is_paragraph| {
+                const table = ui.open(.{ .display = .table });
+                defer ui.close(table);
+                const column = if (is_paragraph) ui.openParagraph(.{ .display = display }, .{}) else ui.open(.{ .display = display });
+                defer if (is_paragraph) ui.closeParagraph(column) else ui.close(column);
+                const inner = if (is_paragraph) null else @as(?Tape.Node, ui.openParagraph(.{}, .{}));
+                defer if (inner) |opened| ui.closeParagraph(opened);
+                ui.write("text", .{});
+            }
+        }
+    }
+};
+
+test "a column shows nothing of what it holds (css-tables-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextInColumns, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| try testing.expect(record.kind != .glyph);
 }
 
 test "a table with no cell takes its border and padding, and no spacing (css-tables-3 §3.7)" {
