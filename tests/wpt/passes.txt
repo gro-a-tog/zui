@@ -4532,7 +4532,6 @@ css/css-anchor-position/position-anchor-none-pseudo-element-implicit-002.html
 css/css-anchor-position/position-anchor-normal-pseudo-element-implicit-002.html
 css/css-anchor-position/position-area-no-default-anchor.html
 css/css-anchor-position/position-try-fallbacks-001.html
-css/css-anchor-position/position-try-tree-scoped-pseudo.html
 css/css-anchor-position/pseudo-element-with-slotted-anchor.html
 css/css-animations/animation-delay-012.html
 css/css-animations/animation-duration-infinite.html

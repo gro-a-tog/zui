@@ -192,6 +192,9 @@ css/css-anchor-position/anchor-center-overflow-003.html
 css/css-anchor-position/anchor-center-overflow-004.html
 css/css-anchor-position/position-area-anchor-001.html
 
+# Waits for `position-try-fallbacks` (css-anchor-position-1), which zui does not read. zui reads the sheets of shadow trees, so the rule for `::slotted(.foo)::after` puts its box 999,999 pixels away, and a fallback is to bring it back. (PPP)
+css/css-anchor-position/position-try-tree-scoped-pseudo.html
+
 # Waits for a grid of `width: min-content` whose rows repeat with `auto-fill` to be as wide as its columns: it comes out one column too wide (css-grid-2 §7.2.3.2). (PPP)
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-001.html
 
