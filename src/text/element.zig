@@ -1059,7 +1059,7 @@ fn shapeParagraph(
         // In line, as LLVM took it before `measureParagraph` asked for a
         // clamp, after which it left it out of line.
         @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, &same });
-        if (same.isSame()) return;
+        if (same.isSame() and (kept.atomics.items.len == 0 or try keepsBaselines(system, gpa, tape, paragraphs, p, scale))) return;
     }
     kept.is_shaped = false;
     kept.limit = std.math.nan(f32);
@@ -1073,6 +1073,32 @@ fn shapeParagraph(
     try note.check();
     kept.contents +%= 1;
     kept.is_shaped = true;
+}
+
+/// Whether each atomic inline of paragraph `p` has its baseline where the
+/// paragraph was built with it. What moves inside one may leave its size as it
+/// was, which is all that layout compares. Out of line, as few paragraphs hold
+/// one.
+noinline fn keepsBaselines(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *const inline_layout.Scratch,
+    p: u32,
+    scale: f32,
+) @TypeOf(system.*).Error!bool {
+    const kept = &paragraphs.kept.items[p];
+    const first = paragraphs.declared.items[p].node;
+    const atomics = kept.atomics.items;
+    var met: usize = 0;
+    for (kept.shaped.units.items) |*unit| {
+        if (met == atomics.len) break;
+        if (unit.element != atomics[met]) continue;
+        met += 1;
+        const ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, first + unit.element, scale) orelse unit.height;
+        if (ascent != unit.ascent) return false;
+    }
+    return true;
 }
 
 /// Hands `sink` everything that building the content of paragraph `p` reads,
@@ -1621,8 +1647,8 @@ fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
 /// placeholder left out, since out-of-flow elements introduce no soft wrap
 /// opportunity (css-text-3 §5.1). A place where a float stood comes after it,
 /// so the float stays on the line before, and a forced break comes before the
-/// float that follows it. Returns what `line_break.opportunities` returns. Out of line, as few paragraphs hold a
-/// float.
+/// float that follows it. Returns what `line_break.opportunities` returns. Out
+/// of line, as few paragraphs hold a float.
 noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!bool {
     const text_bytes = shaped.text.items;
     var flowing: std.ArrayList(u8) = .empty;

@@ -5077,6 +5077,43 @@ test "a float among a paragraph's runs that changes its size or goes lays the li
     try testing.expectEqual(0, try first_x(&window));
 }
 
+/// A line around an inline block of one size whose text the test moves down.
+const Dropping = struct {
+    pub const Props = struct { drop: *const f32 };
+
+    pub fn render(_: *Dropping, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("aaa", .{});
+        const block = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 60 } });
+        defer ui.close(block);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = props.drop.* } }));
+        ui.write("b", .{});
+    }
+};
+
+test "an inline block of one size whose baseline moves moves the line it stands on (CSS 2.2 §10.8.1)" {
+    var drop: f32 = 4;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Dropping, .{ .drop = &drop }, .{});
+    defer window.deinit();
+    const topOf = struct {
+        fn topOf(w: *TestWindow) !f32 {
+            try w.frame();
+            const glyphs = try glyphRects(w, testing.allocator);
+            defer testing.allocator.free(glyphs);
+            try testing.expectEqual(glyphs[0].y, glyphs[3].y);
+            return glyphs[0].y;
+        }
+    }.topOf;
+    const before = try topOf(&window);
+    drop = 24;
+    window.invalidate();
+    try testing.expectEqual(before + 20, try topOf(&window));
+}
+
 fn declareSplitLink(ui: *Ui, _: TestProps) void {
     ui.write("aaa ", .{});
     const link = ui.open(.{ .id = .named("link"), .padding = .symmetric(4, 2), .background = blue, .clickable = true, .hover = .{ .background = .rgb(0xdddddd) } });
