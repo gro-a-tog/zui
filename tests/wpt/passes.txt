@@ -279,8 +279,11 @@ css/CSS2/borders/border-left-width-072.xht
 css/CSS2/borders/border-left-width-073.xht
 css/CSS2/borders/border-left-width-078.xht
 css/CSS2/borders/border-left-width-079.xht
+css/CSS2/borders/border-left-width-080.xht
 css/CSS2/borders/border-left-width-081.xht
 css/CSS2/borders/border-left-width-082.xht
+css/CSS2/borders/border-left-width-083.xht
+css/CSS2/borders/border-left-width-084.xht
 css/CSS2/borders/border-left-width-089.xht
 css/CSS2/borders/border-left-width-090.xht
 css/CSS2/borders/border-left-width-091.xht
@@ -366,8 +369,11 @@ css/CSS2/borders/border-right-width-072.xht
 css/CSS2/borders/border-right-width-073.xht
 css/CSS2/borders/border-right-width-078.xht
 css/CSS2/borders/border-right-width-079.xht
+css/CSS2/borders/border-right-width-080.xht
 css/CSS2/borders/border-right-width-081.xht
 css/CSS2/borders/border-right-width-082.xht
+css/CSS2/borders/border-right-width-083.xht
+css/CSS2/borders/border-right-width-084.xht
 css/CSS2/borders/border-right-width-089.xht
 css/CSS2/borders/border-right-width-090.xht
 css/CSS2/borders/border-right-width-091.xht
@@ -592,6 +598,7 @@ css/CSS2/css1/c414-flt-fit-005.xht
 css/CSS2/css1/c42-ibx-ht-000.xht
 css/CSS2/css1/c45-bg-canvas-000.xht
 css/CSS2/css1/c526-font-sz-001.xht
+css/CSS2/css1/c526-font-sz-002.xht
 css/CSS2/css1/c526-font-sz-003.xht
 css/CSS2/css1/c531-color-000.xht
 css/CSS2/css1/c532-bgcolor-000.xht
@@ -600,7 +607,9 @@ css/CSS2/css1/c533-bgimage-000.xht
 css/CSS2/css1/c533-bgimage-001.xht
 css/CSS2/css1/c536-bgpos-000.xht
 css/CSS2/css1/c536-bgpos-001.xht
+css/CSS2/css1/c541-word-sp-000.xht
 css/CSS2/css1/c541-word-sp-001.xht
+css/CSS2/css1/c547-indent-000.xht
 css/CSS2/css1/c5501-mrgn-t-000.xht
 css/CSS2/css1/c5502-imrgn-r-000.xht
 css/CSS2/css1/c5502-imrgn-r-001.xht
@@ -646,6 +655,7 @@ css/CSS2/css1/c5525-fltblck-000.xht
 css/CSS2/css1/c5525-fltinln-000.xht
 css/CSS2/css1/c5525-fltmult-000.xht
 css/CSS2/css1/c563-list-type-000.xht
+css/CSS2/css1/c61-rel-len-000.xht
 css/CSS2/css1/c64-uri-000.xht
 css/CSS2/css1/c71-fwd-parsing-000.xht
 css/CSS2/css1/c71-fwd-parsing-001.xht
@@ -870,6 +880,7 @@ css/CSS2/fonts/font-size-119.xht
 css/CSS2/fonts/font-size-120.xht
 css/CSS2/fonts/font-size-122.xht
 css/CSS2/fonts/font-size-123.xht
+css/CSS2/fonts/font-size-124.xht
 css/CSS2/fonts/font-size-applies-to-016.xht
 css/CSS2/fonts/font-style-applies-to-001.xht
 css/CSS2/fonts/font-style-applies-to-002.xht
@@ -1320,6 +1331,8 @@ css/CSS2/margin-padding-clear/margin-bottom-080.xht
 css/CSS2/margin-padding-clear/margin-bottom-088.xht
 css/CSS2/margin-padding-clear/margin-bottom-089.xht
 css/CSS2/margin-padding-clear/margin-bottom-090.xht
+css/CSS2/margin-padding-clear/margin-bottom-091.xht
+css/CSS2/margin-padding-clear/margin-bottom-092.xht
 css/CSS2/margin-padding-clear/margin-bottom-100.xht
 css/CSS2/margin-padding-clear/margin-bottom-101.xht
 css/CSS2/margin-padding-clear/margin-bottom-102.xht
@@ -1426,6 +1439,8 @@ css/CSS2/margin-padding-clear/margin-left-080.xht
 css/CSS2/margin-padding-clear/margin-left-088.xht
 css/CSS2/margin-padding-clear/margin-left-089.xht
 css/CSS2/margin-padding-clear/margin-left-090.xht
+css/CSS2/margin-padding-clear/margin-left-091.xht
+css/CSS2/margin-padding-clear/margin-left-092.xht
 css/CSS2/margin-padding-clear/margin-left-100.xht
 css/CSS2/margin-padding-clear/margin-left-101.xht
 css/CSS2/margin-padding-clear/margin-left-102.xht
@@ -1486,6 +1501,8 @@ css/CSS2/margin-padding-clear/margin-right-080.xht
 css/CSS2/margin-padding-clear/margin-right-088.xht
 css/CSS2/margin-padding-clear/margin-right-089.xht
 css/CSS2/margin-padding-clear/margin-right-090.xht
+css/CSS2/margin-padding-clear/margin-right-091.xht
+css/CSS2/margin-padding-clear/margin-right-092.xht
 css/CSS2/margin-padding-clear/margin-right-103.xht
 css/CSS2/margin-padding-clear/margin-right-104.xht
 css/CSS2/margin-padding-clear/margin-right-109.xht
@@ -1546,6 +1563,8 @@ css/CSS2/margin-padding-clear/margin-top-080.xht
 css/CSS2/margin-padding-clear/margin-top-088.xht
 css/CSS2/margin-padding-clear/margin-top-089.xht
 css/CSS2/margin-padding-clear/margin-top-090.xht
+css/CSS2/margin-padding-clear/margin-top-091.xht
+css/CSS2/margin-padding-clear/margin-top-092.xht
 css/CSS2/margin-padding-clear/margin-top-100.xht
 css/CSS2/margin-padding-clear/margin-top-101.xht
 css/CSS2/margin-padding-clear/margin-top-102.xht
@@ -1633,8 +1652,11 @@ css/CSS2/margin-padding-clear/padding-bottom-072.xht
 css/CSS2/margin-padding-clear/padding-bottom-073.xht
 css/CSS2/margin-padding-clear/padding-bottom-078.xht
 css/CSS2/margin-padding-clear/padding-bottom-079.xht
+css/CSS2/margin-padding-clear/padding-bottom-080.xht
 css/CSS2/margin-padding-clear/padding-bottom-081.xht
 css/CSS2/margin-padding-clear/padding-bottom-082.xht
+css/CSS2/margin-padding-clear/padding-bottom-083.xht
+css/CSS2/margin-padding-clear/padding-bottom-084.xht
 css/CSS2/margin-padding-clear/padding-bottom-089.xht
 css/CSS2/margin-padding-clear/padding-bottom-090.xht
 css/CSS2/margin-padding-clear/padding-bottom-091.xht
@@ -1708,8 +1730,11 @@ css/CSS2/margin-padding-clear/padding-left-072.xht
 css/CSS2/margin-padding-clear/padding-left-073.xht
 css/CSS2/margin-padding-clear/padding-left-078.xht
 css/CSS2/margin-padding-clear/padding-left-079.xht
+css/CSS2/margin-padding-clear/padding-left-080.xht
 css/CSS2/margin-padding-clear/padding-left-081.xht
 css/CSS2/margin-padding-clear/padding-left-082.xht
+css/CSS2/margin-padding-clear/padding-left-083.xht
+css/CSS2/margin-padding-clear/padding-left-084.xht
 css/CSS2/margin-padding-clear/padding-left-089.xht
 css/CSS2/margin-padding-clear/padding-left-090.xht
 css/CSS2/margin-padding-clear/padding-left-091.xht
@@ -1780,8 +1805,11 @@ css/CSS2/margin-padding-clear/padding-right-071.xht
 css/CSS2/margin-padding-clear/padding-right-072.xht
 css/CSS2/margin-padding-clear/padding-right-078.xht
 css/CSS2/margin-padding-clear/padding-right-079.xht
+css/CSS2/margin-padding-clear/padding-right-080.xht
 css/CSS2/margin-padding-clear/padding-right-081.xht
 css/CSS2/margin-padding-clear/padding-right-082.xht
+css/CSS2/margin-padding-clear/padding-right-083.xht
+css/CSS2/margin-padding-clear/padding-right-084.xht
 css/CSS2/margin-padding-clear/padding-right-089.xht
 css/CSS2/margin-padding-clear/padding-right-090.xht
 css/CSS2/margin-padding-clear/padding-right-091.xht
@@ -1857,8 +1885,11 @@ css/CSS2/margin-padding-clear/padding-top-072.xht
 css/CSS2/margin-padding-clear/padding-top-073.xht
 css/CSS2/margin-padding-clear/padding-top-078.xht
 css/CSS2/margin-padding-clear/padding-top-079.xht
+css/CSS2/margin-padding-clear/padding-top-080.xht
 css/CSS2/margin-padding-clear/padding-top-081.xht
 css/CSS2/margin-padding-clear/padding-top-082.xht
+css/CSS2/margin-padding-clear/padding-top-083.xht
+css/CSS2/margin-padding-clear/padding-top-084.xht
 css/CSS2/margin-padding-clear/padding-top-089.xht
 css/CSS2/margin-padding-clear/padding-top-090.xht
 css/CSS2/margin-padding-clear/padding-top-091.xht
@@ -2346,6 +2377,8 @@ css/CSS2/positioning/bottom-080.xht
 css/CSS2/positioning/bottom-088.xht
 css/CSS2/positioning/bottom-089.xht
 css/CSS2/positioning/bottom-090.xht
+css/CSS2/positioning/bottom-091.xht
+css/CSS2/positioning/bottom-092.xht
 css/CSS2/positioning/bottom-100.xht
 css/CSS2/positioning/bottom-101.xht
 css/CSS2/positioning/bottom-102.xht
@@ -2379,6 +2412,8 @@ css/CSS2/positioning/left-067.xht
 css/CSS2/positioning/left-068.xht
 css/CSS2/positioning/left-079.xht
 css/CSS2/positioning/left-080.xht
+css/CSS2/positioning/left-091.xht
+css/CSS2/positioning/left-092.xht
 css/CSS2/positioning/left-103.xht
 css/CSS2/positioning/left-104.xht
 css/CSS2/positioning/left-113.xht
@@ -2462,6 +2497,8 @@ css/CSS2/positioning/top-080.xht
 css/CSS2/positioning/top-088.xht
 css/CSS2/positioning/top-089.xht
 css/CSS2/positioning/top-090.xht
+css/CSS2/positioning/top-091.xht
+css/CSS2/positioning/top-092.xht
 css/CSS2/positioning/top-100.xht
 css/CSS2/positioning/top-101.xht
 css/CSS2/positioning/top-102.xht
@@ -3672,10 +3709,15 @@ css/CSS2/values/numbers-units-005.xht
 css/CSS2/values/numbers-units-007.xht
 css/CSS2/values/numbers-units-009.xht
 css/CSS2/values/numbers-units-010.xht
+css/CSS2/values/numbers-units-012.xht
 css/CSS2/values/numbers-units-013.xht
 css/CSS2/values/numbers-units-015.xht
 css/CSS2/values/numbers-units-016.xht
 css/CSS2/values/numbers-units-017.xht
+css/CSS2/values/numbers-units-018.xht
+css/CSS2/values/numbers-units-019.xht
+css/CSS2/values/units-001.xht
+css/CSS2/values/units-004.xht
 css/CSS2/values/units-006.xht
 css/CSS2/values/units-008.xht
 css/CSS2/values/units-009.xht
@@ -9196,6 +9238,8 @@ css/css-values/ch-unit-008.html
 css/css-values/ch-unit-016.html
 css/css-values/ex-calc-expression-001.html
 css/css-values/ex-unit-001.html
+css/css-values/ex-unit-002.html
+css/css-values/ex-unit-003.html
 css/css-values/ex-unit-004.html
 css/css-values/ic-unit-001.html
 css/css-values/ic-unit-008.html
