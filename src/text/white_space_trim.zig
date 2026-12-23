@@ -218,5 +218,6 @@ fn levelOf(tape: *const Tape, n: u32) enum { box, atomic, none, out } {
         .box => .box,
         .atomic => .atomic,
         .none => .none,
+        .hidden => .out,
     };
 }

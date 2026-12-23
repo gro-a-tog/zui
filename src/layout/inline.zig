@@ -3663,13 +3663,17 @@ pub fn levelOf(tape: *const Tape, n: u32) enum {
     /// An inline box.
     box,
     atomic,
-    /// Nothing: `display: contents`.
+    /// Nothing, and what is inside it belongs to the box around it:
+    /// `display: contents`.
     none,
+    /// Nothing, as what is inside it: `display: none`.
+    hidden,
 } {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .box;
     const record = rare_layouts[found];
     if (record.display == .contents) return .none;
+    if (record.display == .none) return .hidden;
     return if (record.display.isAtomicInline() and record.float == .none and !isOutOfFlow(tape, n)) .atomic else .box;
 }
 

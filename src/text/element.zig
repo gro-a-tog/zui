@@ -1439,9 +1439,11 @@ fn buildParagraph(
                         floated_end = ends[n];
                         continue;
                     },
-                    // What is inside it belongs to the box around it
-                    // (css-display-3 §2.5).
                     .none => continue,
+                    .hidden => {
+                        floated_end = ends[n];
+                        continue;
+                    },
                 }
                 const shown = boxRun(tape, n);
                 var made: inline_layout.Box = if (shown) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];

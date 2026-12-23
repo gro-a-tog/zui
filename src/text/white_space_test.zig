@@ -340,3 +340,13 @@ test "an outside marker hangs before the content box, wherever text-align and te
         try testing.expectEqual(case[1], rectOf(&held, 2).x);
     }
 }
+
+test "an inline box whose display is none leaves its text out of the lines (css-display-3 §2.5)" {
+    const items: []const Item = &.{ .{ .text = "a" }, .{ .open = "b" }, .{ .text = "bb" }, .{ .open = "c" }, .{ .text = "b" }, .close, .close, .{ .text = "c" } };
+    inline for (.{ "", ".p { white-space-trim: discard-inner }" }) |rest| {
+        var window = try open(items, ".b { display: none }" ++ rest);
+        defer window.deinit();
+        try expectLines(&window, &.{"ac"});
+        try testing.expectEqual(8, penOf(&window, 1).x);
+    }
+}
