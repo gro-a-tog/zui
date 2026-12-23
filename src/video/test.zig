@@ -6,6 +6,7 @@
 const std = @import("std");
 const Io = std.Io;
 const testing = std.testing;
+const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const software = @import("../software/root.zig");
 const style = @import("../style.zig");
@@ -309,6 +310,24 @@ test "a video that covers its box shows the middle of its picture" {
     try testing.expectEqual(white, pixelAt(&window.renderer, 25, 5));
 }
 
+/// One player in a box of `look` and the class `picture`, which a box of
+/// `clip` and the class `clip` holds when there is one.
+const Cornered = struct {
+    pub const Props = struct { player: *Player, look: *const style.Box, clip: ?*const style.Box, fit: *const video.Look };
+
+    pub fn render(_: *Cornered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(4) });
+        defer ui.close(page);
+        var holder: style.Box = if (props.clip) |look| look.* else .{};
+        if (props.clip != null) holder.classes = &.{.fromName("clip")};
+        const around = ui.open(holder);
+        defer ui.close(around);
+        var look = props.look.*;
+        look.classes = &.{.fromName("picture")};
+        ui.video(props.player, look, props.fit.*);
+    }
+};
+
 test "a warm frame of a playing video allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var decoding: testing.FailingAllocator = .init(testing.allocator, .{});
@@ -456,5 +475,26 @@ test "a video inside an effect group shows each new picture as it comes" {
             try testing.expect(try frameAt(&window, at(10 + 40 * @as(i64, index))));
             try expectLeftOf(&window.renderer, index);
         }
+    }
+}
+
+test "a rule of the sheet that matches a video keeps the size the body gave it" {
+    const gpa = testing.allocator;
+    const cases = [_]struct { box: style.Box = .{}, sheet: []const u8, size: geometry.Size }{
+        .{ .box = .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 50 } }, .sheet = ".picture { color: red }", .size = .{ .w = 60, .h = 50 } },
+        .{ .box = .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 50 } }, .sheet = ".picture { width: 30px }", .size = .{ .w = 30, .h = 50 } },
+        // A side left to the video follows the other by its ratio.
+        .{ .sheet = ".picture { color: red }", .size = .{ .w = 40, .h = 20 } },
+        .{ .sheet = ".picture { width: 30px }", .size = .{ .w = 30, .h = 15 } },
+    };
+    for (cases) |case| {
+        const player = try Player.createMade(gpa, testing.io, .{ .width = 40, .height = 20, .count = 1 });
+        defer player.destroy();
+        var window: DrawnWindow = try .init(gpa, testing.io, Cornered, .{ .player = player, .look = &case.box, .clip = null, .fit = &.{} }, .{ .size = .{ .w = 100, .h = 100 }, .sheet = case.sheet });
+        defer window.deinit();
+        try window.frame();
+        const rects = window.core.views.items(.tape)[0].nodes.items(.rect);
+        const shown = rects[rects.len - 1];
+        try testing.expectEqual(case.size, geometry.Size{ .w = shown.w, .h = shown.h });
     }
 }

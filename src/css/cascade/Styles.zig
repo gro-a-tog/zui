@@ -2059,12 +2059,18 @@ noinline fn followFirsts(
 /// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
 /// the picture within limits loses its limits, which the tape does not keep.
 fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
-    if (picture.state != .ready or picture.width == 0 or picture.height == 0) return;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
     // `isLeft` keeps it in line on the path every element takes.
     const is_width_set = !std.meta.eql(computed.width, Style.agent.width);
     const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
+    // A picture with no size gives no ratio. The store's state says nothing
+    // here, since a video's slot has a size and never counts as ready.
+    if (picture.width == 0 or picture.height == 0) {
+        if (!is_width_set) computed.width = layout.width;
+        if (!is_height_set) computed.height = layout.height;
+        return;
+    }
     box.width = if (is_width_set) computed.width else if (left.width) .auto else layout.width;
     box.height = if (is_height_set) computed.height else if (left.height) .auto else layout.height;
     box.padding = computed.padding;
