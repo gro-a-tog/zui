@@ -704,7 +704,7 @@ const Parser = struct {
                 if (first.tag != .ident and !(at == .keyframes and first.tag == .string)) return p.fail(.invalid_prelude, first.loc);
                 const custom = p.text(first).len > 2 and std.mem.startsWith(u8, p.text(first), "--");
                 const needs_custom = at == .font_palette_values or at == .position_try or at == .property;
-                if (needs_custom != custom and first.tag == .ident) return p.fail(.invalid_prelude, first.loc);
+                if (needs_custom and !custom) return p.fail(.invalid_prelude, first.loc);
                 const after = nextSolid(&t);
                 if (after.tag != .eof) return p.fail(.invalid_prelude, after.loc);
             },
@@ -1055,6 +1055,7 @@ test "every at-rule CSS defines" {
         \\@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
         \\@keyframes spin { from { transform: rotate(0) } 50%, 75% { opacity: .5 } to { transform: rotate(1turn) } }
         \\@keyframes "quoted name" { 0% { top: 0 } }
+        \\@keyframes --dashed { 0% { top: 0 } }
         \\@-webkit-keyframes spin { from { opacity: 0 } }
         \\@page :first { margin: 1in; @top-left { content: "x" } @bottom-right-corner { content: counter(page) } }
         \\@view-transition { navigation: auto; }
