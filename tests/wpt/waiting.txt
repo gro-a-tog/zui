@@ -1,11 +1,5 @@
 # Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes and takes its line out of here.
 
-# Waits for the anonymous block around an inline box that holds only white space to count as the first block-level child, which has no line, so that `text-box-trim` cuts none (css-inline-3 §5.3).
-css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-003.html
-
-# Waits for the shadow of an inline box broken across lines to be drawn as for the unbroken box and sliced (css-break-3 §5.4).
-css/css-backgrounds/box-shadow/inset-shadow-large-spread-fragmented-inline.html
-
 # Waits for the mask of an inline box broken across lines to be sliced the same way (css-break-3 §5.4).
 css/css-masking/mask-image/mask-image-inline-sliced-1.html
 
@@ -25,10 +19,6 @@ css/CSS2/text/letter-spacing-080.xht
 css/css-text/white-space/text-wrap-balance-line-clamp-003.html
 css/css-text/white-space/text-wrap-balance-line-clamp-008.html
 css/css-text/white-space/text-wrap-balance-line-clamp-011.html
-
-# Wait for someone to look: each differs by 90 pixels where an empty inline box stands before generated text set in Ahem at 15px, which is the 3px by which the marker test above differs, so the line's strut is the first place to look. Lane wpt-crashes' branch recorded them when they stopped crashing, while `font` was still ignored; with the shorthand read they have never passed on master.
-css/selectors/has-style-sharing-pseudo-001.html
-css/selectors/has-style-sharing-pseudo-002.html
 
 # The owner parked the three below on 2026-12-10, when the loader began to keep the attributes of `<html>` and to leave the canvas transparent under a root of `display: none`.
 
@@ -86,9 +76,6 @@ css/css-grid/subgrid/grid-gap-008.html
 css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
-# Waits for `@scope` to reach a pseudo-element (css-cascade-6 §2.5). (PPP)
-css/css-cascade/scope-pseudo-element.html
-
 # Waits for a subgrid inside a subgrid to take its own gap over its parent's (css-grid-2 §9): the rows of the inner one stand 20px apart, the gap of the grid, where its `gap: 100px` asks for 100. A block grid of the same content does the same, on master too. The inline grid around them has the reference's size and place. (PPP)
 css/css-grid/subgrid/grid-gap-004.html
 
@@ -101,12 +88,8 @@ css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-026.html
 # Waits for the baseline alignment of the items of a grid whose rows are sized by those items (css-grid-1 `#row-align`). Only Chrome passes. (FPF)
 css/css-grid/alignment/grid-baseline-align-cycles-001.html
 
-# Waits for a paragraph to break its lines at the width its box had before layout rounded it to whole pixels: the test's inline block is 115.2px wide and zui breaks its lines at 115px. Every text leaf is measured at the rounded width, so this is no change of an inline block's alone. (PPP)
-css/css-inline/firefox-bug-2073465.html
-
 # Wait for a paragraph that is a table cell to be laid out as a cell, which `src/layout/table.zig` does not do (`table-paragraph-cell.patch` beside this file does, and gains 53 tests and loses 6), and for a table's columns to keep the fraction of a pixel that their text has. (PPP)
 css/CSS2/box-display/display-007.xht
-css/CSS2/bidi-text/unicode-bidi-applies-to-014.xht
 
 # Waits for `filter` to make its element the containing block of the boxes out of flow inside it (filter-effects-1 §5). The test passed while its reference, a relative inline box as the containing block, was placed as wrongly as it was. (PPP)
 css/filter-effects/filtered-inline-is-container-with-block-content.html
@@ -117,9 +100,6 @@ css/css-overflow/line-clamp/line-clamp-031.html
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
 css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
-
-# Waits for an ideographic space (U+3000) at the end of a line to hang (css-text-3 §4.1.2), which most tests of trailing-ideographic-space-* wait for. Only Chrome passes. (FPF)
-css/css-text/white-space/trailing-ideographic-space-028.html
 
 # Waits for `text-transform: full-width` to map halfwidth katakana, hangul and symbols to their wide forms (css-text-3 §2.1). Only Firefox passes. (FFP)
 css/css-text/text-transform/text-transform-fullwidth-001.xht
@@ -132,7 +112,6 @@ css/CSS2/visudet/inline-block-baseline-003.xht
 css/CSS2/visudet/inline-block-baseline-004.xht
 
 # No browser passes, and zui passed only while an inline block or an inline grid was no box of its own. (FFF)
-css/CSS2/box/negative-margin-inline-003.html
 css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-001.html
 css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002a.html
 css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002b.html
@@ -146,13 +125,6 @@ css/css-text/shaping/shaping-024.html
 
 # Waits for justification between characters to turn off optional ligatures, as letter spacing does.
 css/css-text/letter-spacing/letter-spacing-ligatures-001.html
-
-# Wait for someone to look: with M+ loaded, a paragraph that wraps by itself and one cut by `<br>` end one pixel apart in two of the three pairs, though the breaks fall where they should.
-css/css-text/line-break/line-break-normal-017b.xht
-css/css-text/line-break/line-break-strict-017b.xht
-
-# Waits for inline blocks in a container of `white-space: pre` to stay on one line, where zui wraps them. The heights, which the test is about, are right.
-css/CSS2/visudet/content-height-004.html
 
 # Waits for someone to look: the test page draws as it says, the left box taller, and the reference page draws both boxes alike with Gentium Plus loaded.
 css/css-overflow/line-clamp/block-ellipsis-010.html
@@ -189,8 +161,9 @@ css/css-transforms/transform-transformable-list-item.html
 # Waits for a blur to read what a box holds past the edge of the window (filter-effects-1).
 css/filter-effects/filter-outsets-clipped-by-document-edge.html
 
-# Contradicts css-lists-3 §4.4: it wants the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
+# Contradict css-lists-3 §4.4: they want the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
 css/css-lists/li-value-reversed-007a.html
+css/css-lists/li-value-reversed-007b.html
 
 # Waits for the cells of a table that hold only text to stand in a row and not below each other.
 css/css-tables/col-definite-size-001.html
@@ -198,3 +171,9 @@ css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
 css/css-values/calc-width-table-auto-1.html
 css/css-values/calc-width-table-fixed-1.html
+
+# Wait for vertical text (css-writing-modes-4): in a vertical line `text-autospace` opens no room beside an upright or a combined character, the marks of `text-emphasis-position: under` stand at the right with those of `over`, and an inline box with a writing mode of its own is an inline block. zui draws the lines as horizontal ones, where both properties do as they say.
+css/css-text/text-autospace/text-autospace-vertical-combine-001.html
+css/css-text/text-autospace/text-autospace-vertical-upright-001.html
+css/css-text-decor/text-emphasis-position-default-001.html
+css/css-text-decor/text-decoration-inset-orthogonal-block-001.html

@@ -598,10 +598,12 @@ const Planner = struct {
             .after => &planner.plan.after,
             .marker => &planner.plan.marker,
         };
-        if (box.* == null) box.* = .{};
         const run = planner.generated.runs[planner.index.entries[filing.entry].rule];
         for (planner.generated.declarations[run.start..run.end]) |declaration| {
             const room = planner.generated.roomOf(declaration.content, planner.declared) orelse continue;
+            // A rule that sets no `content`, as a reset of every box does,
+            // makes none.
+            if (box.* == null) box.* = .{};
             if (filing.generated == .marker) planner.marker_room = @max(planner.marker_room, room);
             const longest: usize = if (box.*.?.text) |held| held.len else 0;
             if (room > longest) {
