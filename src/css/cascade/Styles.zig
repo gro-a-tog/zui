@@ -4060,13 +4060,54 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
     }
     if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
+    if (is_rare and rules.has_widthless_borders) widenBorders(rules, &winners, declared, parent, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and
     // not the element colors takes the initial `currentcolor`, where zui's
     // default is transparent.
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
+    if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
+}
+
+/// Gives an element that inherits a border whose color is `currentcolor`,
+/// which computes to itself, its own color (css-color-4
+/// §resolving-other-colors). Out of line, as few sheets inherit a border's
+/// color.
+noinline fn inheritCurrent(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) void {
+    const property: Style.Property = .border_color;
+    if (!winners.set.contains(property) or !rules.isInherit(winners.values[@backingInt(property)])) return;
+    const styles = parent.styles orelse return;
+    // A border no rule colors is transparent until it has a width.
+    const inherited = parent.get().border_color;
+    if (inherited.a != 0 and !std.meta.eql(inherited, parent.color)) return;
+    var above = parent.*;
+    while (tree.parent(parent.core, above.element)) |up| {
+        above.element = up;
+        const found = winnerBelow(rules, styles.matched.rulesOf(up), property, .highest, null, &above) orelse break;
+        if (rules.isInherit(found.value)) continue;
+        if (!rules.isCurrent(found.rank, found.value)) return;
+        break;
+    }
+    computed.border_color = computed.color orelse parent.color;
+}
+
+/// Gives each side of the border that a rule gives a style that draws, and
+/// that no rule and not the element gives a width, the initial `medium`
+/// (css-backgrounds-3 §border-width), where zui's default is 0. Out of
+/// line, as few sheets leave a width out.
+noinline fn widenBorders(rules: *const Rules, winners: *const Winners, declared: *const Style, parent: *const Parent, computed: *Style) void {
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        const named: Style.Property = @field(Style.Property, "border_" ++ side ++ "_style");
+        const part = comptime Style.borderWidthOf(named).?;
+        const width = &@field(computed.border_widths, side);
+        if (width.* == 0 and winners.set.contains(named) and !@field(computed, @tagName(named)).isNone()) {
+            const value = winners.largestOf(part);
+            const is_initial = if (value) |at| rules.isInitial(at) else isLeftWith(declared, parent, .border_widths);
+            if (is_initial) width.* = 3;
+        }
+    }
 }
 
 /// Resolves the element's font family and weight first, and notes its
@@ -4129,11 +4170,13 @@ fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Sty
 /// `currentcolor`, its initial value, and a text inside that sets its own
 /// does not change (css-text-decor-3 §2.3). The decoration keeps
 /// `currentcolor`, so that its lines follow the color of the text they
-/// cross as a transition moves it. Transparent for an element that draws
-/// no such lines, which reads nothing more.
+/// cross as a transition moves it. An outline that names no color takes it
+/// too (css-ui-4 §outline-color). Transparent for an element that draws
+/// neither, which reads nothing more.
 fn currentOf(computed: *const Style, parent: *const Parent) Color {
     const l = computed.layers orelse return .transparent;
-    if (l.text_decoration_line.isNone() or l.text_decoration_color != null) return .transparent;
+    const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (!l.outline_style.isNone() and l.outline_color == null);
+    if (!is_read) return .transparent;
     return computed.color orelse parent.color;
 }
 
@@ -4366,6 +4409,17 @@ const Winners = struct {
         while (attached.next()) |property| {
             if (winners.set.contains(property) and winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) winners.set.remove(property);
         }
+    }
+
+    /// The value that wins for `part`: its own, or that of the property
+    /// that sets it whole where that ranks higher, or null for neither.
+    fn largestOf(winners: *const Winners, part: Style.Property) ?u32 {
+        const whole = part.whole().?;
+        const own = @backingInt(part);
+        const all = @backingInt(whole);
+        if (!winners.set.contains(whole)) return if (winners.set.contains(part)) winners.values[own] else null;
+        if (!winners.set.contains(part) or !winners.ranks[all].isBelow(winners.ranks[own])) return winners.values[all];
+        return winners.values[own];
     }
 
     fn offer(winners: *Winners, property: Style.Property, rank: Rules.Rank, value: u32) void {

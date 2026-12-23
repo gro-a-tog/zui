@@ -118,11 +118,17 @@ has_pictures: bool = false,
 /// `Application.flow` marks, so that the cascade tracks each element's
 /// direction and mirrors the side under `rtl`.
 has_flow_relative: bool = false,
+/// Whether a rule sets the style of a border's side and not its width,
+/// which is then `medium` where no other rule sets it.
+has_widthless_borders: bool = false,
+/// Whether a rule inherits the color of a border.
+hands_border_color: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
-/// value that measures the element's font or a size that `calc-size()`
-/// may write, so that a sheet with none of them takes a cascade with no
-/// test for each (`Styles.cascade`).
+/// value that measures the element's font, a size that `calc-size()` may
+/// write, a border's side whose width is left out or an inherited color of
+/// a border, so that a sheet with none of them takes a cascade with no test
+/// for each (`Styles.cascade`).
 has_rare_cascade: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
@@ -255,6 +261,8 @@ pub const Rank = bitpack struct(u64) {
 
     /// The rank of the fields an element sets itself.
     pub const attached: Rank = .{ .band = .attached };
+    /// The rank that no declaration is above.
+    pub const highest: Rank = @bitCast(@as(u64, std.math.maxInt(u64)));
 
     /// The lowest rank of a normal declaration in the layer at `layer`, in
     /// a sheet whose layers all have places in the field `layer`.
@@ -743,7 +751,9 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
     rules.has_calc_size = mayWriteCalcSize(rules);
-    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
+    rules.has_widthless_borders = leavesBorderWidth(rules);
+    rules.hands_border_color = handsBorderColor(rules);
+    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
@@ -1151,6 +1161,78 @@ fn mayWriteCalcSize(rules: *const Rules) bool {
         }
     }
     return false;
+}
+
+/// Whether a rule of `rules` gives an element the color of its parent's
+/// border.
+fn handsBorderColor(rules: *const Rules) bool {
+    for (rules.applications) |application| {
+        if (application.property == .border_color and rules.isInherit(application.value)) return true;
+    }
+    return false;
+}
+
+/// Whether `value` of an application is `inherit`.
+pub fn isInherit(rules: *const Rules, value: u32) bool {
+    return value & (contextual_value | scaled_value) == 0 and rules.values[value] == .inherit;
+}
+
+/// Whether the application of `border-color` of rank `rank` and value
+/// `value` says `currentcolor`, or its initial value, which is. A rule that
+/// sets `color` too holds the color itself, so its declaration tells.
+pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    if (value & contextual_value != 0) return rules.contextual[value & ~contextual_value].needs.eql(.initOne(.color));
+    if (rules.isInitial(value)) return true;
+    const sheet = &rules.sheet;
+    if (rank.band == .agent or rank.order >= sheet.declarations.len) return false;
+    const range = sheet.declarations[rank.order].value;
+    var reader: css_values.Reader = .{ .tokens = sheet.tokens[range.start..range.end], .source = sheet.source };
+    while (reader.index < reader.tokens.len) {
+        const start = reader.index;
+        if (css_color.parse(&reader, .{})) |color| return color == .current;
+        reader.index = start + 1;
+    }
+    // A shorthand that names no color gives the initial one.
+    return true;
+}
+
+/// Whether a rule of `rules` gives a border's side a style that may draw
+/// and leaves its width out, or gives it one by a keyword.
+fn leavesBorderWidth(rules: *const Rules) bool {
+    for (rules.runs) |run| {
+        var styled: std.EnumSet(Style.Property) = .empty;
+        var sized: std.EnumSet(Style.Property) = .empty;
+        for (rules.applications[run.start..run.end]) |application| {
+            const property = application.property;
+            if (Style.borderWidthOf(property)) |width| {
+                if (application.value & (contextual_value | scaled_value) == 0) switch (rules.values[application.value]) {
+                    .border_style => |named| if (named.isNone()) continue,
+                    else => {},
+                };
+                styled.insert(width);
+            } else switch (property) {
+                .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => {
+                    if (rules.isInitial(application.value)) continue;
+                    for (Style.border_parts) |part| {
+                        if (property == .border_widths or property == part) sized.insert(part);
+                    }
+                },
+                else => {},
+            }
+        }
+        if (!styled.subsetOf(sized)) return true;
+    }
+    return false;
+}
+
+/// Whether `value` of an application is `initial`, or `unset` of a
+/// property that CSS does not inherit.
+pub fn isInitial(rules: *const Rules, value: u32) bool {
+    if (value & (contextual_value | scaled_value) != 0) return false;
+    return switch (rules.values[value]) {
+        .initial, .unset => true,
+        else => false,
+    };
 }
 
 fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
@@ -2531,7 +2613,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .gradient => .{ .gradient = box.gradient orelse return null },
         // A box holds its further shadows behind a pointer, and a style as a list.
         .more_shadows => .of([]const style.Shadow, if (box.more_shadows orelse return null) |shadows| shadows.list else &.{}),
-        .border_widths => .{ .edges = box.border.widths orelse return null },
+        .border_widths => .{ .edges = named.border_widths orelse return null },
         .border_color => .{ .color = box.border.color orelse return null },
         // `currentcolor` in `color` is the inherited color, which a class
         // leaves unset.
@@ -2554,10 +2636,10 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .padding_right => .{ .gap = .{ .px = (box.padding orelse return null).right, .percent = classes.lengthsOf(box).padding.right } },
         .padding_bottom => .{ .gap = .{ .px = (box.padding orelse return null).bottom, .percent = classes.lengthsOf(box).padding.bottom } },
         .padding_left => .{ .gap = .{ .px = (box.padding orelse return null).left, .percent = classes.lengthsOf(box).padding.left } },
-        .border_top_width => .{ .length = (box.border.widths orelse return null).top },
-        .border_right_width => .{ .length = (box.border.widths orelse return null).right },
-        .border_bottom_width => .{ .length = (box.border.widths orelse return null).bottom },
-        .border_left_width => .{ .length = (box.border.widths orelse return null).left },
+        .border_top_width => .{ .length = (named.border_widths orelse return null).top },
+        .border_right_width => .{ .length = (named.border_widths orelse return null).right },
+        .border_bottom_width => .{ .length = (named.border_widths orelse return null).bottom },
+        .border_left_width => .{ .length = (named.border_widths orelse return null).left },
         inline .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => |tag| .{ .length = @field(box.radius orelse return null, @tagName(tag)["radius_".len..]) },
         inline else => |tag| {
             const name = @tagName(tag);

@@ -274,7 +274,7 @@ pub const Layers = struct {
     /// The parts of an outline, which draws only with a style.
     outline_width: f32 = 3,
     outline_style: style.BorderStyle = .none,
-    outline_color: Color = .rgb(0x000000),
+    outline_color: ?Color = null,
     outline_offset: f32 = 0,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A null color is `currentcolor`, kept
@@ -695,14 +695,14 @@ pub const Property = enum(u8) {
         return if (index < @backingInt(Property.radius_top_left)) .border_widths else .radius;
     }
 
-    /// The side or the corner of its field that a part sets, named as the
-    /// field of `geometry.Edges` or `geometry.Corners` that holds it.
+    /// The side or the corner that a part or a side's border style sets,
+    /// named as the field of `geometry.Edges` or `geometry.Corners` that holds it.
     fn side(property: Property) enum { top, right, bottom, left, top_left, top_right, bottom_right, bottom_left } {
         return switch (property) {
-            .padding_top, .border_top_width => .top,
-            .padding_right, .border_right_width => .right,
-            .padding_bottom, .border_bottom_width => .bottom,
-            .padding_left, .border_left_width => .left,
+            .padding_top, .border_top_width, .border_top_style => .top,
+            .padding_right, .border_right_width, .border_right_style => .right,
+            .padding_bottom, .border_bottom_width, .border_bottom_style => .bottom,
+            .padding_left, .border_left_width, .border_left_style => .left,
             .radius_top_left => .top_left,
             .radius_top_right => .top_right,
             .radius_bottom_right => .bottom_right,
@@ -1374,9 +1374,11 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// decor: that one when the two paint the same, and otherwise one that
 /// keeps its picture and its path. A sheet's layers are kept in `rules`
 /// while the sheet stands. A decoration the sheet gives goes into `tape`'s
-/// decorations, with `current_color` beside one in `currentcolor`.
+/// decorations, with `current_color` beside one in `currentcolor`, which an
+/// outline takes too.
 pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
     if (declared_style.paintsAs(computed)) return declared_decor;
+    if (computed.withoutUndrawn()) |drawn| return drawn.nextDecor(gpa, rules, tape, declared_style, node, declared_decor, current_color);
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
         decor.image = own.image;
@@ -1388,7 +1390,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color, .offset = l.outline_offset },
+        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),
@@ -1478,6 +1480,21 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
     if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = own orelse return 0;
     return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
+}
+
+/// This style with `solid` for the style of each side that is `none` and has
+/// no width, which draws as much and takes no decor, or null when none is.
+fn withoutUndrawn(s: *const Style) ?Style {
+    const names = .{ "top", "right", "bottom", "left" };
+    const is_undrawn = inline for (names) |name| {
+        if (@field(s, "border_" ++ name ++ "_style") == .none and @field(s.border_widths, name) == 0) break true;
+    } else false;
+    if (!is_undrawn) return null;
+    var drawn = s.*;
+    inline for (names) |name| {
+        if (@field(s, "border_" ++ name ++ "_style") == .none and @field(s.border_widths, name) == 0) @field(drawn, "border_" ++ name ++ "_style") = .solid;
+    }
+    return drawn;
 }
 
 /// Whether an element of this style paints as one of `other`: the same
@@ -2176,6 +2193,21 @@ pub fn inheritedOf(s: *const Style, property: Property) Value {
     };
 }
 
+/// The widths of a border's sides, each of which cascades on its own.
+pub const border_parts = [_]Property{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width };
+
+/// The width of the side of a border whose style `property` sets, or null
+/// for any other property.
+pub fn borderWidthOf(property: Property) ?Property {
+    return switch (property) {
+        .border_top_style => .border_top_width,
+        .border_right_style => .border_right_width,
+        .border_bottom_style => .border_bottom_width,
+        .border_left_style => .border_left_width,
+        else => null,
+    };
+}
+
 /// Sets `property` to `value`, which is no keyword and of the kind the
 /// property takes. `inherit` sets an inherited property back to what it
 /// inherits. A property of a rare group writes a copy of the group into
@@ -2212,6 +2244,17 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, name, group);
+        },
+        // A side of no style has no width (css-backgrounds-3
+        // §border-width). The widths are set whole before the styles, and
+        // one by one after them.
+        inline .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => |tag| {
+            @field(s, @tagName(tag)) = value.border_style;
+            if (value.border_style.isNone()) @field(s.border_widths, @tagName(tag.side())) = 0;
+        },
+        inline .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => |tag| {
+            const side = comptime @tagName(tag.side());
+            @field(s.border_widths, side) = if (@field(s, "border_" ++ side ++ "_style").isNone()) 0 else value.length;
         },
         inline else => |tag| if (comptime tag.whole() != null) {
             @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;

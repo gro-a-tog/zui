@@ -491,7 +491,7 @@ pub const Longhands = struct {
     /// sets but its offset.
     outline_width: ?f32 = null,
     outline_style: ?style.BorderStyle = null,
-    outline_color: ?Color = null,
+    outline_color: ??Color = null,
     outline_offset: ?f32 = null,
     /// The lists of css-backgrounds-3 §backgrounds that make the layers of
     /// `style.Box.backgrounds`: an image for each layer, and the sizes,
@@ -1029,6 +1029,9 @@ pub const Compiled = struct {
         /// The longhands it declares of the properties that `class`
         /// composes, for the run-time cascade.
         longhands: Longhands = .{},
+        /// The widths of its border as declared, which count for nothing in
+        /// `class` on a side whose style is `none`.
+        border_widths: ?geometry.Edges = null,
     };
 
     /// A math function of a class's declaration.
@@ -1265,7 +1268,7 @@ fn compileIn(comptime parsed_sheet: Sheet, comptime outcome: Outcome) Compiled {
             const final_names = names[0..builder.names_len].*;
             var classes: [builder.len]Compiled.Named = undefined;
             for (&classes, entries[0..builder.len]) |*named, entry| {
-                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
+                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands, .border_widths = entry.border_widths };
             }
             const final_classes = classes;
             const final_unmapped = unmapped[0..builder.unmapped_len].*;
@@ -1316,7 +1319,7 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     errdefer gpa.free(final_nodes);
     const classes = try gpa.alloc(Compiled.Named, builder.len);
     for (classes, builder.entries[0..builder.len]) |*named, entry| {
-        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
+        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands, .border_widths = entry.border_widths };
     }
     return .{
         .sheet = parsed.*,
@@ -1481,6 +1484,8 @@ const Entry = struct {
     /// The declaration that set each longhand last, which is listed when
     /// the class cannot compose it.
     sources: [longhand_count]u32 = @splat(0),
+    /// `Compiled.Named.border_widths`.
+    border_widths: ?geometry.Edges = null,
     /// The parts of its lengths that no field of the box has room for,
     /// which its declarations of a width, a height, the padding and an
     /// aspect ratio set as they come, and `compose` completes from the
@@ -1881,6 +1886,7 @@ const Builder = struct {
             if (parts.width) |width| {
                 if (!std.meta.eql(widths, geometry.Edges.all(width))) return .look;
             }
+            if (parts.styleOr().isNone()) return .look;
             look.border_color = parts.color orelse return .look;
         } else unreachable;
         return null;
@@ -1960,19 +1966,16 @@ const Builder = struct {
             box.opacity = values.fraction() orelse return false;
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return false;
-            box.border.widths = .all(parts.width orelse 0);
+            box.border.widths = .all(parts.widthOr());
             const at = values.declaration;
             if (parts.color) |color| {
                 box.border.color = color;
                 inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
             }
-            // The shorthand sets each side's style, solid where it names
-            // none, zui's default, so that the cascade gives no side its
-            // initial `none`.
-            const named = parts.border_style orelse .solid;
+            const named = parts.styleOr();
             inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
         } else if (eql(u8, property, "border-width")) {
-            box.border.widths = values.edges() orelse return false;
+            box.border.widths = values.lineWidths() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
             const l = values.lengths() orelse return false;
             box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
@@ -1984,19 +1987,18 @@ const Builder = struct {
         } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
             const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
             var widths = box.border.widths orelse geometry.Edges{};
-            side.set(&widths, values.length() orelse return false);
+            side.set(&widths, values.lineWidth() orelse return false);
             box.border.widths = widths;
         } else if (std.mem.startsWith(u8, property, "border-") and sideOf(property["border-".len..]) != null) {
-            // A side's shorthand gives what it leaves out its initial value,
-            // as `border` does: no width, `solid`, zui's default, and the
-            // border's own color.
+            // A side's shorthand gives what it leaves out what `border`
+            // gives it, and the border's own color.
             const side = sideOf(property["border-".len..]).?;
             const parts = values.border() orelse return false;
             var widths = box.border.widths orelse geometry.Edges{};
-            side.set(&widths, parts.width orelse 0);
+            side.set(&widths, parts.widthOr());
             box.border.widths = widths;
             const at = values.declaration;
-            const named = parts.border_style orelse .solid;
+            const named = parts.styleOr();
             switch (side) {
                 inline else => |tag| {
                     setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_style"), named, at);
@@ -2191,18 +2193,18 @@ const Builder = struct {
         }
         if (eql(u8, property, "outline")) {
             // A shorthand gives what it leaves out its initial value: a
-            // medium width, no style, and the color of the text. `border`
-            // reads `solid` as no style of its own, zui's default.
+            // medium width, no style, and the color of the text. zui draws
+            // one that names a width alone solid, as `border` does.
             const parts = values.border() orelse return false;
             if (!values.isEnd()) return false;
-            const named = parts.border_style orelse (if (parts.width != null and parts.width.? == 0) style.BorderStyle.none else .solid);
-            setLonghand(entry, .outline_width, parts.width orelse (style.Outline{}).width, at);
+            const named = if (parts.width != null and parts.width.? == 0) parts.border_style orelse .none else parts.styleOr();
+            setLonghand(entry, .outline_width, parts.widthOr(), at);
             setLonghand(entry, .outline_style, named, at);
-            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse (style.Outline{}).color), at);
+            setLonghand(entry, .outline_color, parts.color orelse values.current, at);
             return true;
         }
         if (eql(u8, property, "outline-width")) {
-            setLonghand(entry, .outline_width, values.length() orelse return false, at);
+            setLonghand(entry, .outline_width, values.lineWidth() orelse return false, at);
             return values.isEnd();
         }
         if (eql(u8, property, "outline-style")) {
@@ -2210,7 +2212,7 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "outline-color")) {
-            setLonghand(entry, .outline_color, values.color() orelse return false, at);
+            setLonghand(entry, .outline_color, if (values.isKeyword("auto")) null else values.color() orelse return false, at);
             return values.isEnd();
         }
         if (eql(u8, property, "outline-offset")) {
@@ -3085,16 +3087,20 @@ const Builder = struct {
     fn composePaint(b: *Builder, entry: *Entry) void {
         const box = &entry.class.box;
         const l = entry.longhands;
+        entry.border_widths = box.border.widths;
         const styles = [_]?style.BorderStyle{ l.border_top_style, l.border_right_style, l.border_bottom_style, l.border_left_style };
         if (styles[0] != null or styles[1] != null or styles[2] != null or styles[3] != null) {
             const composed: style.BorderStyles = .{ .top = styles[0] orelse .solid, .right = styles[1] orelse .solid, .bottom = styles[2] orelse .solid, .left = styles[3] orelse .solid };
             // Solid on every side is zui's default, which a class leaves
             // unset, as a box written in Zig does.
             if (!composed.isSolid() or box.border.styles != null) box.border.styles = composed;
+            if (box.border.widths) |*widths| inline for (.{ "top", "right", "bottom", "left" }) |side| {
+                if (@field(composed, side).isNone()) @field(widths, side) = 0;
+            };
         }
         if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
             if (l.outline_style) |named| {
-                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = l.outline_color orelse .rgb(0x000000), .offset = l.outline_offset orelse 0 };
+                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = (l.outline_color orelse null) orelse (style.Outline{}).color, .offset = l.outline_offset orelse 0 };
                 box.outline = if (named.isNone()) @as(?*const style.Outline, null) else b.keepOne(style.Outline, outline) orelse return;
             } else for ([_]Longhands.Name{ .outline_width, .outline_color, .outline_offset }) |name| switch (name) {
                 // Whether the element draws an outline is the cascade's to
@@ -4384,11 +4390,6 @@ const Values = struct {
         };
     }
 
-    fn edges(v: *Values) ?geometry.Edges {
-        const l = v.lengths() orelse return null;
-        return .{ .top = l[0], .right = l[1], .bottom = l[2], .left = l[3] };
-    }
-
     /// `sides` with the sides that the longhand `padding-<name>` sets put
     /// over them: one side, or the two of `block` or `inline`, which take
     /// one length for both or one each. Text runs from left to right and
@@ -4820,34 +4821,73 @@ const Values = struct {
         return matches;
     }
 
-    /// The parts of `border` in any order: a width, a style, and a color.
-    /// zui draws only solid borders, so the style is `solid` or `none`.
-    fn border(v: *Values) ?struct { width: ?f32, color: ?Color, border_style: ?style.BorderStyle = null } {
-        var width: ?f32 = null;
-        var found_color: ?Color = null;
-        var found_style: ?style.BorderStyle = null;
+    /// The width of `medium` (css-backgrounds-3 §border-width).
+    const medium_line: f32 = 3;
+
+    /// What a `border`, a side's shorthand or an `outline` names.
+    const Border = struct {
+        width: ?f32 = null,
+        color: ?Color = null,
+        border_style: ?style.BorderStyle = null,
+
+        /// The width, `medium` where none is named.
+        fn widthOr(border_parts: Border) f32 {
+            return border_parts.width orelse medium_line;
+        }
+
+        /// The style, `none` where none is named (css-backgrounds-3
+        /// §border-shorthands), but `solid` beside a width, as zui draws a
+        /// box that sets no style.
+        fn styleOr(border_parts: Border) style.BorderStyle {
+            return border_parts.border_style orelse if (border_parts.width != null) .solid else .none;
+        }
+    };
+
+    /// The parts of `border` in any order: a width, a style, and a color,
+    /// each at most once.
+    fn border(v: *Values) ?Border {
+        var parts: Border = .{};
         while (v.peek()) |token| {
-            // Solid is zui's default, so it leaves the style unset.
-            if (v.isKeyword("solid")) continue;
-            if (v.isKeyword("none")) {
-                width = 0;
-                continue;
-            }
-            if (token.tag == .ident) if (borderStyleOf(v.textOf(token))) |named| {
+            if (token.tag == .ident and parts.border_style == null) if (borderStyleOf(v.textOf(token))) |named| {
                 v.index += 1;
-                found_style = named;
+                parts.border_style = named;
+                continue;
+            };
+            if (parts.width == null) if (v.lineKeyword()) |width| {
+                parts.width = width;
                 continue;
             };
             v.index += 1;
-            if (width == null) if (v.lengthOf(token)) |w| {
-                width = w;
+            if (parts.width == null) if (v.lengthOf(token)) |width| {
+                parts.width = width;
                 continue;
             };
-            if (found_color != null) return null;
-            found_color = v.colorOf(token) orelse return null;
+            if (parts.color != null) return null;
+            parts.color = v.colorOf(token) orelse return null;
         }
-        if (width == null and found_color == null and found_style == null) return null;
-        return .{ .width = width, .color = found_color, .border_style = found_style };
+        if (parts.width == null and parts.color == null and parts.border_style == null) return null;
+        return parts;
+    }
+
+    /// A width of a border's side or of an outline, `<line-width>` of
+    /// css-backgrounds-3 §border-width: `thin`, `medium`, `thick` or a
+    /// length that is not negative.
+    fn lineWidth(v: *Values) ?f32 {
+        return v.lineKeyword() orelse v.length();
+    }
+
+    fn lineKeyword(v: *Values) ?f32 {
+        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", medium_line }, .{ "thick", 5 } });
+    }
+
+    /// 1 to 4 widths, spread over the four sides as `lengths` spreads them.
+    fn lineWidths(v: *Values) ?geometry.Edges {
+        var found: [4]f32 = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.lineWidth() orelse return null;
+        if (len == 0) return null;
+        const right = if (len > 1) found[1] else found[0];
+        return .{ .top = found[0], .right = right, .bottom = if (len > 2) found[2] else found[0], .left = if (len > 3) found[3] else right };
     }
 
     /// A style of a border's side or of an outline, as css-backgrounds-3
@@ -8105,8 +8145,9 @@ test "a border's sides and their widths, with each side's style and color" {
     try std.testing.expectEqual(style.BorderStyle.solid, top.border.styles.?.left);
     try expectSome(geometry.Edges, .{ .top = 1, .right = 5, .bottom = 1, .left = 1 }, app.class("right").box.border.widths);
     try expectSome(geometry.Edges, .{ .bottom = 3 }, app.class("bottom").box.border.widths);
-    // The side's shorthand gives what it leaves out its initial value.
-    try expectSome(geometry.Edges, .{}, app.class("left").box.border.widths);
+    // The side's shorthand gives what it leaves out its initial value, which
+    // is `medium` for the width.
+    try expectSome(geometry.Edges, .{ .left = 3 }, app.class("left").box.border.widths);
     // A side's own color over a border that the class gives none waits
     // for the cascade, as `border-top-color` does.
     try expectReasons(app, &.{ .context, .context });
