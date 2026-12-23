@@ -53,21 +53,9 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 
 # The owner parked the 52 below on 2026-12-11, when an inline block, a float, a box out of flow in a paragraph and an inline grid became boxes of their own and each forced break began to end a line. Each passed only while one of those was not so. Lane inline-layout was sent back for them first and won back 21 others. The letters are WebKitGTK, Chrome and Firefox on wpt.fyi, P for a pass and F for a failure.
 
-# Wait for multi-column layout (css-multicol-1). The test and its reference both ignore `columns`, and each of two forced breaks now ends a line (css-text-3 §3), so they differ by the lines between two `br`, or the reference is made of `br`. (FPF, but -014 and -022 PPF and column-count-used-001 PPP.)
-css/css-break/widows-001.html
-css/css-break/widows-orphans-008.html
-css/css-break/widows-orphans-009.html
-css/css-break/widows-orphans-010.html
-css/css-break/widows-orphans-011.html
-css/css-break/widows-orphans-012.html
-css/css-break/widows-orphans-013.html
-css/css-break/widows-orphans-014.html
-css/css-break/widows-orphans-015.html
-css/css-break/widows-orphans-016.html
-css/css-break/widows-orphans-018.html
+# Wait for a float or a box out of flow that follows a forced break at the end of a paragraph to stand on the line after it (CSS 2.2 §9.5.1). It stands on the line before, with columns or without. (PPF and FPF.)
 css/css-break/widows-orphans-022.html
 css/css-break/widows-orphans-023.html
-css/css-multicol/column-count-used-001.html
 
 # Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The second passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
 css/css-multicol/multicol-span-all-rule-002.html
