@@ -1,4 +1,4 @@
-//! `cap`, `ch` and `lh` measure each element's own font (css-values-4
+//! `ex`, `cap`, `ch`, `ic` and `lh` measure each element's own font (css-values-4
 //! §font-relative-lengths): the cascade notes a font it has not measured, and
 //! the window measures it before layout and restyles with no body. The
 //! testing stack gives every font the same proportions, so these tests read
@@ -53,6 +53,24 @@ test "an element's ch measures the 0 of its own font, and rch the root's" {
     try testing.expectEqual(text.Font{ .family = .mono }, styles.fonts.list.items[0].font);
     try testing.expect(styles.fonts.list.items[0].is_measured);
     try testing.expectEqual(window.core.font_proportions.?.zero_advance, styles.fonts.list.items[0].proportions.?.zero_advance);
+}
+
+test "an element's ex and ic measure its own font, and only ic has the window measure a 水" {
+    const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("mono"), .classes = classes(&.{"mono"}) } }} };
+    var window = try open(&root, ".mono { font: 20px monospace; width: 2ex }");
+    defer window.deinit();
+    const measured = window.core.styles.?.fonts.list.items;
+    try testing.expectEqual(1, measured.len);
+    try testing.expectEqual(null, measured[0].proportions.?.water_advance);
+    try testing.expectEqual(null, window.core.font_proportions.?.water_advance);
+
+    // The testing stack draws every character half an em wide, and 1ic is
+    // an em only where no face has the character.
+    try window.setSheet(".mono { font: 20px monospace; width: 2ic }", null);
+    try window.frame();
+    try testing.expectEqual(0.5, window.core.styles.?.fonts.list.items[0].proportions.?.water_advance);
+    try testing.expectEqual(0.5, window.core.font_proportions.?.water_advance);
+    try testing.expectEqual(20, examples.rect(&window, .named("mono")).w);
 }
 
 test "a sheet that measures no font with cap or lh resolves no font early" {

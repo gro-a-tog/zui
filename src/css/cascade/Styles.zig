@@ -3319,8 +3319,9 @@ pub const Parent = struct {
     const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes });
 
     /// `contextOf` for a value that needs the element's color scheme and
-    /// the accent, or its attributes, or in a sheet that measures fonts with `cap` or `lh`,
-    /// whose metrics are then of the element's own font and of the root's.
+    /// the accent, or its attributes, or in a sheet that measures fonts
+    /// (`Rules.has_font_metrics`), whose metrics are then of the element's
+    /// own font and of the root's.
     noinline fn rareContextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
         const property = value.property;
         if (value.needs.contains(.attributes)) styles.resolver.declared = parent.attributed();
@@ -3439,10 +3440,9 @@ pub const Parent = struct {
 
 /// The metrics of a font of `size` and `line_height`, 0 for what its
 /// metrics give, with the fallbacks of css-values-4 §font-relative-lengths
-/// for what the cascade cannot know of a font: an x-height of half an em
-/// and a "水" an em wide. `proportions` gives the cap height, the advance
-/// of "0" and the `normal` line height; without them `cap` and a `normal`
-/// `lh` wait, and a "0" is half an em wide.
+/// for what the cascade cannot know of a font. `proportions` gives what
+/// the text stack measured; without them `cap` and a `normal` `lh` wait, an
+/// x-height and a "0" are half an em, and a "水" is an em wide.
 fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css_values.Font {
     const distance = style.line_height.of(line_height, size);
     const font = proportions orelse return .{
@@ -3454,10 +3454,10 @@ fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css
     };
     return .{
         .size = size,
-        .x_height = size / 2,
+        .x_height = font.x_height * size,
         .cap_height = font.cap_height * size,
         .zero_advance = font.zero_advance * size,
-        .water_advance = size,
+        .water_advance = if (font.water_advance) |advance| advance * size else size,
         .line_height = if (distance > 0) distance else font.normalLineHeight(size),
     };
 }

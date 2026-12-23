@@ -79,10 +79,14 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
-/// Whether a value measures the element's own font with `cap`, `ch` or
-/// `lh`, or the root's with `rch`, so that the cascade computes the
-/// element's font family and weight before its other values.
+/// Whether a value measures the element's own font with `ex`, `cap`, `ch`,
+/// `ic` or `lh`, or the root's with `rex`, `rch` or `ric`, so that the
+/// cascade computes the element's font family and weight before its other
+/// values.
 has_font_metrics: bool = false,
+/// Whether one of those is `ic` or `ric`, which measures "水", a character
+/// that may open a face only to be measured.
+has_water_unit: bool = false,
 /// Whether the cascade may give a width or a height a value written as
 /// `calc-size()`, `Style.Value.calc_size`: a declaration holds one, or
 /// takes the parent's or one that waits for the element, so that the
@@ -495,9 +499,10 @@ pub const Need = enum {
     font,
     /// The metrics of the root's font.
     root,
-    /// What a font's size and line height do not tell of it: the height of
-    /// its capitals and the advance of its "0", for `cap`, `ch`, `rcap` and
-    /// `rch`, which also need `font` or `root`.
+    /// What a font's size and line height do not tell of it: its x-height,
+    /// the height of its capitals and the advances of its "0" and its "水",
+    /// for `ex`, `cap`, `ch` and `ic` and their kin of the root, which also
+    /// need `font` or `root`.
     glyph_metrics,
     /// The size of the window.
     viewport,
@@ -530,7 +535,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     else => .viewport,
                 });
                 switch (unit) {
-                    .cap, .ch, .rcap, .rch => needs.insert(.glyph_metrics),
+                    .ex, .cap, .ch, .ic, .rex, .rcap, .rch, .ric => needs.insert(.glyph_metrics),
                     else => {},
                 }
             },
@@ -762,7 +767,9 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     for (rules.applications) |application| rules.sets.insert(application.property);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
-    rules.has_font_metrics = measuresFonts(rules);
+    const font_units = fontUnitsOf(rules);
+    rules.has_font_metrics = font_units.count() != 0;
+    rules.has_water_unit = font_units.contains(.water);
     rules.has_calc_size = mayWriteCalcSize(rules);
     rules.has_widthless_borders = leavesBorderWidth(rules);
     rules.hands_border_color = handsBorderColor(rules);
@@ -1158,19 +1165,21 @@ pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
     }
 }
 
-/// Whether a contextual value, or a custom property a `var()` may take,
-/// holds `cap`, `ch` or `lh`, which measure the element's own font, or
-/// `rch`, which measures the root's.
-fn measuresFonts(rules: *const Rules) bool {
+/// What a unit measures of a font past its size: the advance of "水", or
+/// what every face tells of itself.
+const FontUnit = enum { water, other };
+
+/// What the units of contextual values, and of the custom properties a
+/// `var()` may take, measure of the element's own font or the root's.
+fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
     const sheet = &rules.sheet;
+    var units: std.EnumSet(FontUnit) = .empty;
     for (rules.contextual) |contextual| {
         const d = sheet.declarations[contextual.declaration];
-        if (hasFontUnit(sheet.tokens[d.value.start..d.value.end], sheet.source)) return true;
+        noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
     }
-    for (rules.custom_applications) |custom| {
-        if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
-    }
-    return false;
+    for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
+    return units;
 }
 
 /// Whether a width or a height of `rules` may be written as `calc-size()`:
@@ -1264,16 +1273,19 @@ pub fn isInitial(rules: *const Rules, value: u32) bool {
     };
 }
 
-fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
+/// Adds to `units` what each font-relative unit of `tokens` measures. `em`
+/// needs only a size, and the root's font is the window's, whose `rcap` and
+/// `rlh` need no measure of their own.
+fn noteFontUnits(units: *std.EnumSet(FontUnit), tokens: []const Token, source: []const u8) void {
     for (tokens) |token| {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
         switch (unit) {
-            .cap, .ch, .rch, .lh => return true,
+            .ic, .ric => units.insert(.water),
+            .ex, .rex, .cap, .ch, .rch, .lh => units.insert(.other),
             else => {},
         }
     }
-    return false;
 }
 
 /// Adds to `rules.sets` the property each application that follows the

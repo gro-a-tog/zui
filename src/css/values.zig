@@ -325,13 +325,16 @@ pub const Font = struct {
 
 /// What the font of a window's text measures for each logical pixel of its
 /// size, read from the text stack once, as `text.Metrics` gives a face's
-/// metrics at one size: the height of its capitals, which is `cap`, the
-/// advance of its "0", which is `ch`, and its ascent, descent and gap,
-/// which make the line height of `line-height: normal`, which is `lh`
-/// there.
+/// metrics at one size: its x-height, which is `ex`, the height of its
+/// capitals, which is `cap`, the advance of its "0", which is `ch`, and its
+/// ascent, descent and gap, which make the line height of `line-height:
+/// normal`, which is `lh` there.
 pub const Proportions = struct {
+    x_height: f64,
     cap_height: f64,
     zero_advance: f64,
+    /// The advance of "水", which is `ic`, or null when no sheet asked.
+    water_advance: ?f64 = null,
     ascent: f64,
     descent: f64,
     line_gap: f64,

@@ -345,7 +345,7 @@ fn hashFont(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// Hashes what `hashFont` leaves out, which two fonts of one size and line
 /// height may differ in (`Rules.Need.glyph_metrics`).
 fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
-    for ([_]?f64{ font.cap_height, font.zero_advance }) |metric| {
+    for ([_]?f64{ font.x_height, font.cap_height, font.zero_advance, font.water_advance }) |metric| {
         const known = metric orelse -1;
         hasher.update(std.mem.asBytes(&known));
     }

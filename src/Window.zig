@@ -207,8 +207,8 @@ component_looks: cascade.Look.Taken = .{},
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
 /// What the font of the window's text measures for each pixel of its size,
-/// which a sheet's `cap` and `lh` take, read from the text system when the
-/// window first has a sheet, or null before.
+/// which a sheet's `ex`, `cap` and their kin take, read from the text
+/// system when the window first has a sheet, or null before.
 font_proportions: ?css_values.Proportions = null,
 /// What the user asked of every program, which a sheet's media queries
 /// read: the app's choice over what the desktop said.
@@ -696,15 +696,15 @@ fn updateChecked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*
     return is_changed;
 }
 
-/// Measures with the text stack each font a restyle met that `cap` or `lh`
-/// measure (`cascade.Styles.Fonts`), and restyles every view with them,
+/// Measures with the text stack each font a restyle met that a unit of the
+/// sheet measures (`cascade.Styles.Fonts`), and restyles every view with them,
 /// which runs no body. Out of line, as it happens once for each font.
 noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     const styles = core.styles.?;
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
-        entry.proportions = proportionsOf(system, core.gpa, entry.font);
+        entry.proportions = proportionsOf(system, core.gpa, entry.font, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
     try styles.restyleAll(core);
@@ -1932,18 +1932,33 @@ fn countsUploads(comptime Renderer: type) bool {
     return @hasField(Renderer, "stats") and @hasField(@FieldType(Renderer, "stats"), "records_uploaded");
 }
 
+/// Measures the font of the window's text for its sheet: once, and again
+/// for the first sheet that measures "水".
+fn measureOwnFont(core: *Self, system: anytype) void {
+    const styles = core.styles orelse return;
+    const has_water = styles.rules.has_water_unit;
+    if (core.font_proportions) |known| if (known.water_advance != null or !has_water) return;
+    core.font_proportions = proportionsOf(system, core.gpa, .{}, has_water);
+    // What an earlier sheet had measured lacks the "水" too.
+    for (styles.fonts.list.items) |*entry| entry.is_measured = false;
+    styles.fonts.is_wanting = styles.fonts.list.items.len != 0;
+}
+
 /// What `font` measures on `system`, a pointer to a `text.System`, for
-/// each pixel of its size, read at a size of 100 pixels, or null when the
-/// text stack cannot match the font, which leaves a sheet's `cap`, `ch`
-/// and `lh` to wait as they did.
-fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
+/// each pixel of its size, read at a size of 100 pixels, with the advance
+/// of "水" when `has_water`, or null when the text stack cannot match the
+/// font, which leaves a sheet's `cap`, `ch` and `lh` to wait as they did.
+fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, has_water: bool) ?css_values.Proportions {
     const metrics = system.fontMetrics(gpa, font, 100) catch return null;
+    const x_height = system.xHeight(gpa, font, 100) catch return null;
     const cap_height = system.capHeight(gpa, font, 100) catch return null;
     const zero_advance = system.zeroAdvance(gpa, font, 100) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = 100 * system.text_scale;
     return .{
+        .x_height = x_height / size,
+        .water_advance = if (has_water) (system.waterAdvance(gpa, font, 100) catch return null) / size else null,
         .cap_height = cap_height / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
@@ -2112,7 +2127,7 @@ pub fn Window(comptime Backend: type) type {
             trace.mark("text-init");
             system.setTextScale(core.preferences.text_scale);
             if (core.styles != null) {
-                core.font_proportions = proportionsOf(&system, gpa, .{});
+                core.measureOwnFont(&system);
                 _ = try tellFonts(&system, gpa, &core);
             }
             var provider: Provider = if (AccessibilityContext == void)
@@ -2172,8 +2187,8 @@ pub fn Window(comptime Backend: type) type {
         /// when it is null, from the next frame on, as the core's `setSheet`
         /// says. Only memory fails.
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
-            if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa, .{});
             try window.core.setSheet(source, diagnostics);
+            window.core.measureOwnFont(&window.text);
             if (try tellFonts(&window.text, window.core.gpa, &window.core)) window.core.relayoutText();
         }
 
