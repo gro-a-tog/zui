@@ -569,14 +569,15 @@ pub const Band = struct {
 /// CSS 2.2 §9.5 shortens a line box beside a float, breaking only at mandatory
 /// breaks where `rule.wrap` is false. A row whose first unbreakable piece is
 /// wider than its band moves down past the floats beside it until it fits or
-/// none is left. A row that does not wrap stays beside the float, as browsers
-/// keep it. Writes each row's top to `tops` and leaves each row's `x` at its
-/// pen.
+/// none is left. A row that does not wrap stays beside the float where
+/// `is_nowrap` says that its block does not wrap, or where it ends in an
+/// ellipsis, as browsers keep it. Writes each row's top to `tops` and leaves
+/// each row's `x` at its pen.
 ///
 /// `around` declares `band(top, bottom) Band` and `below(top, bottom) ?f32`,
 /// where the first float beside that stretch ends. Asserts what `wrap.rows`
 /// asserts, and that `tops` holds a top for each break.
-fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, around: anytype, out: []wrap.Row, tops: []f32) []wrap.Row {
+fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, is_nowrap: bool, line_height: f32, around: anytype, out: []wrap.Row, tops: []f32) []wrap.Row {
     assert(breaks[breaks.len - 1].mandatory);
     assert(out.len >= breaks.len);
     assert(tops.len >= breaks.len);
@@ -586,6 +587,7 @@ fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, arou
     var top: f32 = 0;
     var band: Band = around.band(top, top + line_height);
     var candidate: ?wrap.Break = null;
+    const moves = rule.wrap or (rule.ellipsis == .none and !is_nowrap);
     for (breaks) |b| {
         if (!rule.wrap and !b.mandatory) continue;
         if (candidate) |cut| {
@@ -600,7 +602,7 @@ fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, arou
                 band = around.band(top, top + line_height);
             }
         }
-        if (rule.wrap and candidate == null) {
+        if (moves and candidate == null) {
             while (band.has_beside and b.content_end - x > band.width + wrap.tolerance) {
                 top = around.below(top, top + line_height) orelse break;
                 band = around.band(top, top + line_height);
@@ -886,7 +888,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
         break :room room.ptr;
     })[0..line.breaks.len];
     const line_height = line.line_height;
-    const all = rowsAround(line.breaks, rule, line_height, around, line.rows, tops);
+    const all = rowsAround(line.breaks, rule, line.is_nowrap, line_height, around, line.rows, tops);
     if (line.hyphen_mark != 0) wrap.markHyphens(line.text, line.glyphs, line.breaks, all, line.hyphen_width);
     const kept = all[0..@min(all.len, rule.max_rows)];
     if (rule.ellipsis != .none) {
@@ -1406,18 +1408,23 @@ test "a text that keeps a number of rows ends its last row in an ellipsis within
     try std.testing.expectEqual(geometry.Size{ .w = 96, .h = 32 }, line.wrapped);
 }
 
-test "a row that does not wrap stays beside a float that leaves it too little room, and an ellipsis ends it within its band" {
+test "a row that does not wrap moves down past a float that leaves it too little room, unless its block does not wrap or an ellipsis ends it within its band" {
     const gpa = std.testing.allocator;
     var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
 
-    // "aaa bbb" is 56 wide, where the float leaves 50 from 50. The row goes
-    // past the edge, or with an ellipsis 8 wide it keeps "aaa b" and the
-    // ellipsis within the 50.
+    // "aaa bbb" is 56 wide, where the float leaves 50 from 50. The row
+    // moves down past the float. In a block that does not wrap it stays and
+    // goes past the edge, and with an ellipsis 8 wide it keeps "aaa b" and
+    // the ellipsis within the 50.
     const ref = try testInsert(&cache, gpa, "aaa bbb", testShaped(7, &.{4}));
     const line = cache.at(ref);
     line.ellipsis_width = 8;
     const around: TestAround = .{ .width = 100, .floats = &.{.{ .side = .left, .edge = 50, .top = 0, .bottom = 20 }} };
+    try cache.cutAround(gpa, line, 100, .{ .wrap = false }, around);
+    try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 7, .x = 0, .width = 56 }}, line.rowSlice());
+    try std.testing.expectEqual(20, line.rowTop(0));
+    line.is_nowrap = true;
     try cache.cutAround(gpa, line, 100, .{ .wrap = false }, around);
     try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 7, .x = -50, .width = 56 }}, line.rowSlice());
     try std.testing.expectEqual(0, line.rowTop(0));

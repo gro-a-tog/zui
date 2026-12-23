@@ -752,6 +752,9 @@ pub const Lines = struct {
     /// Whether the paragraph holds nothing that makes a line box, as
     /// `Shaped.is_phantom` says, which `text/element.zig` sets with `is_rare`.
     is_phantom: bool = false,
+    /// Whether the last line holds floats alone, as `Shaped.ends_in_floats`
+    /// says.
+    ends_in_floats: bool = false,
     /// How many lines the paragraph had before a clamp cut them, which the
     /// texts after it inside a clamped block count against the clamp.
     natural_count: u32 = 0,
@@ -1373,6 +1376,11 @@ pub const Lines = struct {
             }
         }
         lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
+        if (lines.ends_in_floats and cutter.isDone()) {
+            const last = &lines.lines.items[lines.lines.items.len - 1];
+            last.height = 0;
+            top = last.top;
+        }
         const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
         while (floats.peek()) |unit| {
             lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
@@ -2521,6 +2529,9 @@ pub const Shaped = struct {
     /// Whether it holds nothing that makes a line box, as
     /// `phantom.isPhantom` finds of a paragraph under a sheet.
     is_phantom: bool = false,
+    /// Whether its last line holds floats alone, as `phantom.endsInFloats`
+    /// finds of a paragraph under a sheet.
+    ends_in_floats: bool = false,
 
     pub const empty: Shaped = .{};
 
@@ -2556,6 +2567,7 @@ pub const Shaped = struct {
         shaped.tabs.clearRetainingCapacity();
         shaped.base_level = 0;
         shaped.is_phantom = false;
+        shaped.ends_in_floats = false;
     }
 
     /// The innermost inline box around both box `a` and box `b`, as an

@@ -19,7 +19,6 @@ const style = @import("../style.zig");
 const text_spacing = @import("spacing.zig");
 const transform = @import("transform.zig");
 const text_system = @import("system.zig");
-const wrap = @import("wrap.zig");
 const Firsts = inline_layout.Firsts;
 const Typographic = inline_layout.Typographic;
 const Unit = inline_layout.Unit;
@@ -527,8 +526,7 @@ fn floatLetter(
     const metrics = try element.boxMetrics(system, gpa, run, scale);
     const frame = frameOf(letter);
     typographic.letter_extent = .{
-        // A float is as wide as whole pixels hold it, as a box's text is.
-        .w = @ceil(advance - wrap.tolerance) + (frame.left + frame.right) * scale,
+        .w = advance + (frame.left + frame.right) * scale,
         .h = metrics.line_height + (frame.top + frame.bottom) * scale,
     };
     typographic.letter_ascent = metrics.ascent;
@@ -819,9 +817,11 @@ pub noinline fn paintRun(
     try out.ensureTotalCapacity(gpa, out.items.len + count);
     if (firsts.letter) |letter| {
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
+            // The box covers whole pixels, as that of a float of text does.
             const rect = typographic.letter_rect;
+            const left = @floor(rect.x);
             out.appendAssumeCapacity(.quad(.{
-                .rect = .{ .x = origin.x + rect.x / scale, .y = origin.y + rect.y / scale, .w = rect.w / scale, .h = rect.h / scale },
+                .rect = .{ .x = origin.x + left / scale, .y = origin.y + rect.y / scale, .w = @ceil(rect.x + rect.w - left) / scale, .h = rect.h / scale },
                 .background = faded(letter.background, letter.opacity),
                 .border_color = faded(letter.border_color, letter.opacity),
                 .border_widths = letter.border_widths,
@@ -1152,6 +1152,23 @@ test "a first letter that floats is a float of its own that the lines beside it 
     try testing.expectEqual(geometry.Point{ .x = 0, .y = 22.5 }, typographic.letter_pens.items[0]);
     // The lines start after the letter.
     try testing.expectEqual('n', kept.shaped.text.items[kept.shaped.glyphs.items[lines[0].first + 1].cluster]);
+}
+
+test "the float of a first letter is as wide as its glyphs, under a background of whole pixels" {
+    // The letter is 15.5 wide at 31 pixels.
+    var window = try open(testing.allocator, "Once upon",
+        \\.para { font-size: 10px; width: 100px }
+        \\.para::first-letter { float: left; font-size: 31px; background: #00ff00 }
+    );
+    defer window.deinit();
+    try testing.expectEqual(15.5, keptOf(&window).lines.own.items[0].right);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (!std.meta.eql(record.color, geometry.Color.rgb(0x00ff00))) continue;
+        try testing.expectEqual(16, record.rect.w);
+        break;
+    } else return error.TestExpectedBackground;
 }
 
 test "a first letter that does not float is an inline box whose edges push the text after it along, under its background (css-pseudo-4 2.2)" {

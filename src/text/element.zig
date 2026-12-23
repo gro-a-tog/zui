@@ -1579,7 +1579,10 @@ fn buildParagraph(
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
     if (tape.spacings != null) {
-        if (builder.ends_at_break) shaped.is_phantom = phantom.isPhantom(shaped);
+        if (builder.ends_at_break) {
+            shaped.is_phantom = phantom.isPhantom(shaped);
+            shaped.ends_in_floats = kept.floats.items.len != 0 and phantom.endsInFloats(shaped);
+        }
         try shapeMarks(system, gpa, tape, paragraphs, p, scale);
         kept.lines.gaps.clearRetainingCapacity();
         if (autospace.isOn(tape)) try autospace.openParagraph(system, gpa, tape, paragraphs, p, firsts, scale);
@@ -1716,7 +1719,8 @@ fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
 /// break, as `line_break.opportunities` finds them with each float's
 /// placeholder left out, since out-of-flow elements introduce no soft wrap
 /// opportunity (css-text-3 §5.1). A place where a float stood comes after it,
-/// so the float stays on the line before. Returns what
+/// so the float stays on the line before, and a forced break comes before it,
+/// since the float stands past the break. Returns what
 /// `line_break.opportunities` returns. Out of line, as few paragraphs hold a
 /// float.
 noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!bool {
@@ -1742,7 +1746,8 @@ noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shap
     var hole: usize = 0;
     var shift: u32 = 0;
     for (out.items[first..]) |*opportunity| {
-        while (hole < holes.items.len and holes.items[hole][0] <= opportunity.offset) : (hole += 1) shift = holes.items[hole][1];
+        const before = if (opportunity.mandatory) opportunity.offset else opportunity.offset + 1;
+        while (hole < holes.items.len and holes.items[hole][0] < before) : (hole += 1) shift = holes.items[hole][1];
         opportunity.offset += shift;
     }
     return has_after_solidus;
@@ -2275,6 +2280,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.overflow_width = kept.marks.widthOf(.overflow);
     kept.lines.overflow_room = kept.marks.overflow_room;
     kept.lines.is_phantom = kept.shaped.is_phantom;
+    kept.lines.ends_in_floats = kept.shaped.ends_in_floats;
     kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone() or kept.shaped.is_phantom;
 }
 

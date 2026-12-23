@@ -519,6 +519,20 @@ test "an inline box whose display is none leaves its text out of the lines (css-
     }
 }
 
+test "a float after a forced break stands on the line that the break starts (CSS 2.2 §9.5.1)" {
+    var window = try open(&.{ .{ .text = "a\n" }, .{ .open = "f" }, .close, .{ .text = "b" } }, ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "a", "\u{fffc}b" });
+    try testing.expectEqual(16, rectOf(&window, 4).y);
+}
+
+test "a line that holds a float alone after a forced break has no height (CSS 2.2 §9.4.2)" {
+    var window = try open(&.{ .{ .text = "a\n" }, .{ .open = "f" }, .close }, ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }");
+    defer window.deinit();
+    try testing.expectEqual(16, rectOf(&window, 4).y);
+    try testing.expectEqual(20, rectOf(&window, 1).h);
+}
+
 test "a float in a paragraph leaves the height of its line alone (CSS 2.2 §9.5)" {
     // The line reaches from 6 above the baseline to 2 above it.
     var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "aaa" } }, ".p { line-height: 4px } .f { float: left; width: 8px; height: 2px }");

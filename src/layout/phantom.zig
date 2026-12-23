@@ -19,6 +19,21 @@ pub fn isPhantom(shaped: *const inline_layout.Shaped) bool {
     return true;
 }
 
+/// Whether the last line of `shaped`, which holds floats, holds them alone
+/// after a forced break, and so has no height (CSS 2.2 §9.4.2).
+pub noinline fn endsInFloats(shaped: *const inline_layout.Shaped) bool {
+    const breaks = shaped.breaks.items;
+    if (breaks.len < 2 or !breaks[breaks.len - 2].mandatory) return false;
+    const first = breaks[breaks.len - 2].glyph;
+    for (shaped.units.items) |unit| {
+        if (unit.end > @max(unit.first, first) and unit.float == .none) return false;
+    }
+    for (shaped.boxes.items[1..]) |box| {
+        if (box.end > first or box.first >= first) return false;
+    }
+    return true;
+}
+
 /// Notes in the entry of `scratch` for the paragraph at `node` of `copy`, all
 /// of whose lines are phantoms, that margins collapse through it, where
 /// CSS 2.2 §8.3.1 lets them: it is a block in flow with no padding, border

@@ -133,10 +133,16 @@ pub const Plan = struct {
     /// Whether it draws the lines of `text-decoration`, as the cascade said
     /// when it first styled it.
     is_decorating: []bool,
+    /// Which elements that start a line the walk has declared as children of
+    /// their block, where a selector that names the block sees them, to learn
+    /// from the cascade whether they float.
+    trials: []Trial,
     /// What the lists of a declaration live in.
     arena: Allocator,
 
     pub const no_node = std.math.maxInt(u32);
+
+    const Trial = enum { untried, tried, settled };
 
     /// Builds the boxes of `page`'s elements in `arena`, which holds them
     /// as long as the plan.
@@ -165,6 +171,8 @@ pub const Plan = struct {
         @memset(has_edges, false);
         const is_decorating = try arena.alloc(bool, n);
         @memset(is_decorating, false);
+        const trials = try arena.alloc(Trial, n);
+        @memset(trials, .untried);
         for (boxes, displays, 0..) |*box, *display, i| {
             const node: Document.Index = @intCast(i);
             box.* = .{};
@@ -177,7 +185,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_decorating = is_decorating, .trials = trials, .arena = arena };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -196,6 +204,10 @@ pub const Plan = struct {
             // again only where that changes how: the pass below says so.
             if (!now.eql(display.*)) is_changed = true;
             display.* = now;
+            if (plan.trials[i] == .tried) {
+                plan.trials[i] = .settled;
+                if (!now.is_floating) is_changed = true;
+            }
             if (isLineBreak(&plan.page.document, @intCast(i)) and computed.clear != plan.clears[i]) {
                 plan.clears[i] = computed.clear;
                 is_changed = true;
@@ -738,10 +750,9 @@ const Walk = struct {
         // A float before the line stands where it would in the block, and is
         // the block's child to a selector there.
         const leading = for (steps, 0..) |step, i| {
-            if (step != .item or walk.document.kind(step.item) != .element or !walk.plan.displays[step.item].is_floating) {
-                if (step == .item and walk.classOf(step.item) == .space) continue;
-                break i;
-            }
+            if (step != .item) break i;
+            if (walk.classOf(step.item) == .space) continue;
+            if (!walk.mayFloat(step.item)) break i;
             walk.blockAround(step.item, around.*, holders);
         } else steps.len;
         holders.keep(walk, 0);
@@ -762,6 +773,16 @@ const Walk = struct {
             .block => unreachable,
         };
         for (0..around.len) |depth| walk.ui.close(opened[around.len - 1 - depth]);
+    }
+
+    /// Whether `node`, which starts a line, floats as a child of its block.
+    /// Declared as one for the first time, it is on trial.
+    fn mayFloat(walk: *Walk, node: Document.Index) bool {
+        if (walk.document.kind(node) != .element) return false;
+        if (walk.plan.displays[node].is_floating) return true;
+        if (walk.plan.trials[node] != .untried or walk.classOf(node) != .inline_level or isLineBreak(walk.document, node)) return false;
+        walk.plan.trials[node] = .tried;
+        return true;
     }
 
     fn leavesIn(steps: []const Step, node: Document.Index) bool {
