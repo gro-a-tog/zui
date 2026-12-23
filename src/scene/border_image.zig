@@ -29,7 +29,7 @@ pub fn areaOf(border: BorderImage, rect: Rect, widths: geometry.Edges) Rect {
 /// styles: a gradient always, and a picture once it is ready, as
 /// css-backgrounds-3 §border-image-source falls back to the styles.
 pub fn isReady(pictures: layers.Pictures, border: BorderImage) bool {
-    return switch (layers.pictureOf(pictures, border.source)) {
+    return switch (layers.find(pictures, border.source)[1]) {
         .missing => false,
         .gradient => border.source != .none,
         .picture => true,
@@ -41,7 +41,7 @@ pub fn isReady(pictures: layers.Pictures, border: BorderImage) bool {
 /// when they draw nothing.
 pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.Pictures, boxes: layers.Boxes, border: BorderImage) Allocator.Error!?Rect {
     if (border.source == .none) return null;
-    const found = layers.pictureOf(pictures, border.source);
+    const source, const found = layers.find(pictures, border.source);
     if (found == .missing) return null;
     const area = areaOf(border, boxes.border, boxes.widths);
     if (!(area.w > 0 and area.h > 0)) return null;
@@ -94,7 +94,7 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
             // The whole image as each tile places it.
             const placed: geometry.Size = .{ .w = image.w * across.size / slice.w, .h = image.h * down.size / slice.h };
             var prepared: layers.Prepared = undefined;
-            if (!try prepared.init(gpa, records, pictures, border.source, found, placed, image, @as(usize, across.count) * down.count)) return drawn;
+            if (!try prepared.init(gpa, records, pictures, source, found, placed, image, @as(usize, across.count) * down.count)) return drawn;
             for (0..down.count) |tile_row| {
                 for (0..across.count) |tile_column| {
                     const tile: Rect = .{

@@ -536,13 +536,14 @@ pub const Longhands = struct {
     mask_border_outset: ?ImageWidths = null,
     mask_border_repeat: ?ImageRepeats = null,
     mask_border_mode: ?style.paint.MaskMode = null,
-    /// css-images-3's `object-fit`, `object-position` and
-    /// `image-rendering`, which an element that draws a picture takes. No
+    /// css-images-3's `object-fit`, `object-position`, `image-rendering` and
+    /// `image-orientation`, which an element that draws a picture takes. No
     /// field of the box holds them, since `Ui.image` takes its picture's
     /// look apart from its box, so the cascade composes them.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
+    image_orientation: ?pictures.Store.Turn = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
     /// properties of an underline that CSS inherits. No field of the box
     /// holds a decoration, which `Ui.decorateText` declares, so the
@@ -706,7 +707,7 @@ pub const Longhands = struct {
     pub const of_mask_border = [_]Name{ .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode };
 
     /// The longhands of a picture's look, which no class composes.
-    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering };
+    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering, .image_orientation };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -916,6 +917,7 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
         layer.attachment != .scroll or layer.blend != .normal) return null;
     const first = linear.stops[0];
     const last = linear.stops[1];
+    if (first.exact != null or last.exact != null) return null;
     if (first.at) |at| if (!std.meta.eql(at, style.Distance{})) return null;
     if (last.at) |at| if (!std.meta.eql(at, style.Distance.share(1))) return null;
     return .{ .angle = linear.angle, .from = first.color, .to = last.color };
@@ -3265,6 +3267,8 @@ const Builder = struct {
                 setLonghand(entry, .image_rendering, values.maybeKeyword(style.paint.Rendering, &.{
                     .{ "auto", .auto }, .{ "smooth", .smooth }, .{ "high-quality", .smooth }, .{ "pixelated", .pixelated }, .{ "crisp-edges", .crisp_edges },
                 }) orelse return false, at);
+            } else if (eql(u8, property, "image-orientation")) {
+                setLonghand(entry, .image_orientation, values.maybeKeyword(pictures.Store.Turn, &.{ .{ "from-image", .from_image }, .{ "none", .none } }) orelse return false, at);
             } else return null;
         }
         return values.isEnd();
@@ -3619,6 +3623,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "object-fit", &[_]Longhands.Name{.object_fit} },
     .{ "object-position", &[_]Longhands.Name{.object_position} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
+    .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
     .{ "text-decoration", &[_]Longhands.Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness } },
     .{ "text-decoration-line", &[_]Longhands.Name{.text_decoration_line} },
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
@@ -4751,12 +4756,19 @@ const Values = struct {
     /// color, waits for context.
     fn colorOf(v: *Values, token: Token) ?Color {
         _ = token;
+        v.index -= 1;
+        return (v.absoluteColor() orelse return null).toColor();
+    }
+
+    /// The next color as it is written, in its own space, as `color` reads one.
+    fn absoluteColor(v: *Values) ?colors.Absolute {
+        _ = v.next() orelse return null;
         var reader = v.readerAt(v.index - 1);
         const current: ?colors.Absolute = if (v.current) |c| .fromColor(c) else null;
         switch (colors.parse(&reader, .{ .current = current }) orelse return null) {
             .absolute => |parsed| {
                 v.index = @intCast(reader.index);
-                return parsed.toColor();
+                return parsed;
             },
             .current, .context => {
                 v.context = true;
@@ -5073,7 +5085,7 @@ const Values = struct {
     }
 
     fn isImageFunction(name: []const u8) bool {
-        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(" }) |function| {
+        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(", "image-set(", "-webkit-image-set(", "image(", "light-dark(" }) |function| {
             if (tokenizer.eqlKeyword(name, function)) return true;
         }
         return false;
@@ -5103,8 +5115,10 @@ const Values = struct {
         return v.builder.keep(style.paint.Image, read[0..len]);
     }
 
-    /// One gradient function and its arguments, or a picture that `url()`
-    /// names.
+    /// One gradient function and its arguments, a picture that `url()` names,
+    /// an `image-set()`, or the color of an `image()`, which is a gradient of
+    /// one stop (css-images-4 §image-notation). The images of a `light-dark()`
+    /// wait for the element's color scheme (css-color-5 §light-dark).
     fn image(v: *Values) ?style.paint.Image {
         const token = v.next() orelse return null;
         if (token.tag == .url) return .{ .url = v.urlOf(token) orelse return null };
@@ -5115,6 +5129,16 @@ const Values = struct {
             const string = v.next() orelse return null;
             if (string.tag != .string or !v.isClose()) return null;
             return .{ .url = unquoted(v.textOf(string)) orelse return null };
+        }
+        if (tokenizer.eqlKeyword(name, "image-set(") or tokenizer.eqlKeyword(name, "-webkit-image-set(")) return v.imageSet();
+        if (tokenizer.eqlKeyword(name, "image(")) {
+            const fill = v.color() orelse return null;
+            if (!v.isClose()) return null;
+            return .{ .linear = .{ .stops = v.builder.keep(style.Stop, &.{.{ .color = fill }}) orelse return null } };
+        }
+        if (tokenizer.eqlKeyword(name, "light-dark(")) {
+            v.context = true;
+            return null;
         }
         const Kind = enum { linear, radial, conic };
         const functions = [_]struct { []const u8, Kind, bool }{
@@ -5202,6 +5226,51 @@ const Values = struct {
         }
     }
 
+    /// The options of `image-set()` up to its closing parenthesis, kept: each
+    /// an image or the string of a `url()`, with a resolution and a `type()`
+    /// after it in either order (css-images-4 §image-set-notation). An option
+    /// of a type zui does not decode is left out, and so is one whose
+    /// resolution an option before it has.
+    fn imageSet(v: *Values) ?style.paint.Image {
+        var read: [16]style.paint.SetOption = undefined;
+        var len: usize = 0;
+        while (true) {
+            const token = v.peek() orelse return null;
+            var option: style.paint.SetOption = .{ .image = if (token.tag == .string) named: {
+                v.index += 1;
+                break :named .{ .url = unquoted(v.textOf(token)) orelse return null };
+            } else v.image() orelse return null };
+            if (option.image == .set) return null;
+            var is_decoded = true;
+            var has_resolution = false;
+            var has_type = false;
+            while (!v.isAtDelimOrClose()) {
+                const part = v.next() orelse return null;
+                if (part.tag == .function and tokenizer.eqlKeyword(v.textOf(part), "type(")) {
+                    const string = v.next() orelse return null;
+                    if (has_type or string.tag != .string or !v.isClose()) return null;
+                    has_type = true;
+                    is_decoded = pictures.isDecoded(unquoted(v.textOf(string)) orelse return null);
+                } else {
+                    if (has_resolution) return null;
+                    has_resolution = true;
+                    option.resolution = @floatCast((v.numericOf(.resolution, null) orelse return null).value);
+                }
+            }
+            const is_repeated = for (read[0..len]) |earlier| {
+                if (earlier.resolution == option.resolution) break true;
+            } else false;
+            if (is_decoded and !is_repeated) {
+                if (len == read.len) return null;
+                read[len] = option;
+                len += 1;
+            }
+            if (v.isClose()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        return .{ .set = v.builder.keep(style.paint.SetOption, read[0..len]) orelse return null };
+    }
+
     /// The color stops of a gradient up to its closing parenthesis, kept:
     /// each a color and up to two places, as css-images-3
     /// §color-stop-syntax reads them, a place a length or a percentage of a
@@ -5223,23 +5292,49 @@ const Values = struct {
                 continue;
             }
             if (v.isModernColor()) is_modern.* = true;
-            const stop_color = v.color() orelse return null;
+            const read_color = v.absoluteColor() orelse return null;
+            const stop_color = read_color.toColor();
+            const exact = v.exactColor(read_color);
+            // sRGB's legacy syntax has no `none`.
+            if (read_color.missing[0] or read_color.missing[1] or read_color.missing[2] or read_color.missing[3]) is_modern.* = true;
             var count: usize = 0;
             while (count < 2 and !v.isAtDelimOrClose()) : (count += 1) {
                 if (len == read.len) return null;
-                read[len] = .{ .color = stop_color, .at = v.stopPlace(places) orelse return null };
+                read[len] = .{ .color = stop_color, .exact = exact, .at = v.stopPlace(places) orelse return null };
                 len += 1;
             }
             if (count == 0) {
                 if (len == read.len) return null;
-                read[len] = .{ .color = stop_color };
+                read[len] = .{ .color = stop_color, .exact = exact };
                 len += 1;
             }
             if (v.isClose()) break;
             if (!v.isDelim(',')) return null;
         }
-        if (len < 2 or read[len - 1].is_hint) return null;
+        if (read[len - 1].is_hint) return null;
         return v.builder.keep(style.Stop, read[0..len]);
+    }
+
+    /// `parsed` as a gradient mixes it, kept, or null when zui's color holds
+    /// it: one of sRGB's legacy syntax with no component missing.
+    fn exactColor(v: *Values, parsed: colors.Absolute) ?*const style.paint.ExactColor {
+        const is_missing = std.mem.findScalar(bool, &parsed.missing, true) != null;
+        switch (parsed.space) {
+            .hsl, .hwb => if (!is_missing) return null,
+            .srgb => {
+                const c = parsed.components;
+                if (!is_missing and @min(c[0], c[1], c[2]) >= 0 and @max(c[0], c[1], c[2]) <= 1) return null;
+            },
+            else => {},
+        }
+        return v.builder.keepOne(style.paint.ExactColor, .{
+            .space = switch (parsed.space) {
+                inline else => |tag| @field(style.paint.ColorSpace, @tagName(tag)),
+            },
+            .components = .{ @floatCast(parsed.components[0]), @floatCast(parsed.components[1]), @floatCast(parsed.components[2]) },
+            .alpha = @floatCast(parsed.alpha),
+            .missing = parsed.missing,
+        });
     }
 
     /// What a stop's place is: a length-percentage along a line, or an
@@ -5274,17 +5369,25 @@ const Values = struct {
                     v.index += 1;
                     return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
                 };
-                return .pixels(v.angle() orelse return null);
+                const token = v.next() orelse return null;
+                if (token.tag == .number and tokenizer.numberValue(v.textOf(token)) == 0) return .{};
+                // A math function may add a percentage, of a turn, to an angle.
+                const accepts: css_values.Accepts = .{ .dimension = .angle, .percentages = .dimension };
+                return .pixels(@floatCast((v.numericOf(accepts, 360) orelse return null).value));
             },
         }
     }
 
     /// Whether the next token is a color written in a syntax past the
     /// legacy ones of sRGB, which css-color-4 §12.1 names: hex, a name,
-    /// `rgb()`, `hsl()` and `hwb()`.
+    /// `rgb()`, `hsl()` and `hwb()`, none of them relative to another color.
     fn isModernColor(v: *Values) bool {
         const token = v.peek() orelse return false;
         if (token.tag != .function) return false;
+        v.index += 1;
+        const is_relative = v.isAtKeyword("from");
+        v.index -= 1;
+        if (is_relative) return true;
         for ([_][]const u8{ "lab(", "lch(", "oklab(", "oklch(", "color(", "color-mix(" }) |name| {
             if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
         }
@@ -8489,6 +8592,53 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
         .{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -3 }, .blur = 4, .color = .rgba(0x00000080) } },
         .{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 }, .color = .rgb(0xff0000) } },
     }, compiled.class("shadow").box.filter.?);
+}
+
+test "image-set() keeps an option for each resolution, without those of a type zui does not decode (css-images-4 §image-set-notation)" {
+    const compiled = comptime sheet(
+        \\.a { background-image: image-set("a.png" 1x, url(b.png) type("image/png") calc(1x * 2), linear-gradient(red, blue) 192dpi) }
+        \\.b { background-image: image-set("a.svg" type("image/svg+xml")) }
+        \\.c { background: -webkit-image-set(url(c.png) 96dpi) no-repeat }
+        \\.d { background-image: image-set("a.png" -1x) }
+        \\.e { background-image: image-set("a.png" 1x 2x) }
+        \\.f { background-image: image-set(image-set("a.png")) }
+    );
+    const options = compiled.class("a").box.backgrounds.?[0].image.set;
+    try std.testing.expectEqual(2, options.len);
+    try std.testing.expectEqualStrings("a.png", options[0].image.url);
+    try std.testing.expectEqualStrings("b.png", options[1].image.url);
+    try std.testing.expectEqual(2, options[1].resolution);
+    try std.testing.expectEqual(0, compiled.class("b").box.backgrounds.?[0].image.set.len);
+    try std.testing.expectEqualStrings("c.png", compiled.class("c").box.backgrounds.?[0].image.set[0].image.url);
+    try expectReasons(compiled, &.{ .value, .value, .value });
+}
+
+test "a gradient of one stop and image() are one color, and a stop keeps a color that sRGB cannot hold" {
+    const compiled = comptime sheet(
+        \\.a { background-image: linear-gradient(to right, green 90%) } .b { background-image: image(rgb(0 128 0)) }
+        \\.c { background-image: linear-gradient(red, lch(60% 60 170), rgb(none 255 0)) }
+        \\.d { background-image: conic-gradient(red calc(90deg + 25%), blue) }
+        \\.e { background-image: linear-gradient(red, 20%) }
+    );
+    const green: Color = .rgb(0x008000);
+    try std.testing.expectEqualDeep(&[_]style.Stop{.{ .color = green, .at = .share(0.9) }}, compiled.class("a").box.backgrounds.?[0].image.linear.stops);
+    try std.testing.expectEqualDeep(&[_]style.Stop{.{ .color = green }}, compiled.class("b").box.backgrounds.?[0].image.linear.stops);
+    const mixed = compiled.class("c").box.backgrounds.?[0].image.linear;
+    try std.testing.expectEqual(style.paint.Interpolation.oklab, mixed.interpolation);
+    try std.testing.expectEqual(null, mixed.stops[0].exact);
+    try std.testing.expectEqual(style.paint.ExactColor{ .space = .lch, .components = .{ 60, 60, 170 } }, mixed.stops[1].exact.?.*);
+    try std.testing.expect(mixed.stops[2].exact.?.missing[0]);
+    const conic = compiled.class("d").box.backgrounds.?[0].image.conic;
+    try std.testing.expectEqual(style.Distance.pixels(180), conic.stops[0].at.?);
+    try expectReasons(compiled, &.{.value});
+}
+
+test "a relative color among a gradient's stops mixes them in Oklab" {
+    var parsed = try Sheet.parse(std.testing.allocator, ".a { background-image: linear-gradient(red, rgb(from lime r g b)) }", null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    try std.testing.expectEqual(style.paint.Interpolation.oklab, compiled.classes[0].class.box.backgrounds.?[0].image.linear.interpolation);
 }
 
 test "url() names a picture as a layer's image, quoted or not, and an escape in it waits for no copy" {

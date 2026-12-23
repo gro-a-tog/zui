@@ -1185,9 +1185,9 @@ fn noteFlow(rules: *Rules) bool {
 fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool {
     for (values) |value| switch (value) {
         .images => |images| for (images) |image| {
-            if (image == .url) return true;
+            if (image.namesPicture()) return true;
         },
-        .image => |image| if (image == .url) return true,
+        .image => |image| if (image.namesPicture()) return true,
         else => {},
     };
     for (contextual) |value| switch (value.property) {
@@ -1281,7 +1281,9 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
 /// place, since a motion writes a mask's next layers in place.
 pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocator.Error!*const style.Images {
     for (rules.images.items) |kept| {
-        if (kept.mask.ptr == group.mask.ptr and kept.mask.len == group.mask.len and Style.eqlDeep(kept.border, group.border) and Style.eqlDeep(kept.mask_border, group.mask_border)) return kept;
+        // A motion writes its next layers over the last in one list, so
+        // equal lists apart are two.
+        if (kept.mask.ptr == group.mask.ptr and kept.mask.len == group.mask.len and Style.eqlDeep(kept.*, group)) return kept;
     }
     try rules.images.ensureUnusedCapacity(gpa, 1);
     const made = try gpa.create(style.Images);

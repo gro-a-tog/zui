@@ -38,6 +38,7 @@ const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const fonts = @import("css/fonts.zig");
 const Scene = @import("scene.zig").Scene;
+const layers = @import("scene/layers.zig");
 const stale_views = @import("debug/stale.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
@@ -1720,7 +1721,24 @@ noinline fn tendImages(core: *Self, system: anytype, index: u32) @TypeOf(system.
         core.nameImages();
         try store.forgetUnnamed(core.gpa, &system.atlas);
     }
+    if (store.wants.is_rescaled) try core.loadChosen(system, index);
     if (store.wants.is_starved) try core.makeRoomForImages(system, index);
+}
+
+/// Asks for the picture that each `image-set()` of view `index` takes at the
+/// window's new scale, and paints the view again, since a store with no wake
+/// queue has it at once.
+fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
+    core.scene.images.wants.is_rescaled = false;
+    const tape = core.tapeOf(index);
+    for (tape.decors.items) |decor| {
+        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, decor.effect, core.views.items(.key)[index]);
+    }
+    const segments = core.views.items(.segment);
+    if (core.scene.has_damage) core.keepDrawn(segments[index]);
+    try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
+    if (core.scene.has_damage) try core.notePainted(segments[index]);
+    core.stats.segments_painted += 1;
 }
 
 /// Gives back the room in the atlas of every picture that no view draws, and

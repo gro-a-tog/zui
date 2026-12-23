@@ -38,6 +38,9 @@ by_bytes: std.hash_map.Auto(Bytes, u32) = .empty,
 /// The pictures that sheets named with `url()`, by the name, of which the
 /// store keeps a copy.
 by_name: std.hash_map.String(u32) = .empty,
+/// Those that `image-orientation: none` shows as their files keep them, by the
+/// name, of which the store keeps a copy too.
+by_stored_name: std.hash_map.String(u32) = .empty,
 /// The pictures that bodies handed over under a key, by the key. Its
 /// values lie in one array, which a sweep goes through.
 by_key: std.array_hash_map.Auto(image.Key, Kept) = .empty,
@@ -80,7 +83,10 @@ pub const Wants = bitpack struct(u8) {
     is_starved: bool = false,
     /// The keyed pictures took more than `budget` when a decode ended.
     is_over_budget: bool = false,
-    unused: u6 = 0,
+    /// A paint at a new scale took a picture of an `image-set()` that no
+    /// view asked for yet.
+    is_rescaled: bool = false,
+    unused: u5 = 0,
 };
 
 /// The bytes the keyed pictures may take unless the app sets another
@@ -290,9 +296,11 @@ pub fn deinit(store: *Store, gpa: Allocator, io: Io) void {
     store.by_bytes.deinit(gpa);
     store.by_key.deinit(gpa);
     store.unnamed.deinit(gpa);
-    var names = store.by_name.keyIterator();
-    while (names.next()) |url| gpa.free(url.*);
-    store.by_name.deinit(gpa);
+    for ([_]*std.hash_map.String(u32){ &store.by_name, &store.by_stored_name }) |map| {
+        var names = map.keyIterator();
+        while (names.next()) |url| gpa.free(url.*);
+        map.deinit(gpa);
+    }
     store.* = undefined;
 }
 
@@ -317,19 +325,23 @@ pub fn add(store: *Store, gpa: Allocator, picture: image.Image) Allocator.Error!
 /// queue the load ends before this returns. `gpa` must be thread-safe and
 /// outlive every load.
 pub fn load(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, dir: Io.Dir, sub_path: []const u8) Allocator.Error!Handle {
+    return store.loadTurned(gpa, io, wake, dir, sub_path, .from_image);
+}
+
+fn loadTurned(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, dir: Io.Dir, sub_path: []const u8, turn: Turn) Allocator.Error!Handle {
     const index = try store.reserve(gpa);
     const slot = &store.pictures.items[index];
     slot.state = .loading;
     const handle: Handle = .init(index, slot.generation);
     const queue = wake orelse {
-        settle(gpa, slot, readAndDecode(gpa, io, dir, sub_path));
+        settle(gpa, slot, readAndDecode(gpa, io, dir, sub_path, turn));
         return handle;
     };
     const path = gpa.dupe(u8, sub_path) catch |err| {
         store.release(slot, index);
         return err;
     };
-    store.group.async(io, loadFile, .{ gpa, io, dir, path, index, slot.generation, store.arrivalQueue(), queue });
+    store.group.async(io, loadFile, .{ gpa, io, dir, path, turn, index, slot.generation, store.arrivalQueue(), queue });
     return handle;
 }
 
@@ -375,7 +387,7 @@ pub fn decodeKeyed(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, key: ima
             store.release(slot, index);
             return err;
         };
-        store.group.async(io, decodeOwned, .{ gpa, io, copy, index, slot.generation, store.arrivalQueue(), queue });
+        store.group.async(io, decodeOwned, .{ gpa, io, copy, .from_image, index, slot.generation, store.arrivalQueue(), queue });
     } else {
         settle(gpa, slot, image.decode(gpa, file));
         store.keep(index);
@@ -425,24 +437,46 @@ pub fn heldBytes(picture: *const Picture) usize {
 /// `data:` URL, plain or base64, or the file at path `url` in `dir`, decoded
 /// off the frame. Later calls return the same slot. Bad base64 fails as bytes
 /// that are no image do.
-pub fn named(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, url: []const u8) Allocator.Error!u32 {
-    if (store.by_name.get(url)) |index| return index;
-    try store.by_name.ensureUnusedCapacity(gpa, 1);
+pub fn named(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, url: []const u8, turn: Turn) Allocator.Error!u32 {
+    const map = switch (turn) {
+        .from_image => &store.by_name,
+        .none => &store.by_stored_name,
+    };
+    if (map.get(url)) |index| return index;
+    try map.ensureUnusedCapacity(gpa, 1);
     const key = try gpa.dupe(u8, url);
     errdefer gpa.free(key);
-    const index = if (dataOf(url)) |data| try store.decodeData(gpa, io, wake, data) else index: {
-        const handle = try store.load(gpa, io, wake, store.dir, url);
+    const index = if (dataOf(url)) |data| try store.decodeData(gpa, io, wake, data, turn) else index: {
+        const handle = try store.loadTurned(gpa, io, wake, store.dir, url, turn);
         break :index handle.index();
     };
-    store.by_name.putAssumeCapacityNoClobber(key, index);
+    map.putAssumeCapacityNoClobber(key, index);
     return index;
 }
 
 /// The slot of the picture a sheet named `url`, or null when nothing has
 /// asked `named` for it yet.
-pub fn findNamed(store: *const Store, url: []const u8) ?u32 {
-    return store.by_name.get(url);
+pub fn findNamed(store: *const Store, url: []const u8, turn: Turn) ?u32 {
+    return switch (turn) {
+        .from_image => store.by_name.get(url),
+        .none => store.by_stored_name.get(url),
+    };
 }
+
+/// How a picture that a sheet names is turned, as `image-orientation` of
+/// css-images-3 §the-image-orientation says.
+pub const Turn = enum(u1) {
+    /// Upright, by the orientation its file gives.
+    from_image,
+    none,
+
+    fn decode(turn: Turn, gpa: Allocator, bytes: []const u8) image.DecodeError!image.Image {
+        return switch (turn) {
+            .from_image => image.decode(gpa, bytes),
+            .none => image.decodeStored(gpa, bytes),
+        };
+    }
+};
 
 /// What follows the comma of a `data:` URL, and whether it is base64, or
 /// null for a name that is no `data:` URL.
@@ -458,7 +492,7 @@ fn dataOf(url: []const u8) ?Data {
 /// Starts to decode the image file that `data` holds, as `decodeBytes` does,
 /// and returns its slot. Base64 is decoded on the frame, since it costs little
 /// beside the image decode.
-fn decodeData(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, data: Data) Allocator.Error!u32 {
+fn decodeData(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, data: Data, turn: Turn) Allocator.Error!u32 {
     const index = try store.reserve(gpa);
     const slot = &store.pictures.items[index];
     slot.state = .loading;
@@ -481,10 +515,10 @@ fn decodeData(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, data: Data) A
         return index;
     }
     if (wake) |queue| {
-        store.group.async(io, decodeOwned, .{ gpa, io, bytes, index, slot.generation, store.arrivalQueue(), queue });
+        store.group.async(io, decodeOwned, .{ gpa, io, bytes, turn, index, slot.generation, store.arrivalQueue(), queue });
     } else {
         defer gpa.free(bytes);
-        settle(gpa, slot, image.decode(gpa, bytes));
+        settle(gpa, slot, turn.decode(gpa, bytes));
     }
     return index;
 }
@@ -1177,10 +1211,10 @@ fn arrivalQueue(store: *Store) *Io.Queue(Arrival) {
     return &store.arrivals.?;
 }
 
-fn readAndDecode(gpa: Allocator, io: Io, dir: Io.Dir, sub_path: []const u8) LoadError!image.Image {
+fn readAndDecode(gpa: Allocator, io: Io, dir: Io.Dir, sub_path: []const u8, turn: Turn) LoadError!image.Image {
     const bytes = try dir.readFileAlloc(io, sub_path, gpa, .limited(max_file_len));
     defer gpa.free(bytes);
-    return image.decode(gpa, bytes);
+    return turn.decode(gpa, bytes);
 }
 
 /// The largest image file a load reads.
@@ -1188,12 +1222,12 @@ const max_file_len = 1 << 30;
 
 /// A load's task: reads and decodes the file, hands the picture back, and
 /// wakes the window.
-fn loadFile(gpa: Allocator, io: Io, dir: Io.Dir, path: []u8, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
+fn loadFile(gpa: Allocator, io: Io, dir: Io.Dir, path: []u8, turn: Turn, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "image load task" });
     defer zone.end();
     trace.setThreadName("image worker");
     defer gpa.free(path);
-    const result = readAndDecode(gpa, io, dir, path);
+    const result = readAndDecode(gpa, io, dir, path, turn);
     if (result) |_| {} else |err| if (err == error.Canceled) return error.Canceled;
     try handBack(gpa, io, .{ .index = index, .generation = generation, .result = result }, arrivals, wake);
 }
@@ -1208,11 +1242,11 @@ fn decodeFile(gpa: Allocator, io: Io, bytes: []const u8, index: u32, generation:
 }
 
 /// A decode's task for bytes that it frees once it has decoded them.
-fn decodeOwned(gpa: Allocator, io: Io, bytes: []u8, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
+fn decodeOwned(gpa: Allocator, io: Io, bytes: []u8, turn: Turn, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "image decode task" });
     defer zone.end();
     trace.setThreadName("image worker");
-    const result = image.decode(gpa, bytes);
+    const result = turn.decode(gpa, bytes);
     gpa.free(bytes);
     try handBack(gpa, io, .{ .index = index, .generation = generation, .result = result }, arrivals, wake);
 }

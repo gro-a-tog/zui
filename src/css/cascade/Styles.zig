@@ -3881,7 +3881,7 @@ fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
     if (effect.backgrounds.len == 0 and effect.images == null) return;
-    try layers.waitForPictures(&core.scene.images, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
+    try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }
 
 /// Whether two decors, or none, paint the same. It takes them by value: by

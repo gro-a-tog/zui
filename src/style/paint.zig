@@ -143,6 +143,9 @@ pub const Stop = struct {
     color: Color,
     at: ?Distance = null,
     is_hint: bool = false,
+    /// The color before it was fitted into `color`, for one that eight bits
+    /// of sRGB cannot hold. The gradient mixes this one.
+    exact: ?*const ExactColor = null,
 
     /// A transition hint at `at`.
     pub fn hint(at: Distance) Stop {
@@ -176,6 +179,16 @@ pub const ColorSpace = enum(u4) {
             else => false,
         };
     }
+};
+
+/// A color as a sheet gives it: three components in `space` and an alpha, any
+/// of which may be missing, as `none` is, and then takes the value of the
+/// color it mixes with (css-color-4 §12.2).
+pub const ExactColor = struct {
+    space: ColorSpace,
+    components: [3]f32,
+    alpha: f32 = 1,
+    missing: [4]bool = @splat(false),
 };
 
 /// Which way a hue goes round between two colors, as css-color-4 §12.4
@@ -280,6 +293,49 @@ pub const Image = union(enum) {
     /// path of a file, which `image.Store.named` loads. The text outlives
     /// the frame, as the sheet's does. One that is not ready draws nothing.
     url: []const u8,
+    /// The images of an `image-set()`, of which `resolved` takes one. None of
+    /// them is a set. A set of none draws nothing.
+    set: []const SetOption,
+
+    /// The image that a window of `scale` device pixels to a logical one
+    /// draws, never a set, and how many of its pixels lie in a logical one:
+    /// of a set, the option of the lowest resolution that `scale` does not
+    /// pass, or else the one of the highest (css-images-4
+    /// §image-set-notation).
+    pub fn resolved(image: Image, scale: f32) Resolved {
+        if (image != .set) return .{ .image = image, .resolution = 1 };
+        var best: ?SetOption = null;
+        for (image.set) |option| {
+            const chosen = best orelse {
+                best = option;
+                continue;
+            };
+            const is_closer = if (option.resolution < scale) option.resolution > chosen.resolution else chosen.resolution < scale or option.resolution < chosen.resolution;
+            if (is_closer) best = option;
+        }
+        const option = best orelse return .{ .image = .none, .resolution = 0 };
+        return .{ .image = option.image, .resolution = option.resolution };
+    }
+
+    pub const Resolved = struct { image: Image, resolution: f32 };
+
+    /// Whether it names a picture by `url()`, or an image of its set does.
+    pub fn namesPicture(image: Image) bool {
+        return switch (image) {
+            .url => true,
+            .set => |options| for (options) |option| {
+                if (option.image == .url) break true;
+            } else false,
+            else => false,
+        };
+    }
+};
+
+/// One image of an `image-set()`, and how many of its pixels lie in a logical
+/// one. At a resolution of 0 it draws nothing.
+pub const SetOption = struct {
+    image: Image,
+    resolution: f32 = 1,
 };
 
 /// One side of the size of a background layer's image.
@@ -487,7 +543,7 @@ pub const BorderImage = struct {
 
 /// The images an element paints past its background layers, which few
 /// elements have, behind one pointer of `style.Box`: the image that draws
-/// its border, and its mask, whose layers' mask values multiply the alpha
+/// its border, how the pictures of every layer are drawn, and its mask, whose layers' mask values multiply the alpha
 /// of it and everything inside it, as css-masking-1 §the-mask makes them,
 /// with the border image of the mask, which masks too.
 pub const Images = struct {
@@ -498,6 +554,15 @@ pub const Images = struct {
     mask: []const Background = &.{},
     /// `mask-border`.
     mask_border: ?BorderImage = null,
+    /// `image-rendering`, of every picture these and the background name.
+    rendering: Rendering = .auto,
+    /// `image-orientation`, of every picture they name by `url()`.
+    turn: images.Store.Turn = .from_image,
+
+    /// Whether it says nothing that an element without one does not do.
+    pub fn isEmpty(group: Images) bool {
+        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image;
+    }
 
     /// Whether it masks the element, which then draws into a texture
     /// first.
@@ -682,6 +747,20 @@ test "a line to a corner points into its quarter at right angles to the diagonal
     try std.testing.expectApproxEqAbs(180 + across, (Linear{ .to_corner = .bottom_left, .stops = &stops }).angleIn(200, 100), 1e-4);
     try std.testing.expectApproxEqAbs(360 - across, (Linear{ .to_corner = .top_left, .stops = &stops }).angleIn(200, 100), 1e-4);
     try std.testing.expectEqual(30, (Linear{ .angle = 30, .stops = &stops }).angleIn(200, 100));
+}
+
+test "a set takes its lowest resolution that is no less than the window's, and else its highest" {
+    const options = [_]SetOption{
+        .{ .image = .{ .url = "3x" }, .resolution = 3 },
+        .{ .image = .{ .url = "1x" } },
+        .{ .image = .{ .url = "2x" }, .resolution = 2 },
+    };
+    const set: Image = .{ .set = &options };
+    for ([_]f32{ 0.5, 1, 1.5, 2, 4 }, [_][]const u8{ "1x", "1x", "2x", "2x", "3x" }) |scale, name| {
+        try std.testing.expectEqualStrings(name, set.resolved(scale).image.url);
+    }
+    try std.testing.expectEqual(3, set.resolved(4).resolution);
+    try std.testing.expectEqual(.none, (Image{ .set = &.{} }).resolved(1).image);
 }
 
 test "a distance adds its pixels to its share of the basis" {

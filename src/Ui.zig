@@ -2782,7 +2782,7 @@ noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
     if (ui.mode == .event) return;
     try ui.tape.decors.append(ui.core.gpa, decor);
     if (decor.effect.backgrounds.len != 0 or decor.effect.images != null) {
-        try layers.waitForPictures(&ui.core.scene.images, ui.core.gpa, ui.core.io, ui.core.wake, decor.effect, ui.core.views.items(.key)[ui.current]);
+        try layers.waitForPictures(&ui.core.scene, ui.core.gpa, ui.core.io, ui.core.wake, decor.effect, ui.core.views.items(.key)[ui.current]);
     }
 }
 

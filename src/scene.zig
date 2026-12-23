@@ -3361,7 +3361,7 @@ fn appendEffect(
     var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
     quad.is_blended = layer_paint == .blended;
-    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
+    const pictures: layers.Pictures = .of(scene, &system.atlas, effect.images);
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
     if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
     const has_border = quad.showsBorder(look);
@@ -3384,7 +3384,7 @@ fn appendEffect(
     if (has_layers) {
         const painted = switch (layer_paint) {
             .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
-            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, rect, look, quad.border_styles),
+            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles),
             .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
         };
         if (painted) |layer_rect| {
@@ -3542,6 +3542,7 @@ noinline fn appendClippedToText(
     segment: *Segment,
     index: u32,
     n: usize,
+    pictures: layers.Pictures,
     boxes: layers.Boxes,
     backgrounds: []const style.Background,
     rect: Rect,
@@ -3549,7 +3550,6 @@ noinline fn appendClippedToText(
     styles: style.BorderStyles,
 ) @TypeOf(system.*).Error!?Rect {
     const records = &segment.records;
-    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
     const nodes = tape.nodes.slice();
     // The marks of a group, the color, the border's mask, and the glyphs.
     const room = 7 + nodes.len - n + tape.decors.items.len;
@@ -4103,7 +4103,7 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const records = &segment.records;
     var boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, nodes.items(.layout)[n].padding);
     boxes.unclipped = bounds;
-    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
+    const pictures: layers.Pictures = .of(scene, &system.atlas, images);
     var is_folded = images.mask.len + @intFromBool(images.mask_border != null) > 1;
     for (images.mask) |layer| is_folded = is_folded or layer.mode == .luminance;
     if (images.mask_border) |border| is_folded = is_folded or border.mode == .luminance;
@@ -4157,7 +4157,7 @@ fn grownRadius(radius: f32, spread: f32) f32 {
 /// Asks a renderer to draw each of the image records `records` by the
 /// texel nearest to each pixel, as `image-rendering: pixelated` and
 /// `crisp-edges` ask of a picture.
-fn sampleNearest(records: []Record) void {
+pub fn sampleNearest(records: []Record) void {
     for (records) |*record| record.* = record.sampled(true);
 }
 
@@ -7251,6 +7251,7 @@ test {
     _ = @import("scene/text_clip_test.zig");
     _ = @import("scene/border_area_test.zig");
     _ = @import("scene/layers_test.zig");
+    _ = @import("scene/images_test.zig");
     _ = @import("scene/border_image.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");

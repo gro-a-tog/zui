@@ -281,6 +281,7 @@ pub const mapped = [_]Mapping{
     // How text wraps is no field of the box: the cascade keeps it with the
     // spacing, which the texts take whole.
     .{ .property = "hyphens", .target = .box, .fields = &.{} },
+    .{ .property = "image-orientation", .target = .box, .fields = &.{} },
     .{ .property = "image-rendering", .target = .box, .fields = &.{} },
     .{ .property = "inline-size", .target = .box, .fields = &.{"width"} },
     .{ .property = "inset", .target = .box, .fields = &.{"inset"} },
