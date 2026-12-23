@@ -1979,14 +1979,15 @@ noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *
         const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
         const box = nodes.items(.parent)[n];
         const rect = nodes.items(.rect)[box];
-        // An outside marker hangs before its item's content box, and an
+        // An outside marker hangs before its item's border box, and an
         // inside one stands in it.
-        const item = nodes.items(.parent)[box];
-        const content_x = nodes.items(.rect)[item].x + nodes.items(.layout)[item].padding.left;
+        const item = nodes.items(.rect)[nodes.items(.parent)[box]];
+        const reads_left = run.bidi.direction == .right_to_left;
         const drawn = bulletRecord(bullet.shape, .{
             .rect = rect,
             .text = nodes.items(.rect)[n],
-            .is_inside = rect.x + rect.w > content_x + 0.5,
+            .is_inside = if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5,
+            .reads_left = reads_left,
             .metrics = metrics,
             .scale = scene.scale,
         }, glyph.color);
@@ -1997,12 +1998,14 @@ noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *
 }
 
 /// Where a bullet goes: its `::marker` box, the box's text, whether the
-/// marker is inside its item, the metrics of the text's font as a line
-/// rounds them in device pixels, and the scale they are at.
+/// marker is inside its item, whether the item reads right to left, the
+/// metrics of the text's font as a line rounds them in device pixels, and the
+/// scale they are at.
 const BulletPlace = struct {
     rect: Rect,
     text: Rect,
     is_inside: bool,
+    reads_left: bool,
     metrics: inline_layout.Box,
     scale: f32,
 };
@@ -2011,16 +2014,23 @@ const BulletPlace = struct {
 /// from the ascent of the marker's font in whole pixels, A: a square whose
 /// side is half of two thirds of A and a pixel, (A×2/3+1)/2, 3×(A−A×2/3)/2
 /// below the top of the marker's line box, both with their fractions, and
-/// before the item's content by two thirds of A in whole pixels and seven
-/// more, or at the start of the line for a marker inside its item.
+/// before the item by two thirds of A in whole pixels and seven more, or at
+/// the start of the line for a marker inside its item. In an item that reads
+/// right to left it is as far from the other edge.
 fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Record {
     const metrics = place.metrics;
     const ascent = @round(metrics.ascent / place.scale);
     const offset = ascent * 2 / 3;
     const side = (offset + 1) / 2;
-    const baseline = (place.text.y * place.scale + (metrics.line_height - metrics.ascent - metrics.descent) / 2 + metrics.ascent) / place.scale;
+    // The text of an outside marker is as high as its line, and that of an
+    // inside one as its font.
+    const leading = @floor((place.text.h * place.scale - metrics.ascent - metrics.descent) / 2);
+    const baseline = (place.text.y * place.scale + leading + metrics.ascent) / place.scale;
     const top = baseline - ascent + 3 * (ascent - offset) / 2;
-    const x = if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - (@floor(offset) + 7);
+    const hang: f32 = @floor(offset) + 7;
+    const x = if (place.reads_left)
+        (if (place.is_inside) place.rect.x + place.rect.w else place.rect.x + hang) - @floor(side)
+    else if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - hang;
     const rect: Rect = .{ .x = x, .y = top, .w = side, .h = side };
     return switch (shape) {
         .disclosure_open => triangleRecord(.open, place, baseline, color),
@@ -2040,20 +2050,23 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
 /// The record of the triangle `disclosure` in `color` at `place`, whose
 /// line has its baseline at `baseline`: the outline of WebKit's glyph,
 /// which starts at the start of the line for a marker inside its item and
-/// as far before the item's content as the marker's text advances for one
-/// outside, and stands on the baseline, both rounded to device pixels as
-/// WebKit places text. It is a border with one side shown, in a box twice
-/// the triangle's size toward its point, so that each slanted edge is the
-/// mitre of a corner whose sides blend, antialiased as a glyph's edge is.
-/// The shown side is the left or the top, so it comes after the hidden one
-/// at the left's corners, which mixes its coverage in a straight line.
+/// as far before the item as the marker's text advances for one outside, and
+/// stands on the baseline, both rounded to device pixels as WebKit places
+/// text. In an item that reads right to left it follows the space of that
+/// text, and a closed one points left. It is a border with one side shown, in
+/// a box twice the triangle's size toward its point, so that each slanted
+/// edge is the mitre of a corner whose sides blend, antialiased as a glyph's
+/// edge is. The left or the right side, where it is the shown one, comes
+/// after the hidden ones, which mixes its coverage in a straight line.
 fn triangleRecord(disclosure: inline_layout.Disclosure, place: BulletPlace, baseline: f32, color: Color) Record {
     const scale = place.scale;
     const size = place.metrics.size;
-    const start = if (place.is_inside) place.rect.x * scale else (place.rect.x + place.rect.w) * scale - disclosure.width(size);
+    const unit = size / inline_layout.Disclosure.em;
+    const start = if (place.reads_left)
+        place.rect.x * scale + inline_layout.Disclosure.space * unit
+    else if (place.is_inside) place.rect.x * scale else (place.rect.x + place.rect.w) * scale - disclosure.width(size);
     const x = @round(start);
     const y = @round(baseline * scale);
-    const unit = size / inline_layout.Disclosure.em;
     const left = (x + disclosure.left * unit) / scale;
     const top = (y - disclosure.top * unit) / scale;
     const w = (disclosure.right - disclosure.left) * unit / scale;
@@ -2065,6 +2078,16 @@ fn triangleRecord(disclosure: inline_layout.Disclosure, place: BulletPlace, base
             .border_widths = .{ .top = h, .right = w / 2, .bottom = h, .left = w / 2 },
         }, .{ .top = .solid, .right = .none, .bottom = .none, .left = .none });
         record.padding = 0b0011;
+        return record;
+    }
+    if (place.reads_left) {
+        const right = (x + (disclosure.advance - disclosure.left) * unit) / scale;
+        var record: Record = .styledQuad(.{
+            .rect = .{ .x = right - 2 * w, .y = top, .w = 2 * w, .h = h },
+            .border_color = color,
+            .border_widths = .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
+        }, .{ .top = .none, .right = .solid, .bottom = .none, .left = .none });
+        record.padding = 0b0110_0110;
         return record;
     }
     var record: Record = .styledQuad(.{

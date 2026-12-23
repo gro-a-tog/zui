@@ -431,7 +431,7 @@ fn ListItem(comptime words: []const u8) type {
     };
 }
 
-test "an outside marker hangs before the content box, wherever text-align and text-indent put the text (css-lists-3 §3.4)" {
+test "an outside marker hangs before the border box, wherever padding, text-align and text-indent put the text (css-lists-3 §3.4)" {
     // The marker follows the anchor of the paragraph, and its text is 24 wide.
     const marker = 3;
     const sheet = ".outer { width: 200px } .item { display: list-item; list-style-type: decimal; font-size: 16px; ";
@@ -439,6 +439,7 @@ test "an outside marker hangs before the content box, wherever text-align and te
         "text-align: right }",
         "text-indent: 30px }",
         "text-align: justify; width: 26px; white-space: pre-wrap }",
+        "padding: 0 10px; border-left: 2px solid }",
     }) |rest| {
         var window: Window = try .init(testing.allocator, testing.io, ListItem("国国国国"), .{}, .{ .sheet = sheet ++ rest });
         defer window.deinit();
@@ -447,7 +448,7 @@ test "an outside marker hangs before the content box, wherever text-align and te
         try testing.expectEqual(-24, rectOf(&window, marker).x);
         try testing.expectEqual(24, rectOf(&window, marker).w);
     }
-    var reversed: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = sheet ++ "direction: rtl; text-align: left }" });
+    var reversed: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = sheet ++ "direction: rtl; text-align: left; padding-right: 10px }" });
     defer reversed.deinit();
     try reversed.frame();
     try testing.expectEqual(200, rectOf(&reversed, marker).x);
@@ -465,11 +466,46 @@ test "an outside marker hangs before the content box, wherever text-align and te
             ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 } }));
         }
     };
-    inline for (.{ .{ "}", -24 }, .{ "direction: rtl }", 200 } }) |case| {
+    inline for (.{ .{ "}", -24 }, .{ "padding: 0 10px }", -24 }, .{ "direction: rtl }", 200 }, .{ "direction: rtl; padding: 0 10px }", 200 } }) |case| {
         var held: Window = try .init(testing.allocator, testing.io, Holder, .{}, .{ .sheet = sheet ++ case[0] });
         defer held.deinit();
         try held.frame();
         try testing.expectEqual(case[1], rectOf(&held, 2).x);
+    }
+}
+
+test "an outside marker stays before the border box when the padding alone changes" {
+    var window: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = ".outer { width: 200px } .item { display: list-item; list-style-type: decimal; font-size: 16px; width: 50px; box-sizing: content-box; padding-left: 10px } .item:hover { padding-left: 30px }" });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(-24, rectOf(&window, 3).x);
+    try testing.expectEqual(10, rectOf(&window, 5).x);
+    try window.dispatch(.{ .pointer_move = .{ .x = 12, .y = 4 } });
+    try window.frame();
+    try testing.expectEqual(-24, rectOf(&window, 3).x);
+    try testing.expectEqual(30, rectOf(&window, 5).x);
+}
+
+test "a bullet stands as far from the right edge of an item that reads right to left as from the left edge of another" {
+    const sheet = ".outer { margin-left: 40px; width: 100px } .item { display: list-item; list-style-type: square; font-size: 16px; padding: 0 10px }";
+    // The ascent is 12, so that the side of the square is 4.5 and the
+    // square hangs 15 before the item.
+    inline for (.{
+        .{ "", 25 },
+        .{ " .item { direction: rtl }", 140 + 15 - 4 },
+        .{ " .item { list-style-position: inside }", 50 },
+        .{ " .item { list-style-position: inside; direction: rtl }", 130 - 4 },
+    }) |case| {
+        var window: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = sheet ++ case[0] });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for (records) |record| {
+            if (record.kind != .quad or record.rect.w != 4.5) continue;
+            try testing.expectEqual(case[1], record.rect.x);
+            break;
+        } else return error.TestExpectedBullet;
     }
 }
 

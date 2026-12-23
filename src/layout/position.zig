@@ -1280,9 +1280,10 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     // The outside marker of a list item that is no paragraph stands before
-    // the item's content box, beside its first line (css-lists-3 §3.4).
+    // the item's border box, beside its first line (css-lists-3 §3.4).
     if (Tape.generatedOf(nodes, n) == .marker) {
-        return .{ .x = if (isMarkerOnRight(tape, n)) content.x + content.w else content.x - outer.w, .y = content.y };
+        const item = rects[parent];
+        return .{ .x = if (isMarkerOnRight(tape, n)) item.x + item.w else item.x - outer.w, .y = content.y };
     }
     if (isBlockContainer(tape, parent)) {
         var y = content.y;

@@ -4502,6 +4502,11 @@ fn sizeFloats(
             const count = ends[at] - at - 1;
             try kept.float_rects.resize(paragraphs.gpa, count);
             try kept.float_extents.resize(paragraphs.gpa, count);
+            const padding = tape.nodes.items(.layout)[at].padding;
+            if (!std.meta.eql(kept.padding, padding)) {
+                kept.padding = padding;
+                kept.is_shaped = false;
+            }
         }
         const offset = n - at;
         // A float or an atomic inline its content does not hold where it

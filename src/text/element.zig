@@ -2222,7 +2222,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);
     // In line, as LLVM took it before the clamp joined the check above.
     try @call(.always_inline, inline_layout.Lines.layOut, .{ &kept.lines, own_gpa, content_view, limit, declared.text_align });
-    if (kept.atomics.items.len != 0) kept.hangMarker(limit);
+    if (kept.atomics.items.len != 0) kept.hangMarker(limit, scale);
     kept.laid_contents = kept.contents;
     kept.limit = limit;
     kept.text_align = declared.text_align;

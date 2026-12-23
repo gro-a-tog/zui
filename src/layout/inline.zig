@@ -3066,6 +3066,9 @@ pub const Kept = struct {
     /// shrinks to fit and a percent are of, or infinity before layout knew
     /// it.
     part_limit: f32 = std.math.inf(f32),
+    /// The border and the padding of a paragraph with floats or atomic
+    /// inlines, in logical pixels, which its outside marker stands past.
+    padding: geometry.Edges = .{},
     /// What building and laying out the content of a paragraph with a
     /// first line or a first letter keeps, which nothing else reads.
     typographic: Typographic = .{},
@@ -3117,9 +3120,10 @@ pub const Kept = struct {
     }
 
     /// Stands the outside marker of the paragraph, if it has one, before the
-    /// room of the first line, which `text-align` and `text-indent` move the
-    /// text of alone. A paragraph that reads right to left has it on its right.
-    pub noinline fn hangMarker(kept: *Kept, limit: f32) void {
+    /// border box around the room of the first line, so that the padding, as
+    /// `text-align` and `text-indent` do, moves the text alone. A paragraph
+    /// that reads right to left has it on its right.
+    pub noinline fn hangMarker(kept: *Kept, limit: f32, scale: f32) void {
         const lines = &kept.lines;
         if (lines.lines.items.len == 0) return;
         const line = lines.lines.items[0];
@@ -3130,7 +3134,7 @@ pub const Kept = struct {
             }
             const areas = if (lines.float_sizes.items.len != 0) lines.areas.items else lines.around.items;
             const band = float.room(areas, line.top, line.top + line.height, 0, if (std.math.isInf(limit)) lines.size.w else limit);
-            rect.x = if (kept.shaped.base_level & 1 == 1) band.right else band.left - unit.hang;
+            rect.x = if (kept.shaped.base_level & 1 == 1) band.right + kept.padding.right * scale else band.left - kept.padding.left * scale - unit.hang;
             rect.w = unit.hang;
             return;
         }
