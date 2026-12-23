@@ -27,4 +27,4 @@ pub fn declare(ui: *zui.Ui) void {
     ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .background = .rgb(0x3b82f6) }));
 }
 
-pub const known_difference = "WebKitGTK in the reference harness paints 3D transforms without compositing: it drops the perspective (.audit/probes/css-map/README.md) and flattens each plane to an affine map, whose back never shows, so it draws both planes turned and flat, where zui hides both.";
+pub const known_difference = "WebKitGTK in the reference harness paints 3D transforms without compositing: it drops the perspective and flattens each plane to an affine map, whose back never shows, so it draws both planes turned and flat, where zui hides both.";

@@ -4,7 +4,7 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "WebKit never breaks after a solidus between letters, against UAX #14, which allows a break after SY by LB31 as an opportunity for web addresses: the address overflows under normal, breaks only between letters under anywhere, and counts whole in the min-content width under break-word, as .audit/probes/url-break/README.md says.";
+pub const known_difference = "WebKit never breaks after a solidus between letters, against UAX #14, which allows a break after SY by LB31 as an opportunity for web addresses: the address overflows under normal, breaks only between letters under anywhere, and counts whole in the min-content width under break-word.";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {

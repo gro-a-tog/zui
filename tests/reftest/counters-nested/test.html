@@ -17,8 +17,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    innermost (css-lists-3 section 4). A sibling's reset takes the place of
    the counter a sibling before it made. Each box shows one counter alone,
    since WebKit lays out each part of content as a text of its own and zui
-   shapes them as one, which moves glyphs by a fraction of a pixel
-   (.audit/probes/list-counters/README.md). */
+   shapes them as one, which moves glyphs by a fraction of a pixel. */
 .page { padding: 12px 16px; flex-direction: row; gap: 32px }
 .outline { counter-reset: s }
 .page > .outline { width: 170px }

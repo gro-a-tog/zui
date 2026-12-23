@@ -2,9 +2,9 @@
 # usage: no-meniscus-in-code.sh [file...]
 #
 # Fails when zui's code names Meniscus: a file under `src/` or `build/`, or
-# `build.zig`. Meniscus, the design language of the owner's Matrix client,
-# is a product of zui's CSS engine and not a thing forced into it
-# (`docs/roadmap.md`, "Decisions the owner made"). Its glass, paper, droplet
+# `build.zig`. Meniscus, the design language of the Matrix client
+# Akroma, is a product of zui's CSS engine and not a thing forced into
+# it (`docs/roadmap.md`, "Decisions made"). Its glass, paper, droplet
 # and frost are sheets that any program can take, drawn by CSS features as
 # their specifications define them. A type, a constant, a preset, a branch
 # or a comment in zui's code that names Meniscus means the engine draws
@@ -35,6 +35,6 @@ hits=$(printf '%s\n' "$files" | grep -E -e '^(src|build)/' -e '^build\.zig$' | g
 if [ -n "$hits" ]; then
     echo "These lines of zui's code name Meniscus:" >&2
     printf '%s\n' "$hits" | sed 's/^/  /' >&2
-    echo "Meniscus is a product of the CSS engine (docs/roadmap.md, \"Decisions the owner made\"). Build the CSS feature it needs as its specification defines it, name that specification in the code, and keep Meniscus's values in its sheet or in a page under tests/reftest/." >&2
+    echo "Meniscus is a product of the CSS engine (docs/roadmap.md, \"Decisions made\"). Build the CSS feature it needs as its specification defines it, name that specification in the code, and keep Meniscus's values in its sheet or in a page under tests/reftest/." >&2
     exit 1
 fi
