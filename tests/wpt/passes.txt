@@ -9760,6 +9760,8 @@ css/css-values/calc-size/calc-size-no-body-height-quirk-001.html
 css/css-values/calc-text-indent-1.html
 css/css-values/calc-transform-origin-1.html
 css/css-values/calc-width-block-1.html
+css/css-values/calc-width-table-auto-1.html
+css/css-values/calc-width-table-fixed-1.html
 css/css-values/cap-unit-001.html
 css/css-values/ch-unit-008.html
 css/css-values/ch-unit-016.html
