@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const animation = @import("../../animation.zig");
+const attached_layers = @import("../../scene/attached_layers.zig");
 const layers = @import("../../scene/layers.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Index = @import("../match/Index.zig");
@@ -3896,7 +3897,7 @@ fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
     const effect = tape.decors.items[found].effect;
     if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal) return;
     const has_contour = if (effect.images) |group| group.contour != null else false;
-    if (has_contour or effect.blend != .normal) try tape.markRoundClip(core.gpa);
+    if (has_contour or effect.blend != .normal or attached_layers.isAttached(effect.backgrounds)) try tape.markRoundClip(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }
 

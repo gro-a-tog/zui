@@ -952,7 +952,8 @@ pub fn withClip(contour: style.paint.Contour, overflow_x: Overflow, overflow_y: 
 /// front: a layer of `none` draws nothing, and only the bottom one counts,
 /// since the background color takes its clip (css-backgrounds-3
 /// §background-color). That one stays unless it is the only layer left and
-/// clips to the border box, where the color goes with no layer.
+/// clips to the border box, where the color goes with no layer, which a
+/// `local` one does only in an element that scrolls nothing.
 fn withoutBlankLayers(layers: []style.Background) []style.Background {
     if (layers.len == 0) return layers;
     const bottom = layers[layers.len - 1];
@@ -962,7 +963,7 @@ fn withoutBlankLayers(layers: []style.Background) []style.Background {
         layers[kept] = layer;
         kept += 1;
     }
-    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box) return layers[0..0];
+    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box and bottom.attachment != .local) return layers[0..0];
     layers[kept] = bottom;
     return layers[0 .. kept + 1];
 }
@@ -3203,7 +3204,7 @@ const Builder = struct {
         }
         // css-backgrounds-3 §background-image: no image is one layer of
         // `none`, whose clip still clips the color.
-        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null) blank_images else null;
+        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null or l.background_attachment != null) blank_images else null;
         if (background_images) |images| {
             var layers: [16]style.Background = undefined;
             const made = layersOf(&layers, backgroundLists(images, l));

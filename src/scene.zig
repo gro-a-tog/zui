@@ -11,6 +11,7 @@ const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const image_element = @import("image/element.zig");
 const inline_layout = @import("layout/inline.zig");
+const attached_layers = @import("scene/attached_layers.zig");
 const inline_fragments = @import("scene/inline_fragments.zig");
 const layers = @import("scene/layers.zig");
 const contour = @import("scene/contour.zig");
@@ -473,6 +474,15 @@ pub const Record = extern struct {
         return record;
     }
 
+    /// The curve record of a run that stands in the window's coordinates,
+    /// whatever moves the runs and the views around it, cut inside `box`,
+    /// whose corners have `radii` and which moves with them.
+    pub fn windowCurve(box: Rect, radii: geometry.Corners) Record {
+        var record: Record = .curve(box, radii, .{});
+        record.padding = window_flag;
+        return record;
+    }
+
     /// The `end_color` of a curve record, which no other quad has, and
     /// which fading keeps.
     pub const curve_mark: Color = .{ .r = 0x3c, .g = 0x3c, .b = 0x3c, .a = 0 };
@@ -497,6 +507,14 @@ pub const Record = extern struct {
 
     /// What tells the curve record of a contour from that of a rounded clip.
     const contour_flag = 1;
+
+    /// The `padding` of a curve record whose run stands in the window.
+    const window_flag = 2;
+
+    /// Whether the run that the curve record starts stands in the window.
+    fn isInWindow(record: Record) bool {
+        return record.padding == window_flag;
+    }
 
     /// The record that stands where entry `index` of the scene's `videos`
     /// draws its picture, which a renderer draws over `rect` from the
@@ -3785,6 +3803,7 @@ fn appendEffect(
     var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
     quad.is_blended = layer_paint == .blended;
+    if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
     const pictures: layers.Pictures = .of(scene, &system.atlas, effect.images);
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
     if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
@@ -3810,6 +3829,7 @@ fn appendEffect(
             .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
             .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, null),
             .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
+            .attached => try attached_layers.append(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes }, effect.backgrounds),
         };
         if (painted) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
@@ -3876,14 +3896,20 @@ pub const LayerPaint = enum {
     /// compositing-1 §background-blend-mode says, and `appendBlended` draws
     /// them.
     blended,
+    /// A layer is fixed to the window or to what the element scrolls, and
+    /// `attached_layers.append` draws them.
+    attached,
 
     pub fn of(backgrounds: []const style.Background) LayerPaint {
         var blends = false;
+        var is_attached = false;
         for (backgrounds) |layer| {
             if (layer.clip.isShape()) return .clipped_to_text;
             blends = blends or layer.blend != .normal;
+            is_attached = is_attached or layer.attachment != .scroll;
         }
-        return if (blends) .blended else .plain;
+        if (blends) return .blended;
+        return if (is_attached) .attached else .plain;
     }
 };
 
@@ -5584,7 +5610,7 @@ pub const PaddingCurve = struct {
 /// The far corner of the boxes in flow inside the element of clip `index`
 /// of `tape`, as far as no clip inside it cuts them, which add to its
 /// scrollable overflow (css-overflow-3 section 2.2).
-noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
+pub noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
@@ -5614,7 +5640,7 @@ noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
 /// run is cut by, which it returns, and for a scroll container, its
 /// content, within which it keeps its offset, and notes in `scene` that a
 /// view scrolls.
-inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
+pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     const nodes = tape.nodes.slice();
     const clip = &tape.clips.items[index];
     const n = clip.node;
@@ -6110,6 +6136,15 @@ fn appendCurve(scene: *Scene, segment: u32, record: Record, offset: Point, paren
     return index;
 }
 
+/// Whether run `index` of `segment` starts with a curve record of its own,
+/// and not with that of a run inside it that starts where it does.
+fn hasCurve(segment: *const Segment, index: usize) bool {
+    const runs = segment.clips.items;
+    const run = runs[index];
+    if (run.end <= run.first or !segment.records.items[run.first].isCurve()) return false;
+    return index + 1 >= run.end_clip or runs[index + 1].first != run.first;
+}
+
 /// What one placement of a segment draws: a range of its records, and the
 /// children and clips painted among them.
 const Span = struct {
@@ -6210,9 +6245,11 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
         // does not move.
         var inner_first = run.first;
         var inner_curve = curve;
-        if (extras.curves and run.end > run.first and segment.records.items[run.first].isCurve()) {
+        var is_in_window = false;
+        if (extras.curves and hasCurve(segment, next_clip)) {
             inner_curve = appendCurve(scene, index, segment.records.items[run.first], offset, curve);
             inner_first += 1;
+            is_in_window = segment.records.items[run.first].isInWindow();
         }
         composeSpan(has_damage, extras, scene, index, .{
             .first = inner_first,
@@ -6221,7 +6258,7 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
             .end_child = run.end_child,
             .first_clip = next_clip + 1,
             .end_clip = run.end_clip,
-        }, .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, opacity, run.end > inner_first and cut.w > 0 and cut.h > 0, is_cut_damaged, inner_curve);
+        }, if (extras.curves and is_in_window) .{} else .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, opacity, run.end > inner_first and cut.w > 0 and cut.h > 0, is_cut_damaged, inner_curve);
         if (extras.bars) composeBars(has_damage, extras, scene, index, next_clip, offset, cut, opacity, inner_curve);
         first = run.end;
         child = run.end_child;
@@ -6408,6 +6445,8 @@ fn enterRun(scene: *const Scene, index: u32, run: u32, offset: *Point, clip: *Re
     };
     clip.* = intersect(clip.*, .{ .x = offset.x + entered.rect.x, .y = offset.y + entered.rect.y, .w = entered.rect.w, .h = entered.rect.h });
     offset.* = .{ .x = offset.x + entered.origin.x, .y = offset.y + entered.origin.y };
+    if (!scene.extras.curves or !hasCurve(&scene.segments.items[index], run)) return;
+    if (scene.segments.items[index].records.items[entered.first].isInWindow()) offset.* = .{};
 }
 
 /// Where the run of clip `run_index` of segment `index` showed when
@@ -8001,6 +8040,7 @@ test {
     _ = @import("scene/PlaneGroups.zig");
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/planes_test.zig");
+    _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");

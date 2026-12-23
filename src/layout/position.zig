@@ -95,6 +95,10 @@ pub const Scratch = struct {
     /// handed it something at its last paint, which takes the tape to the
     /// order of `plan`.
     has_lifts: bool = false,
+    /// Written by paint: whether an element of the tape has a background
+    /// layer that `background-attachment` fixes to the window, for which the
+    /// view lays out and paints again when the window has another size.
+    has_fixed_layer: bool = false,
     /// Written by `run`, from its context: the window's size, which a
     /// `fixed` element of a nested view is placed against, or null for a
     /// root view, whose space is the window's.

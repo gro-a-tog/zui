@@ -1446,7 +1446,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     const painting: ?Tape.Effect = if (tape.decorOf(node)) |index| tape.decors.items[index].effect else null;
     // css-backgrounds-3 §background-image: no image is one layer of
     // `none`, whose clip still clips the color.
-    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0) classes.blank_images else &.{};
+    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
     if (images.len != 0) {
         const made = classes.layersOf(&layers, .{
             .images = images[0..@min(images.len, layers.len)],

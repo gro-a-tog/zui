@@ -502,14 +502,14 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
-    // A nested view that placed a `fixed` element against the window lays
-    // out again, whatever space its slot gives it, and so do the views on
-    // the way to it, whose layout reaches it.
+    // A nested view that placed a `fixed` element or a background layer
+    // against the window lays out again, whatever space its slot gives it,
+    // and so do the views on the way to it, whose layout reaches it.
     const views = core.views.slice();
     for (views.items(.tape), 0..) |*tape, index| {
         // A row with no view has an empty tape.
         const positions = tape.positionScratch() orelse continue;
-        if (positions.viewport == null or tape.nodes.len == 0) continue;
+        if ((positions.viewport == null and !positions.has_fixed_layer) or tape.nodes.len == 0) continue;
         var at: u32 = @intCast(index);
         while (!views.items(.dirty)[at].layout) : (at = views.items(.parent)[at]) {
             views.items(.dirty)[at].layout = true;
