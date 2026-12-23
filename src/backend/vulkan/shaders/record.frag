@@ -600,6 +600,46 @@ float blendChannel(uint mode, float cb, float cs) {
     return cs;
 }
 
+// `SetLum` of compositing-1 §blendingnonseparable: the color moved to a
+// luminosity, and toward gray as far as that takes a channel out of range.
+float luminosityOf(vec3 c) {
+    return dot(c, vec3(0.3, 0.59, 0.11));
+}
+float saturationOf(vec3 c) {
+    return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+vec3 withLuminosity(vec3 c, float l) {
+    vec3 moved = c + (l - luminosityOf(c));
+    float low = min(moved.r, min(moved.g, moved.b));
+    float high = max(moved.r, max(moved.g, moved.b));
+    if (low < 0.0) moved = l + (moved - l) * (l / (l - low));
+    if (high > 1.0) moved = l + (moved - l) * ((1.0 - l) / (high - l));
+    return moved;
+}
+
+// `SetSat`: the color with its channels stretched to a saturation.
+vec3 withSaturation(vec3 c, float s) {
+    float range = saturationOf(c);
+    return range <= 0.0 ? vec3(0.0) : (c - min(c.r, min(c.g, c.b))) * (s / range);
+}
+
+// The blend function B(cb, cs) of compositing-1.
+vec3 blend(uint mode, vec3 cb, vec3 cs) {
+    if (mode == 12u) return withLuminosity(withSaturation(cs, saturationOf(cb)), luminosityOf(cb));
+    if (mode == 13u) return withLuminosity(withSaturation(cb, saturationOf(cs)), luminosityOf(cb));
+    if (mode == 14u) return withLuminosity(cs, luminosityOf(cb));
+    if (mode == 15u) return withLuminosity(cb, luminosityOf(cs));
+    return vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
+}
+
+// `source` added to `backdrop`, each channel held at 1, as the color that
+// drawn over the backdrop gives that sum.
+vec4 plusLighter(vec4 source, vec4 backdrop) {
+    vec4 sum = min(source + backdrop, vec4(1.0));
+    float alpha = backdrop.a < 1.0 ? (sum.a - backdrop.a) / (1.0 - backdrop.a) : 1.0;
+    return vec4(sum.rgb - backdrop.rgb * (1.0 - alpha), alpha);
+}
+
 // The style of side `side` of a styled quad, one less than
 // `style.BorderStyle`: 0 none, 1 hidden, 2 solid, 3 dashed, 4 dotted, 5
 // double, 6 groove, 7 ridge, 8 inset, 9 outset.
@@ -743,8 +783,9 @@ void main() {
                 vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
                 vec3 cs = source.rgb / source.a;
                 vec3 cb = backdrop.a > 0.0 ? backdrop.rgb / backdrop.a : vec3(0.0);
-                vec3 mixed = vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
-                pixel = vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * mixed), source.a);
+                pixel = mode == 16u
+                    ? plusLighter(source, backdrop)
+                    : vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * blend(mode, cb, cs)), source.a);
             }
         } else if (record_kind == kind_picture) {
             // A picture of a view transition (`scene.Picture`): the source
@@ -765,9 +806,7 @@ void main() {
                 pixel = source;
             } else {
                 vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
-                vec4 sum = min(source + backdrop, vec4(1.0));
-                float alpha = backdrop.a < 1.0 ? (sum.a - backdrop.a) / (1.0 - backdrop.a) : 1.0;
-                pixel = vec4(sum.rgb - backdrop.rgb * (1.0 - alpha), alpha);
+                pixel = plusLighter(source, backdrop);
             }
         } else if (record_kind == kind_fold) {
             // A layer of a mask, read from the mask's home at `b.xy`, folded

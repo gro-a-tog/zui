@@ -3781,7 +3781,8 @@ pub noinline fn appendClippedToText(
         }
         if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
         const groups = &scene.effects.items[index].groups;
-        const box = boxes.border;
+        // The area of a border shape may reach out of the border box.
+        const box = if (clip.isBorderArea() and contoured_painter != null) hull(boxes.border, boxes.border_clip) else boxes.border;
         try groups.append(gpa, .{ .box = box, .radii = .{} });
         const group: u32 = @intCast(groups.items.len - 1);
         try records.ensureTotalCapacity(gpa, records.items.len + room);
@@ -3793,7 +3794,7 @@ pub noinline fn appendClippedToText(
         // it as one clipped to the text, the last first as `layers.append`
         // paints them, with the whole border box as the border's clip.
         var shaped = boxes;
-        if (clip.isBorderArea()) shaped.border_clip = shaped.border;
+        if (clip.isBorderArea()) shaped.border_clip = box;
         if (end == backgrounds.len and color.a != 0) {
             records.appendAssumeCapacity(.quad(.{ .rect = shaped.clipOf(.text), .background = color, .corner_radii = shaped.radiiOf(.text) }));
         }

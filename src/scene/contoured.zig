@@ -324,7 +324,9 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     look.radius = .{};
     look.border_widths = widths;
     const bleed = bleedOf(element, target.scale);
-    const boxes = layers.Boxes.of(element.rect, .{}, scene.borderWidthsOf(element.look.border_widths, effect.border_styles), element.insets).shrunk(bleed);
+    var boxes = layers.Boxes.of(element.rect, .{}, scene.borderWidthsOf(element.look.border_widths, effect.border_styles), element.insets).shrunk(bleed);
+    // A border shape may reach out of the border box.
+    if (!std.meta.eql(corners.rect, element.rect)) boxes.border_clip = scene.hull(boxes.border_clip, corners.rect);
     const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
     const pictures: layers.Pictures = .of(target, &system.atlas, effect.images);
     const backgrounds = effect.backgrounds;
@@ -346,9 +348,14 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
             }
         },
         .clipped_to_text => {
-            const run = try painter.open(.{}, .{}, false);
+            // The border's area ends at the edge, which would cut the pixels
+            // on it twice.
+            const is_area = for (backgrounds) |layer| {
+                if (layer.clip != .border_area) break false;
+            } else true;
+            const run: ?u32 = if (is_area) null else try painter.open(.{}, .{}, false);
             if (try scene.appendClippedToText(target, gpa, system, frame, tape, segment, index, n, pictures, boxes, backgrounds, element.rect, look, effect.border_styles, &painter)) |rect| painter.reach(rect);
-            painter.close(run);
+            if (run) |opened| painter.close(opened);
         },
         .blended => {
             const run = try painter.open(.all(bleed), .{}, false);

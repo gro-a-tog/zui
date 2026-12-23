@@ -976,19 +976,17 @@ fn pass(kind: u32) Vec4 {
         const source = mix(top, bottom, part[1]) * vec4(widths[1] / 65535.0);
         if (widths[0] < 0.5) return source;
         const backdrop = sample(layer_backdrop, here, 0.0);
-        const sum = @min(source + backdrop, vec4(1.0));
-        const alpha: f32 = if (backdrop[3] < 1.0) (sum[3] - backdrop[3]) / (1.0 - backdrop[3]) else 1.0;
-        const under = backdrop * vec4(1.0 - alpha);
-        return .{ sum[0] - under[0], sum[1] - under[1], sum[2] - under[2], alpha };
+        return plusLighter(source, backdrop);
     }
     if (kind == kind_composite) {
         const source = sourceAt(at);
         const mode: u32 = @intFromFloat(widths[0] + 0.5);
         if (mode == 0 or source[3] <= 0.0) return source;
         const backdrop = sample(layer_backdrop, here, 0.0);
+        if (mode == 16) return plusLighter(source, backdrop);
         const cs = Vec3{ source[0], source[1], source[2] } / @as(Vec3, @splat(source[3]));
         const cb: Vec3 = if (backdrop[3] > 0.0) Vec3{ backdrop[0], backdrop[1], backdrop[2] } / @as(Vec3, @splat(backdrop[3])) else @splat(0.0);
-        const mixed: Vec3 = .{ blendChannel(mode, cb[0], cs[0]), blendChannel(mode, cb[1], cs[1]), blendChannel(mode, cb[2], cs[2]) };
+        const mixed = blend(mode, cb, cs);
         const result = @as(Vec3, @splat(source[3])) * (@as(Vec3, @splat(1.0 - backdrop[3])) * cs + @as(Vec3, @splat(backdrop[3])) * mixed);
         return .{ result[0], result[1], result[2], source[3] };
     }
@@ -1590,6 +1588,49 @@ fn colorFunction(function: u32, amount: f32, matrix: u32, color: Vec4) Vec4 {
 /// one number.
 fn diagonal(value: f32) [3]Vec3 {
     return .{ .{ value, 0, 0 }, .{ 0, value, 0 }, .{ 0, 0, value } };
+}
+
+/// `source` added to `backdrop`, as `record.frag`'s `plusLighter` has it.
+fn plusLighter(source: Vec4, backdrop: Vec4) Vec4 {
+    const sum = @min(source + backdrop, vec4(1.0));
+    const alpha: f32 = if (backdrop[3] < 1.0) (sum[3] - backdrop[3]) / (1.0 - backdrop[3]) else 1.0;
+    const under = backdrop * vec4(1.0 - alpha);
+    return .{ sum[0] - under[0], sum[1] - under[1], sum[2] - under[2], alpha };
+}
+
+/// The blend function B(cb, cs) of compositing-1.
+fn blend(mode: u32, cb: Vec3, cs: Vec3) Vec3 {
+    return switch (mode) {
+        12 => withLuminosity(withSaturation(cs, saturationOf(cb)), luminosityOf(cb)),
+        13 => withLuminosity(withSaturation(cb, saturationOf(cs)), luminosityOf(cb)),
+        14 => withLuminosity(cs, luminosityOf(cb)),
+        15 => withLuminosity(cb, luminosityOf(cs)),
+        else => .{ blendChannel(mode, cb[0], cs[0]), blendChannel(mode, cb[1], cs[1]), blendChannel(mode, cb[2], cs[2]) },
+    };
+}
+
+fn luminosityOf(c: Vec3) f32 {
+    return c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+}
+
+fn saturationOf(c: Vec3) f32 {
+    return @max(c[0], @max(c[1], c[2])) - @min(c[0], @min(c[1], c[2]));
+}
+
+fn withLuminosity(c: Vec3, l: f32) Vec3 {
+    const gray: Vec3 = @splat(l);
+    var moved = c + @as(Vec3, @splat(l - luminosityOf(c)));
+    const low = @min(moved[0], @min(moved[1], moved[2]));
+    const high = @max(moved[0], @max(moved[1], moved[2]));
+    if (low < 0.0) moved = gray + (moved - gray) * @as(Vec3, @splat(l / (l - low)));
+    if (high > 1.0) moved = gray + (moved - gray) * @as(Vec3, @splat((1.0 - l) / (high - l)));
+    return moved;
+}
+
+fn withSaturation(c: Vec3, s: f32) Vec3 {
+    const range = saturationOf(c);
+    if (range <= 0.0) return @splat(0.0);
+    return (c - @as(Vec3, @splat(@min(c[0], @min(c[1], c[2]))))) * @as(Vec3, @splat(s / range));
 }
 
 /// The separable blend function B(cb, cs) of compositing-1, for one

@@ -1243,22 +1243,15 @@ fn appendShape(gpa: Allocator, out: *Plan, shape: ?*const style.ClipPath, box: g
             try out.shapes.appendSlice(gpa, &.{ .{ 1, 0, 0, 0 }, .{ min[0] + left, min[1] + top, size[0] - left - right, size[1] - top - bottom }, .{ r.top_left * scale, r.top_right * scale, r.bottom_right * scale, r.bottom_left * scale } });
         },
         .circle => |circle| {
-            const cx = circle.center.x.resolve(w);
-            const cy = circle.center.y.resolve(h);
-            const sides: [4]f32 = .{ cy, w - cx, h - cy, cx };
-            const radius = switch (circle.radius) {
-                .closest_side => @min(@min(@abs(sides[0]), @abs(sides[1])), @min(@abs(sides[2]), @abs(sides[3]))),
-                .farthest_side => @max(@max(@abs(sides[0]), @abs(sides[1])), @max(@abs(sides[2]), @abs(sides[3]))),
-                .length => |d| d.resolve(@sqrt(w * w + h * h) / std.math.sqrt2),
-            };
-            try out.shapes.appendSlice(gpa, &.{ .{ 4, 0, 0, 0 }, .{ min[0] + cx * scale, min[1] + cy * scale, radius * scale, 0 } });
+            const center: geometry.Point = .{ .x = circle.center.x.resolve(w), .y = circle.center.y.resolve(h) };
+            const radius = circle.radius.ofCircle(center, .{ .w = w, .h = h });
+            try out.shapes.appendSlice(gpa, &.{ .{ 4, 0, 0, 0 }, .{ min[0] + center.x * scale, min[1] + center.y * scale, radius * scale, 0 } });
         },
         .ellipse => |ellipse| {
-            const cx = ellipse.center.x.resolve(w);
-            const cy = ellipse.center.y.resolve(h);
-            const rx = shapeRadius(ellipse.x, @min(@abs(cx), @abs(w - cx)), @max(@abs(cx), @abs(w - cx)), w);
-            const ry = shapeRadius(ellipse.y, @min(@abs(cy), @abs(h - cy)), @max(@abs(cy), @abs(h - cy)), h);
-            try out.shapes.appendSlice(gpa, &.{ .{ 2, 0, 0, 0 }, .{ min[0] + cx * scale, min[1] + cy * scale, rx * scale, ry * scale } });
+            const center: geometry.Point = .{ .x = ellipse.center.x.resolve(w), .y = ellipse.center.y.resolve(h) };
+            const rx = ellipse.x.ofEllipse(false, center, .{ .w = w, .h = h });
+            const ry = ellipse.y.ofEllipse(true, center, .{ .w = w, .h = h });
+            try out.shapes.appendSlice(gpa, &.{ .{ 2, 0, 0, 0 }, .{ min[0] + center.x * scale, min[1] + center.y * scale, rx * scale, ry * scale } });
         },
         .polygon => |points| {
             try out.shapes.append(gpa, .{ 3, @floatFromInt(points.len), 0, 0 });
@@ -1266,14 +1259,6 @@ fn appendShape(gpa: Allocator, out: *Plan, shape: ?*const style.ClipPath, box: g
         },
     }
     return start;
-}
-
-fn shapeRadius(radius: style.paint.ShapeRadius, closest: f32, farthest: f32, extent: f32) f32 {
-    return switch (radius) {
-        .closest_side => closest,
-        .farthest_side => farthest,
-        .length => |d| d.resolve(extent),
-    };
 }
 
 /// Plans a group's backdrop filter: a copy of what is behind its border box,

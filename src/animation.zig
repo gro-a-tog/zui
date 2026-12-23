@@ -1471,13 +1471,7 @@ fn samplePath(path: style.Offset.Path, block: geometry.Rect, start: geometry.Poi
         },
         .circle => |circle| {
             const center = if (circle.at) |at| placeIn(at, block) else start;
-            const near = @min(@min(center.x - block.x, block.x + block.w - center.x), @min(center.y - block.y, block.y + block.h - center.y));
-            const far = @max(@max(center.x - block.x, block.x + block.w - center.x), @max(center.y - block.y, block.y + block.h - center.y));
-            const radius = @max(switch (circle.radius) {
-                .closest_side => near,
-                .farthest_side => far,
-                .length => |length| length.px + length.percent * @sqrt((block.w * block.w + block.h * block.h) / 2),
-            }, 0);
+            const radius = @max(circle.radius.ofCircle(.{ .x = center.x - block.x, .y = center.y - block.y }, .{ .w = block.w, .h = block.h }), 0);
             if (radius == 0) return .{ .point = center, .direction = 0 };
             const perimeter = 2 * std.math.pi * radius;
             const along = @mod(distance.px + distance.percent * perimeter, perimeter);

@@ -1,6 +1,6 @@
 //! What the software renderer does to an effect group's texture: the filters
 //! of filter-effects-1, the clip path shapes of css-masking-1, and the
-//! separable blend modes of compositing-1. A layer holds premultiplied colors
+//! blend modes of compositing-1. A layer holds premultiplied colors
 //! from 0 to 1, and color filters work in straight-alpha sRGB, as browsers do.
 //! The caller owns the scratch, which `scratchLength` sizes.
 
@@ -381,23 +381,14 @@ pub fn clipCoverage(shape: *const style.ClipPath, box: Box, scale: f32, point: V
         },
         .circle => |circle| {
             const center = box.min + Vec2{ circle.center.x.resolve(size[0] / scale) * scale, circle.center.y.resolve(size[1] / scale) * scale };
-            const sides = sidesFrom(box, center);
-            const radius = switch (circle.radius) {
-                .closest_side => @min(@min(sides[0], sides[1]), @min(sides[2], sides[3])),
-                .farthest_side => @max(@max(sides[0], sides[1]), @max(sides[2], sides[3])),
-                // A share of a circle's radius is of the diagonal over the
-                // square root of two, css-shapes-1 §funcdef-basic-shape-circle.
-                .length => |d| d.resolve(@sqrt(size[0] * size[0] + size[1] * size[1]) / std.math.sqrt2 / scale) * scale,
-            };
+            const radius = circle.radius.ofCircle(unscaled(center - box.min, scale), .{ .w = size[0] / scale, .h = size[1] / scale }) * scale;
             return std.math.clamp(radius - length(point - center) + 0.5, 0, 1);
         },
         .ellipse => |ellipse| {
             const center = box.min + Vec2{ ellipse.center.x.resolve(size[0] / scale) * scale, ellipse.center.y.resolve(size[1] / scale) * scale };
-            const sides = sidesFrom(box, center);
-            const radii: Vec2 = .{
-                shapeRadius(ellipse.x, @min(sides[3], sides[1]), @max(sides[3], sides[1]), size[0], scale),
-                shapeRadius(ellipse.y, @min(sides[0], sides[2]), @max(sides[0], sides[2]), size[1], scale),
-            };
+            const at = unscaled(center - box.min, scale);
+            const logical: geometry.Size = .{ .w = size[0] / scale, .h = size[1] / scale };
+            const radii: Vec2 = .{ ellipse.x.ofEllipse(false, at, logical) * scale, ellipse.y.ofEllipse(true, at, logical) * scale };
             if (!(radii[0] > 0 and radii[1] > 0)) return 0;
             return std.math.clamp(0.5 - ellipseDistance(point - center, radii), 0, 1);
         },
@@ -408,17 +399,8 @@ pub fn clipCoverage(shape: *const style.ClipPath, box: Box, scale: f32, point: V
 /// A rectangle in device pixels.
 pub const Box = struct { min: Vec2, max: Vec2 };
 
-/// How far a point is from each side of `box`: top, right, bottom, left.
-fn sidesFrom(box: Box, point: Vec2) [4]f32 {
-    return .{ @abs(point[1] - box.min[1]), @abs(box.max[0] - point[0]), @abs(box.max[1] - point[1]), @abs(point[0] - box.min[0]) };
-}
-
-fn shapeRadius(radius: style.paint.ShapeRadius, closest: f32, farthest: f32, extent: f32, scale: f32) f32 {
-    return switch (radius) {
-        .closest_side => closest,
-        .farthest_side => farthest,
-        .length => |d| d.resolve(extent / scale) * scale,
-    };
+fn unscaled(vector: Vec2, scale: f32) geometry.Point {
+    return .{ .x = vector[0] / scale, .y = vector[1] / scale };
 }
 
 /// How much of the pixel centered on `point` a rectangle with rounded
@@ -481,18 +463,62 @@ fn length(vector: Vec2) f32 {
 /// other.
 pub fn composite(mode: style.Blend, source: Color, backdrop: Color) Color {
     if (mode == .normal) return over(source, backdrop);
+    if (mode == .plus_lighter) return compositePicture(.add, source, backdrop);
     const as = source[3];
     const ab = backdrop[3];
     if (as <= 0) return backdrop;
     var out: Color = undefined;
+    const top: Rgb = .{ source[0] / as, source[1] / as, source[2] / as };
+    const under: Rgb = if (ab > 0) .{ backdrop[0] / ab, backdrop[1] / ab, backdrop[2] / ab } else @splat(0);
+    const blended = blend(mode, under, top);
     inline for (0..3) |i| {
-        const cs = source[i] / as;
-        const cb = if (ab > 0) backdrop[i] / ab else 0;
-        const mixed = (1 - ab) * cs + ab * blendChannel(mode, cb, cs);
+        const mixed = (1 - ab) * top[i] + ab * blended[i];
         out[i] = as * mixed + (1 - as) * backdrop[i];
     }
     out[3] = as + ab * (1 - as);
     return out;
+}
+
+const Rgb = @Vector(3, f32);
+
+/// The blend function `B(cb, cs)` of compositing-1 §blending.
+fn blend(mode: style.Blend, cb: Rgb, cs: Rgb) Rgb {
+    return switch (mode) {
+        .hue => withLuminosity(withSaturation(cs, saturationOf(cb)), luminosityOf(cb)),
+        .saturation => withLuminosity(withSaturation(cb, saturationOf(cs)), luminosityOf(cb)),
+        .color => withLuminosity(cs, luminosityOf(cb)),
+        .luminosity => withLuminosity(cb, luminosityOf(cs)),
+        else => .{ blendChannel(mode, cb[0], cs[0]), blendChannel(mode, cb[1], cs[1]), blendChannel(mode, cb[2], cs[2]) },
+    };
+}
+
+fn luminosityOf(color: Rgb) f32 {
+    return @reduce(.Add, color * Rgb{ 0.3, 0.59, 0.11 });
+}
+
+fn saturationOf(color: Rgb) f32 {
+    return @reduce(.Max, color) - @reduce(.Min, color);
+}
+
+/// `color` moved to `luminosity`, and toward gray as far as that takes a
+/// channel out of range: `SetLum` of compositing-1 §blendingnonseparable.
+fn withLuminosity(color: Rgb, luminosity: f32) Rgb {
+    const l: Rgb = @splat(luminosity);
+    const moved = color + (l - @as(Rgb, @splat(luminosityOf(color))));
+    const low = @reduce(.Min, moved);
+    const high = @reduce(.Max, moved);
+    var clipped = moved;
+    if (low < 0) clipped = l + (clipped - l) * @as(Rgb, @splat(luminosity / (luminosity - low)));
+    if (high > 1) clipped = l + (clipped - l) * @as(Rgb, @splat((1 - luminosity) / (high - luminosity)));
+    return clipped;
+}
+
+/// `color` with its channels stretched to `saturation`: `SetSat` of
+/// compositing-1 §blendingnonseparable.
+fn withSaturation(color: Rgb, saturation: f32) Rgb {
+    const range = saturationOf(color);
+    if (range <= 0) return @splat(0);
+    return (color - @as(Rgb, @splat(@reduce(.Min, color)))) * @as(Rgb, @splat(saturation / range));
 }
 
 /// The separable blend function `B(cb, cs)` of compositing-1 §blending.
@@ -515,6 +541,8 @@ pub fn blendChannel(mode: style.Blend, cb: f32, cs: f32) f32 {
         },
         .difference => @abs(cb - cs),
         .exclusion => cb + cs - 2 * cb * cs,
+        // These mix the channels of a color together, as `composite` has them.
+        .hue, .saturation, .color, .luminosity, .plus_lighter => unreachable,
     };
 }
 
@@ -541,8 +569,8 @@ fn mix(a: Color, b: Color, part: f32) Color {
 /// `source`, a picture's color, composited over `backdrop` by the
 /// picture's blend: source over, or `plus-lighter`, which adds the two and
 /// holds each channel at 1 (compositing-2 §plus-lighter).
-pub fn compositePicture(blend: Picture.Blend, source: Color, backdrop: Color) Color {
-    return switch (blend) {
+pub fn compositePicture(how: Picture.Blend, source: Color, backdrop: Color) Color {
+    return switch (how) {
         .over => over(source, backdrop),
         .add => @min(source + backdrop, @as(Color, @splat(1))),
     };
@@ -635,6 +663,17 @@ test "the blend modes mix two opaque colors as compositing-1 defines them" {
     try expectColor(.{ 0, 0.25, 0.5, 1 }, composite(.difference, source, backdrop));
     try expectColor(.{ 0.5, 0.25, 0.5, 1 }, composite(.darken, source, backdrop));
     try expectColor(source, composite(.multiply, source, @splat(0)));
+}
+
+test "the modes that mix channels take the hue, the saturation or the luminosity of one color, and plus-lighter adds the two" {
+    const backdrop: Color = .{ 0.2, 0.4, 0.6, 1 };
+    const source: Color = .{ 1, 0, 0, 1 };
+    try expectColor(.{ 0.642, 0.242, 0.242, 1 }, composite(.hue, source, backdrop));
+    try expectColor(.{ 0, 0.446914, 0.893827, 1 }, composite(.saturation, source, backdrop));
+    try expectColor(.{ 1, 0.088571, 0.088571, 1 }, composite(.color, source, backdrop));
+    try expectColor(.{ 0.138, 0.338, 0.538, 1 }, composite(.luminosity, source, backdrop));
+    try expectColor(.{ 1, 0.4, 0.6, 1 }, composite(.plus_lighter, source, backdrop));
+    try expectColor(.{ 0.3, 0.2, 0.1, 0.75 }, composite(.plus_lighter, .{ 0.2, 0, 0.1, 0.25 }, .{ 0.1, 0.2, 0, 0.5 }));
 }
 
 test "a blur keeps what it spreads and spreads it as a Gaussian" {

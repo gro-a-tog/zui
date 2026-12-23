@@ -2283,12 +2283,8 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "mix-blend-mode")) {
-            box.blend = values.keyword(style.Blend, &.{
-                .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
-                .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
-                .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
-                .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
-            }) orelse return false;
+            // `plus-lighter` is no blend mode of a background layer.
+            box.blend = values.keyword(style.Blend, &(blend_keywords ++ .{.{ "plus-lighter", .plus_lighter }})) orelse return false;
             return values.isEnd();
         }
         if (eql(u8, property, "filter") or eql(u8, property, "backdrop-filter")) {
@@ -3958,12 +3954,14 @@ const mask_mode_keywords = [_]struct { []const u8, style.paint.MaskMode }{ .{ "m
 /// The keywords of `mask-composite`.
 const composite_keywords = [_]struct { []const u8, style.paint.Composite }{ .{ "add", .add }, .{ "subtract", .subtract }, .{ "intersect", .intersect }, .{ "exclude", .exclude } };
 
-/// The keywords of a separable blend mode of compositing-1.
+/// The keywords of a blend mode of compositing-1.
 const blend_keywords = [_]struct { []const u8, style.Blend }{
     .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
     .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
     .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
     .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
+    .{ "hue", .hue },                 .{ "saturation", .saturation }, .{ "color", .color },
+    .{ "luminosity", .luminosity },
 };
 
 /// The keywords of `border-image-repeat`.
@@ -6285,6 +6283,8 @@ const Values = struct {
     fn shapeRadius(v: *Values) ?style.paint.ShapeRadius {
         if (v.isKeyword("closest-side")) return .closest_side;
         if (v.isKeyword("farthest-side")) return .farthest_side;
+        if (v.isKeyword("closest-corner")) return .closest_corner;
+        if (v.isKeyword("farthest-corner")) return .farthest_corner;
         if (!v.isAtDistance()) return null;
         return .{ .length = v.lengthPercentage() orelse return null };
     }
@@ -8951,6 +8951,8 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
         \\.top { border-top-style: inset }
         \\.ring { outline: 3px dashed #00ff00; outline-offset: -2px }
         \\.mix { mix-blend-mode: color-dodge }
+        \\.add { mix-blend-mode: plus-lighter }
+        \\.gray { mix-blend-mode: luminosity }
         \\.soft { filter: blur(4px) brightness(150%) hue-rotate(0.25turn) grayscale() }
         \\.frost { backdrop-filter: blur(6px) saturate(2) }
         \\.plain { filter: none }
@@ -8963,6 +8965,8 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqual(style.BorderStyles{ .top = .inset }, compiled.class("top").box.border.styles.?);
     try std.testing.expectEqual(style.Outline{ .width = 3, .style = .dashed, .color = .rgb(0x00ff00), .offset = -2 }, compiled.class("ring").box.outline.?.?.*);
     try std.testing.expectEqual(style.Blend.color_dodge, compiled.class("mix").box.blend.?);
+    try std.testing.expectEqual(style.Blend.plus_lighter, compiled.class("add").box.blend.?);
+    try std.testing.expectEqual(style.Blend.luminosity, compiled.class("gray").box.blend.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
     try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);

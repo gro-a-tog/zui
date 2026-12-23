@@ -249,45 +249,22 @@ pub const Edge = struct {
                 .left = inset.left.resolve(box.w),
             }), .{}, inset.radius),
             .circle => |circle| {
-                const x = circle.center.x.resolve(box.w);
-                const y = circle.center.y.resolve(box.h);
-                const radius = switch (circle.radius) {
-                    .closest_side => @min(nearSide(x, box.w), nearSide(y, box.h)),
-                    .farthest_side => @max(farSide(x, box.w), farSide(y, box.h)),
-                    // css-shapes-1 §funcdef-basic-shape-circle.
-                    .length => |length| length.resolve(std.math.hypot(box.w, box.h) / std.math.sqrt2),
-                };
-                return oval(box, x, y, .{ radius, radius });
+                const center: geometry.Point = .{ .x = circle.center.x.resolve(box.w), .y = circle.center.y.resolve(box.h) };
+                return oval(box, center, @splat(circle.radius.ofCircle(center, .{ .w = box.w, .h = box.h })));
             },
             .ellipse => |ellipse| {
-                const x = ellipse.center.x.resolve(box.w);
-                const y = ellipse.center.y.resolve(box.h);
-                return oval(box, x, y, .{ sideOf(ellipse.x, x, box.w), sideOf(ellipse.y, y, box.h) });
+                const center: geometry.Point = .{ .x = ellipse.center.x.resolve(box.w), .y = ellipse.center.y.resolve(box.h) };
+                const size: geometry.Size = .{ .w = box.w, .h = box.h };
+                return oval(box, center, .{ ellipse.x.ofEllipse(false, center, size), ellipse.y.ofEllipse(true, center, size) });
             },
             .polygon => return .init(box, .{}, .{}),
         }
     }
 
-    fn sideOf(radius: style.paint.ShapeRadius, at: f32, length: f32) f32 {
-        return switch (radius) {
-            .closest_side => nearSide(at, length),
-            .farthest_side => farSide(at, length),
-            .length => |given| given.resolve(length),
-        };
-    }
-
-    fn nearSide(at: f32, length: f32) f32 {
-        return @min(@abs(at), @abs(length - at));
-    }
-
-    fn farSide(at: f32, length: f32) f32 {
-        return @max(@abs(at), @abs(length - at));
-    }
-
-    fn oval(box: Rect, x: f32, y: f32, given: Vec2) Corners {
+    fn oval(box: Rect, center: geometry.Point, given: Vec2) Corners {
         const radii = @max(given, zero2);
         return .{
-            .rect = .{ .x = box.x + x - radii[0], .y = box.y + y - radii[1], .w = 2 * radii[0], .h = 2 * radii[1] },
+            .rect = .{ .x = box.x + center.x - radii[0], .y = box.y + center.y - radii[1], .w = 2 * radii[0], .h = 2 * radii[1] },
             .radii = @splat(if (radii[0] == 0 or radii[1] == 0) zero2 else radii),
             .shapes = @splat(Contour.round),
         };

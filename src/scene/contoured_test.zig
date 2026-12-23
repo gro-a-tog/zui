@@ -72,6 +72,12 @@ test "a percentage radius rounds a box by its size, and two radii by an ellipse"
     try expectPixels(".box { background: blue; border-radius: 20px / 4px }", &.{ .{ 1, 1, white }, .{ 10, 1, blue }, .{ 38, 38, white }, .{ 1, 5, blue } });
 }
 
+test "a background clipped to the area of a border shape reaches as far as the shape, out of the box too" {
+    // The ring lies between 28 and 10 pixels from the middle, and the box
+    // ends at 20.
+    try expectPixels(".box { border: 4px solid transparent; border-shape: circle(28px) circle(10px); background: linear-gradient(blue, blue) border-area }", &.{ .{ 20, -6, blue }, .{ 20, -10, white }, .{ 20, 20, white }, .{ 20, 2, blue }, .{ 46, 20, blue } });
+}
+
 test "each corner shape cuts the background, and the border follows it" {
     try expectPixels(".box { background: blue; border-radius: 10px; corner-shape: notch }", &.{ .{ 9, 9, white }, .{ 10, 9, blue }, .{ 9, 10, blue }, .{ 30, 9, white }, .{ 29, 9, blue } });
     try expectPixels(".box { background: blue; border-radius: 10px; corner-shape: bevel }", &.{ .{ 3, 3, white }, .{ 6, 6, blue }, .{ 0, 10, blue } });

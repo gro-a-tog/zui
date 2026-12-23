@@ -65,6 +65,7 @@ const Effects = struct {
         box(ui, .{ .background = amber, .clip_path = &inset });
         box(ui, .{ .background = .rgb(0x808080), .blend = .multiply });
         box(ui, .{ .background = .rgb(0x808080), .blend = .screen });
+        box(ui, .{ .background = .rgb(0x405020), .blend = .plus_lighter });
     }
 
     fn sized(look: style.Box) style.Box {
