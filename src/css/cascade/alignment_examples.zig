@@ -1,0 +1,149 @@
+//! `justify-self` and `align-self` outside of a flexbox and a grid (css-align-3
+//! §6), as tests of what a user of zui sees. Each declares elements in a
+//! window on the testing backend, styles it with a sheet read at run time as
+//! `examples.zig` does, and reads back where they stand.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
+const Element = examples.Element;
+
+/// An element named `name` with the class of that name, holding `children`.
+fn box(comptime name: []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(&.{name}) }, .children = children };
+}
+
+fn expectRects(window: *const TestWindow, comptime expected: anytype) !void {
+    inline for (comptime std.meta.fieldNames(@TypeOf(expected))) |name| {
+        const at = @field(expected, name);
+        testing.expectEqual(geometry.Rect{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] }, examples.rect(window, .named(name))) catch |err| {
+            std.debug.print("the element {s}\n", .{name});
+            return err;
+        };
+    }
+}
+
+test "a block that justify-self moves fits its content, gives way to auto margins, and starts by its container's direction (css-align-3 §6.1)" {
+    const root = box("root", &.{
+        box("right", &.{box("a", &.{})}),
+        box("half", &.{}),
+        box("fill", &.{box("b", &.{})}),
+        box("auto", &.{box("c", &.{})}),
+        box("wide", &.{}),
+        box("safe", &.{}),
+        box("mirror", &.{ box("end", &.{}), box("left", &.{}), box("own", &.{}) }),
+    });
+    var window = try examples.open(&root,
+        \\.root, .mirror { display: block; width: 200px }
+        \\.root > *, .mirror > * { display: block; height: 10px }
+        \\.a, .b, .c { display: block; width: 30px; height: 10px }
+        \\.right { justify-self: right; margin: 0 5px }
+        \\.half { justify-self: center; width: 50% }
+        \\.fill { justify-self: stretch }
+        \\.auto { justify-self: end; margin: 0 auto }
+        \\.wide { justify-self: center; width: 220px }
+        \\.safe { justify-self: safe center; width: 220px }
+        \\.mirror { direction: rtl }
+        \\.end { justify-self: end; width: 40px }
+        \\.left { justify-self: left; width: 40px }
+        \\.own { justify-self: self-start; direction: ltr; width: 40px; margin-right: 7px }
+    );
+    defer window.deinit();
+    try expectRects(&window, .{
+        .right = .{ 165, 0, 30, 10 },
+        .half = .{ 50, 10, 100, 10 },
+        .fill = .{ 0, 20, 200, 10 },
+        .auto = .{ 85, 30, 30, 10 },
+        .wide = .{ -10, 40, 220, 10 },
+        .safe = .{ 0, 50, 220, 10 },
+        .end = .{ 0, 60, 40, 10 },
+        .left = .{ 0, 70, 40, 10 },
+        .own = .{ 0, 80, 40, 10 },
+    });
+}
+
+test "a box beside a float is aligned in the room the float leaves, and a block whose lines the float narrows in all of it (css-align-3 §6.1)" {
+    const root = box("root", &.{
+        box("floats", &.{ box("float", &.{}), box("room", &.{box("dot", &.{})}), box("through", &.{}) }),
+    });
+    var window = try examples.open(&root,
+        \\.root, .floats { display: block; width: 200px }
+        \\.floats > * { display: block; height: 10px }
+        \\.floats > .float { float: left; width: 60px; height: 30px; justify-self: end }
+        \\.room { display: flow-root; justify-self: center }
+        \\.dot { display: block; width: 20px; height: 10px }
+        \\.through { justify-self: center; width: 40px }
+    );
+    defer window.deinit();
+    try expectRects(&window, .{
+        .float = .{ 0, 0, 60, 30 },
+        .room = .{ 120, 0, 20, 10 },
+        .through = .{ 80, 10, 40, 10 },
+    });
+}
+
+test "a box out of flow is aligned between two insets, in its containing block where it fits (css-align-3 §6.1, §4.4.1.2)" {
+    const root = box("root", &.{
+        box("middle", &.{box("a", &.{})}),
+        box("low", &.{box("b", &.{})}),
+        box("kept", &.{}),
+        box("safe", &.{}),
+        box("auto", &.{box("c", &.{})}),
+        box("single", &.{box("d", &.{})}),
+    });
+    var window = try examples.open(&root,
+        \\.root { position: relative; width: 200px; height: 100px }
+        \\.root > * { position: absolute; inset: 0 }
+        \\.a, .b, .c, .d { width: 30px; height: 10px }
+        \\.middle { inset: 10px 0 0 20px; place-self: center }
+        \\.low { place-self: end; margin: 0 5px 5px 0 }
+        \\.kept { inset: 0 0 0 120px; justify-self: center; width: 100px; height: 10px }
+        \\.safe { inset: 0 0 0 120px; justify-self: safe center; width: 100px; height: 10px }
+        \\.auto { place-self: end; margin: auto }
+        \\.single { inset: 10px auto auto 20px; place-self: end }
+    );
+    defer window.deinit();
+    try expectRects(&window, .{
+        .middle = .{ 95, 50, 30, 10 },
+        .low = .{ 165, 85, 30, 10 },
+        .kept = .{ 100, 0, 100, 10 },
+        .safe = .{ 120, 0, 100, 10 },
+        .auto = .{ 85, 45, 30, 10 },
+        .single = .{ 20, 10, 30, 10 },
+    });
+}
+
+test "a box out of flow is aligned at its static position, across its parent and under what comes before it (css-position-3 §3.5.3)" {
+    const root = box("root", &.{
+        box("parent", &.{
+            box("flow", &.{}),
+            box("end", &.{}),
+            .{ .box = .{ .id = .named("middle"), .classes = examples.classes(&.{"middle"}) }, .text = "words that need more room than this" },
+            box("above", &.{}),
+        }),
+        box("mirror", &.{ box("start", &.{}), box("own", &.{}) }),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: block; position: relative; width: 200px; height: 100px }
+        \\.parent, .mirror { display: block; margin: 0 100px 0 20px; height: 40px }
+        \\.flow { display: block; height: 20px }
+        \\.end, .middle, .above, .start { position: absolute; height: 10px }
+        \\.end { justify-self: end; width: 30px }
+        \\.middle { justify-self: center; font-size: 20px }
+        \\.above { align-self: end; width: 30px }
+        \\.mirror { direction: rtl; justify-items: center }
+        \\.start { justify-self: start; width: 30px }
+        \\.own { position: absolute; width: 30px; height: 10px }
+    );
+    defer window.deinit();
+    try expectRects(&window, .{
+        .end = .{ 70, 20, 30, 10 },
+        // As wide as the containing block allows around the same middle.
+        .middle = .{ 0, 20, 120, 10 },
+        .above = .{ 20, 10, 30, 10 },
+        .start = .{ 70, 40, 30, 10 },
+        .own = .{ 45, 40, 30, 10 },
+    });
+}

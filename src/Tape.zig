@@ -219,6 +219,9 @@ pub const Grid = struct {
     column: grid.Placement = .{},
     row: grid.Placement = .{},
     justify_self: grid.SelfAlignment = .auto,
+    /// The `justify-items` of a block container, which a child out of flow
+    /// takes at its static position, or `auto` for `normal`.
+    justify_items: grid.SelfAlignment = .auto,
     /// Written by layout: whether the element lays out a grid of its own, is a
     /// subgrid, or is only an item.
     role: Role = .item,

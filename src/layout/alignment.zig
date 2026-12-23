@@ -170,6 +170,56 @@ pub fn ofItem(alignment: grid.SelfAlignment, way: Way) Shares {
     };
 }
 
+/// Whether a box whose size is `auto` fills what it is aligned in, as it
+/// does by `justify-self` and `align-self` of these alone (css-align-3 §6.1).
+pub fn isFilling(alignment: grid.SelfAlignment) bool {
+    return switch (alignment) {
+        .auto, .normal, .stretch => true,
+        else => false,
+    };
+}
+
+/// An axis of the containing block of a box out of flow that is `size`
+/// long, between the box's insets.
+pub const Between = struct {
+    size: f32,
+    leading: f32,
+    trailing: f32,
+
+    /// How far from the start of the containing block a border box of
+    /// `extent` goes by `shares`, with these margins, where null is `auto`.
+    /// Margins that are `auto` take the space that is left over. A box that
+    /// is larger than the space between its insets keeps inside the
+    /// containing block where it fits it (css-align-3 §4.4.1.2), unless its
+    /// alignment is `safe`.
+    pub fn place(between: Between, extent: f32, margins: [2]?f32, shares: Shares) f32 {
+        const before = margins[0] orelse 0;
+        const outer = before + extent + (margins[1] orelse 0);
+        const free = between.size - between.leading - between.trailing - outer;
+        if (free >= 0) {
+            if (margins[0] == null) return between.leading + if (margins[1] == null) free / 2 else free;
+            if (margins[1] == null) return between.leading + before;
+        }
+        const start = between.leading + shares.offset(free);
+        if (free >= 0 or shares.fits != shares.over) return start + before;
+        const least = @min(between.leading, 0);
+        const most = between.size - @min(between.trailing, 0) - outer;
+        return @max(@min(start, most), least) + before;
+    }
+};
+
+/// How much of a containing block `size` long is out of reach of a box that
+/// `shares` aligns at its static position, in a rectangle from `start` that
+/// is `extent` long: what is before it, after it, or, for one at the middle,
+/// both sides of the largest room with the same middle (css-position-3 §3.5.1).
+pub fn outOfReach(shares: Shares, size: f32, start: f32, extent: f32) f32 {
+    if (shares.fits == 0) return start;
+    const end = start + extent;
+    if (shares.fits == 1) return size - end;
+    const middle = (start + end) / 2;
+    return size - 2 * @min(middle, size - middle);
+}
+
 /// Of `justify-content` and `align-content` in a grid, for all its tracks as
 /// one box.
 pub fn ofTracks(alignment: grid.ContentAlignment, way: Way) Shares {

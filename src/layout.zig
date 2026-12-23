@@ -2469,8 +2469,40 @@ fn Pass(
             return @max(widest, lefts + rights);
         }
 
-        /// `blockArrange` for a block container whose children may float, or
-        /// that reads from right to left.
+        /// The width and the margins of child `c` of block container `n`
+        /// that `declared` gives it in `inner`, the width of the content box.
+        fn usedAcross(pass: *const Self, n: usize, c: usize, inner: f32, declared: block.Declared) Error!block.Used {
+            const entries = pass.scratch.block.entries.items;
+            const is_reversed = entries[n].is_right_to_left;
+            var aligned = declared;
+            if (gridded and entries[c].justify != .auto) try pass.justifyAcross(is_reversed, c, inner, &aligned);
+            return if (is_reversed) block.widthsReversed(inner, aligned) else block.widths(inner, aligned);
+        }
+
+        /// Moves child `c` of a block container by its `justify-self`, which
+        /// shares the space that its margins leave of `inner` between them
+        /// (css-align-3 §6.1). A width that is `auto` is then `fit-content`,
+        /// and margins that are `auto` take the space first.
+        noinline fn justifyAcross(pass: *const Self, is_reversed: bool, c: usize, inner: f32, declared: *block.Declared) Error!void {
+            const columns = pass.columns;
+            const left = declared.margin_left orelse 0;
+            const right = declared.margin_right orelse 0;
+            if (declared.width == null and columns.layout[c].width == .fit) {
+                declared.width = @min(columns.rect[c].w, @max(try pass.leastAcross(c), inner - left - right));
+            }
+            const free = inner - left - right - block.widths(inner, declared.*).width;
+            if (free >= 0 and (declared.margin_left == null or declared.margin_right == null)) return;
+            const before = css_alignment.ofItem(pass.scratch.block.entries.items[c].justify, .{
+                .is_reversed = is_reversed,
+                .is_leftward = false,
+                .is_self_reversed = columns.rareLayoutOf(c).is_rtl,
+            }).offset(free);
+            declared.margin_left = left + before;
+            declared.margin_right = right + free - before;
+        }
+
+        /// `blockArrange` for a block container whose children may float or
+        /// align themselves across, or that reads from right to left.
         /// Across, a float takes the width CSS 2.2 section 10.3.5 gives it
         /// and goes to its side of the content box, until the walk of its
         /// block formatting context moves it beside the floats before it.
@@ -2479,12 +2511,10 @@ fn Pass(
             const columns = pass.columns;
             switch (axis) {
                 .horizontal => {
-                    const is_reversed = pass.scratch.block.entries.items[n].is_right_to_left;
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         if (!pass.isFloat(c)) {
-                            const declared = try pass.declaredAcross(c, inner);
-                            const used = if (is_reversed) block.widthsReversed(inner, declared) else block.widths(inner, declared);
+                            const used = try pass.usedAcross(n, c, inner, try pass.declaredAcross(c, inner));
                             columns.rect[c].x = start + used.margin_left;
                             columns.rect[c].w = used.width;
                             pass.scratch.block.entries.items[c].width = used.width;
@@ -2744,10 +2774,11 @@ fn Pass(
             const rect = &pass.columns.rect[c];
             const right = left + width;
             const declared = try pass.declaredAcross(c, width);
+            const entries = pass.scratch.block.entries.items;
             const is_shrunk = pass.columns.layout[c].width == .fit_content or
-                (pass.columns.layout[c].width == .fit and pass.isTableBox(c));
-            const is_reversed = pass.scratch.block.entries.items[n].is_right_to_left;
-            const own = if (is_reversed) block.widthsReversed(width, declared) else block.widths(width, declared);
+                (pass.columns.layout[c].width == .fit and (entries[c].justify != .auto or pass.isTableBox(c)));
+            const is_reversed = entries[n].is_right_to_left;
+            const own = try pass.usedAcross(n, c, width, declared);
             var y = flow;
             var height: f32 = 0;
             while (true) {
@@ -2771,7 +2802,7 @@ fn Pass(
                     var inside = if (is_shrunk) try pass.declaredAcross(c, @max(end - start, 0)) else declared;
                     if (inside.margin_left != null) inside.margin_left = 0;
                     if (inside.margin_right != null) inside.margin_right = 0;
-                    const used = if (is_reversed) block.widthsReversed(end - start, inside) else block.widths(end - start, inside);
+                    const used = try pass.usedAcross(n, c, end - start, inside);
                     // The margin on the side it does not start from keeps no
                     // room: only the border box stands clear of the floats.
                     const room = if (is_reversed)
@@ -6239,9 +6270,11 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
         while (c < columns.end[n]) : (c = columns.end[c]) entries.items[c].is_in_flow = true;
     }
     const is_reversed = tape.hasRightToLeft();
-    if (has_float or is_reversed) {
+    const is_justified = tape.grids.items.len != 0 and markJustified(entries.items, tape.grids.items);
+    if (has_float or is_reversed or is_justified) {
         try prepareFloats(scratch, rare_layouts, columns, parents);
         if (is_reversed) markReversed(scratch, tape, columns);
+        if (is_justified) scratch.floats.?.is_active = true;
         return;
     }
     if (scratch.floats) |floats| floats.is_active = false;
@@ -6319,6 +6352,19 @@ noinline fn placeFloats(gpa: Allocator, columns: Columns, floats: *css_float.Scr
         }
     }
     return has_between;
+}
+
+/// Marks each block-level box that its `justify-self` moves (css-align-3
+/// §6.1), and returns whether there is one.
+noinline fn markJustified(entries: []block.Entry, grids: []const Tape.Grid) bool {
+    var has_justified = false;
+    for (grids) |record| {
+        const entry = &entries[record.node];
+        if (css_alignment.isFilling(record.justify_self) or !entry.is_in_flow) continue;
+        entry.justify = record.justify_self;
+        has_justified = true;
+    }
+    return has_justified;
 }
 
 /// Marks each block container of `tape` that reads from right to left.

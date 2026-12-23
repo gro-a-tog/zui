@@ -2928,10 +2928,12 @@ pub const Scratch = struct {
 
     /// The corner at the start of a box out of flow among a paragraph's
     /// lines, in device pixels from the corner of the paragraph's content
-    /// box. `x` is null at the start of the content box.
+    /// box, and the height of the line it is on. `x` is null at the start of
+    /// the content box, for one that is on no line.
     pub const Static = struct {
         x: ?f32 = null,
         y: f32,
+        height: f32 = 0,
     };
 
     /// The static position of the box out of flow that `standing` stands for
@@ -2956,7 +2958,7 @@ pub const Scratch = struct {
             const line = lines.lines.items[index];
             const is_first = breaks > 0 or above == 0;
             if (is_block) return .{ .y = if (is_first) line.top else line.top + line.height };
-            return .{ .x = line.offset + if (is_first == is_reversed) line.width else 0, .y = line.top };
+            return .{ .x = line.offset + if (is_first == is_reversed) line.width else 0, .y = line.top, .height = line.height };
         }
         if (rect.w < 0) return null;
         const middle = rect.y + rect.h / 2;
@@ -2967,7 +2969,7 @@ pub const Scratch = struct {
             // A run that reads the other way starts at its far side.
             const levels = kept.shaped.levels.items;
             const is_far = is_reversed and is_first and levels.len > 0 and levels[box.first] % 2 == 0;
-            return .{ .x = if (is_far) line.offset + line.width else rect.x, .y = line.top };
+            return .{ .x = if (is_far) line.offset + line.width else rect.x, .y = line.top, .height = line.height };
         }
         return null;
     }

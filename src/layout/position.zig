@@ -16,6 +16,7 @@ const LineCache = @import("../text/LineCache.zig");
 const wrap = @import("../text/wrap.zig");
 const layout = @import("../layout.zig");
 const alignment = @import("alignment.zig");
+const grid = @import("grid.zig");
 const grid_area = @import("grid_area.zig");
 const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
@@ -1086,6 +1087,21 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leadi
     return static;
 }
 
+/// Where `justify` or `align-self` puts element `n`, out of flow between two
+/// insets, by `alignment.Between.place`. `around` is the element whose
+/// direction the axis runs by, or null for the axis down. Out of line, as few
+/// boxes out of flow are aligned.
+noinline fn alignedBetween(tape: *const Tape, between: alignment.Between, extent: f32, margins: [2]?f32, self: grid.SelfAlignment, around: ?u32, n: u32) f32 {
+    return between.place(extent, margins, alignment.ofItem(self, if (around) |container| wayIn(tape, container, n) else .{}));
+}
+
+/// The way across element `container`, from its left, for element `n`, which is
+/// aligned in it.
+fn wayIn(tape: *const Tape, container: u32, n: u32) alignment.Way {
+    const is_reversed = tape.isRightToLeft(container);
+    return .{ .is_reversed = is_reversed, .is_leftward = false, .is_self_reversed = rareLayoutOf(tape, n).is_rtl };
+}
+
 /// Whether the containing block of element `n`, which is out of flow by
 /// `position`, reads from right to left. Only a box with both insets across
 /// asks, since the walk to its containing block costs each box about thirty
@@ -1217,6 +1233,17 @@ fn placeOut(
     const content = if (against == .grids) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
     const start: Point = .{ .x = content.x - cb.x, .y = content.y - cb.y };
 
+    // A box that its alignment moves between two insets fits its content
+    // (css-align-3 §6.1).
+    const is_static_block = left == null and right == null and isBlockContainer(tape, parent);
+    const justify = if (against != .grids)
+        .auto
+    else if (is_static_block)
+        grid_area.staticJustify(tape, n, parent)
+    else
+        grid_area.justifySelf(tape, n);
+    const fills: [2]bool = .{ against != .grids or alignment.isFilling(justify), is_top or flexbox.align_self == .auto or alignment.isFilling(alignment.inGrid(flexbox.align_self)) };
+
     const root = &scratch.part.nodes.items(.layout)[0];
     keepRigid(scratch);
     if (!is_top and flexbox.aspect_ratio > 0) {
@@ -1224,20 +1251,24 @@ fn placeOut(
             .w = cb.w - (left orelse 0) - (right orelse 0) - (margin_left orelse 0) - (margin_right orelse 0),
             .h = cb.h - (top orelse 0) - (bottom orelse 0) - (margin_top orelse 0) - (margin_bottom orelse 0),
         };
-        ratio.holdOut(root, &scratch.part.rare_layouts.items[0], lengthsOf(tape, &flexbox), room, cb.h, .{ left != null and right != null, top != null and bottom != null });
+        ratio.holdOut(root, &scratch.part.rare_layouts.items[0], lengthsOf(tape, &flexbox), room, cb.h, .{ left != null and right != null and fills[0], top != null and bottom != null and fills[1] });
     }
     const declared_width = root.width;
     // From where the block it stands in starts, the room across lies on
     // that block's other side.
     const is_reversed = tape.isRightToLeft(parent);
-    const lead_across = left orelse if (right != null) 0 else if (is_reversed) cb.w - (start.x + content.w) else start.x;
+    const lead_across = left orelse if (right != null)
+        0
+    else if (!fills[0] and is_static_block)
+        alignment.outOfReach(alignment.ofItem(justify, wayIn(tape, parent, n)), cb.w, start.x, content.w)
+    else if (is_reversed) cb.w - (start.x + content.w) else start.x;
     const lead_down = top orelse if (bottom == null) start.y else 0;
     const margins_across = (margin_left orelse 0) + (margin_right orelse 0);
     const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
     // A table fits its columns between two insets too (CSS 2.2 §17.5.2).
     const is_fitted = is_top or flexbox.display == .table;
-    const across = if (is_fitted) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across, true);
-    const down = if (is_fitted) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down, false);
+    const across = if (is_fitted) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, if (fills[0]) left else null, right, lead_across, margins_across, true);
+    const down = if (is_fitted) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, if (fills[1]) top else null, bottom, lead_down, margins_down, false);
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
@@ -1266,12 +1297,18 @@ fn placeOut(
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
     };
-    var static = (if (across_static or down_static) lineStatic(scratch, tape, n, outer.w, space) else null) orelse
+    var static = (if (across_static or down_static) lineStatic(scratch, tape, n, outer, space) else null) orelse
         staticPosition(against, scratch, tape, n, parent, content, outer, across_static, down_static);
     const is_marker = down_static and Tape.generatedOf(nodes, n) == .marker;
     if (is_marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
-    const x = cb.x + placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
-    const y = cb.y + placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
+    const x = cb.x + if (!fills[0] and left != null and right != null)
+        alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, justify, containerAround(scratch, tape, n, record.position) orelse 0, n)
+    else
+        placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
+    const y = cb.y + if (!fills[1] and top != null and bottom != null)
+        alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, alignment.inGrid(flexbox.align_self), null, n)
+    else
+        placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
     // A box with a text is laid out again from where it stands between
     // device pixels, so that the glyphs round as those of a box in flow do.
     // A marker keeps its device pixel, as one that hangs from a line does.
@@ -1385,11 +1422,11 @@ pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
 
 /// The static position of element `n`, out of flow among the runs of a
 /// paragraph, in the view's coordinates: where the paragraph's lines would
-/// have put its margin box, `width` wide, as `inline_layout.Scratch.staticOf`
-/// finds it, moved with the `relative` inline boxes around it. Null for an
-/// element that no paragraph holds among its runs, and where the lines say
-/// nothing of it.
-fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, width: f32, space: layout.Space) ?Point {
+/// have put its margin box, which is `outer`, as
+/// `inline_layout.Scratch.staticOf` finds it, moved with the `relative` inline
+/// boxes around it. Null for an element that no paragraph holds among its
+/// runs, and where the lines say nothing of it.
+fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, outer: geometry.Size, space: layout.Space) ?Point {
     const paragraphs = tape.paragraphScratch() orelse return null;
     if (paragraphs.declared.items.len == 0) return null;
     const standing = paragraphs.standingOf(tape, n) orelse return null;
@@ -1404,8 +1441,14 @@ fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, width: f32, sp
     const at = paragraphs.staticOf(standing, !is_inline, is_reversed) orelse return null;
     const nodes = tape.nodes.slice();
     const content = inside(nodes.items(.rect)[node], nodes.items(.layout)[node].padding);
-    const start = if (at.x) |x| x / space.scale else if (is_reversed) content.w else 0;
-    var static: Point = .{ .x = content.x + start - if (is_reversed) width else 0, .y = content.y + at.y / space.scale };
+    // The rectangle it is aligned in is as wide as the content box and no
+    // higher than nothing for a block, and the other way about on a line
+    // (css-position-3 §3.5.3).
+    const room: Rect = if (at.x) |x|
+        .{ .x = content.x + x / space.scale, .y = content.y + at.y / space.scale, .w = 0, .h = at.height / space.scale }
+    else
+        .{ .x = content.x, .y = content.y + at.y / space.scale, .w = content.w, .h = 0 };
+    var static = alignedIn(tape, n, node, room, outer, at.x != null);
     const parents = nodes.items(.parent);
     var around = parents[n];
     while (around != node) : (around = parents[around]) {
@@ -1510,7 +1553,7 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
     // A box its insets place along both axes reads no static position, and the
     // call alone costs each such box about forty instructions.
     const static: Point = if (across_static or down_static)
-        lineStatic(scratch, tape, n, w, space) orelse staticPosition(against, scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
+        lineStatic(scratch, tape, n, .{ .w = w, .h = h }, space) orelse staticPosition(against, scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
     const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
@@ -1665,11 +1708,11 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     // the item's content box, beside its first line (css-lists-3 §3.4).
     if (Tape.generatedOf(nodes, n) == .marker) return .{ .x = content.x - outer.w, .y = content.y };
     if (isBlockContainer(tape, parent)) {
-        const x = if (tape.isRightToLeft(parent)) content.x + content.w - outer.w else content.x;
         const y = if (down) flowPosition(scratch, tape, n, parent, content) else content.y;
         const display = rareLayoutOf(tape, n).display;
-        if (display == .@"inline" or display.isAtomicInline()) return .{ .x = besideFloats(tape, n, parent, content, outer.w, y), .y = y };
-        return .{ .x = x, .y = y };
+        const is_inline = display == .@"inline" or display.isAtomicInline();
+        const x = if (is_inline) besideFloats(tape, n, parent, content, 0, y) else content.x;
+        return alignedIn(tape, n, parent, .{ .x = x, .y = y, .w = if (is_inline) 0 else content.w, .h = 0 }, outer, is_inline);
     }
     if (against != .boxes) {
         if (grid_area.templateOf(tape, parent)) |template| return grid_area.staticPosition(tape, n, parent, template, content, outer);
@@ -1705,6 +1748,25 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     };
 }
 
+/// The corner of the margin box of element `n`, which is `outer`, at its
+/// static position in `room`, where `justify-self` and `align-self` move it.
+/// `container` is the block container whose direction it starts by, and whose
+/// `justify-items` a box that is not `is_inline` takes.
+fn alignedIn(tape: *const Tape, n: u32, container: u32, room: Rect, outer: geometry.Size, is_inline: bool) Point {
+    const justify = if (tape.grids.items.len == 0)
+        .auto
+    else if (is_inline)
+        grid_area.justifySelf(tape, n)
+    else
+        grid_area.staticJustify(tape, n, container);
+    const down = rareLayoutOf(tape, n).align_self;
+    const x = room.x + if (justify == .auto)
+        (if (tape.isRightToLeft(container)) room.w - outer.w else 0)
+    else
+        alignment.ofItem(justify, wayIn(tape, container, n)).offset(room.w - outer.w);
+    return .{ .x = x, .y = room.y + if (down == .auto) 0 else alignment.ofItem(alignment.inGrid(down), .{}).offset(room.h - outer.h) };
+}
+
 /// The top of the content of block container `parent`, which its
 /// `align-content` moves, for a box out of flow `n` that no child in flow
 /// comes before: over the first child in flow after it, or where content of
@@ -1734,7 +1796,7 @@ noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, paren
 /// `bottom`. A percent is of the parent's content box, and `auto` down where
 /// the parent's height comes from its content (CSS 2.2 §9.3.2). An outer
 /// element moves first, so an inner one moves from where the outer one took
-/// it.
+/// aligned in it.
 fn moveRelative(scratch: *Scratch, tape: *Tape, begin: u32, end: u32, space: layout.Space) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -3015,7 +3077,7 @@ const Harness = @import("../testing.zig").Harness;
 const TestCore = @import("../Window.zig");
 const Ui = @import("../Ui.zig");
 const hit = @import("../hit.zig");
-const css_grid = @import("grid.zig");
+
 const Color = geometry.Color;
 
 const red: Color = .rgb(0xff0000);
@@ -4118,7 +4180,7 @@ test "an anchored element stands on the side of its anchor that it names, lined 
 const Ordered = struct {
     pub const Props = struct { is_grid: bool = false };
 
-    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(20) }, .{ .track = .fixed(20) }, .{ .track = .fixed(30) } } };
+    const template: grid.Template = .{ .columns = &.{ .{ .track = .fixed(20) }, .{ .track = .fixed(20) }, .{ .track = .fixed(30) } } };
 
     pub fn render(_: *Ordered, ui: *Ui, props: Props) !void {
         const root = ui.open(if (props.is_grid)
