@@ -94,6 +94,13 @@ pub const Class = struct {
         result.box.flex = mergeParts(style.Flex, class.box.flex, over.box.flex, over.parts, .{ "grow", "shrink", "basis" }, .{ .flex_grow, .flex_shrink, .flex_basis });
         result.box.radius = mergeParts(geometry.Corners, class.box.radius, over.box.radius, over.parts, corners, .{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left });
         result.box.lengths = mergeLengths(class.box, over.box, over.parts);
+        // Radii that `over` gives in the box stand over those `class` gives
+        // in its images.
+        if (over.box.radius != null and over.box.images == null) {
+            if (class.box.images) |held| if (held) |images| if (images.isRadiiAlone()) {
+                result.box.images = @as(?*const style.Images, null);
+            };
+        }
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
             const property = @field(Inheritable, name);
             if (@field(over.text, name)) |value| {
@@ -292,6 +299,20 @@ const Corner = enum {
         switch (corner) {
             inline else => |tag| @field(radii, @tagName(tag)) = radius,
         }
+    }
+
+    /// Gives the corner of `entry` the radius `radius`, which its box holds
+    /// where it is one length and `Longhands.corner_radii` elsewhere.
+    fn setRadius(corner: Corner, entry: *Entry, radius: style.paint.Contour.Radius) void {
+        const is_length = radius.x.percent == 0 and std.meta.eql(radius.x, radius.y);
+        var radii = entry.class.box.radius orelse geometry.Corners{};
+        corner.set(&radii, if (is_length) radius.x.px else 0);
+        entry.class.box.radius = radii;
+        const longhands = &entry.longhands;
+        if (is_length and longhands.corner_radii == null) return;
+        var held: [4]?style.paint.Contour.Radius = longhands.corner_radii orelse @splat(null);
+        held[@backingInt(corner)] = if (is_length) null else radius;
+        longhands.corner_radii = held;
     }
 };
 
@@ -544,6 +565,14 @@ pub const Longhands = struct {
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
     image_orientation: ?pictures.Store.Turn = null,
+    /// css-borders-4's shape of each corner, and the radii of the corners
+    /// that `Box.radius` cannot say, null for each it says: the parts of
+    /// `style.paint.Contour`.
+    corner_top_left_shape: ?f32 = null,
+    corner_top_right_shape: ?f32 = null,
+    corner_bottom_right_shape: ?f32 = null,
+    corner_bottom_left_shape: ?f32 = null,
+    corner_radii: ?[4]?style.paint.Contour.Radius = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
     /// properties of an underline that CSS inherits. No field of the box
     /// holds a decoration, which `Ui.decorateText` declares, so the
@@ -880,6 +909,21 @@ pub fn borderImageOf(source: style.paint.Image, slice: ?Slice, width: ?ImageWidt
         .repeat_y = tiling.y,
         .mode = mode orelse .alpha,
     };
+}
+
+/// The corners that `l` gives past `Box.radius`, or null where it gives
+/// none.
+pub fn contourOf(l: Longhands) ?style.paint.Contour {
+    const contour: style.paint.Contour = .{
+        .radii = l.corner_radii orelse @splat(null),
+        .shapes = .{
+            l.corner_top_left_shape orelse style.paint.Contour.round,
+            l.corner_top_right_shape orelse style.paint.Contour.round,
+            l.corner_bottom_right_shape orelse style.paint.Contour.round,
+            l.corner_bottom_left_shape orelse style.paint.Contour.round,
+        },
+    };
+    return if (std.meta.eql(contour, style.paint.Contour{})) null else contour;
 }
 
 /// `layers` less each layer of `none` that changes nothing, moved to its
@@ -1717,9 +1761,7 @@ const Builder = struct {
         }
         // The corner a corner's radius names goes to 0, and the rest stay.
         if (cornerOf(mapping.property)) |corner| {
-            var radii = box.radius orelse geometry.Corners{};
-            corner.set(&radii, 0);
-            box.radius = radii;
+            corner.setRadius(entry, .{});
             return;
         }
         // zui keeps no field for the initial `currentcolor` of a border,
@@ -1833,10 +1875,9 @@ const Builder = struct {
             }
         }
         // A percentage of these is of a size that only layout knows.
-        for ([_][]const u8{ "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
+        for ([_][]const u8{ "gap", "row-gap", "column-gap", "font-size" }) |name| {
             if (eql(u8, property, name)) values.percentages = true;
         }
-        if (std.mem.endsWith(u8, property, "-radius")) values.percentages = true;
     }
 
     /// Reads the value of `property` in a state's rule and sets what it maps
@@ -1976,8 +2017,8 @@ const Builder = struct {
         } else if (eql(u8, property, "border-width")) {
             box.border.widths = values.edges() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
-            const l = values.lengths() orelse return false;
-            box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
+            const radii = values.cornerRadii() orelse return false;
+            for (std.enums.values(Corner), radii) |corner, radius| corner.setRadius(entry, radius);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
             var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding };
             if (!values.paddingSides(&sides, property["padding-".len..])) return false;
@@ -2087,13 +2128,10 @@ const Builder = struct {
             return applyPair(entry, pair, values);
         }
         const corner = cornerOf(property) orelse return null;
-        // A second radius is the vertical one, which zui holds only where it
-        // is the horizontal one, as for `border-radius`.
-        const radius = values.length() orelse return false;
-        if (!values.isEnd() and (values.length() orelse return false) != radius) return false;
-        var radii = entry.class.box.radius orelse geometry.Corners{};
-        corner.set(&radii, radius);
-        entry.class.box.radius = radii;
+        // A second radius is the vertical one.
+        const across = values.padding() orelse return false;
+        const down = if (values.isEnd()) across else values.padding() orelse return false;
+        corner.setRadius(entry, .{ .x = across, .y = down });
         return true;
     }
 
@@ -2200,7 +2238,11 @@ const Builder = struct {
             const named = parts.border_style orelse (if (parts.width != null and parts.width.? == 0) style.BorderStyle.none else .solid);
             setLonghand(entry, .outline_width, parts.width orelse (style.Outline{}).width, at);
             setLonghand(entry, .outline_style, named, at);
-            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse (style.Outline{}).color), at);
+            entry.longhands.outline_color = null;
+            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse {
+                values.context = true;
+                return false;
+            }), at);
             return true;
         }
         if (eql(u8, property, "outline-width")) {
@@ -3175,8 +3217,12 @@ const Builder = struct {
         for (Longhands.of_picture) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
+        if (contourOf(l)) |contour| {
+            group.contour = contour;
+            is_set = true;
+        }
         if (!is_set) return;
-        const has_any = group.border != null or group.hasMask();
+        const has_any = group.border != null or group.hasMask() or group.contour != null;
         box.images = if (has_any) (b.keepOne(style.Images, group) orelse return) else @as(?*const style.Images, null);
     }
 
@@ -3269,6 +3315,17 @@ const Builder = struct {
                 }) orelse return false, at);
             } else if (eql(u8, property, "image-orientation")) {
                 setLonghand(entry, .image_orientation, values.maybeKeyword(pictures.Store.Turn, &.{ .{ "from-image", .from_image }, .{ "none", .none } }) orelse return false, at);
+            } else if (std.mem.startsWith(u8, property, "corner-")) {
+                const names = longhandsOf(property);
+                var shapes: [4]f32 = undefined;
+                var len: usize = 0;
+                while (len < names.len and !values.isEnd()) : (len += 1) shapes[len] = values.cornerShape() orelse return false;
+                if (len == 0) return false;
+                // One to four values, as `margin` takes them, or one or two.
+                for (names, 0..) |name, i| switch (name) {
+                    inline .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => |tag| setLonghand(entry, tag, shapes[if (i < len) i else if (i == 3 and len > 1) 1 else 0], at),
+                    else => unreachable,
+                };
             } else return null;
         }
         return values.isEnd();
@@ -3624,6 +3681,15 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "object-position", &[_]Longhands.Name{.object_position} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
     .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
+    .{ "corner-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
+    .{ "corner-top-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape } },
+    .{ "corner-right-shape", &[_]Longhands.Name{ .corner_top_right_shape, .corner_bottom_right_shape } },
+    .{ "corner-bottom-shape", &[_]Longhands.Name{ .corner_bottom_left_shape, .corner_bottom_right_shape } },
+    .{ "corner-left-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_bottom_left_shape } },
+    .{ "corner-top-left-shape", &[_]Longhands.Name{.corner_top_left_shape} },
+    .{ "corner-top-right-shape", &[_]Longhands.Name{.corner_top_right_shape} },
+    .{ "corner-bottom-right-shape", &[_]Longhands.Name{.corner_bottom_right_shape} },
+    .{ "corner-bottom-left-shape", &[_]Longhands.Name{.corner_bottom_left_shape} },
     .{ "text-decoration", &[_]Longhands.Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness } },
     .{ "text-decoration-line", &[_]Longhands.Name{.text_decoration_line} },
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
@@ -3769,6 +3835,10 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         .{ .border_left_style, .border_right_style }
     else if (std.mem.eql(u8, property, "border-inline-color"))
         .{ .border_left_color, .border_right_color }
+    else if (std.mem.eql(u8, property, "corner-block-start-shape"))
+        .{ .corner_top_left_shape, .corner_top_right_shape }
+    else if (std.mem.eql(u8, property, "corner-block-end-shape"))
+        .{ .corner_bottom_left_shape, .corner_bottom_right_shape }
     else {
         if (std.mem.eql(u8, property, "padding-inline")) {
             if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
@@ -3779,12 +3849,14 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         return;
     };
     switch (names[0]) {
-        inline .margin_left, .inset_left, .border_left_style, .border_left_color => |left| {
+        inline .margin_left, .inset_left, .border_left_style, .border_left_color, .corner_top_left_shape, .corner_bottom_left_shape => |left| {
             const right: Longhands.Name = comptime switch (left) {
                 .margin_left => .margin_right,
                 .inset_left => .inset_right,
                 .border_left_style => .border_right_style,
                 .border_left_color => .border_right_color,
+                .corner_top_left_shape => .corner_top_right_shape,
+                .corner_bottom_left_shape => .corner_bottom_right_shape,
                 else => unreachable,
             };
             std.mem.swap(@FieldType(Longhands, @tagName(left)), &@field(l, @tagName(left)), &@field(l, @tagName(right)));
@@ -4387,6 +4459,48 @@ const Values = struct {
             3 => .{ found[0], found[1], found[2], found[1] },
             else => found,
         };
+    }
+
+    /// The radii of `border-radius` (css-backgrounds-3 §border-radius), in
+    /// the order of `Corner`: one to four across, and after a slash as many
+    /// down.
+    fn cornerRadii(v: *Values) ?[4]style.paint.Contour.Radius {
+        const across = v.cornerLengths() orelse return null;
+        const down = if (v.isDelim('/')) v.cornerLengths() orelse return null else across;
+        var radii: [4]style.paint.Contour.Radius = undefined;
+        for (&radii, across, down) |*radius, x, y| radius.* = .{ .x = x, .y = y };
+        return radii;
+    }
+
+    fn cornerLengths(v: *Values) ?[4]style.Distance {
+        var found: [4]style.Distance = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd() and !v.isAtDelim('/')) : (len += 1) found[len] = v.padding() orelse return null;
+        return switch (len) {
+            0 => null,
+            1 => @splat(found[0]),
+            2 => .{ found[0], found[1], found[0], found[1] },
+            3 => .{ found[0], found[1], found[2], found[1] },
+            else => found,
+        };
+    }
+
+    /// A `<corner-shape-value>` of css-borders-4 §corner-shape-value, as its
+    /// superellipse parameter.
+    fn cornerShape(v: *Values) ?f32 {
+        const Contour = style.paint.Contour;
+        if (v.maybeKeyword(f32, &.{
+            .{ "round", Contour.round }, .{ "squircle", Contour.squircle }, .{ "square", Contour.square },
+            .{ "bevel", Contour.bevel }, .{ "scoop", Contour.scoop },       .{ "notch", Contour.notch },
+        })) |shape| return shape;
+        const token = v.next() orelse return null;
+        if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "superellipse(")) return null;
+        const shape = v.maybeKeyword(f32, &.{ .{ "infinity", Contour.square }, .{ "-infinity", Contour.notch } }) orelse parsed: {
+            _ = v.next() orelse return null;
+            const numeric = v.numericOf(.number, null) orelse return null;
+            break :parsed @as(f32, @floatCast(numeric.value));
+        };
+        return if (v.isClose()) shape else null;
     }
 
     fn edges(v: *Values) ?geometry.Edges {
@@ -7965,14 +8079,68 @@ test "a calculation of a length and a percentage is a size of both, and one that
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {
-    // A percentage of `border-radius` is of the box's size, and of
-    // `font-size` of the parent's font size, which the class does not
-    // know. `border-width` takes no percentage at all. Padding keeps its
-    // share in the box's lengths.
+    // A percentage of `font-size` is of the parent's font size, which the
+    // class does not know. `border-width` takes no percentage at all.
+    // Padding keeps its share in the box's lengths, and a radius in the
+    // box's contour.
     const app = comptime sheet(".p { padding: 5%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
-    try expectReasons(app, &.{ .context, .context, .value });
-    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
-    try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(app.class("p").box).padding);
+    try expectReasons(app, &.{ .context, .value });
+    const p = app.class("p").box;
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, p.width);
+    try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(p).padding);
+    try std.testing.expectEqual(style.paint.Contour.Radius{ .x = .share(0.5), .y = .share(0.5) }, p.images.?.?.contour.?.radii[0].?);
+}
+
+test "border-radius gives each corner a radius across and down, and a later one takes the corner back (css-backgrounds-3 §border-radius)" {
+    const Radius = style.paint.Contour.Radius;
+    const app = comptime sheet(
+        \\.slash { border-radius: 10px 20% / 5px 6px 7px }
+        \\.even { border-radius: 4px / 4px }
+        \\.corner { border-top-left-radius: 10px 20px; border-bottom-right-radius: calc(50% - 2px) }
+        \\.back { border-radius: 50%; border-top-left-radius: 3px }
+        \\.plain { border-radius: 2px }
+        \\.bad { border-radius: 1px /; border-radius: -1px; border-radius: 1px 2px 3px 4px 5px }
+    );
+    try expectReasons(app, &.{ .value, .value, .value });
+    try std.testing.expectEqual([4]?Radius{
+        .{ .x = .pixels(10), .y = .pixels(5) },
+        .{ .x = .share(0.2), .y = .pixels(6) },
+        .{ .x = .pixels(10), .y = .pixels(7) },
+        .{ .x = .share(0.2), .y = .pixels(6) },
+    }, app.class("slash").box.images.?.?.contour.?.radii);
+    try expectSome(geometry.Corners, .all(4), app.class("even").box.radius);
+    try std.testing.expectEqual(null, app.class("even").box.images);
+    const corner = app.class("corner").box.images.?.?.contour.?.radii;
+    try std.testing.expectEqual([4]?Radius{ .{ .x = .pixels(10), .y = .pixels(20) }, null, .{ .x = .{ .px = -2, .percent = 0.5 }, .y = .{ .px = -2, .percent = 0.5 } }, null }, corner);
+    const back = app.class("back").box;
+    try expectSome(geometry.Corners, .{ .top_left = 3 }, back.radius);
+    try std.testing.expectEqual(null, back.images.?.?.contour.?.radii[0]);
+    try std.testing.expect(back.images.?.?.contour.?.radii[1] != null);
+    // A class of plain radii over one of percentages takes every corner.
+    const both = app.class("slash").with(app.class("plain")).box;
+    try std.testing.expectEqual(@as(?*const style.Images, null), both.images.?);
+}
+
+test "corner-shape reads its keywords and superellipse(), for all corners, a side or one (css-borders-4 §corner-shaping)" {
+    const Contour = style.paint.Contour;
+    const app = comptime sheet(
+        \\.all { corner-shape: squircle bevel scoop }
+        \\.side { corner-bottom-shape: notch square }
+        \\.one { corner-top-right-shape: superellipse(0.5); corner-end-start-shape: superellipse(-infinity) }
+        \\.start { corner-block-start-shape: bevel scoop }
+        \\.bad { corner-shape: superellipse(); corner-shape: oval; corner-top-shape: bevel bevel bevel }
+    );
+    try expectReasons(app, &.{ .value, .value, .value });
+    const shapesOf = struct {
+        fn shapesOf(class: Class) [4]f32 {
+            return class.box.images.?.?.contour.?.shapes;
+        }
+    }.shapesOf;
+    try std.testing.expectEqual([4]f32{ Contour.squircle, Contour.bevel, Contour.scoop, Contour.bevel }, shapesOf(app.class("all")));
+    try std.testing.expectEqual([4]f32{ Contour.round, Contour.round, Contour.square, Contour.notch }, shapesOf(app.class("side")));
+    try std.testing.expectEqual([4]f32{ Contour.round, 0.5, Contour.round, Contour.notch }, shapesOf(app.class("one")));
+    try std.testing.expectEqual([4]f32{ Contour.bevel, Contour.scoop, Contour.round, Contour.round }, shapesOf(app.class("start")));
+    try std.testing.expectEqual([4]f32{ Contour.scoop, Contour.bevel, Contour.round, Contour.round }, shapesOf(comptime app.classIn("start", .right_to_left)));
 }
 
 test "padding and margins in percent and in sums keep both parts, on each side (CSS 2.2 §8.3 and §8.4)" {

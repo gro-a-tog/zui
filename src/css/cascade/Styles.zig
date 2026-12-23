@@ -3271,7 +3271,7 @@ pub const Parent = struct {
         const index = value & ~Rules.contextual_value;
         const context = parent.contextOf(styles, rules.contextual[index]);
         const filled = styles.resolver.filled;
-        const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.customs, index, context, parent.around.font.weight) catch |err| {
+        const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.rules.corner_radii, &styles.customs, index, context, parent.around.font.weight) catch |err| {
             parent.failure = err;
             return null;
         };
@@ -3881,6 +3881,7 @@ fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
     if (effect.backgrounds.len == 0 and effect.images == null) return;
+    if (effect.images) |group| if (group.contour != null) try tape.markRoundClip(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }
 

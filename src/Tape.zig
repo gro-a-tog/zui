@@ -19,6 +19,7 @@ const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const Paths = @import("path/Declared.zig");
+const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
 const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
@@ -1633,7 +1634,20 @@ fn writtenBy(comptime T: type) []const []const u8 {
 noinline fn isInPaddingCurveOf(tape: *const Tape, n: u32, point: geometry.Point) bool {
     const nodes = tape.nodes.slice();
     const look = &nodes.items(.paint)[n];
-    return @import("scene.zig").PaddingCurve.ofBox(nodes.items(.rect)[n], look.radius, look.border_widths).holds(point);
+    const rect = nodes.items(.rect)[n];
+    var radii = look.radius;
+    if (tape.contourOf(n)) |declared| {
+        const corners: contour.Corners = .init(rect, declared, radii);
+        radii = corners.plain() orelse return corners.holds(look.border_widths, point);
+    }
+    return @import("scene.zig").PaddingCurve.ofBox(rect, radii, look.border_widths).holds(point);
+}
+
+/// The corners that element `n` declares past its radii, or null.
+pub fn contourOf(tape: *const Tape, n: u32) ?style.paint.Contour {
+    const found = tape.decorOf(n) orelse return null;
+    const images = tape.decors.items[found].effect.images orelse return null;
+    return images.contour;
 }
 
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
@@ -1975,16 +1989,18 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 
 /// Gives a tape one of whose clips rounds its padding edge a list of
 /// transforms, as `markTable` does, and sets `LayoutScratch.has_round_clip`,
-/// so that paint and the hit test take the tape out of the common walk.
-/// Out of line, as it runs once for a tape.
+/// so that paint and the hit test take the tape out of the common walk. A
+/// tape with an element whose corners are a `style.paint.Contour` is marked
+/// too, since its paint cuts by curves as well. Out of line, as it runs
+/// once for a tape.
 pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);
     tape.layout_scratch.?.has_round_clip = true;
 }
 
-/// Whether a clip of `tape` rounded its padding edge in a paint, as
-/// `markRoundClip` says.
+/// Whether a clip of `tape` rounded its padding edge in a paint, or an
+/// element of it declares a contour, as `markRoundClip` says.
 pub fn hasRoundClip(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return scratch.has_round_clip;

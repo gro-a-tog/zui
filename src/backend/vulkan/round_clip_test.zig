@@ -107,6 +107,40 @@ const Frosted = struct {
     }
 };
 
+/// Boxes whose corners a contour gives: one with shadows, a border, an
+/// outline and a clip, one with a border of gaps inside a group, and an
+/// ellipse with a double border.
+const Contoured = struct {
+    pub const Props = struct {};
+
+    const shaped: style.Images = .{ .contour = .{ .shapes = .{ style.paint.Contour.squircle, style.paint.Contour.scoop, style.paint.Contour.notch, style.paint.Contour.bevel } } };
+    const half: style.paint.Contour.Radius = .{ .x = .share(0.5), .y = .share(0.5) };
+    const round: style.Images = .{ .contour = .{ .radii = @splat(half) } };
+
+    pub fn render(_: *Contoured, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(12), .gap = 12, .direction = .row, .backgrounds = &stripes });
+        defer ui.close(root);
+        const box = ui.open(.{
+            .width = .{ .fixed = 50 },
+            .height = .{ .fixed = 60 },
+            .clip = true,
+            .radius = .all(14),
+            .images = &shaped,
+            .background = paper,
+            .border = .{ .widths = .{ .top = 2, .right = 5, .bottom = 3, .left = 4 }, .colors = .{ .top = red, .right = blue, .bottom = ink, .left = amber } },
+            .shadow = .{ .offset = .{ .x = 1, .y = 2 }, .blur = 6, .color = ink },
+            .more_shadows = &.{ .list = &.{.{ .inset = true, .spread = 3, .blur = 4, .color = blue }} },
+            .outline = &.{ .width = 1, .style = .solid, .color = red, .offset = 2 },
+        });
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgba(0xf59e0b80) }));
+        ui.close(box);
+        const group = ui.open(.{ .filter = &faint, .padding = .all(4), .background = amber });
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .radius = .all(12), .images = &shaped, .background = blue, .border = .{ .widths = .all(4), .color = ink, .styles = .all(.dashed) } }));
+        ui.close(group);
+        ui.close(ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 30 }, .images = &round, .background = paper, .border = .{ .widths = .all(6), .color = red, .styles = .all(.double) } }));
+    }
+};
+
 const Difference = struct {
     largest: u8 = 0,
     x: usize = 0,
@@ -250,6 +284,23 @@ test "rounded clips and groups nested in each other cut as the software renderer
         failed = failed or difference.isFailure();
     }
     try finish(report.written(), "round-clip-nested-vs-software.txt", failed);
+}
+
+test "the traced edges of a contour cut a border, shadows, an outline and a clip as the software renderer cuts them" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Contoured, .{}, .{ .size = .{ .w = 200, .h = 90 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "contour-scale-{d}", .{scale}), null, &report.writer);
+        failed = failed or difference.isFailure();
+    }
+    try finish(report.written(), "round-clip-contour-vs-software.txt", failed);
 }
 
 test "a rounded clip inside a group keeps its curve through a look, a scroll, a body and a resize, frame by frame" {

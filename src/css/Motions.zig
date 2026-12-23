@@ -1234,7 +1234,9 @@ const Builder = struct {
                     if (target.both_borders) frame.border_widths = box.border.widths orelse frame.border_widths;
                 },
                 .border_widths => frame.border_widths = box.border.widths orelse frame.border_widths,
-                .radius => frame.radius = box.radius orelse frame.radius,
+                .radius => if (longhands.corner_radii == null) {
+                    frame.radius = box.radius orelse frame.radius;
+                },
                 .shadow => if (box.shadow) |shadow| {
                     frame.shadow = shadow orelse .{ .color = .transparent };
                 },

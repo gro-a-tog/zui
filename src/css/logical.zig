@@ -39,6 +39,14 @@ const physical = std.StaticStringMap([]const u8).initComptime(.{
     .{ "border-start-end-radius", "border-top-right-radius" },
     .{ "border-end-start-radius", "border-bottom-left-radius" },
     .{ "border-end-end-radius", "border-bottom-right-radius" },
+    .{ "corner-start-start-shape", "corner-top-left-shape" },
+    .{ "corner-start-end-shape", "corner-top-right-shape" },
+    .{ "corner-end-start-shape", "corner-bottom-left-shape" },
+    .{ "corner-end-end-shape", "corner-bottom-right-shape" },
+    .{ "corner-block-start-shape", "corner-top-shape" },
+    .{ "corner-block-end-shape", "corner-bottom-shape" },
+    .{ "corner-inline-start-shape", "corner-left-shape" },
+    .{ "corner-inline-end-shape", "corner-right-shape" },
 });
 
 /// A flow-relative shorthand of both sides of one axis: the physical
@@ -85,7 +93,9 @@ const mirrored = std.StaticStringMap(void).initComptime(.{
     .{"border-inline-style"},       .{"border-inline-start-style"}, .{"border-inline-end-style"},
     .{"border-inline-color"},       .{"border-inline-start-color"}, .{"border-inline-end-color"},
     .{"border-start-start-radius"}, .{"border-start-end-radius"},   .{"border-end-start-radius"},
-    .{"border-end-end-radius"},
+    .{"border-end-end-radius"},     .{"corner-start-start-shape"},  .{"corner-start-end-shape"},
+    .{"corner-end-start-shape"},    .{"corner-end-end-shape"},      .{"corner-block-start-shape"},
+    .{"corner-block-end-shape"},    .{"corner-inline-start-shape"}, .{"corner-inline-end-shape"},
 });
 
 /// The flow-relative property that names, under `rtl`, the other inline
@@ -106,6 +116,9 @@ const other_sides = std.StaticStringMap([]const u8).initComptime(list: {
         .{ "border-inline-start-color", "border-inline-end-color" },
         .{ "border-start-start-radius", "border-start-end-radius" },
         .{ "border-end-start-radius", "border-end-end-radius" },
+        .{ "corner-start-start-shape", "corner-start-end-shape" },
+        .{ "corner-end-start-shape", "corner-end-end-shape" },
+        .{ "corner-inline-start-shape", "corner-inline-end-shape" },
     };
     var entries: [2 * sides.len]struct { []const u8, []const u8 } = undefined;
     for (sides, 0..) |pair, i| {

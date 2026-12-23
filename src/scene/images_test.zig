@@ -5,8 +5,6 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const image = @import("../image.zig");
-const style = @import("../style.zig");
-const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -59,13 +57,13 @@ fn pairUrl(arena: std.mem.Allocator, left: Color, right: Color, exif: ?[]const u
     }
     const encoder = std.base64.standard.Encoder;
     const text = try arena.alloc(u8, encoder.calcSize(file.items.len));
-    return std.fmt.allocPrint(arena, "data:image/png;base64,{s}", .{encoder.encode(text, file.items)});
+    return arena.print("data:image/png;base64,{s}", .{encoder.encode(text, file.items)});
 }
 
 test "an image-set() draws the picture of the window's scale at its resolution, and another once the scale changes" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const sheet = try std.fmt.allocPrint(arena.allocator(), ".box {{ background: image-set(\"{s}\" 0.05x, \"{s}\" 2x) no-repeat; image-rendering: pixelated }}", .{
+    const sheet = try arena.allocator().print(".box {{ background: image-set(\"{s}\" 0.05x, \"{s}\" 2x) no-repeat; image-rendering: pixelated }}", .{
         try pairUrl(arena.allocator(), red, red, null), try pairUrl(arena.allocator(), blue, blue, null),
     });
     var window = try open(testing.allocator, sheet, 0.05);
@@ -84,13 +82,13 @@ test "image-rendering: pixelated keeps the texels of a layer, a border image and
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const url = try pairUrl(arena.allocator(), red, blue, null);
-    const sheet = try std.fmt.allocPrint(arena.allocator(), ".box {{ background: url({s}) 0 0 / 40px 40px; image-rendering: pixelated }}", .{url});
+    const sheet = try arena.allocator().print(".box {{ background: url({s}) 0 0 / 40px 40px; image-rendering: pixelated }}", .{url});
     var window = try open(testing.allocator, sheet, 1);
     defer window.deinit();
     try expectPixel(&window, 19, 20, red);
     try expectPixel(&window, 20, 20, blue);
 
-    const bordered = try std.fmt.allocPrint(arena.allocator(), ".box {{ border: 10px solid; border-image: url({s}) 0 fill; image-rendering: crisp-edges }}", .{url});
+    const bordered = try arena.allocator().print(".box {{ border: 10px solid; border-image: url({s}) 0 fill; image-rendering: crisp-edges }}", .{url});
     var framed = try open(testing.allocator, bordered, 1);
     defer framed.deinit();
     try expectPixel(&framed, 19, 20, red);
@@ -102,14 +100,14 @@ test "a layer's picture is upright by its file's Exif data, and as the file keep
     defer arena.deinit();
     // An orientation of 6: the first row is the scene's right side.
     const url = try pairUrl(arena.allocator(), red, lime, "MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00");
-    const upright = try std.fmt.allocPrint(arena.allocator(), ".box {{ background: url({s}) 0 0 / 40px 40px; image-rendering: pixelated }}", .{url});
+    const upright = try arena.allocator().print(".box {{ background: url({s}) 0 0 / 40px 40px; image-rendering: pixelated }}", .{url});
     var window = try open(testing.allocator, upright, 1);
     defer window.deinit();
     try expectPixel(&window, 5, 5, red);
     try expectPixel(&window, 35, 5, red);
     try expectPixel(&window, 5, 35, lime);
 
-    const stored = try std.fmt.allocPrint(arena.allocator(), ".box {{ background: url({s}) 0 0 / 40px 40px; image-rendering: pixelated; image-orientation: none }}", .{url});
+    const stored = try arena.allocator().print(".box {{ background: url({s}) 0 0 / 40px 40px; image-rendering: pixelated; image-orientation: none }}", .{url});
     var kept = try open(testing.allocator, stored, 1);
     defer kept.deinit();
     try expectPixel(&kept, 5, 35, red);

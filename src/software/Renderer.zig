@@ -30,6 +30,7 @@ const assert = std.safety.assert;
 const backend = @import("../backend.zig");
 const trace = @import("../trace.zig");
 const video = @import("video.zig");
+const contour = @import("../scene/contour.zig");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -1291,7 +1292,7 @@ fn cutBy(renderer: *Renderer, scene: *const Scene, curve: u32) Allocator.Error!v
     renderer.cuts.clearRetainingCapacity();
     var at = curve;
     while (at != stop and at != Curve.none) : (at = scene.curves.items[at].parent) {
-        try renderer.cuts.append(renderer.gpa, .init(scene.curves.items[at], scene.scale));
+        try renderer.cuts.append(renderer.gpa, .init(scene, scene.curves.items[at]));
     }
 }
 
@@ -1318,8 +1319,31 @@ const ClipCurve = struct {
     inner: Quad.Rectangle,
     /// The radii across and down of each corner of the padding box.
     corners: [4]Vec2,
+    /// The traced edge that cuts in place of the padding edge, or null.
+    traced: ?Traced = null,
 
-    fn init(curve: Curve, scale: f32) ClipCurve {
+    const Traced = struct {
+        shape: contour.Shape,
+        points: []const [2]f32,
+        scale: f32,
+        is_outside: bool,
+
+        /// As `ClipCurve.coverage`: what is inside the edge, whose straight
+        /// sides the records of the run end at, or all that is outside it.
+        fn coverage(edge: Traced, point: Vec2) f32 {
+            const share = edge.shape.coverage(edge.points, point / @as(Vec2, @splat(edge.scale)), edge.scale, edge.is_outside);
+            return if (edge.is_outside) 1 - share else share;
+        }
+    };
+
+    fn init(scene: *const Scene, curve: Curve) ClipCurve {
+        const scale = scene.scale;
+        if (curve.traced != Curve.none) {
+            const traces = &scene.contours.items[curve.traced];
+            var shape = traces.shapes.items[curve.edge];
+            shape.rect = curve.rect;
+            return .{ .inner = undefined, .corners = undefined, .traced = .{ .shape = shape, .points = traces.points.items, .scale = scale, .is_outside = curve.is_outside != 0 } };
+        }
         const quad: Quad = .init(curve.quad(), .init(curve.rect, .{}, scale), scale);
         return .{ .inner = quad.inner, .corners = quad.innerCorners() };
     }
@@ -1329,6 +1353,7 @@ const ClipCurve = struct {
     /// there. Elsewhere it is all of the pixel, since the clip's rectangle
     /// cuts there as a scissor does, and a share would cut it twice.
     fn coverage(shape: ClipCurve, point: Vec2) f32 {
+        if (shape.traced) |edge| return edge.coverage(point);
         const from_center = point - shape.inner.center;
         var distance = -std.math.inf(f32);
         for (nearCorners(from_center)) |corner| {

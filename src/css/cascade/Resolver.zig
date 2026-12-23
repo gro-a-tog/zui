@@ -174,7 +174,8 @@ pub fn trim(resolver: *Resolver) void {
 /// `bolder` and `lighter` step from. The weight is not a field of `context`,
 /// which `resolve` copies whole: a byte more there cost seventeen
 /// instructions a copy in the benchmark's gradients scene.
-pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
+/// `radii` is the list of `rules` that the number of a corner names.
+pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Rules.Radii, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
     const contextual = rules.contextual[index];
     const sheet = &rules.sheet;
     const declaration = sheet.declarations[contextual.declaration];
@@ -198,7 +199,7 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
     const key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context, weight) };
     if (resolver.memo.get(key)) |outcome| return outcome;
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
-    const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context, weight);
+    const outcome = try resolver.read(gpa, sheet, radii, source, contextual, tokens, needs.contains(.customs), context, weight);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
 }
@@ -318,7 +319,7 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
 /// value the property does not take invalid at computed-value time.
-fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();
@@ -341,7 +342,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
         } else false;
         return if (is_unmapped_value) invalid else .skip;
     };
-    if (!holdsLists(value)) return .{ .value = value };
+    if (!holdsLists(value)) return .{ .value = try Rules.internRadius(radii, gpa, contextual.property, compiled.classes[0], value) };
     // The tape will point into the class's lists, which stay while the
     // sheet does.
     try resolver.kept.ensureUnusedCapacity(gpa, 1);
@@ -364,7 +365,13 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
 /// of its font.
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
-    try writer.print(".d {{ {s}: ", .{sheet.propertyName(declaration)});
+    try writer.writeAll(".d { ");
+    if (Rules.takesOwnColor(contextual.property)) {
+        try writer.writeAll("color: ");
+        try writeColor(writer, context.color);
+        try writer.writeAll("; ");
+    }
+    try writer.print("{s}: ", .{sheet.propertyName(declaration)});
     if (!try writeValue(writer, source, contextual.property, tokens, context, weight)) return false;
     try writer.writeAll(" }\n\x00");
     return true;

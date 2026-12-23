@@ -2645,6 +2645,14 @@ pub fn ensureDecor(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void 
     tape.decors.insertAssumeCapacity(at, .{ .node = node, .shadow = null, .gradient = null, .opacity = 1 });
 }
 
+/// The radii `radius`. A corner below zero is the number a sheet gives radii
+/// that are more than one length, which do not move.
+fn cornersShown(radius: geometry.Corners) Shown {
+    var shown = numbers(4, .{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left });
+    if (@reduce(.Min, shown.vector) < 0) shown.class = .discrete;
+    return shown;
+}
+
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
     return std.math.order(node, decor.node);
 }
@@ -2660,7 +2668,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .transform => unreachable,
         .background => colorShown(paint.background),
         .border_color => colorShown(paint.border_color),
-        .radius => numbers(4, .{ paint.radius.top_left, paint.radius.top_right, paint.radius.bottom_right, paint.radius.bottom_left }),
+        .radius => cornersShown(paint.radius),
         .shadow => shadowShown(if (decor) |found| found.shadow else null),
         .opacity => numbers(1, .{if (decor) |found| found.opacity else 1}),
         .width => sizeShown(tape, node, layout.width, .width),
@@ -3019,7 +3027,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .transform => unreachable,
         .background => paint.background = colorOf(v, 0),
         .border_color => paint.border_color = colorOf(v, 0),
-        .radius => paint.radius = .{ .top_left = @max(v[0], 0), .top_right = @max(v[1], 0), .bottom_right = @max(v[2], 0), .bottom_left = @max(v[3], 0) },
+        .radius => {
+            const least: f32 = if (shown.class == .discrete) -std.math.inf(f32) else 0;
+            paint.radius = .{ .top_left = @max(v[0], least), .top_right = @max(v[1], least), .bottom_right = @max(v[2], least), .bottom_left = @max(v[3], least) };
+        },
         .shadow => {
             const index = tape.decorOf(node) orelse return false;
             const decor = &tape.decors.items[index];

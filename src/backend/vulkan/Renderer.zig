@@ -1318,7 +1318,8 @@ fn noteNoGroup(renderer: *Renderer) void {
 /// Writes the curves of the rounded clips that cut the placements of
 /// `drawn` into the frame's buffer of planes, each followed by the curves
 /// around it, and keeps where each placement's start. A curve is three
-/// vectors: the center and half size of its padding box, then its radii.
+/// vectors: the center and half size of its padding box, then its radii,
+/// or for a traced edge a first radius of -1 and where its lines are.
 fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.placement_cuts.clearRetainingCapacity();
@@ -1335,13 +1336,19 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.curves.items) |curve| {
         // A curve comes after the one around it, whose chain it ends with.
         const around: Snapshot.Cuts = if (curve.parent == scene.Curve.none) .{} else chains.items[curve.parent];
+        const lines: ?u32 = if (curve.traced == scene.Curve.none) null else try appendTraced(vectors, gpa, drawn, curve);
         const first: u32 = @intCast(vectors.items.len);
         try vectors.ensureUnusedCapacity(gpa, 3 * (1 + around.len));
         const padding = curve.padding().scaled(drawn.scale);
         const box = padding.box;
         vectors.appendAssumeCapacity(.{ box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2 });
-        vectors.appendAssumeCapacity(padding.across);
-        vectors.appendAssumeCapacity(padding.down);
+        if (lines) |at| {
+            vectors.appendAssumeCapacity(.{ -1, @floatFromInt(at), @floatFromInt(curve.is_outside), 0 });
+            vectors.appendAssumeCapacity(@splat(0));
+        } else {
+            vectors.appendAssumeCapacity(padding.across);
+            vectors.appendAssumeCapacity(padding.down);
+        }
         for (around.first..around.first + 3 * around.len) |at| vectors.appendAssumeCapacity(vectors.items[at]);
         chains.appendAssumeCapacity(.{ .first = first, .len = 1 + around.len });
     }
@@ -1353,6 +1360,33 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     const bytes = std.mem.sliceAsBytes(vectors.items);
     try renderer.ensureCapacity(&frame.planes, bytes.len, .storage);
     @memcpy(frame.planes.bytes[0..bytes.len], bytes);
+}
+
+/// Appends to `vectors` what the traced edge of `curve` cuts out of each
+/// corner, and returns where: how far the corner's line reaches across and
+/// down, where its pieces start and how many it has, for the four corners
+/// in turn, and then every piece as its two ends, from the corner into the
+/// box, in device pixels.
+fn appendTraced(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const scene.Scene, curve: scene.Curve) Allocator.Error!u32 {
+    const traces = &drawn.contours.items[curve.traced];
+    const cuts = traces.shapes.items[curve.edge].cuts;
+    const at: u32 = @intCast(vectors.items.len);
+    var len: u32 = cuts.len;
+    for (cuts) |cut| len += cut.len -| 1;
+    try vectors.ensureUnusedCapacity(gpa, len);
+    var next = at + @as(u32, cuts.len);
+    for (cuts) |cut| {
+        const pieces = cut.len -| 1;
+        vectors.appendAssumeCapacity(.{ cut.reach[0] * drawn.scale, cut.reach[1] * drawn.scale, @floatFromInt(next), @floatFromInt(pieces) });
+        next += pieces;
+    }
+    for (cuts) |cut| {
+        const points = traces.points.items[cut.first..][0..cut.len];
+        for (points[0..points.len -| 1], points[@min(points.len, 1)..]) |from, to| {
+            vectors.appendAssumeCapacity(.{ from[0] * drawn.scale, from[1] * drawn.scale, to[0] * drawn.scale, to[1] * drawn.scale });
+        }
+    }
+    return at;
 }
 
 /// Writes after the curves of `placeCurves` those that cut what the plan's

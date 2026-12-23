@@ -541,11 +541,34 @@ pub const BorderImage = struct {
     mode: MaskMode = .alpha,
 };
 
-/// The images an element paints past its background layers, which few
-/// elements have, behind one pointer of `style.Box`: the image that draws
-/// its border, how the pictures of every layer are drawn, and its mask, whose layers' mask values multiply the alpha
-/// of it and everything inside it, as css-masking-1 §the-mask makes them,
-/// with the border image of the mask, which masks too.
+/// The corners of a box past what `Box.radius` says of them. Each list goes
+/// top-left, top-right, bottom-right, bottom-left.
+pub const Contour = struct {
+    /// The radii of each corner across and down, a percent of each being of
+    /// the border box's width and height, or null for a corner that
+    /// `Box.radius` gives its radius.
+    radii: [4]?Radius = @splat(null),
+    /// The superellipse parameter of each corner, css-borders-4
+    /// §corner-shape-value: `round`, `square`, `bevel`, `scoop`, `notch`,
+    /// `squircle` or a number between.
+    shapes: [4]f32 = @splat(round),
+
+    pub const Radius = struct { x: Distance = .{}, y: Distance = .{} };
+
+    pub const round: f32 = 1;
+    pub const squircle: f32 = 2;
+    pub const square: f32 = std.math.inf(f32);
+    pub const bevel: f32 = 0;
+    pub const scoop: f32 = -1;
+    pub const notch: f32 = -std.math.inf(f32);
+};
+
+/// The images an element paints past its background layers, and the corners
+/// that cut all it paints, which few elements have, behind one pointer of
+/// `style.Box`: the image that draws its border, how the pictures of every
+/// layer are drawn, and its mask, whose layers' mask values multiply the
+/// alpha of it and everything inside it, as css-masking-1 §the-mask makes
+/// them, with the border image of the mask, which masks too.
 pub const Images = struct {
     /// `border-image`.
     border: ?BorderImage = null,
@@ -558,10 +581,20 @@ pub const Images = struct {
     rendering: Rendering = .auto,
     /// `image-orientation`, of every picture they name by `url()`.
     turn: images.Store.Turn = .from_image,
+    contour: ?Contour = null,
 
     /// Whether it says nothing that an element without one does not do.
     pub fn isEmpty(group: Images) bool {
-        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image;
+        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null;
+    }
+
+    /// Whether it says the radii of corners and nothing else.
+    pub fn isRadiiAlone(group: Images) bool {
+        const contour = group.contour orelse return false;
+        if (!std.meta.eql(contour.shapes, (Contour{}).shapes)) return false;
+        var rest = group;
+        rest.contour = null;
+        return rest.isEmpty();
     }
 
     /// Whether it masks the element, which then draws into a texture

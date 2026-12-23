@@ -565,6 +565,50 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     if (!is_projective and cuts[1] != 0) pixel.* *= vec4(clipCoverage(cuts, .{ frag_coord.*[0], frag_coord.*[1] }));
 }
 
+/// How far `from` is from the line of a corner of a traced edge, the
+/// `count` pieces from `first` in `planes`, as `record.frag` measures it.
+fn lineDistance(from: Vec2, first: u32, count: u32) f32 {
+    const last = planes.data[first + count - 1];
+    var is_cut = from[1] < last[3] and from[0] < last[2];
+    var nearest: f32 = 1e30;
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        const piece = planes.data[first + i];
+        const start: Vec2 = .{ piece[0], piece[1] };
+        const edge = Vec2{ piece[2], piece[3] } - start;
+        const to = from - start;
+        const size = dot(edge, edge);
+        const along: f32 = if (size > 0.0) clamp(dot(to, edge) / size, 0.0, 1.0) else 0.0;
+        const away = to - edge * vec2(along);
+        nearest = @min(nearest, dot(away, away));
+        if ((piece[1] <= from[1]) != (piece[3] <= from[1]) and from[0] < piece[0] + edge[0] * to[1] / edge[1]) is_cut = !is_cut;
+    }
+    return if (is_cut) -@sqrt(nearest) else @sqrt(nearest);
+}
+
+/// How much of the pixel at `from_center` from the middle of a traced
+/// edge's box the edge lets through, as `record.frag` measures it.
+fn tracedCoverage(box: Vec4, head: Vec4, from_center: Vec2) f32 {
+    const half_size: Vec2 = .{ box[2], box[3] };
+    const is_outside = head[2] > 0.5;
+    var share: f32 = 1.0;
+    if (is_outside) {
+        const low = @min(@max(half_size + from_center + vec2(0.5), vec2(0.0)), vec2(1.0));
+        const high = @min(@max(half_size - from_center + vec2(0.5), vec2(0.0)), vec2(1.0));
+        const along = @max(low + high - vec2(1.0), vec2(0.0));
+        share = along[0] * along[1];
+    }
+    const at: u32 = @intFromFloat(head[1] + 0.5);
+    inline for (0..4) |corner| {
+        const cut = planes.data[at + corner];
+        const from = half_size - cornerSign(corner) * from_center;
+        if (cut[3] != 0.0 and from[0] <= cut[0] + 1.0 and from[1] <= cut[1] + 1.0) {
+            share *= clamp(0.5 + lineDistance(from, @intFromFloat(cut[2] + 0.5), @intFromFloat(cut[3] + 0.5)), 0.0, 1.0);
+        }
+    }
+    return if (is_outside) 1.0 - share else share;
+}
+
 /// How much of the pixel centered on `p` the curves of the rounded clips
 /// that cut a flat record let through, the `cuts[1]` curves from `cuts[0]`
 /// in `planes`, as `record.frag`'s `clipCoverage` measures them.
@@ -578,6 +622,10 @@ fn clipCoverage(cuts: @Vector(2, u32), p: Vec2) f32 {
         const ry = planes.data[at + 2];
         const from_center = p - Vec2{ box[0], box[1] };
         const half_size: Vec2 = .{ box[2], box[3] };
+        if (rx[0] < 0.0) {
+            share *= tracedCoverage(box, rx, from_center);
+            continue;
+        }
         const is_left = from_center[0] < 0.0;
         const is_top = from_center[1] < 0.0;
         const near = [3]u32{

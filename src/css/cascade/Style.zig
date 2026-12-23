@@ -233,6 +233,11 @@ pub const MoreLayers = struct {
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
     image_orientation: ?pictures.Store.Turn = null,
+    /// The superellipse parameter of each corner, 1 for a round one.
+    corner_top_left_shape: f32 = 1,
+    corner_top_right_shape: f32 = 1,
+    corner_bottom_right_shape: f32 = 1,
+    corner_bottom_left_shape: f32 = 1,
 };
 
 /// The background and mask layers, as their longhands give them, the
@@ -593,6 +598,10 @@ pub const Property = enum(u8) {
     object_position,
     image_rendering,
     image_orientation,
+    corner_top_left_shape,
+    corner_top_right_shape,
+    corner_bottom_right_shape,
+    corner_bottom_left_shape,
     blend,
     float,
     clear,
@@ -945,6 +954,10 @@ pub fn mirrored(property: Property) Property {
         .radius_top_right => .radius_top_left,
         .radius_bottom_left => .radius_bottom_right,
         .radius_bottom_right => .radius_bottom_left,
+        .corner_top_left_shape => .corner_top_right_shape,
+        .corner_top_right_shape => .corner_top_left_shape,
+        .corner_bottom_left_shape => .corner_bottom_right_shape,
+        .corner_bottom_right_shape => .corner_bottom_left_shape,
         else => property,
     };
 }
@@ -1379,7 +1392,8 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// while the sheet stands. A decoration the sheet gives goes into `tape`'s
 /// decorations, with `current_color` beside one in `currentcolor`.
 pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
-    if (declared_style.paintsAs(computed)) return declared_decor;
+    const has_radii = rules.corner_radii.items.len != 0 and hasRadii(computed.radius);
+    if (!has_radii and declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
         decor.image = own.image;
@@ -1431,7 +1445,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
             decor.effect.backgrounds = try rules.moving.intern(gpa, rules, current, made);
         }
     }
-    try composeImages(l, p, gpa, rules, &decor, painting);
+    try composeImages(l, p, gpa, rules, &decor, painting, if (has_radii) computed.radius else .{});
     if (decor.image) |*picture| {
         if (p.object_fit) |fit| picture.fit = fit;
         if (p.object_position) |place| picture.position = place;
@@ -1440,17 +1454,28 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     return decor;
 }
 
+/// Whether a corner of `radius` is a number of `Rules.internRadius`.
+fn hasRadii(radius: geometry.Corners) bool {
+    return radius.top_left < 0 or radius.top_right < 0 or radius.bottom_right < 0 or radius.bottom_left < 0;
+}
+
 /// Puts in `decor` the images that the sheet's longhands of the mask, the
 /// border image and the border of the mask give in place of the body's,
 /// kept in `rules` while the sheet stands. The mask's layers replace those
-/// `painting` paints when a motion moves them.
-fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect) Allocator.Error!void {
+/// `painting` paints when a motion moves them. `radius` is the style's
+/// where one of its corners is a number of `Rules.internRadius`.
+fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect, radius: geometry.Corners) Allocator.Error!void {
     const has_mask = l.mask_image.len != 0;
     const has_border = p.border_image_source != .none;
     const has_mask_border = p.mask_border_source != .none;
     // How the pictures of the layers are drawn goes with the group.
     const has_look = (p.image_rendering != null or p.image_orientation != null) and (has_mask or has_border or has_mask_border or decor.effect.backgrounds.len != 0);
-    if (!has_mask and !has_border and !has_mask_border and !has_look) return;
+    var contour: style.paint.Contour = .{ .shapes = .{ p.corner_top_left_shape, p.corner_top_right_shape, p.corner_bottom_right_shape, p.corner_bottom_left_shape } };
+    for (&contour.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
+        if (corner < 0) held.* = rules.radiusOf(corner);
+    }
+    const has_contour = !std.meta.eql(contour, style.paint.Contour{});
+    if (!has_mask and !has_border and !has_mask_border and !has_look and !has_contour) return;
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
@@ -1471,6 +1496,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     }
     if (has_border) group.border = classes.borderImageOf(p.border_image_source, p.border_image_slice, p.border_image_width, p.border_image_outset, p.border_image_repeat, null, false);
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
+    if (has_contour) group.contour = contour;
     group.rendering = p.image_rendering orelse .auto;
     group.turn = p.image_orientation orelse .from_image;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
