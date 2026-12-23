@@ -4119,7 +4119,10 @@ css/css-backgrounds/animations/background-color-animation-with-table3.html
 css/css-backgrounds/animations/background-color-animation-with-table4.html
 css/css-backgrounds/animations/background-color-transparent-animation-in-body.html
 css/css-backgrounds/animations/invalidation/background-color-animation-with-zero-alpha.html
+css/css-backgrounds/background-attachment-350.html
+css/css-backgrounds/background-attachment-fixed-border-radius-offset.html
 css/css-backgrounds/background-attachment-fixed-inside-transform-1.html
+css/css-backgrounds/background-attachment-local-hidden.html
 css/css-backgrounds/background-clip-002.html
 css/css-backgrounds/background-clip-003.html
 css/css-backgrounds/background-clip-004.html
@@ -4197,6 +4200,7 @@ css/css-backgrounds/background-origin-002.html
 css/css-backgrounds/background-origin-003.html
 css/css-backgrounds/background-origin-004.html
 css/css-backgrounds/background-origin-005.html
+css/css-backgrounds/background-origin-006.html
 css/css-backgrounds/background-origin-007.html
 css/css-backgrounds/background-paint-order-001.html
 css/css-backgrounds/background-position-three-four-values.html
