@@ -45,7 +45,7 @@ test "zoom multiplies the lengths of its element and of what is inside, and no p
 test "zoom reaches the lengths inside a calculation, a track and a list, and leaves what counts something else" {
     var window = try open(&box("grid", &.{ box("first", &.{}), box("second", &.{}) }),
         \\.grid { zoom: 2; display: grid; width: 100px; height: 40px; grid-template-columns: calc(50% + 10px) 1fr; opacity: 0.5; line-height: 1.5 }
-        \\.first { margin-left: calc(10% + 1px); transform: translate(4px) perspective(100px); border-image: linear-gradient(red, blue) 3; background-image: linear-gradient(red 5px, blue), conic-gradient(red 90deg, blue) }
+        \\.first { margin-left: calc(10% + 1px); transform: translate(4px) perspective(100px); border-image: linear-gradient(red, blue) 3; background-image: linear-gradient(red 5px, blue), conic-gradient(red 90deg, blue); text-decoration-thickness: calc(10% + 2px); text-autospace-size: 0.25 }
     );
     defer window.deinit();
     const grid = computed(&window, .named("grid"));
@@ -61,6 +61,8 @@ test "zoom reaches the lengths inside a calculation, a track and a list, and lea
     const layers = first.rare(.layers).backgrounds;
     try testing.expectEqual(10, layers[0].image.linear.stops[0].at.?.px);
     try testing.expectEqual(90, layers[1].image.conic.stops[0].at.?.px);
+    try testing.expectEqual(0.25, first.get(.text_autospace_size).distance);
+    try testing.expectEqual(@import("../../style.zig").Distance{ .px = 4, .percent = 0.1 }, first.rare(.layers).text_decoration_thickness.sum);
 }
 
 test "the lists of a zoomed element outlast the restyle that made them, each kept once" {

@@ -588,6 +588,7 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
 /// points into it.
 fn holdsLists(value: Style.Value) bool {
     if (value.calculation() != null) return true;
+    @setEvalBranchQuota(10_000);
     return switch (value) {
         inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),
     };

@@ -130,6 +130,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .important_wrap_mode => ".a { white-space: nowrap !important }",
         .hyphenation => ".a { hyphenate-character: \"=\" }",
         .attributes => ".b { width: attr(data-width px, 5px) }",
+        .white_space_trim => ".p { white-space-trim: discard-inner }",
     };
 }
 
@@ -163,6 +164,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .hyphenation => !window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).hyphenation.character.isAuto(),
         // Neither box takes the style of the other.
         .attributes => styles.stats.shared == 0,
+        .white_space_trim => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming else false,
     };
 }
 

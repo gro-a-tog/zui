@@ -43,6 +43,7 @@ pub const Scrollbar = @import("scrollbar.zig").Look;
 /// `scrollbar-width` says.
 pub const ScrollbarWidth = @import("scrollbar.zig").Width;
 pub const TextSpacing = text_spacing.TextSpacing;
+pub const Emphasis = text_spacing.Emphasis;
 
 /// How an element sizes along one axis.
 pub const Sizing = union(enum) {

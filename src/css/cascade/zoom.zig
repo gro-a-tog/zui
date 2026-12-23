@@ -76,7 +76,7 @@ pub noinline fn apply(rules: *const Rules, parent: *Styles.Parent, computed: *St
         if (computed.font_size == null) computed.font_size = parent.around.size;
         if (computed.line_height == null) computed.line_height = parent.around.line_height;
         const spacing = parent.core.groups.spacingOf(parent.around.spacing);
-        if (computed.get(.letter_spacing) == .inherit) try computed.set(parent.arena, .letter_spacing, .{ .distance = spacing.letter_spacing / around });
+        if (computed.get(.letter_spacing) == .inherit) try computed.set(parent.arena, .letter_spacing, .of(?style.Distance, try scale(style.Distance, parent.arena, spacing.letterSpacing(), 1 / around)));
         inline for (.{ .word_spacing, .text_indent, .tab_size }) |property| {
             if (computed.get(property) == .inherit) {
                 const held = @field(spacing, @tagName(property));
@@ -187,7 +187,7 @@ pub noinline fn scaleStyle(arena: Allocator, computed: *Style, factor: f32) Allo
         const scaled: Style.Value = switch (value) {
             // A line height below 0 is a number.
             .length => |length| if (isLength(property) and !(property == .line_height and length < 0)) .{ .length = length * factor } else continue,
-            .distance => |distance| .{ .distance = if (distance) |far| far * factor else continue },
+            .distance => |distance| if (isLength(property)) .{ .distance = (distance orelse continue) * factor } else continue,
             inline else => |held, tag| if (comptime holdsLength(@TypeOf(held)))
                 @unionInit(Style.Value, @tagName(tag), try scale(@TypeOf(held), arena, held, factor))
             else
@@ -206,17 +206,18 @@ pub fn scaleKeyframe(arena: Allocator, keyframe: *style.Keyframe, factor: f32) A
     }
 }
 
-/// Whether the number that `property` holds as `Style.Value.length` is a
-/// length.
+/// Whether the number that `property` holds as `Style.Value.length` or
+/// `Style.Value.distance` is a length.
 fn isLength(property: Style.Property) bool {
     return switch (property) {
-        .opacity, .flex_grow, .flex_shrink, .aspect_ratio, .zoom => false,
+        .opacity, .flex_grow, .flex_shrink, .aspect_ratio, .zoom, .text_autospace_size => false,
         else => true,
     };
 }
 
 /// Whether a value of type `T` may hold a length that `scale` multiplies.
 fn holdsLength(comptime T: type) bool {
+    @setEvalBranchQuota(10_000);
     return switch (T) {
         geometry.Edges, geometry.Corners, geometry.Point, style.Distance, style.Offset.Point, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
@@ -304,8 +305,10 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.z *= factor;
         },
         style.Origin => scaled.z *= factor,
-        style.text_decoration.Thickness, style.text_decoration.Offset => if (value == .length) {
-            scaled.length *= factor;
+        style.text_decoration.Thickness, style.text_decoration.Offset => switch (scaled) {
+            .length => |*length| length.* *= factor,
+            .sum => |*sum| sum.px *= factor,
+            else => {},
         },
         style.Sizing, style.Length, style.Basis, grid.Breadth, grid.Length => switch (scaled) {
             .fixed => |*length| length.* *= factor,
