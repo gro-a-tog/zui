@@ -3718,6 +3718,26 @@ test "a percent column makes a table as wide as it needs, but no table in a cell
     try expectRect(driver, .named("around"), .{ .y = 5, .w = 20, .h = 5 });
 }
 
+test "a table in a flex container is no smaller than its content, and a height it declares is its grid's (css-tables-3 §computing-the-table-width)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const block: Node = comptime .{ .box = .{ .display = .block, .width = .{ .fixed = 80 }, .height = .{ .fixed = 10 } } };
+    const cell: Node = comptime .{ .box = .{ .display = .table_cell }, .inside = &.{block} };
+    const row: Node = comptime .{ .box = .{ .display = .table_row }, .inside = &.{cell} };
+    const caption: Node = comptime .{ .box = .{ .display = .table_caption, .height = .{ .fixed = 7 } } };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = .{ .display = .flex, .width = .{ .fixed = 50 } }, .inside = &.{
+            .{ .box = .{ .id = .named("narrow"), .display = .table, .flex = .initial, .min_width = .{ .fixed = 0 } }, .inside = &.{row} },
+        } },
+        .{ .box = .{ .display = .flex, .direction = .column }, .inside = &.{
+            .{ .box = .{ .id = .named("tall"), .display = .table, .flex = .initial, .height = .{ .fixed = 40 } }, .inside = &.{ caption, row } },
+        } },
+    }), .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    try testing.expectEqual(80, (try driver.find(.{ .id = .named("narrow") })).rect.w);
+    // The caption stands above the grid, whose rect the table keeps.
+    try expectRect(driver, .named("tall"), .{ .y = 17, .w = 80, .h = 40 });
+}
+
 test "a percent height that scrolls asks no height of its row (css-tables-3 §computing-the-table-height)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

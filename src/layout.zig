@@ -3041,6 +3041,10 @@ fn Pass(
                 @branchHint(.unlikely);
                 pass.prepareRatios(axis, n, items, inner, basis);
             }
+            if (flexible and pass.tables != null) {
+                @branchHint(.unlikely);
+                try pass.holdTables(axis, items);
+            }
             if (axis == .vertical) pass.markDefiniteItems(n, items);
             const has_maxima = maxima.items.len != mark;
 
@@ -3125,6 +3129,37 @@ fn Pass(
         noinline fn contentBase(pass: Self, comptime axis: Axis, c: usize) Error!f32 {
             if (pass.columns.rareLayoutOf(c).aspect_ratio > 0) pass.scratch.has_ratio = true;
             return pass.contentOf(axis, c);
+        }
+
+        /// Holds each table among `items` to the size of its content at the
+        /// least, whatever its limits say, and adds its captions to the
+        /// height it declares, which is its grid's (css-tables-3
+        /// §computing-the-table-width, §computing-the-table-height).
+        /// `prepare` left the base size in each position and the least size
+        /// in each extent.
+        noinline fn holdTables(pass: Self, comptime axis: Axis, items: Items) Error!void {
+            const columns = pass.columns;
+            var each = items;
+            while (each.next()) |c| {
+                if (!pass.isTableBox(c)) continue;
+                const flexbox = columns.rareLayoutOf(c);
+                const base = axis.position(&columns.rect[c]);
+                const least = axis.extent(&columns.rect[c]);
+                switch (axis) {
+                    .horizontal => least.* = @max(least.*, try pass.minContent(c)),
+                    .vertical => {
+                        const captions = pass.captionsHeight(pass.tables.?.tableOf(c));
+                        const is_declared = switch (flexbox.flex.basis) {
+                            .fixed, .percent => true,
+                            .auto => columns.layout[c].height == .fixed or columns.layout[c].height == .percent,
+                            .content, .min_content, .max_content, .fit_content => false,
+                        };
+                        if (is_declared) base.* += captions;
+                        if (flexbox.min_height != .auto) least.* += captions;
+                        least.* = @max(least.*, try pass.contentOf(.vertical, c));
+                    },
+                }
+            }
         }
 
         /// Gives each of `items` of flex container `n` that has an aspect
