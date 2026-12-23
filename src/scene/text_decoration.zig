@@ -10,6 +10,7 @@ const geometry = @import("../geometry.zig");
 const Rect = geometry.Rect;
 const Color = geometry.Color;
 const inline_layout = @import("../layout/inline.zig");
+const decoration_inset = @import("decoration_inset.zig");
 const scene = @import("../scene.zig");
 const Record = scene.Record;
 const style = @import("../style.zig");
@@ -535,22 +536,24 @@ const Painter = struct {
             const at = kept.corner.offset();
             const glyphs = kept.shaped.glyphs.items;
             const positions = kept.lines.positions.items;
-            const bytes = kept.shaped.text.items;
+            const inside = unitsInside(units, outer, nodes.items(.end)[decorator] - paragraph);
+            var insets = painter.insetsOf(tape, kept, inside, paragraph, decorator, run);
             for (kept.lines.lines.items) |line| {
-                const first = @max(unit.first, line.first);
-                var last = @min(unit.end, line.end);
-                if (first >= last) continue;
-                // The white space that hangs at the end of a line takes no
-                // line.
-                if (last == line.end) {
-                    while (last > first and isSpace(bytes, glyphs[last - 1].cluster)) last -= 1;
-                    if (first == last) continue;
-                }
+                const edges: ?[2]decoration_inset.Extent = if (insets) |*fragments| edges: {
+                    const extent = decoration_inset.extentOn(kept, inside, line) orelse continue;
+                    break :edges .{ extent, fragments.next(extent) };
+                } else null;
+                const first, const last = decoration_inset.spanOn(kept, unit, line) orelse continue;
                 var left = std.math.inf(f32);
                 var right = -std.math.inf(f32);
                 for (first..last) |g| {
                     left = @min(left, positions[g].x);
                     right = @max(right, positions[g].x + glyphs[g].advance);
+                }
+                if (edges) |found| {
+                    const shown = decoration_inset.cut(.{ .left = left, .right = right }, found[0], found[1]) orelse continue;
+                    left = shown.left;
+                    right = shown.right;
                 }
                 span.x = origin.x + at.x + left;
                 span.width = right - left;
@@ -571,11 +574,20 @@ const Painter = struct {
         const rect = nodes.items(.rect)[n];
         const at = tape.cornerOf(n).offset();
         const line = system.lines.at(run.line);
+        var insets = painter.rowInsets(line, run, px);
         for (line.rowSlice(), 0..) |row, index| {
             if (!(row.width > 0)) continue;
             const top = rect.y * painter.scale;
-            span.x = rect.x * painter.scale + at.x + line.rowOffset(row);
-            span.width = row.width;
+            var left = line.rowOffset(row);
+            var right = left + row.width;
+            if (insets) |*fragments| {
+                const extent: decoration_inset.Extent = .{ .left = left, .right = right };
+                const shown = decoration_inset.cut(extent, extent, fragments.next(extent)) orelse continue;
+                left = shown.left;
+                right = shown.right;
+            }
+            span.x = rect.x * painter.scale + at.x + left;
+            span.width = right - left;
             span.baseline = top + @floor(line.rowBaseline(index) + at.y + 0.5);
             // A row that bidi reorders, or that shows an ellipsis at its
             // start or in its middle, puts its glyphs where only paint
@@ -588,6 +600,50 @@ const Painter = struct {
             };
             try painter.paintSpan(system, span, glyphs);
         }
+    }
+
+    /// The fragments of element `decorator` over the lines of the paragraph
+    /// at `paragraph`, whose units inside the element are `inside`, or null
+    /// where its lines end where the text does. `run` is a text inside.
+    fn insetsOf(painter: *const Painter, tape: *const Tape, kept: *const inline_layout.Kept, inside: []const inline_layout.Unit, paragraph: u32, decorator: u32, run: Tape.Text) ?decoration_inset.Fragments {
+        const inset = painter.look.declared.inset;
+        if (std.meta.eql(inset, decoration.Inset.zero)) return null;
+        var count: usize = 0;
+        var after: f32 = 0;
+        for (kept.lines.lines.items) |line| {
+            const extent = decoration_inset.extentOn(kept, inside, line) orelse continue;
+            count += 1;
+            after += extent.right - extent.left;
+        }
+        const anchor = tape.texts.items[tape.nodes.items(.payload)[paragraph + 1]];
+        var box: decoration_inset.Box = .{ .scale = painter.scale, .size = anchor.size * painter.scale, .is_right_to_left = anchor.bidi.direction == .right_to_left };
+        // The lines of an element around the paragraph belong to the inline
+        // box around all of it (css-text-decor-4 §2), as wide as its text.
+        var size = after;
+        for (kept.shaped.boxes.items[1..], 1..) |own, b| {
+            if (paragraph + own.element != decorator) continue;
+            box.size = (text_element.boxRun(tape, decorator) orelse run).size * painter.scale;
+            box.is_right_to_left = own.direction == .right_to_left;
+            size = 0;
+            for (kept.lines.fragments.items) |fragment| {
+                if (fragment.box == b) size += fragment.rect.w;
+            }
+        }
+        return .init(inset, box, count, after, size);
+    }
+
+    /// `insetsOf` for the rows of `line`, a text of its own in no paragraph.
+    fn rowInsets(painter: *const Painter, line: anytype, run: Tape.Text, px: f32) ?decoration_inset.Fragments {
+        const inset = painter.look.declared.inset;
+        if (std.meta.eql(inset, decoration.Inset.zero)) return null;
+        var count: usize = 0;
+        var width: f32 = 0;
+        for (line.rowSlice()) |row| {
+            if (!(row.width > 0)) continue;
+            count += 1;
+            width += row.width;
+        }
+        return .init(inset, .{ .scale = painter.scale, .size = px, .is_right_to_left = run.bidi.direction == .right_to_left }, count, width, width);
     }
 
     /// Appends the lines of `part` across one span, whose glyphs are
@@ -872,8 +928,13 @@ fn solveWave(u: f32) f32 {
     return t;
 }
 
-fn isSpace(bytes: []const u8, at: u32) bool {
-    return at < bytes.len and bytes[at] == ' ';
+/// The units of a paragraph among `units` that stand inside its element
+/// `outer`, whose subtree ends before `end`, or all where `outer` is 0.
+fn unitsInside(units: []const inline_layout.Unit, outer: u32, end: u32) []const inline_layout.Unit {
+    if (outer == 0) return units;
+    const from = std.sort.lowerBound(inline_layout.Unit, units, outer, orderUnit);
+    const to = std.sort.lowerBound(inline_layout.Unit, units, end, orderUnit);
+    return units[from..to];
 }
 
 fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
@@ -1077,6 +1138,25 @@ test "a sheet's text-decoration draws as Ui.decorateText does, in the element's 
     defer testing.allocator.free(raised);
     try testing.expectEqual(1, raised.len);
     try testing.expectEqual(Rect{ .x = 19, .y = 20, .w = 6, .h = 1 }, raised[0].rect);
+}
+
+test "text-decoration-inset moves the ends of a line in or out, and one longer than the text leaves none" {
+    const sheet =
+        \\.under { text-decoration: underline; text-decoration-inset: 4px -6px }
+        \\.even { text-decoration: underline; text-decoration-inset: calc(25% + 1px) }
+        \\.auto { text-decoration: underline; text-decoration-inset: auto }
+        \\.gone { text-decoration: underline; text-decoration-inset: 12px }
+    ;
+    const cases = [_]struct { Tape.Class, []const [2]f32 }{
+        .{ .fromName("under"), &.{.{ 14, 26 }} }, .{ .fromName("even"), &.{.{ 17, 10 }} },
+        .{ .fromName("auto"), &.{.{ 11, 22 }} },  .{ .fromName("gone"), &.{} },
+    };
+    inline for (cases) |case| {
+        const quads = try quadsWith(.{ .decoration = null, .classes = &.{case[0]} }, sheet);
+        defer testing.allocator.free(quads);
+        try testing.expectEqual(case[1].len, quads.len);
+        for (quads, case[1]) |quad, expected| try testing.expectEqual(expected, [2]f32{ quad.rect.x, quad.rect.w });
+    }
 }
 
 test "dots and dashes start at the text and repeat by the thickness" {

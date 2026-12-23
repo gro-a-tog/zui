@@ -7,6 +7,7 @@
 const std = @import("std");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
+const Distance = @import("paint.zig").Distance;
 
 /// Which lines an element draws: CSS's `text-decoration-line`, whose
 /// `none` is no line at all.
@@ -97,6 +98,17 @@ pub const SkipInk = enum(u2) {
     all,
 };
 
+/// How far the ends of each line move inward from those of the text it is
+/// drawn with: CSS's `text-decoration-inset`. A negative distance moves an
+/// end outward, and a percentage is of the width of the decorating box.
+pub const Inset = union(enum) {
+    /// So far that the lines of two elements side by side stay apart.
+    auto,
+    ends: struct { start: Distance = .{}, end: Distance = .{} },
+
+    pub const zero: Inset = .{ .ends = .{} };
+};
+
 /// What an element declares of the decoration of the text inside it.
 pub const TextDecoration = struct {
     line: Lines = .{},
@@ -105,6 +117,7 @@ pub const TextDecoration = struct {
     /// text: CSS's `currentcolor`.
     color: ?Color = null,
     thickness: Thickness = .auto,
+    inset: Inset = .zero,
     /// The inherited properties, null where the element takes what the
     /// element around it hands down.
     underline_offset: ?Offset = null,

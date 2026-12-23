@@ -433,6 +433,7 @@ pub const mapped = [_]Mapping{
     // `Ui.decorateText` declares one.
     .{ .property = "text-decoration", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-color", .target = .box, .fields = &.{} },
+    .{ .property = "text-decoration-inset", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-line", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },

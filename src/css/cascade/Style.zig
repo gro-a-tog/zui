@@ -284,6 +284,7 @@ pub const Layers = struct {
     text_decoration_style: style.text_decoration.LineStyle = .solid,
     text_decoration_color: ?Color = null,
     text_decoration_thickness: style.text_decoration.Thickness = .auto,
+    text_decoration_inset: style.text_decoration.Inset = .zero,
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
@@ -306,6 +307,7 @@ pub const Layers = struct {
             .style = l.text_decoration_style,
             .color = l.text_decoration_color,
             .thickness = l.text_decoration_thickness,
+            .inset = l.text_decoration_inset,
             .underline_offset = l.text_underline_offset,
             .underline_position = l.text_underline_position,
             .skip_ink = l.text_decoration_skip_ink,
@@ -608,6 +610,7 @@ pub const Property = enum(u8) {
     text_decoration_style,
     text_decoration_color,
     text_decoration_thickness,
+    text_decoration_inset,
     text_underline_offset,
     text_underline_position,
     text_decoration_skip_ink,
@@ -1076,6 +1079,7 @@ pub const Value = union(enum) {
     decoration_lines: style.text_decoration.Lines,
     decoration_style: style.text_decoration.LineStyle,
     decoration_thickness: style.text_decoration.Thickness,
+    decoration_inset: style.text_decoration.Inset,
     underline_offset: ?style.text_decoration.Offset,
     underline_position: ?style.text_decoration.UnderlinePosition,
     skip_ink: ?style.text_decoration.SkipInk,
@@ -1250,6 +1254,7 @@ pub const Value = union(enum) {
             .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
             .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
             .{ ?text.LanguageSystem, .font_language_override },      .{ ?text.white_space_trim.Trim, .white_space_trim },
+            .{ style.text_decoration.Inset, .decoration_inset },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];

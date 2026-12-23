@@ -226,6 +226,7 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .text_decoration_style => .solid,
         .text_decoration_color => @as(?Color, null),
         .text_decoration_thickness => .auto,
+        .text_decoration_inset => .zero,
         else => null,
     };
 }
@@ -551,6 +552,7 @@ pub const Longhands = struct {
     text_decoration_style: ?style.text_decoration.LineStyle = null,
     text_decoration_color: ??Color = null,
     text_decoration_thickness: ?style.text_decoration.Thickness = null,
+    text_decoration_inset: ?style.text_decoration.Inset = null,
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
@@ -665,7 +667,7 @@ pub const Longhands = struct {
     pub const Name = std.meta.FieldEnum(Longhands);
 
     /// The longhands of a decoration, which no class composes.
-    pub const of_decoration = [_]Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness, .text_underline_offset, .text_underline_position, .text_decoration_skip_ink };
+    pub const of_decoration = [_]Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness, .text_decoration_inset, .text_underline_offset, .text_underline_position, .text_decoration_skip_ink };
 
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
@@ -2310,6 +2312,13 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_color, if (values.isKeyword("currentcolor")) null else values.color() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-thickness")) {
             setLonghand(entry, .text_decoration_thickness, values.decorationThickness() orelse return false, at);
+        } else if (eql(u8, property, "text-decoration-inset")) {
+            const inset: style.text_decoration.Inset = if (values.isKeyword("auto")) .auto else inset: {
+                const start = values.mixedDistance() orelse return false;
+                const end = if (values.isEnd()) start else values.mixedDistance() orelse return false;
+                break :inset .{ .ends = .{ .start = start, .end = end } };
+            };
+            setLonghand(entry, .text_decoration_inset, inset, at);
         } else if (eql(u8, property, "text-underline-offset")) {
             const offset: style.text_decoration.Offset = if (values.isKeyword("auto")) .auto else offset: {
                 const distance = values.lengthPercentage() orelse return false;
@@ -3628,6 +3637,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
     .{ "text-decoration-color", &[_]Longhands.Name{.text_decoration_color} },
     .{ "text-decoration-thickness", &[_]Longhands.Name{.text_decoration_thickness} },
+    .{ "text-decoration-inset", &[_]Longhands.Name{.text_decoration_inset} },
     .{ "text-underline-offset", &[_]Longhands.Name{.text_underline_offset} },
     .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
