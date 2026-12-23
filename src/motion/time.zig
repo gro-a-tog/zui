@@ -7,7 +7,7 @@ const Duration = std.Io.Duration;
 
 /// The length of `duration` in seconds.
 pub fn toSeconds(duration: Duration) f32 {
-    return @floatCast(@as(f64, @floatFromInt(duration.nanoseconds)) / std.time.ns_per_s);
+    return @floatCast(nanosecondsOf(duration) / std.time.ns_per_s);
 }
 
 /// The duration nearest to `seconds`. A length that no `Duration` holds
@@ -18,7 +18,15 @@ pub fn fromSeconds(seconds: f32) Duration {
 
 /// How much of `whole` has passed after `elapsed`, where 1 is all of it.
 pub fn fraction(elapsed: Duration, whole: Duration) f32 {
-    return @floatCast(@as(f64, @floatFromInt(elapsed.nanoseconds)) / @as(f64, @floatFromInt(whole.nanoseconds)));
+    return @floatCast(nanosecondsOf(elapsed) / nanosecondsOf(whole));
+}
+
+/// The nanoseconds of `duration`. A count that 64 bits hold, which is 292
+/// years, is converted from those, since converting the 96 bits of a
+/// `Duration` calls a function that takes forty instructions.
+fn nanosecondsOf(duration: Duration) f64 {
+    const count = std.math.cast(i64, duration.nanoseconds) orelse return @floatFromInt(duration.nanoseconds);
+    return @floatFromInt(count);
 }
 
 test toSeconds {
@@ -34,4 +42,6 @@ test fromSeconds {
 
 test fraction {
     try std.testing.expectEqual(@as(f32, 0.5), fraction(.fromMilliseconds(100), .fromMilliseconds(200)));
+    // 64 bits hold neither of these.
+    try std.testing.expectEqual(@as(f32, -0.5), fraction(.fromSeconds(-1 << 40), .fromSeconds(1 << 41)));
 }
