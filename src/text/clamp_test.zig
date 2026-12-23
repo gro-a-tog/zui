@@ -256,6 +256,10 @@ test "a clamp balances the lines before the point that it finds in lines not bal
     var kept = try open(&tall, wraps ++ "line-clamp: auto no-ellipsis; max-height: 50px } .big { font-size: 32px }");
     defer kept.deinit();
     try expectLines(&kept, 0, &.{ "BB a BB", "cccc cccccc" }, .none);
+    // A layout after the first finds the same point.
+    try kept.resize(.{ .w = 800, .h = 600 }, 2);
+    try kept.frame();
+    try expectLines(&kept, 0, &.{ "BB a BB", "cccc cccccc" }, .none);
 }
 
 test "an auto clamp moves up where balancing left its last line no room (css-overflow-4 §5.3)" {
