@@ -6519,12 +6519,12 @@ const Values = struct {
         return v.keyword(style.FlexWrap, &.{ .{ "nowrap", .nowrap }, .{ "wrap", .wrap }, .{ "wrap-reverse", .wrap_reverse } });
     }
 
-    /// An integer, or a math function that rounds to one.
+    /// An integer, or a math function that rounds to one. One past the range
+    /// of an `i32` is the end of the range nearest to it (css-values-4 §5.1).
     fn integer(v: *Values) ?i32 {
         _ = v.next() orelse return null;
         const numeric = v.numericOf(.{ .numbers = true, .integer = true }, null) orelse return null;
-        if (@abs(numeric.value) > std.math.maxInt(i32)) return null;
-        return @intFromFloat(numeric.value);
+        return std.math.lossyCast(i32, numeric.value);
     }
 
     /// A value of `flex-basis`: `auto`, `content`, or a length or a
@@ -8499,6 +8499,17 @@ test "position, the insets and their shorthands, and z-index" {
     try expectSome(?i32, null, app.class("e").box.z_index);
     try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset.?.?.*);
     try expectReasons(app, &.{ .value, .value, .value });
+}
+
+test "an integer past 32 bits is the nearest one that fits (css-values-4 §5.1)" {
+    const app = comptime sheet(
+        \\.a { z-index: -2147483649 } .b { z-index: 2147483648 } .c { z-index: 99999999999 } .d { order: -99999999999 }
+    );
+    try expectSome(?i32, std.math.minInt(i32), app.class("a").box.z_index);
+    try expectSome(?i32, std.math.maxInt(i32), app.class("b").box.z_index);
+    try expectSome(?i32, std.math.maxInt(i32), app.class("c").box.z_index);
+    try expectSome(i32, std.math.minInt(i32), app.class("d").box.order);
+    try expectReasons(app, &.{});
 }
 
 test "float and clear, with the logical keywords of css-logical-1" {
