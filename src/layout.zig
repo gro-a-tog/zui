@@ -1964,11 +1964,14 @@ fn Pass(
                 },
                 .margin_right = if (margin.right == .auto) null else right,
                 .floor = floor,
-                .least = columns.limitOf(.horizontal, .min_width, flexbox, extra, inner, 0),
-                .most = columns.limitOf(.horizontal, .max_width, flexbox, extra, inner, std.math.inf(f32)),
+                .least = 0,
+                .most = std.math.inf(f32),
             };
-            if (isContentLimit(flexbox.min_width)) declared.least = try pass.contentLimit(.horizontal, c, flexbox.min_width, room);
-            if (isContentLimit(flexbox.max_width)) declared.most = try pass.contentLimit(.horizontal, c, flexbox.max_width, room);
+            if (flexbox.min_width != .auto or flexbox.max_width != .auto) {
+                const limits = try pass.limitsAcross(c, flexbox, extra, inner, room);
+                declared.least = limits.least;
+                declared.most = limits.most;
+            }
             switch (layout.width) {
                 .fit => |fit| {
                     declared.least = @max(declared.least, fit.min);
@@ -1979,6 +1982,24 @@ fn Pass(
             }
             if (flexbox.isDerived()) try pass.deriveAcross(c, inner, room, &declared);
             return declared;
+        }
+
+        /// The limits of the width of block `c`, whose record is `flexbox`,
+        /// in a content box `inner` wide of which its margins leave it
+        /// `room`. `extra` is the padding that a `content_box` limit leaves
+        /// out. Out of line, as most blocks have none.
+        noinline fn limitsAcross(pass: Self, c: usize, flexbox: *const Tape.RareLayout, extra: f32, inner: f32, room: f32) Error!struct { least: f32, most: f32 } {
+            const columns = pass.columns;
+            return .{
+                .least = if (isContentLimit(flexbox.min_width))
+                    try pass.contentLimit(.horizontal, c, flexbox.min_width, room)
+                else
+                    columns.limitOf(.horizontal, .min_width, flexbox, extra, inner, 0),
+                .most = if (isContentLimit(flexbox.max_width))
+                    try pass.contentLimit(.horizontal, c, flexbox.max_width, room)
+                else
+                    columns.limitOf(.horizontal, .max_width, flexbox, extra, inner, std.math.inf(f32)),
+            };
         }
 
         /// What the aspect ratio of block `c`, and then its `calc-size()`,
