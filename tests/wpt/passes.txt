@@ -4980,6 +4980,8 @@ css/css-break/overflowed-block-with-room-after-002.html
 css/css-break/overflowed-block-with-room-after-003.html
 css/css-break/overflowed-block-with-room-after-004.html
 css/css-break/overflowing-block-003.html
+css/css-break/parallel-flow-trailing-margin-001.html
+css/css-break/parallel-flow-trailing-margin-002.html
 css/css-break/soft-break-before-margin-001.html
 css/css-break/table/border-spacing-at-breaks.tentative.html
 css/css-break/table/break-after-table-cell.html
@@ -7444,6 +7446,7 @@ css/css-multicol/abspos-after-spanner-static-pos.html
 css/css-multicol/abspos-after-spanner.html
 css/css-multicol/abspos-autopos-contained-by-viewport-000.html
 css/css-multicol/abspos-autopos-contained-by-viewport-001.html
+css/css-multicol/abspos-containing-block-outside-spanner.html
 css/css-multicol/abspos-multicol-in-second-outer-clipped.html
 css/css-multicol/always-balancing-before-column-span.html
 css/css-multicol/as-column-flex-item.html
@@ -7453,9 +7456,13 @@ css/css-multicol/balance-break-avoidance-002.html
 css/css-multicol/balance-grid-container.html
 css/css-multicol/balance-orphans-widows-000.html
 css/css-multicol/baseline-000.html
+css/css-multicol/baseline-001.html
+css/css-multicol/baseline-002.html
 css/css-multicol/baseline-003.html
 css/css-multicol/baseline-004.html
 css/css-multicol/baseline-005.html
+css/css-multicol/baseline-006.html
+css/css-multicol/baseline-007.html
 css/css-multicol/baseline-008.html
 css/css-multicol/broken-column-rule-1.html
 css/css-multicol/column-balancing-with-floats-001.html
@@ -7557,10 +7564,12 @@ css/css-multicol/multicol-gap-fraction-002.html
 css/css-multicol/multicol-height-block-child-001.xht
 css/css-multicol/multicol-inherit-003.xht
 css/css-multicol/multicol-list-item-001.xht
+css/css-multicol/multicol-list-item-003.html
 css/css-multicol/multicol-list-item-004.html
 css/css-multicol/multicol-list-item-005.html
 css/css-multicol/multicol-list-item-006.html
 css/css-multicol/multicol-list-item-007.html
+css/css-multicol/multicol-list-item-008.html
 css/css-multicol/multicol-margin-001.xht
 css/css-multicol/multicol-margin-002.xht
 css/css-multicol/multicol-margin-003.html
@@ -7656,6 +7665,7 @@ css/css-multicol/multicol-span-all-children-height-013.html
 css/css-multicol/multicol-span-all-list-item-001.html
 css/css-multicol/multicol-span-all-list-item-002.html
 css/css-multicol/multicol-span-all-margin-003.html
+css/css-multicol/multicol-span-all-margin-nested-firstchild-001.xht
 css/css-multicol/multicol-span-all-rule-001.html
 css/css-multicol/multicol-span-float-002.html
 css/css-multicol/multicol-span-float-003.html
