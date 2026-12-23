@@ -1761,18 +1761,18 @@ const cut_mark: u32 = 1 << 31;
 
 /// The cell whose box cuts, for `clip` of `Scratch.clip_of` that is no clip of
 /// the tape's own, or null.
-pub fn cutCellOf(clip: u32) ?u32 {
+fn cutCellOf(clip: u32) ?u32 {
     return if (clip & cut_mark != 0) clip & ~cut_mark else null;
 }
 
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
-    /// For `own`, `open` and `top`, the element, as an index into `nodes`. For
-    /// `copy`, the clip, as `Scratch.clip_of` holds it. For `sticky`, the sticky
-    /// element, as an index into `Scratch.stickies`. For `plane_open` and
-    /// `plane_close`, the element's 3D record, as an index into the tape's
-    /// `transforms`.
+    /// For `own`, `open`, `cut`, `borders` and `top`, the element, as an index
+    /// into `nodes`. For `copy`, the clip, as an index into the tape's
+    /// `clips`. For `sticky`, the sticky element, as an index into
+    /// `Scratch.stickies`. For `plane_open` and `plane_close`, the element's
+    /// 3D record, as an index into the tape's `transforms`.
     index: u32,
     /// For `own`, what multiplies the alpha of the element's records: its
     /// opacity and that of every element around it.
@@ -1789,14 +1789,17 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
-        /// Paint the collapsed borders of the table of element `index`, faded by
-        /// `alpha`.
-        borders,
-        /// Close the innermost run open.
-        close,
+        /// Open a run that cuts what it holds at the box of a cell, and moves
+        /// nothing.
+        cut,
         /// Open the run of an anchored element, which src/scene.zig
         /// composes above every view.
         top,
+        /// Close the innermost run open.
+        close,
+        /// Paint the collapsed borders of the table of element `index`, faded by
+        /// `alpha`.
+        borders,
         /// Place what proxy `index` paints, faded by `alpha`.
         lift,
         /// Start the segment of what the view hands as lift `index`, which
@@ -1814,6 +1817,11 @@ pub const Step = struct {
         /// Close the plane that `plane_open` opened, after the last step of
         /// its element's stacking context.
         plane_close,
+
+        /// Whether it opens a run of the view's segment.
+        pub inline fn opensRun(kind: Kind) bool {
+            return @backingInt(kind) -% @backingInt(Kind.open) <= @backingInt(Kind.top) - @backingInt(Kind.open);
+        }
     };
 };
 
@@ -2272,6 +2280,17 @@ const Planner = struct {
         try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = kind, .index = index });
     }
 
+    /// Opens the run of what cuts element `n`, which `clip_of` names.
+    fn open(planner: *Planner, n: u32) Allocator.Error!void {
+        return if (cutCellOf(planner.scratch.clip_of.items[n])) |cell| planner.step(.cut, cell) else planner.step(.open, n);
+    }
+
+    /// Opens a run that cuts and moves what it holds as `clip` of `clip_of`
+    /// does.
+    fn copy(planner: *Planner, clip: u32) Allocator.Error!void {
+        return if (cutCellOf(clip)) |cell| planner.step(.cut, cell) else planner.step(.copy, clip);
+    }
+
     fn own(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         scratch.rank.items[n] = planner.next_rank;
@@ -2290,7 +2309,7 @@ const Planner = struct {
         if (plane != none) try planner.step(.plane_open, plane);
         try planner.own(n, alpha);
         const clips = scratch.clip_of.items[n] != none;
-        if (clips) try planner.step(.open, n);
+        if (clips) try planner.open(n);
         const stacked = scratch.stacked.items;
         const order = scratch.order.items;
         const first = if (n == 0) planner.root_members else stacked[scratch.member.items[n]].members;
@@ -2335,7 +2354,7 @@ const Planner = struct {
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
+            try planner.copy(scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2348,7 +2367,7 @@ const Planner = struct {
         } else {
             try planner.own(stacked.node, alpha);
             const clips = scratch.clip_of.items[stacked.node] != none;
-            if (clips) try planner.step(.open, stacked.node);
+            if (clips) try planner.open(stacked.node);
             try planner.flow(stacked.node, alpha);
             if (clips) try planner.step(.close, 0);
         }
@@ -2377,7 +2396,7 @@ const Planner = struct {
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
+            try planner.copy(scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2412,7 +2431,7 @@ const Planner = struct {
             }
             try planner.own(i, alpha);
             if (scratch.clip_of.items[i] != none) {
-                try planner.step(.open, i);
+                try planner.open(i);
                 try scratch.pending.append(scratch.gpa, ends[i]);
             }
             i += 1;
@@ -2437,7 +2456,7 @@ const Planner = struct {
             if (planner.isSkipped(c)) continue;
             try planner.own(c, alpha);
             const clips = scratch.clip_of.items[c] != none;
-            if (clips) try planner.step(.open, c);
+            if (clips) try planner.open(c);
             try planner.flowOrdered(c, alpha);
             if (clips) try planner.step(.close, 0);
         }
@@ -2485,7 +2504,7 @@ const Planner = struct {
     fn whole(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
         try planner.own(c, alpha);
         const clips = planner.scratch.clip_of.items[c] != none;
-        if (clips) try planner.step(.open, c);
+        if (clips) try planner.open(c);
         try planner.flowInLayers(c, alpha);
         if (clips) try planner.step(.close, 0);
     }
@@ -2640,15 +2659,22 @@ fn cutCells(tape: *const Tape) []const u32 {
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
 /// 2.2 Appendix E, by `plan`: an element floats, a negative margin pulls a
 /// block, a paragraph reaches out of its box, or a block over the collapsed
-/// borders around it, or a cell cuts what it holds. A tape with neither a float nor a block container pays
-/// three tests.
+/// borders around it, or a cell cuts what it holds. A tape with neither a
+/// float nor a block container pays three tests.
 pub fn isLayered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats != null and hasFloat(tape)) return true;
     if (!scratch.has_block) return false;
-    if (scratch.tables) |tables| if (tables.has_covered_borders or tables.cut.items.len != 0) return true;
+    if (scratch.has_tables and isTableLayered(scratch)) return true;
     if (scratch.may_overlap and hasPulledBlock(tape)) return true;
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
+}
+
+/// Whether a table of the last layout, whose scratch is `scratch`, paints in
+/// layers.
+noinline fn isTableLayered(scratch: *const Tape.LayoutScratch) bool {
+    const tables = scratch.tables orelse return false;
+    return tables.has_covered_borders or tables.cut.items.len != 0;
 }
 
 fn hasFloat(tape: *const Tape) bool {

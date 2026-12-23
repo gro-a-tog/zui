@@ -1828,7 +1828,7 @@ fn isHiding(tape: *const Tape) bool {
 /// float or an `order`: what takes a tape with no list of transforms out of
 /// the walk that `paint` inlines. A tape with no rare layout record pays what
 /// it paid for `isHiding` alone.
-fn isReordered(tape: *const Tape) bool {
+inline fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
     return scratch.block.hidden.items.len != 0 or position.isLayered(tape) or position.isOrdered(tape);
@@ -2447,7 +2447,7 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top);
+        runs += @intFromBool(step.kind.opensRun());
         tops += @intFromBool(step.kind == .top);
     }
     const nodes = tape.nodes.slice();
@@ -2510,20 +2510,15 @@ fn paintStacked(
         }
         const drawn: ?Rect = switch (step.kind) {
             .own => try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
-            .borders => try paintBorders(gpa, tape, out, step.index, step.alpha),
+            .cut, .borders => try paintTableStep(gpa, tape, out, &scratch.pending, step),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
-                if (position.cutCellOf(clip)) |cell| break :drawn openCut(tape, out, &scratch.pending, cell);
                 const rect = if (curves) try openCurvedClip(scene, gpa, tape, out, clip) else openClip(scene, tape, out, clip);
                 out.stacking.sources.appendAssumeCapacity(clip);
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len - 1));
                 break :drawn rect;
             },
             .copy => drawn: {
-                if (position.cutCellOf(step.index)) |cell| {
-                    _ = openCut(tape, out, &scratch.pending, cell);
-                    break :drawn null;
-                }
                 const rect = measureClip(scene, tape, step.index);
                 const placed = tape.clips.items[step.index].placed(scene.scale);
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
@@ -2881,8 +2876,8 @@ const StackedGroup = struct {
         const node = tape.decors.items[group.decor].node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own, .borders => step.index,
-            .copy => position.cutCellOf(step.index) orelse tape.clips.items[step.index].node,
+            .own, .cut, .borders => step.index,
+            .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
             // A lift's segment, the top layer and what is handed on stand
@@ -2913,10 +2908,12 @@ fn openRun(segment: *Segment, origin: Point, rect: Rect) void {
     });
 }
 
-/// Opens the run of cell `cell`, which cuts what it holds at its box and
-/// scrolls nothing, and returns that box.
-fn openCut(tape: *const Tape, out: *Segment, pending: *std.ArrayList(u32), cell: u32) Rect {
-    const rect = tape.nodes.items(.rect)[cell];
+/// Carries out `step`, a `cut` or a `borders` of `position.plan`, and returns a
+/// rectangle that holds what it paints, or null for nothing. Out of line, so
+/// that `paintStacked` holds nothing for a table in its registers.
+noinline fn paintTableStep(gpa: Allocator, tape: *const Tape, out: *Segment, pending: *std.ArrayList(u32), step: position.Step) Allocator.Error!?Rect {
+    if (step.kind == .borders) return paintBorders(gpa, tape, out, step.index, step.alpha);
+    const rect = tape.nodes.items(.rect)[step.index];
     pending.appendAssumeCapacity(@intCast(out.clips.items.len));
     openRun(out, .{}, rect);
     out.stacking.sources.appendAssumeCapacity(position.none);
@@ -2955,16 +2952,15 @@ fn paintHeldStep(
             forgetHeld(tape, step.index);
         },
         .borders => _ = try paintBorders(gpa, tape, held, step.index, step.alpha),
+        .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[step.index], position.none, false),
         .open => {
             const clip = scratch.clip_of.items[step.index];
-            if (position.cutCellOf(clip)) |cell| return openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[cell], position.none, false);
             const rect = measureClip(scene, tape, clip);
             const placed = tape.clips.items[clip].placed(scene.scale);
             const is_slot = tape.nodes.items(.kind)[step.index] == .slot;
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, clip, is_slot);
         },
         .copy => {
-            if (position.cutCellOf(step.index)) |cell| return openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[cell], position.none, false);
             const rect = measureClip(scene, tape, step.index);
             const placed = tape.clips.items[step.index].placed(scene.scale);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, step.index, false);
