@@ -121,6 +121,9 @@ has_pictures: bool = false,
 /// `Application.flow` marks, so that the cascade tracks each element's
 /// direction and mirrors the side under `rtl`.
 has_flow_relative: bool = false,
+/// The properties that a rule inherits by name and that another gives a value
+/// which reads the element's color.
+handed_colors: std.EnumSet(Style.Property) = .empty,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
 /// value that measures the element's font, a size that `calc-size()` may
@@ -275,6 +278,8 @@ pub const Rank = bitpack struct(u64) {
 
     /// The rank of the fields an element sets itself.
     pub const attached: Rank = .{ .band = .attached };
+    /// The rank that no declaration is above.
+    pub const highest: Rank = @bitCast(@as(u64, std.math.maxInt(u64)));
 
     /// The lowest rank of a normal declaration in the layer at `layer`, in
     /// a sheet whose layers all have places in the field `layer`.
@@ -782,7 +787,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
         if (application.contain.trims_start or application.contain.trims_end) break true;
     } else false;
     rules.inherits_inset = inheritsInset(rules);
-    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_legacy_box;
+    rules.handed_colors = handedColors(rules);
+    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.handed_colors.count() != 0 or rules.has_legacy_box;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
@@ -1227,6 +1233,27 @@ fn inheritsInset(rules: *const Rules) bool {
         else => {},
     };
     return false;
+}
+
+/// The properties of `handed_colors`.
+fn handedColors(rules: *const Rules) std.EnumSet(Style.Property) {
+    var colored: std.EnumSet(Style.Property) = .empty;
+    for (rules.contextual) |value| {
+        if (value.needs.contains(.color)) colored.insert(value.property);
+    }
+    // `currentcolor` in `color` is the parent's color, which computes.
+    colored.remove(.color);
+    if (colored.count() == 0) return .empty;
+    var handed: std.EnumSet(Style.Property) = .empty;
+    for (rules.applications) |application| {
+        if (rules.isInherit(application.value)) handed.insert(application.property);
+    }
+    return colored.intersectWith(handed);
+}
+
+/// Whether `value` of an application is `inherit`.
+pub fn isInherit(rules: *const Rules, value: u32) bool {
+    return value & (contextual_value | scaled_value) == 0 and rules.values[value] == .inherit;
 }
 
 /// Whether a width or a height of `rules` may be written as `calc-size()`:

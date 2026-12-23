@@ -82,6 +82,32 @@ test "currentcolor is the element's color, wherever the color comes from (css-co
     try testing.expectEqual(Color.rgb(0xff0000), app.class("foo").box.background.?);
 }
 
+test "currentcolor inherits as itself in every property but color, inside another color too (css-color-4 §resolving-other-colors)" {
+    const sheets = [_][]const u8{
+        ".outer { color: red; background-color: currentcolor } .middle, .inner { background-color: inherit }",
+        ".outer { color: red; background: currentcolor } .middle, .inner { background: inherit }",
+        ".outer { background-color: currentcolor } .middle, .inner { background: inherit }",
+        ".outer { background-color: rgb(from currentcolor r g b) } .middle, .inner { background-color: inherit }",
+    };
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("middle"), .classes = classes(&.{"middle"}) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
+        } },
+    } };
+    inline for (sheets) |sheet| {
+        var window = try open(&root, sheet ++ " .inner { color: green }");
+        defer window.deinit();
+        const outer = computed(&window, .named("outer")).background;
+        try testing.expectEqual(outer, computed(&window, .named("middle")).background);
+        try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("inner")).background);
+    }
+    // A background that names its color inherits it, and so does `color`.
+    var window = try open(&root, ".outer { color: red } .middle { color: color-mix(in srgb, currentcolor, blue); background-color: lime } .inner { color: inherit; background-color: inherit; border: 1px solid currentcolor }");
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x800080), computed(&window, .named("inner")).border_color);
+    try testing.expectEqual(Color.rgb(0x00ff00), computed(&window, .named("inner")).background);
+}
+
 test "names and functions compare in any case, and calc() and clamping resolve in the declared value (css-color-4 examples 80 to 85)" {
     const sheet =
         \\.a { background-color: pUrPlE }

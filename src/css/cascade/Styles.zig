@@ -4133,8 +4133,37 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
+    if (is_rare and rules.handed_colors.count() != 0) try inheritColors(rules, &winners, parent, computed);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
     if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
+}
+
+/// Gives an element the values that it inherits by name and that read
+/// `currentcolor`, computed with its own color, since `currentcolor`
+/// computes to itself (css-color-4 §resolving-other-colors). Out of line, as
+/// few sheets inherit such a value.
+noinline fn inheritColors(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
+    const styles = parent.styles orelse return;
+    var handed = rules.handed_colors.intersectWith(winners.set).iterator();
+    while (handed.next()) |property| {
+        if (!rules.isInherit(winners.values[@backingInt(property)])) continue;
+        var above = parent.*;
+        above.font_size = null;
+        above.font = null;
+        above.own_color = computed.color orelse parent.color;
+        while (tree.parent(parent.core, above.element)) |up| {
+            above.element = up;
+            const found = winnerBelow(rules, styles.matched.rulesOf(up), property, .highest, null, &above) orelse break;
+            if (rules.isInherit(found.value)) continue;
+            if (found.value & Rules.contextual_value == 0 or !rules.contextualOf(found.value).needs.contains(.color)) break;
+            if (valueAt(rules, found.value, &above)) |value| {
+                // A part that a shorthand names no value for is initial.
+                if (!value.isKeyword()) try computed.set(parent.arena, property, value);
+            }
+            break;
+        }
+        if (above.failure) |err| parent.failure = err;
+    }
 }
 
 /// Resolves the element's font family and weight first, and notes its
