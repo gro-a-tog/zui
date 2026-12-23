@@ -58,9 +58,9 @@ OUT = os.path.join(ROOT, ".verify", "compare")
 
 # What of a commit the build of the benchmark does not read, by the start of
 # its path. Every hidden file is among it.
-UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/compare.py", "bench/latency.py", "bench/steady.py")
+UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/baseline", "bench/compare.py", "bench/latency.py", "bench/steady.py")
 # How many binaries are kept.
-KEPT = 12
+KEPT = 20
 # How many release builds of the benchmark run at once over all checkouts,
 # and the gigabytes of memory that must be free for one to start: it takes
 # six, and one that began just before may not have taken its own yet.
