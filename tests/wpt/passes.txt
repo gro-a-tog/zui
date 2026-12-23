@@ -8288,6 +8288,7 @@ css/css-lists/counters-003.html
 css/css-lists/counters-004.html
 css/css-lists/counters-005.html
 css/css-lists/counters-006.html
+css/css-lists/counters-scope-001.html
 css/css-lists/counters-scope-004.html
 css/css-lists/foo-counter-reversed-006a.html
 css/css-lists/foo-counter-reversed-006b.html

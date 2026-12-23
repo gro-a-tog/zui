@@ -2680,7 +2680,6 @@ pub fn nextRecords(
 ) Allocator.Error!Records {
     var result: Records = .{};
     const table = s.rare(.table);
-    const lines = s.rare(.grid_lines);
     const transforms = s.rare(.transforms);
     const placement = s.rare(.placement);
     var gaps = s.flexGaps();
@@ -2689,10 +2688,9 @@ pub fn nextRecords(
     if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
         gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
-    const used = classes.overflowOf(s.overflow_x, s.overflow_y);
-    const flexbox: Tape.RareLayout = .{
+    var flexbox: Tape.RareLayout = .{
         .node = node,
-        .display = s.display.box().aligned(s.align_content),
+        .display = s.display.box(),
         .reverse = s.reverse,
         .wrap = s.wrap,
         .line_gap = gaps.line_gap.px,
@@ -2711,7 +2709,7 @@ pub fn nextRecords(
         .box_sizing = s.box_sizing,
         .float = s.float,
         .clear = s.clear,
-        .has_padding_share = (if (s.lengths) |lengths| lengths.hasPaddingShare() else false) or (Tape.RareLayout.alignsLines(s.align_content, s.display.box(), s.wrap) and !s.display.isGrid()),
+        .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
         .is_clamped = s.isClamped(),
         .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .own else .around,
         .table_layout = table.table_layout,
@@ -2725,9 +2723,14 @@ pub fn nextRecords(
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
+    if (s.align_content != .stretch) {
+        @branchHint(.unlikely);
+        if (!s.display.isGrid() and Tape.RareLayout.alignsLines(s.align_content, flexbox.display, s.wrap)) flexbox.has_padding_share = true;
+        flexbox.display = flexbox.display.aligned(s.align_content);
+    }
     const lengths = if (s.lengths == null and s.table == null and !s.hasRare(.placement)) null else try s.recordLengths(arena, placement);
-    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node }) or
-        s.align_main.isRare() or s.align_cross.isRare())
+    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or
+        s.align_main.isRare() or s.align_cross.isRare() or !flexbox.isPlain())
     {
         result.flexbox = flexbox;
         if (lengths) |found| {
@@ -2737,31 +2740,36 @@ pub fn nextRecords(
         }
     }
 
-    var record: Tape.Grid = .{
-        .node = node,
-        .column = .{ .start = lines.grid_column_start, .end = lines.grid_column_end },
-        .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
-        .justify_self = s.justify_self,
-    };
-    if (s.justify_items != .normal and s.display.box().isBlockOrPart()) record.justify_items = s.justify_items;
-    if (s.display.isGrid()) {
-        const l = s.gridLonghands();
-        const template = l.template();
-        record.subgrid = l.subgrid();
-        const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
-        record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.internTemplate(gpa, template);
+    // Most elements are no grid and name no line or area of one.
+    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto or s.justify_items != .normal) {
+        const lines = s.rare(.grid_lines);
+        var record: Tape.Grid = .{
+            .node = node,
+            .column = .{ .start = lines.grid_column_start, .end = lines.grid_column_end },
+            .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
+            .justify_self = s.justify_self,
+        };
+        if (s.justify_items != .normal and s.display.box().isBlockOrPart()) record.justify_items = s.justify_items;
+        if (s.display.isGrid()) {
+            const l = s.gridLonghands();
+            const template = l.template();
+            record.subgrid = l.subgrid();
+            const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
+            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.internTemplate(gpa, template);
+        }
+        if (current.grid) |held| {
+            record.role = held.role;
+            record.layout = held.layout;
+            record.first = held.first;
+            record.last = held.last;
+        }
+        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or record.justify_items != .auto or
+            record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
+        if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
     }
-    if (current.grid) |held| {
-        record.role = held.role;
-        record.layout = held.layout;
-        record.first = held.first;
-        record.last = held.last;
-    }
-    const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or record.justify_items != .auto or
-        record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
-    if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
 
     const has_box = s.display != .contents;
+    const used = classes.overflowOf(s.overflow_x, s.overflow_y);
     const clips = used.clip or used.scroll != .none or s.display == .none;
     const groups = clips or s.opacity != 1;
     var transform: Tape.Transform = .{
