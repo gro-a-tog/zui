@@ -147,7 +147,14 @@ pub const Plan = struct {
             if (plan.page.document.kind(@intCast(i)) != .element) continue;
             const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node });
             const position: style.Position = if (computed.placement) |placement| placement.position else .static;
-            const now: Display = .of(computed.display, computed.float, position);
+            var now: Display = .of(computed.display, computed.float, position);
+            // A `br` ends the line and makes no box, whatever a sheet displays
+            // it as, as browsers have it.
+            if (now.outer == .atomic and !now.is_out_of_flow and plan.page.document.isHtml(@intCast(i), "br")) {
+                plan.boxes[i] = plan.boxes[i].with(.{ .display = .@"inline" });
+                now = .of(.@"inline", .none, position);
+                is_changed = true;
+            }
             // A box that turns out to be positioned in flow is declared
             // again only where that changes how: the pass below says so.
             if (!now.eql(display.*)) is_changed = true;
