@@ -26,7 +26,9 @@ const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 pub const Spacing = @import("Spacing.zig");
 pub const Wrapping = @import("Wrapping.zig");
+pub const Emphasis = @import("Emphasis.zig");
 const text_wrap = style.text_wrap;
+const OverflowSides = text_wrap.text_overflow.Sides;
 const Color = geometry.Color;
 const Style = @This();
 
@@ -284,6 +286,7 @@ pub const Layers = struct {
     text_decoration_style: style.text_decoration.LineStyle = .solid,
     text_decoration_color: ?Color = null,
     text_decoration_thickness: style.text_decoration.Thickness = .auto,
+    text_decoration_inset: style.text_decoration.Inset = .zero,
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
@@ -306,6 +309,7 @@ pub const Layers = struct {
             .style = l.text_decoration_style,
             .color = l.text_decoration_color,
             .thickness = l.text_decoration_thickness,
+            .inset = l.text_decoration_inset,
             .underline_offset = l.text_underline_offset,
             .underline_position = l.text_underline_position,
             .skip_ink = l.text_decoration_skip_ink,
@@ -377,14 +381,14 @@ pub const Scrollbars = struct {
 pub const Scrolling = scroll.Properties;
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, text_spacing, text_wrap };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, text_spacing, text_wrap, emphasis };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
 fn parentOf(comptime name: Rare) ?Rare {
     return switch (name) {
         .more_layers, .scrollbars, .scrolling => .layers,
-        .text_wrap => .text_spacing,
+        .text_wrap, .emphasis => .text_spacing,
         else => null,
     };
 }
@@ -473,6 +477,18 @@ fn isClamped(s: *const Style) bool {
 pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
     const holder = if (comptime parentOf(name)) |parent| (@field(s, @tagName(parent)) orelse return false) else s;
     return @field(holder, @tagName(name)) != null;
+}
+
+/// This style of a marker with only the properties that apply to one, which
+/// are those of its text (css-lists-3 §3.1.1), and the rest as `base` has
+/// them, copied into `arena`.
+pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style) Allocator.Error!Style {
+    var result = base.*;
+    inline for (.{ "color", "font_size", "font_weight", "line_height", "text_direction", "unicode_bidi", "text_spacing" }) |name| {
+        @field(result, name) = @field(s, name);
+    }
+    try result.set(arena, .text_shadow, s.get(.text_shadow));
+    return result;
 }
 
 /// Gives this style the rare group `name` with the values `group` holds,
@@ -656,12 +672,15 @@ pub const Property = enum(u8) {
     text_decoration_style,
     text_decoration_color,
     text_decoration_thickness,
+    text_decoration_inset,
     text_underline_offset,
     text_underline_position,
     text_decoration_skip_ink,
     text_shadow,
     letter_spacing,
     word_spacing,
+    text_autospace,
+    text_autospace_size,
     text_indent,
     tab_size,
     text_transform,
@@ -692,7 +711,13 @@ pub const Property = enum(u8) {
     text_align_last,
     text_justify,
     text_overflow,
+    text_overflow_strings,
     line_clamp,
+    white_space_trim,
+    text_emphasis_style,
+    text_emphasis_color,
+    text_emphasis_position,
+    text_emphasis_skip,
     box_orient,
     scrollbar_width,
     scrollbar_color,
@@ -770,8 +795,9 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
+            .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => true,
             .scrollbar_color => true,
             else => false,
         };
@@ -798,6 +824,7 @@ pub const Property = enum(u8) {
             .inset_left => "left",
             .blend => "mix-blend-mode",
             .text_direction => "direction",
+            .text_overflow_strings => "text-overflow",
             .box_orient => "-webkit-box-orient",
             .radius_top_left => "border-top-left-radius",
             .radius_top_right => "border-top-right-radius",
@@ -876,7 +903,8 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "padding-inline-start", &.{.padding_left} },
         .{ "padding-block", &.{ .padding_top, .padding_bottom } },
         .{ "padding-inline", &.{ .padding_left, .padding_right } },
-        .{ "text-align", &.{.text_align} },
+        .{ "text-align", &.{ .text_align, .text_align_last } },
+        .{ "text-align-all", &.{.text_align} },
         .{ "direction", &.{.text_direction} },
         .{ "unicode-bidi", &.{.unicode_bidi} },
         .{ "vertical-align", &.{.vertical_align} },
@@ -1041,6 +1069,8 @@ pub const Value = union(enum) {
     revert_layer,
     /// The value as if the declaration's style rule were not there.
     revert_rule,
+    /// The parent's alignment, for a property of `text-align` alone.
+    match_parent,
     direction: style.Direction,
     align_main: style.AlignMain,
     align_cross: style.AlignCross,
@@ -1131,12 +1161,14 @@ pub const Value = union(enum) {
     decoration_lines: style.text_decoration.Lines,
     decoration_style: style.text_decoration.LineStyle,
     decoration_thickness: style.text_decoration.Thickness,
+    decoration_inset: style.text_decoration.Inset,
     underline_offset: ?style.text_decoration.Offset,
     underline_position: ?style.text_decoration.UnderlinePosition,
     skip_ink: ?style.text_decoration.SkipInk,
     /// A list of text shadows, which a parse never leaves null.
     text_shadows: ?[]const text_shadow.Shadow,
     word_spacing: ?style.Distance,
+    text_autospace: ?text.autospace.Autospace,
     text_indent: ?style.text_spacing.Indent,
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
@@ -1166,7 +1198,13 @@ pub const Value = union(enum) {
     text_align_last: ?text_wrap.AlignLast,
     text_justify: ?text_wrap.Justify,
     text_overflow: ?text_wrap.Overflow,
+    text_overflow_strings: ?*const OverflowSides,
     line_clamp: ?text_wrap.Clamp,
+    white_space_trim: ?text.white_space_trim.Trim,
+    text_emphasis_style: ?*const text.emphasis.Mark,
+    text_emphasis_color: ?Emphasis.Tint,
+    text_emphasis_position: ?text.emphasis.Position,
+    text_emphasis_skip: ?text.emphasis.Skip,
     box_orient: ?classes.BoxOrient,
     translate: ?style.Translate,
     rotate: ?style.Rotate,
@@ -1203,10 +1241,11 @@ pub const Value = union(enum) {
         return null;
     }
 
-    /// Whether it is a CSS-wide keyword, which the cascade resolves.
+    /// Whether it is a keyword that the cascade resolves: a CSS-wide one or
+    /// `match-parent`.
     pub fn isKeyword(value: Value) bool {
         return switch (value) {
-            .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule => true,
+            .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule, .match_parent => true,
             else => false,
         };
     }
@@ -1306,7 +1345,11 @@ pub const Value = union(enum) {
             .{ scroll.Behavior, .scroll_behavior },                  .{ scroll.Overscroll, .overscroll },
             .{ scroll.SnapType, .snap_type },                        .{ scroll.SnapAlign, .snap_align },
             .{ scroll.snap.Stop, .snap_stop },                       .{ ?text.LanguageSystem, .font_language_override },
-            .{ style.ClipMargin.Side, .clip_margin },
+            .{ style.ClipMargin.Side, .clip_margin },                .{ ?text.white_space_trim.Trim, .white_space_trim },
+            .{ style.text_decoration.Inset, .decoration_inset },     .{ ?*const OverflowSides, .text_overflow_strings },
+            .{ ?*const text.emphasis.Mark, .text_emphasis_style },   .{ ?Emphasis.Tint, .text_emphasis_color },
+            .{ ?text.autospace.Autospace, .text_autospace },         .{ ?text.emphasis.Position, .text_emphasis_position },
+            .{ ?text.emphasis.Skip, .text_emphasis_skip },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1835,7 +1878,7 @@ pub const Records = struct {
     fn eqlInlineAlign(a: ?*const Tape.InlineAlign, b: ?*const Tape.InlineAlign) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi;
+        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi and x.white_space_trim == y.white_space_trim;
     }
 
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
@@ -2024,8 +2067,9 @@ fn distanceOf(length: grid.Length) style.Distance {
 noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => s.getText(property),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => s.getWrap(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size => s.getText(property),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim => s.getWrap(property),
+        .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => s.getEmphasis(property),
         else => unreachable,
     };
 }
@@ -2035,7 +2079,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
 fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2049,7 +2093,7 @@ fn getText(s: *const Style, property: Property) Value {
 fn getWrap(s: *const Style, property: Property) Value {
     const group = (s.text_spacing orelse return .inherit).text_wrap orelse return .inherit;
     return switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2061,7 +2105,7 @@ fn getWrap(s: *const Style, property: Property) Value {
 /// `setText` sets one of the spacing group.
 noinline fn setWrap(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => |tag| {
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(.text_wrap) and field == null) return;
             var group = s.rare(.text_wrap).*;
@@ -2072,11 +2116,37 @@ noinline fn setWrap(s: *Style, arena: Allocator, property: Property, value: Valu
     }
 }
 
+/// The value of `property`, a property of the group of emphasis marks, as
+/// `getWrap` reads the wrapping group.
+fn getEmphasis(s: *const Style, property: Property) Value {
+    const group = s.rare(.emphasis);
+    return switch (property) {
+        inline .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => |tag| if (@field(group, @tagName(tag)) == null)
+            .inherit
+        else
+            .of(FieldOf(tag), @field(group, @tagName(tag))),
+        else => unreachable,
+    };
+}
+
+/// Sets `property`, a property of the group of emphasis marks, to `value`, as
+/// `setWrap` sets one of the wrapping group.
+noinline fn setEmphasis(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
+    switch (property) {
+        inline .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => |tag| {
+            var group = s.rare(.emphasis).*;
+            @field(group, @tagName(tag)) = if (value == .inherit) null else value.as(FieldOf(tag));
+            try s.setRare(arena, .emphasis, group);
+        },
+        else => unreachable,
+    }
+}
+
 /// Sets `property`, a property of the text's spacing group, to `value`,
 /// as `set` does. Out of line, so that its arms add nothing to `set`.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -2228,7 +2298,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient, .padding => s.getWide(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
         inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
         // A part is known here, so that it reads its side as directly as a
@@ -2280,8 +2350,9 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => try s.setText(arena, property, value),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => try s.setWrap(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size => try s.setText(arena, property, value),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim => try s.setWrap(arena, property, value),
+        .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {
@@ -2315,7 +2386,7 @@ pub fn eqlProperty(a: *const Style, b: *const Style, property: Property) bool {
     const value_b = b.get(property);
     if (std.meta.activeTag(value_a) != std.meta.activeTag(value_b)) return false;
     return switch (value_a) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => eqlApart(a, b, property),
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(a, b, property),
         inline else => |value, tag| eqlDeep(value, @field(value_b, @tagName(tag))),
     };
 }
@@ -2335,7 +2406,7 @@ pub fn hasAgentValue(s: *const Style, property: Property) bool {
     const held = &agent_values[@backingInt(property)];
     if (std.meta.activeTag(value) != std.meta.activeTag(held.*)) return false;
     return switch (value) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => eqlApart(s, &agent, property),
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(s, &agent, property),
         inline else => |own, tag| eqlDeep(own, @field(held.*, @tagName(tag))),
     };
 }
@@ -2725,6 +2796,16 @@ noinline fn keepClipMargin(s: *const Style, bars: *const Scrollbars, records: *R
     }
 }
 
+/// Adds to `records`, the next ones of the element at `node`, what the
+/// `white-space-trim` of this style discards beside and inside it.
+pub noinline fn trimRecords(s: *const Style, records: *Records, arena: Allocator, node: u32) Allocator.Error!void {
+    const trim = s.rare(.text_wrap).white_space_trim orelse return;
+    var record: Tape.InlineAlign = if (records.inline_align) |found| found.* else .{ .node = node };
+    if (trim == record.white_space_trim) return;
+    record.white_space_trim = trim;
+    records.inline_align = try Records.copyOne(arena, record);
+}
+
 /// Adds to `records`, the next ones of the element at `node`, what `contain`
 /// contains of it: its size, a formatting context, a containing block, a
 /// stacking context, and a clip (css-contain-2 §3). `current` is what the tape
@@ -2856,7 +2937,10 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         var record = own.*;
         record.node = node;
         const found = if (tape.paragraphScratch()) |paragraphs| find(Tape.InlineAlign, paragraphs.alignments.items, node) else null;
-        if (found) |i| tape.paragraphScratch().?.alignments.items[i] = record else {
+        if (found) |i| {
+            tape.paragraphScratch().?.alignments.items[i] = record;
+            if (record.white_space_trim != text.white_space_trim.Trim.none) tape.paragraphScratch().?.is_trimming = true;
+        } else {
             try tape.appendInlineAlign(gpa, record);
             moveIntoPlace(Tape.InlineAlign, tape.paragraphScratch().?.alignments.items);
         }

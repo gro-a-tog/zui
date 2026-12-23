@@ -74,36 +74,28 @@ pub const Properties = bitpack struct(u8) {
 
     /// The controls an inline box with these properties puts before its
     /// content, as the table of §2.4.2 has them: at most two, outermost
-    /// first, in `out`.
-    pub fn inlineStart(properties: Properties, out: *[2]Class) []const Class {
+    /// first.
+    pub fn inlineStart(properties: Properties) []const Class {
         const rtl = properties.direction == .right_to_left;
-        switch (properties.unicode_bidi) {
-            .normal => return out[0..0],
-            .embed => out[0] = if (rtl) .right_to_left_embedding else .left_to_right_embedding,
-            .isolate => out[0] = if (rtl) .right_to_left_isolate else .left_to_right_isolate,
-            .bidi_override => out[0] = if (rtl) .right_to_left_override else .left_to_right_override,
-            .plaintext => out[0] = .first_strong_isolate,
-            .isolate_override => {
-                out.* = if (rtl) .{ .right_to_left_isolate, .right_to_left_override } else .{ .left_to_right_isolate, .left_to_right_override };
-                return out;
-            },
-        }
-        return out[0..1];
+        return switch (properties.unicode_bidi) {
+            .normal => &.{},
+            .embed => if (rtl) &.{.right_to_left_embedding} else &.{.left_to_right_embedding},
+            .isolate => if (rtl) &.{.right_to_left_isolate} else &.{.left_to_right_isolate},
+            .bidi_override => if (rtl) &.{.right_to_left_override} else &.{.left_to_right_override},
+            .plaintext => &.{.first_strong_isolate},
+            .isolate_override => if (rtl) &.{ .right_to_left_isolate, .right_to_left_override } else &.{ .left_to_right_isolate, .left_to_right_override },
+        };
     }
 
     /// The controls an inline box with these properties puts after its
-    /// content, innermost first, in `out`.
-    pub fn inlineEnd(properties: Properties, out: *[2]Class) []const Class {
-        switch (properties.unicode_bidi) {
-            .normal => return out[0..0],
-            .embed, .bidi_override => out[0] = .pop_directional_format,
-            .isolate, .plaintext => out[0] = .pop_directional_isolate,
-            .isolate_override => {
-                out.* = .{ .pop_directional_format, .pop_directional_isolate };
-                return out;
-            },
-        }
-        return out[0..1];
+    /// content, innermost first.
+    pub fn inlineEnd(properties: Properties) []const Class {
+        return switch (properties.unicode_bidi) {
+            .normal => &.{},
+            .embed, .bidi_override => &.{.pop_directional_format},
+            .isolate, .plaintext => &.{.pop_directional_isolate},
+            .isolate_override => &.{ .pop_directional_format, .pop_directional_isolate },
+        };
     }
 
     /// The controls a block container with these properties puts around
@@ -238,8 +230,10 @@ const Run = struct {
 /// paragraph's level. `controls`, in offset order, are the controls a style
 /// places between the bytes. Leaves `levels` empty when every level is 0, so
 /// such text costs one pass. A byte of a unit X9 removes takes the level of
-/// the unit before it, as §5.2 suggests. Bytes that are not UTF-8 read as one
-/// replacement character each. Asserts that `bytes.len` fits a `u32`.
+/// the unit before it, as §5.2 suggests, or of the unit after it where it
+/// opens an embedding, whose text it then stands beside. Bytes that are not
+/// UTF-8 read as one replacement character each. Asserts that `bytes.len` fits
+/// a `u32`.
 pub fn resolve(
     gpa: Allocator,
     scratch: *Scratch,
@@ -257,13 +251,40 @@ pub fn resolve(
     try levels.resize(gpa, bytes.len);
     const units = scratch.original.items.len;
     var level = paragraph;
+    // Where the units that wait for the level of the one after them start.
+    var held: ?u32 = null;
     for (0..units) |i| {
-        if (!scratch.isRemoved(i)) level = scratch.levels.items[i];
-        const start = scratch.offsets.items[i];
+        const start = held orelse scratch.offsets.items[i];
+        if (!scratch.isRemoved(i)) {
+            level = scratch.levels.items[i];
+            held = null;
+        } else if (held != null or opensEmbedding(scratch.original.items[i])) {
+            held = start;
+            continue;
+        }
         const end = if (i + 1 < units) scratch.offsets.items[i + 1] else @as(u32, @intCast(bytes.len));
         @memset(levels.items[start..end], level);
     }
+    if (held) |start| @memset(levels.items[start..], level);
     return paragraph;
+}
+
+/// Where a style placed an isolate control before the byte at `offset`, which
+/// takes a place of its own in the order of L2 at `level`, though no byte does.
+pub const Isolate = struct {
+    offset: u32,
+    level: Level,
+};
+
+/// Appends to `out` the isolate controls among the units of the last
+/// `resolve` that no byte holds, each `start` bytes further on.
+pub fn appendIsolates(gpa: Allocator, scratch: *const Scratch, start: u32, len: u32, out: *std.ArrayList(Isolate)) Allocator.Error!void {
+    const offsets = scratch.offsets.items;
+    for (scratch.original.items, scratch.levels.items, offsets, 0..) |class, level, offset, i| {
+        if (!isIsolateControl(class)) continue;
+        const end = if (i + 1 < offsets.len) offsets[i + 1] else len;
+        if (end == offset) try out.append(gpa, .{ .offset = start + offset, .level = level });
+    }
 }
 
 /// Fills the scratch with a unit for each code point of `bytes` and each
@@ -816,17 +837,19 @@ fn isIsolateControl(class: Class) bool {
     return isIsolateInitiator(class) or class == .pop_directional_isolate;
 }
 
-fn isRemovedClass(class: Class) bool {
+fn opensEmbedding(class: Class) bool {
     return switch (class) {
         .left_to_right_embedding,
         .right_to_left_embedding,
         .left_to_right_override,
         .right_to_left_override,
-        .pop_directional_format,
-        .boundary_neutral,
         => true,
         else => false,
     };
+}
+
+fn isRemovedClass(class: Class) bool {
+    return opensEmbedding(class) or class == .pop_directional_format or class == .boundary_neutral;
 }
 
 /// L1 for one line of a paragraph: gives `levels`, one for each of the
@@ -1207,6 +1230,19 @@ test "a control that a style places opens an isolate with no character of its ow
     const override = [_]Control{ .{ .offset = 0, .class = .right_to_left_override }, .{ .offset = 3, .class = .pop_directional_format } };
     _ = try resolve(gpa, &scratch, "abc", .left_to_right, &override, &levels);
     try testing.expectEqualSlices(Level, &.{ 1, 1, 1 }, levels.items);
+}
+
+test "a control that opens an embedding takes the level of the text in it, and one that closes it too" {
+    const gpa = testing.allocator;
+    var scratch: Scratch = .empty;
+    defer scratch.deinit(gpa);
+    var levels: std.ArrayList(Level) = .empty;
+    defer levels.deinit(gpa);
+
+    // "a", a right-to-left override, "b", its end, "c", and an override
+    // with nothing in it.
+    _ = try resolve(gpa, &scratch, "a\u{202e}b\u{202c}c\u{202e}", .left_to_right, &.{}, &levels);
+    try testing.expectEqualSlices(Level, &.{ 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0 }, levels.items);
 }
 
 test reorder {

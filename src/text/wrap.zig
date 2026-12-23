@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const line_break = @import("line_break.zig");
+const white_space = @import("white_space.zig");
 const text = @import("../text.zig");
 const wrapping = @import("wrapping.zig");
 
@@ -133,18 +134,21 @@ pub const Cut = bitpack struct(u64) {
     }
 };
 
-/// The glyphs of an ellipsis in one font at one size, as the stack shaped
-/// them, with positions from 0. A row that ends in one draws them after its
-/// last glyph. It holds its glyphs in place, so that a line keeps a copy and
-/// its rows need no allocation.
+/// The glyphs of a mark that a row may end in, an ellipsis, a hyphen or a
+/// string, in one font at one size, as the stack shaped them, with positions
+/// from 0. Whoever shaped them owns them.
 pub const Ellipsis = struct {
-    glyphs: [max_len]text.ShapedGlyph,
-    len: u8,
+    glyphs: []const text.ShapedGlyph,
     /// The sum of the advances.
     width: f32,
 
-    /// The most glyphs an ellipsis has. One is usual, and three is "...".
-    pub const max_len = 3;
+    pub const empty: Ellipsis = .{ .glyphs = &.{}, .width = 0 };
+
+    pub fn fromGlyphs(glyphs: []const text.ShapedGlyph) Ellipsis {
+        var result: Ellipsis = .{ .glyphs = glyphs, .width = 0 };
+        for (glyphs) |glyph| result.width += glyph.advance;
+        return result;
+    }
 
     /// Where a row shows an ellipsis in place of the glyphs it leaves out, in the
     /// order the row reads, so that the start of a right-to-left row is at its
@@ -160,19 +164,6 @@ pub const Ellipsis = struct {
         /// as fits.
         middle,
     };
-
-    /// Asserts that `glyphs` is no longer than `max_len`.
-    pub fn fromGlyphs(glyphs: []const text.ShapedGlyph) Ellipsis {
-        assert(glyphs.len <= max_len);
-        var result: Ellipsis = .{ .glyphs = undefined, .len = @intCast(glyphs.len), .width = 0 };
-        @memcpy(result.glyphs[0..glyphs.len], glyphs);
-        for (glyphs) |glyph| result.width += glyph.advance;
-        return result;
-    }
-
-    pub fn slice(ellipsis: *const Ellipsis) []const text.ShapedGlyph {
-        return ellipsis.glyphs[0..ellipsis.len];
-    }
 };
 
 /// Keeps the first `cut.max_rows` of `cut_rows` and returns them. With an
@@ -242,7 +233,7 @@ fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: 
             right = @max(right, glyphs[end].x + glyphs[end].advance);
         }
         if (right - row.x > room + tolerance) break;
-        if (!(cluster < bytes.len and isBlank(bytes[cluster]))) {
+        if (!white_space.isHanging(bytes, cluster)) {
             result.end = end;
             result.width = right - row.x;
         }
@@ -275,7 +266,7 @@ fn shortenStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, r
         pen -= advance;
         if (right - pen > room + tolerance) break;
         start = first;
-        if (!(cluster < bytes.len and isBlank(bytes[cluster]))) kept = first;
+        if (!white_space.isHanging(bytes, cluster)) kept = first;
     }
     return .{
         .first = row.first,
@@ -555,10 +546,7 @@ pub const SegmentIterator = struct {
         while (it.index < it.opportunities.len) : (it.index += 1) {
             const opportunity = it.opportunities[it.index];
             if (!opportunity.mandatory) continue;
-            const terminator = terminatorLength(it.bytes[start..opportunity.offset]);
-            // A shaped line must hold no terminator, so a mandatory break
-            // counts only where one is there to strip.
-            if (terminator == 0) continue;
+            const terminator = terminatorLength(it.bytes[start..opportunity.offset]) orelse continue;
             defer it.index += 1;
             it.start = opportunity.offset;
             return .{
@@ -572,13 +560,15 @@ pub const SegmentIterator = struct {
     }
 };
 
-/// The length of the line terminator that `bytes` ends in, or 0.
-pub fn terminatorLength(bytes: []const u8) u32 {
-    const terminators = [_][]const u8{ "\r\n", "\n", "\r", "\x0b", "\x0c", "\u{85}", "\u{2028}", "\u{2029}" };
+/// The length of the line terminator that `bytes` ends in and that no line
+/// shows, or null for none. A vertical tab and a form feed end a line too, and
+/// have length 0, since a control character shows a glyph (css-text-3 §4).
+fn terminatorLength(bytes: []const u8) ?u32 {
+    const terminators = [_][]const u8{ "\r\n", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}" };
     for (terminators) |terminator| {
         if (std.mem.endsWith(u8, bytes, terminator)) return @intCast(terminator.len);
     }
-    return 0;
+    return if (std.mem.endsWith(u8, bytes, "\x0b") or std.mem.endsWith(u8, bytes, "\x0c")) 0 else null;
 }
 
 /// Puts the glyphs of one segment on the line, and appends the breaks inside
@@ -601,6 +591,9 @@ pub fn place(
     var x = pen;
     var content_end = pen;
     var next: usize = 0;
+    // Kept apart from the list, which the loop then reads once for each
+    // opportunity and not once for each glyph.
+    var next_offset = offsetAt(segment.opportunities, next);
     var last_cluster = segment.start;
     var is_in_text_order = true;
     for (glyphs, first_glyph..) |*glyph, index| {
@@ -609,12 +602,13 @@ pub fn place(
         if (glyph.cluster < last_cluster) is_in_text_order = false;
         last_cluster = glyph.cluster;
 
-        while (next < segment.opportunities.len and segment.opportunities[next].offset <= glyph.cluster) : (next += 1) {
-            if (segment.opportunities[next].offset != glyph.cluster) continue;
-            breaks.appendAssumeCapacity(.{ .glyph = @intCast(index), .x = x, .content_end = content_end, .mandatory = false });
+        while (next_offset <= glyph.cluster) {
+            if (next_offset == glyph.cluster) breaks.appendAssumeCapacity(.{ .glyph = @intCast(index), .x = x, .content_end = content_end, .mandatory = false });
+            next += 1;
+            next_offset = offsetAt(segment.opportunities, next);
         }
         x += glyph.advance;
-        const is_blank = glyph.cluster < bytes.len and isBlank(bytes[glyph.cluster]);
+        const is_blank = white_space.isHanging(bytes, glyph.cluster);
         if (!is_blank) content_end = x;
     }
     if (!is_in_text_order) breaks.shrinkRetainingCapacity(breaks_before);
@@ -625,6 +619,12 @@ pub fn place(
         .mandatory = true,
     });
     return x;
+}
+
+/// The offset of opportunity `index`, or one past every cluster where there
+/// is none.
+fn offsetAt(opportunities: []const line_break.Break, index: usize) u32 {
+    return if (index < opportunities.len) opportunities[index].offset else std.math.maxInt(u32);
 }
 
 /// Marks each break in `breaks`, made from `opportunities` in text order,
@@ -694,11 +694,6 @@ pub fn markSoftHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, brea
         has_any = true;
     }
     return has_any;
-}
-
-/// White space that hangs past the end of a row that wrapping cut.
-fn isBlank(byte: u8) bool {
-    return byte == ' ' or byte == '\t';
 }
 
 /// Breaks for glyphs that all advance by `advance`, as a hand would write
@@ -991,6 +986,18 @@ test "segments are shaped apart and placed on one line" {
         .{ .glyph = 6, .x = 48, .content_end = 48, .mandatory = true },
         .{ .glyph = 6, .x = 48, .content_end = 48, .mandatory = true },
     }, breaks.items);
+}
+
+test "a vertical tab ends a segment and keeps its glyph" {
+    const gpa = std.testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+
+    try testPlace(gpa, "a\x0bb", &glyphs, &breaks);
+    try std.testing.expectEqual(3, glyphs.items.len);
+    try std.testing.expectEqual(Break{ .glyph = 2, .x = 16, .content_end = 16, .mandatory = true }, breaks.items[0]);
 }
 
 test "glyphs out of text order get no breaks inside their segment" {

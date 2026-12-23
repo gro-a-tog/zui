@@ -396,6 +396,7 @@ test "a parent whose children all collapse through collapses through itself (CSS
 const Built = struct {
     tape: Tape = .empty,
 
+    const bidi = @import("../text/bidi.zig");
     const layout = @import("../layout.zig");
     const geometry = @import("../geometry.zig");
     const style = @import("../style.zig");
@@ -549,6 +550,35 @@ test "in a block that reads from right to left, the left margin gives way (CSS 2
     try built.expectRect(d, 100, 30, 50, 10);
     try built.expectRect(e, 100, 40, 80, 10);
     try built.expectRect(f, 150, 40, 30, 10);
+}
+
+test "a text of its own starts at the right of a block that reads from right to left, and wraps within it (css-text-3 §6.1)" {
+    for ([_]struct { Built.bidi.Direction, f32, Built.geometry.Rect }{
+        .{ .left_to_right, 300, .{ .x = 0, .y = 0, .w = 300, .h = 20 } },
+        .{ .right_to_left, 300, .{ .x = 50, .y = 0, .w = 250, .h = 20 } },
+        .{ .right_to_left, 100, .{ .x = 0, .y = 0, .w = 100, .h = 60 } },
+    }) |case| {
+        const direction, const width, const expected = case;
+        var built: Built = .{};
+        defer built.deinit();
+        const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = width } });
+        try built.tape.declareDirection(testing.allocator, @backingInt(root), direction);
+        const line = try built.add(.text, root, .{});
+        _ = try built.layOut(1000);
+        try testing.expectEqual(expected, built.rect(line));
+    }
+}
+
+test "a text of its own fills the room beside a float in a block that reads from right to left (CSS 2.2 §9.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .flow_root, .width = .{ .fixed = 300 } });
+    try built.tape.declareDirection(testing.allocator, @backingInt(root), .right_to_left);
+    _ = try built.box(root, .{ .float = .right, .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 } });
+    const line = try built.add(.text, root, .{});
+    _ = try built.layOut(1000);
+    try testing.expectEqual(0, built.rect(line).x);
+    try testing.expectEqual(280, built.rect(line).w);
 }
 
 test "minimums and maximums bound a block, and box_sizing counts its padding (CSS 2.2 10.4, 10.7)" {

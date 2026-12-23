@@ -1564,6 +1564,14 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
     rects[n] = .{ .x = low_x, .y = low_y, .w = @round((x + w) * scale) / scale - low_x, .h = @round((y + h) * scale) / scale - low_y };
 }
 
+/// Whether the list item of the marker `n` reads right to left, which its text
+/// inherits.
+fn isMarkerOnRight(tape: *const Tape, n: u32) bool {
+    const nodes = tape.nodes.slice();
+    if (nodes.items(.end)[n] <= n + 1 or nodes.items(.kind)[n + 1] != .text) return false;
+    return tape.texts.items[nodes.items(.payload)[n + 1]].bidi.direction == .right_to_left;
+}
+
 /// Where the margin box of the outside marker `n` of list item `item` stands
 /// so that its text's first baseline is the item's first, as WebKit places an
 /// outside marker on its item's first line box (css-lists-3 §3.4). A line box
@@ -1705,8 +1713,11 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     if (!across and !down) return .{ .x = content.x, .y = content.y };
     const nodes = tape.nodes.slice();
     // The outside marker of a list item that is no paragraph stands before
-    // the item's content box, beside its first line (css-lists-3 §3.4).
-    if (Tape.generatedOf(nodes, n) == .marker) return .{ .x = content.x - outer.w, .y = content.y };
+    // the item's border box, beside its first line (css-lists-3 §3.4).
+    if (Tape.generatedOf(nodes, n) == .marker) {
+        const item = nodes.items(.rect)[parent];
+        return .{ .x = if (isMarkerOnRight(tape, n)) item.x + item.w else item.x - outer.w, .y = content.y };
+    }
     if (isBlockContainer(tape, parent)) {
         const y = if (down) flowPosition(scratch, tape, n, parent, content) else content.y;
         const display = rareLayoutOf(tape, n).display;

@@ -16,7 +16,7 @@ fn box(comptime name: []const u8, comptime children: []const Element) Element {
 }
 
 fn expectRects(window: *const TestWindow, comptime expected: anytype) !void {
-    inline for (comptime std.meta.fieldNames(@TypeOf(expected))) |name| {
+    inline for (@typeInfo(@TypeOf(expected)).@"struct".field_names) |name| {
         const at = @field(expected, name);
         testing.expectEqual(geometry.Rect{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] }, examples.rect(window, .named(name))) catch |err| {
             std.debug.print("the element {s}\n", .{name});

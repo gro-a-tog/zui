@@ -9,6 +9,8 @@ const Allocator = std.mem.Allocator;
 const uucode = @import("uucode");
 const style = @import("../style.zig");
 const utf8 = @import("../edit/utf8.zig");
+const forms = @import("transform/forms.zig");
+const greek = @import("transform/greek.zig");
 const Transform = style.text_spacing.Transform;
 const Language = style.text_spacing.Language;
 const Condition: type = uucode.types.SpecialCasingCondition;
@@ -46,9 +48,24 @@ pub const Iterator = struct {
     /// Whether the last code point was inside a word, which a capitalized
     /// letter starts.
     is_in_word: bool = false,
+    /// Whether the last letter was the i of a Dutch word that starts with
+    /// "ij", whose j it capitalizes too.
+    is_after_dutch_i: bool = false,
+    greek: greek.State = .{},
 
     pub fn init(bytes: []const u8, transform: Transform) Iterator {
         return .{ .bytes = bytes, .transform = transform };
+    }
+
+    /// `init` for a text that stands right after `before` in its paragraph, as
+    /// that shows, whose word may go on into it (css-text-3 §2.1).
+    pub fn initAfter(before: []const u8, bytes: []const u8, transform: Transform) Iterator {
+        return .{
+            .bytes = bytes,
+            .transform = transform,
+            .is_in_word = transform.case == .capitalize and endsInWord(before),
+            .greek = .{ .is_after_cased = transform.language == .greek and endsInWord(before) },
+        };
     }
 
     /// Returns what the next code point shows as, or null at the end of
@@ -62,20 +79,32 @@ pub const Iterator = struct {
             .none => .none,
             .uppercase => .upper,
             .lowercase => .lower,
-            .capitalize => if (!it.is_in_word and isLetter(code_point)) .title else .none,
+            .capitalize => if ((!it.is_in_word and isLetter(code_point)) or it.is_after_dutch_i) .title else .none,
         };
         const context: Context = .{ .bytes = it.bytes, .start = it.index, .end = it.index + decoded.len, .language = it.transform.language };
+        it.is_after_dutch_i = case == .title and context.language == .dutch and !it.is_in_word and
+            (code_point | 0x20) == 'i' and if (context.after()) |c| (c | 0x20) == 'j' else false;
         if (case == .none) {
             mapped.code_points[0] = code_point;
             mapped.count = 1;
+        } else if (case == .upper and context.language == .greek) {
+            const shown = greek.capital(it.bytes, it.index, &it.greek, &mapped.code_points) orelse mapCase(code_point, case, context, &mapped.code_points);
+            mapped.count = @intCast(shown.len);
         } else {
             const shown = mapCase(code_point, case, context, &mapped.code_points);
             mapped.count = @intCast(shown.len);
         }
+        // The full-size kana comes first, since a half-width small one has a
+        // full-width form of its own.
+        if (it.transform.full_size_kana) {
+            for (mapped.code_points[0..mapped.count]) |*shown| shown.* = forms.fullSizeKana(shown.*);
+        }
         if (it.transform.full_width) {
             for (mapped.code_points[0..mapped.count]) |*shown| shown.* = fullWidth(shown.*);
         }
-        it.is_in_word = continuesWord(code_point, it.is_in_word);
+        // Only a text of one character is a variable of a formula.
+        if (it.transform.math_auto and decoded.len == it.bytes.len) mapped.code_points[0] = forms.mathItalic(mapped.code_points[0]);
+        it.is_in_word = continuesWord(code_point, context.after(), it.is_in_word);
         it.index += decoded.len;
         return mapped;
     }
@@ -85,6 +114,14 @@ pub const Iterator = struct {
 pub fn append(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, transform: Transform) Allocator.Error!void {
     try out.ensureUnusedCapacity(gpa, bytes.len);
     var it: Iterator = .init(bytes, transform);
+    while (it.next()) |mapped| try appendMapped(gpa, out, &mapped);
+}
+
+/// `append` for a text that stands right after the first `before` bytes of
+/// `out` in its paragraph, as `Iterator.initAfter` reads them.
+pub fn appendAfter(gpa: Allocator, out: *std.ArrayList(u8), before: usize, bytes: []const u8, transform: Transform) Allocator.Error!void {
+    try out.ensureUnusedCapacity(gpa, bytes.len);
+    var it: Iterator = .initAfter(out.items[0..before], bytes, transform);
     while (it.next()) |mapped| try appendMapped(gpa, out, &mapped);
 }
 
@@ -192,6 +229,18 @@ const Context = struct {
 
 /// What `code_point` shows as in `case`, written into `out`.
 fn mapCase(code_point: u21, case: Case, context: Context, out: *[max_mapped]u21) []const u21 {
+    if (context.language == .lithuanian) {
+        // SpecialCasing.txt keeps the dot of a small i and j under an accent,
+        // and drops it from their capitals.
+        const has_dot = context.after() != null and isAbove(context.after().?);
+        if (case == .lower and code_point == 'I' and has_dot) {
+            out[0..2].* = .{ 'i', 0x307 };
+            return out[0..2];
+        }
+        if (case != .lower and code_point == 0x307) if (context.before()) |before| {
+            if (isSoftDotted(before)) return out[0..0];
+        };
+    }
     const conditions = uucode.get(.special_casing_condition, code_point);
     var buffer: [1]u21 = undefined;
     const found: []const u21 = if (conditions.len != 0 and context.holds(conditions)) switch (case) {
@@ -212,7 +261,8 @@ fn mapCase(code_point: u21, case: Case, context: Context, out: *[max_mapped]u21)
 
 /// The full-width form of `code_point`, or itself when it has none: the
 /// forms that Unicode decomposes to ASCII and to the Latin-1 signs with
-/// `<wide>`, and the ideographic space for a space.
+/// `<wide>`, what it decomposes half-width forms to with `<narrow>`, and the
+/// ideographic space for a space.
 fn fullWidth(code_point: u21) u21 {
     return switch (code_point) {
         ' ' => 0x3000,
@@ -224,28 +274,68 @@ fn fullWidth(code_point: u21) u21 {
         0xa6 => 0xffe4,
         0xa5 => 0xffe5,
         0x20a9 => 0xffe6,
+        0xff61...0xff9f => half_width_katakana[code_point - 0xff61],
+        0xffa0 => 0x3164,
+        0xffa1...0xffbe => code_point - 0xffa1 + 0x3131,
+        0xffc2...0xffc7 => code_point - 0xffc2 + 0x314f,
+        0xffca...0xffcf => code_point - 0xffca + 0x3155,
+        0xffd2...0xffd7 => code_point - 0xffd2 + 0x315b,
+        0xffda...0xffdc => code_point - 0xffda + 0x3161,
+        0xffe8 => 0x2502,
+        0xffe9...0xffec => code_point - 0xffe9 + 0x2190,
+        0xffed => 0x25a0,
+        0xffee => 0x25cb,
         else => code_point,
     };
 }
 
+/// What each code point from U+FF61 to U+FF9F, the half-width katakana with
+/// their punctuation and marks, decomposes to.
+const half_width_katakana = blk: {
+    const shown = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン\u{3099}\u{309a}";
+    var table: [0xffa0 - 0xff61]u21 = undefined;
+    for (&table, 0..) |*to, i| to.* = std.unicode.utf8Decode3(shown[i * 3 ..][0..3].*) catch unreachable;
+    break :blk table;
+};
+
+/// Whether `code_point` is a typographic letter unit of css-text-3 §1.3: a
+/// letter or a number.
 fn isLetter(code_point: u21) bool {
     return switch (uucode.get(.general_category, code_point)) {
         .letter_uppercase, .letter_lowercase, .letter_titlecase, .letter_modifier, .letter_other => true,
+        .number_decimal_digit, .number_letter, .number_other => true,
         else => false,
     };
 }
 
-/// Whether a word goes on past `code_point`, after code points that left
-/// it inside one when `was_in_word`: a letter, a digit or a mark goes on
-/// with one, an apostrophe inside one keeps it, as in "don't", and every
-/// other character ends it, as a space and a hyphen do.
-fn continuesWord(code_point: u21, was_in_word: bool) bool {
+/// Whether a word goes on past `code_point`, which stands before `after`,
+/// after code points that left it inside one when `was_in_word`: a letter, a
+/// digit or a mark goes on with one, an apostrophe inside one keeps it, as in
+/// "don't", so does what UAX #29 lets stand between two letters, as the dot of
+/// "cancel·lar", and every other character ends it, as a space and a hyphen do.
+fn continuesWord(code_point: u21, after: ?u21, was_in_word: bool) bool {
     return switch (uucode.get(.general_category, code_point)) {
         .letter_uppercase, .letter_lowercase, .letter_titlecase, .letter_modifier, .letter_other => true,
         .number_decimal_digit, .number_letter, .number_other => true,
         .mark_nonspacing, .mark_spacing_combining, .mark_enclosing => was_in_word,
-        else => was_in_word and (code_point == '\'' or code_point == 0x2019),
+        else => was_in_word and switch (code_point) {
+            '\'', 0x2019 => true,
+            '.', ':', 0xb7, 0x5f4, 0x2018, 0x2024, 0x2027, 0xfe13, 0xfe52, 0xfe55, 0xff07, 0xff0e, 0xff1a => after != null and isLetter(after.?),
+            else => false,
+        },
     };
+}
+
+/// Whether `bytes` ends inside a word, which a letter after it goes on with.
+fn endsInWord(bytes: []const u8) bool {
+    var end = bytes.len;
+    while (end > 0) {
+        const decoded = utf8.decodeLast(bytes[0..end]);
+        if (isLetter(decoded.value)) return true;
+        if (!continuesWord(decoded.value, 'a', true)) return false;
+        end -= decoded.len;
+    }
+    return false;
 }
 
 /// Whether `code_point` is Soft_Dotted, of the letters Lithuanian keeps a
@@ -283,6 +373,31 @@ test append {
     try expectTransformed("Hello World-Wide Don't (Go) 3rd", "hello world-wide don't (go) 3rd", .{ .case = .capitalize });
     try expectTransformed("ＡＢ　１２", "AB 12", .{ .full_width = true });
     try expectTransformed("ＡＢ", "ab", .{ .case = .uppercase, .full_width = true });
+    try expectTransformed("。カ\u{3099}ㄱ→", "｡ｶﾞﾡ￫", .{ .full_width = true });
+}
+
+test "a word goes on across the texts of a paragraph and the dot between its letters" {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    try out.appendSlice(testing.allocator, "P");
+    try appendAfter(testing.allocator, &out, 1, "ass it", .{ .case = .capitalize });
+    try testing.expectEqualStrings("Pass It", out.items);
+    try expectTransformed("Cancel·lar Example.com. A", "cancel·lar example.com. a", .{ .case = .capitalize });
+    // A number that has a capital takes it, as a letter does.
+    try expectTransformed("Ⅰⅰ", "ⅰⅰ", .{ .case = .capitalize });
+}
+
+test "Dutch, Greek and Lithuanian have rules of their own" {
+    try expectTransformed("IJsland Mijn", "ijsland mijn", .{ .case = .capitalize, .language = .dutch });
+    try expectTransformed("ΕΥΦΥΪΑ Ή", "ευφυΐα ή", .{ .case = .uppercase, .language = .greek });
+    try expectTransformed("i\u{307}\u{300} i", "I\u{300} I", .{ .case = .lowercase, .language = .lithuanian });
+    try expectTransformed("I\u{300}", "i\u{307}\u{300}", .{ .case = .uppercase, .language = .lithuanian });
+}
+
+test "small kana show full-size, and a lone letter of a formula in italics" {
+    try expectTransformed("アア", "ァｧ", .{ .full_size_kana = true, .full_width = true });
+    try expectTransformed("\u{1d465}", "x", .{ .math_auto = true });
+    try expectTransformed("xy", "xy", .{ .math_auto = true });
 }
 
 test "a final sigma lowercases to the final form" {

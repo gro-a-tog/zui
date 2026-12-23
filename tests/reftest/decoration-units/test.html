@@ -12,16 +12,16 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <style id="sheet">
 /* Lengths in cap and lh, which take Inter's metrics. */
 .column { padding: 12px; gap: 8px }
-.thick { text-decoration: underline; text-decoration-thickness: 0.2cap }
+.thick { text-decoration: underline; text-decoration-thickness: 0.25cap }
 .lowered { text-decoration: underline; text-underline-offset: 0.25lh }
-.struck { font-size: 20px; text-decoration: line-through; text-decoration-thickness: 0.1cap }
+.struck { font-size: 20px; text-decoration: line-through; text-decoration-thickness: 0.125cap }
 .bar { width: 10cap; height: 1lh; background-color: #93c5fd }
 .root-bar { width: 10rcap; height: 1rlh; background-color: #fca5a5 }
 </style>
 <div class="column">
-<div class="thick"><span>An underline a fifth of a cap thick</span></div>
+<div class="thick"><span>An underline a quarter of a cap thick</span></div>
 <div class="lowered"><span>An underline a quarter of a line below</span></div>
-<div class="struck"><span>A line through a tenth of a cap, in 20px</span></div>
+<div class="struck"><span>A line through an eighth cap, in 20px</span></div>
 <div class="bar"></div>
 <div class="root-bar"></div>
 </div>

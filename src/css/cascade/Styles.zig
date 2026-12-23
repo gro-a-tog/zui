@@ -2248,11 +2248,12 @@ fn styleGenerated(
 noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared);
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
     const item: tree.Element = .{ .view = element.view, .node = parent };
-    const marker = styles.counters.markerOf(styles, core, item, slot.applicable.items);
+    const marker = styles.counters.markerOf(styles, core, item);
     if (made.content == .normal) {
-        if (marker.marker == .style and marker.marker.style == .none) return made;
+        if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
         made.use = .{ .marker = marker.marker };
     }
     slot.styled.computed.display = switch (marker.position) {
@@ -2803,6 +2804,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
+        if (styles.rules.features.contains(.white_space_trim)) try styled.computed.trimRecords(&next_records, styles.rare.allocator(), node);
         if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
@@ -3027,6 +3029,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
     try declared.setRare(arena, .text_spacing, .of(spacing.*));
     try declared.setRare(arena, .text_wrap, .of(spacing.wrapping));
+    if (spacing.emphasis) |emphasis| try declared.setRare(arena, .emphasis, .of(emphasis));
 }
 
 /// What the element `element` hands down over its parent's group `outer`:
@@ -3132,6 +3135,14 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     }
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
     made.text_box = group.scope(made.text_box, element.node);
+    if (group.emphasis) |own| {
+        const emphasis = own.over(if (made.emphasis) |inherited| inherited.* else .{});
+        made.emphasis = if (std.meta.eql(emphasis, .{})) null else kept: {
+            const kept = try arena.create(style.Emphasis);
+            kept.* = emphasis;
+            break :kept kept;
+        };
+    }
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }
@@ -3809,8 +3820,6 @@ fn put(
     outer_direction: ?bidi.Direction,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
-    // Which copy of the restyle calls it, as `restyleView` says.
-    _ = extended;
     const declared_style = &shared.declared;
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -3840,6 +3849,7 @@ fn put(
         break :next next;
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
+    if (extended and rules.features.contains(.white_space_trim)) try computed.trimRecords(&next_records, arena, node);
     if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
@@ -4343,9 +4353,35 @@ noinline fn resolveFrom(
                 at = below.value;
                 if (rank.isBelow(Rules.Rank.attached) and !isLeftWith(declared, parent, property)) return null;
             },
+            .match_parent => return if (parent.isRoot()) initialOf(property, color) else matchParent(property, parent),
             else => return value,
         }
     }
+}
+
+/// The alignment that `match-parent` gives `property`: the parent's, with
+/// `start` and `end` as the sides the parent's direction puts them on
+/// (css-text-3 §6.1). An `auto` of `text-align-last` is where the parent's
+/// last lines go.
+noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
+    const own: *const Own = parent.own orelse &.{};
+    const is_rtl = own.direction == .right_to_left;
+    const all = own.text_align.physical(is_rtl);
+    if (property == .text_align) return .of(inline_layout.TextAlign, all);
+    const last = if (parent.core.groups.spacings) |table| table.get(parent.around.spacing).wrapping.align_last else .auto;
+    const start: text_wrap.AlignLast = if (is_rtl) .right else .left;
+    const end: text_wrap.AlignLast = if (is_rtl) .left else .right;
+    return .of(?text_wrap.AlignLast, switch (last) {
+        .auto => switch (all) {
+            .center => .center,
+            .right => .right,
+            .left => .left,
+            .justify, .start, .end => start,
+        },
+        .start => start,
+        .end => end,
+        .left, .right, .center, .justify => last,
+    });
 }
 
 /// The rank that every declaration of the user agent origin is below and

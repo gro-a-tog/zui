@@ -1930,21 +1930,20 @@ fn countsUploads(comptime Renderer: type) bool {
 }
 
 /// What `font` measures on `system`, a pointer to a `text.System`, for
-/// each pixel of its size, read at a size of 100 pixels, or null when the
-/// text stack cannot match the font, which leaves a sheet's `cap`, `ch`
-/// and `lh` to wait as they did.
+/// each pixel of its size, read at a size so large that no metric rounds, or
+/// null when the text stack cannot match the font, which leaves a sheet's
+/// `cap`, `ch` and `lh` to wait as they did.
 fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
-    const metrics = system.fontMetrics(gpa, font, 100) catch return null;
-    const cap_height = system.capHeight(gpa, font, 100) catch return null;
-    // At a size whose steps of 1/64 pixel hold the font's own units, so that
-    // `8ch` is as wide as eight zeros.
-    const zero_advance = system.zeroAdvance(gpa, font, 1024) catch return null;
+    const px = 2048;
+    const metrics = system.fontMetrics(gpa, font, px) catch return null;
+    const cap_height = system.capHeight(gpa, font, px) catch return null;
+    const zero_advance = system.zeroAdvance(gpa, font, px) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
-    const size = 100 * system.text_scale;
+    const size = px * system.text_scale;
     return .{
         .cap_height = cap_height / size,
-        .zero_advance = zero_advance / (1024 * system.text_scale),
+        .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
         .descent = metrics.descent / size,
         .line_gap = metrics.line_gap / size,
