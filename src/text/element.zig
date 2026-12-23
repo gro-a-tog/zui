@@ -1532,10 +1532,10 @@ fn buildParagraph(
         const unit = shaped.units.items[u];
         if (unit.is_atomic) {
             const node = first + unit.element;
-            const size = if (unit.float != .none) geometry.Size{} else if (kinds[node] == .icon) iconSize(layouts[node]) else kept.sizes.items[unit.element - 1];
+            const size: geometry.Size = if (unit.float != .none) .{} else if (kinds[node] == .icon) iconSize(layouts[node]) else kept.sizes.items[unit.element - 1];
             const advance = if (unit.hang != 0) 0 else size.w * scale;
             const placeholder: text.ShapedGlyph = .{ .glyph = 0, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = advance, .cluster = 0 };
-            try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
+            if (unit.float != .none) try builder.addFloat(own_gpa, unit.text_start, placeholder) else try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
             u += 1;
             continue;
         }
@@ -2171,7 +2171,7 @@ noinline fn resolveSplitLevels(paragraphs: *inline_layout.Scratch, p: u32, prope
 
 /// U+FFFC, which stands for an atomic inline in a paragraph's text, as
 /// css-text-3 §5.1 has line breaking treat one.
-const object_replacement = "\u{fffc}";
+const object_replacement = inline_layout.object_replacement;
 
 /// Ends each open inline box whose last element comes before element `n`,
 /// innermost first, with an end edge where the text stands.

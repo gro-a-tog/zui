@@ -122,7 +122,7 @@ pub noinline fn gather(gpa: Allocator, tape: *const Tape, paragraphs: *inline_la
 
     for (breaks, 1..) |b, count| {
         const is_last = count == breaks.len;
-        const end = inline_layout.hangStart(shaped.text.items, glyphs, 0, b.glyph);
+        const end = inline_layout.hangStart(shaped.text.items, glyphs, units, owners, 0, b.glyph);
         if (end == 0) continue;
         const at = end - 1;
         const hanging = hangingOf(tape, node, units[owners[at]]);

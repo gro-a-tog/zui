@@ -842,6 +842,34 @@ test "a line breaks around a float as it breaks with the float left out (css-tex
     try expectLines(&word, &.{ "aaa" ++ float, "bb" });
 }
 
+test "white space before a float that ends its line is at the line's end (css-text-3 §4.1.2)" {
+    const Case = struct { []const Item, []const u8, f32, f32 };
+    const floated = " .f { float: left; width: 8px; height: 1px; clear: both } .r { padding: 0 4px }";
+    inline for ([_]Case{
+        // The float leaves 72, of which the letters take 16.
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close }, "text-align: center", 16, 36 },
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close, .{ .open = "f" }, .close }, "text-align: center", 16, 36 },
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close, .{ .text = " " } }, "text-align: center", 16, 36 },
+        .{ &.{ .{ .open = "r" }, .{ .text = "aa " }, .{ .open = "f" }, .close, .close }, "text-align: center", 24, 32 },
+        // A space that a sheet preserves takes the room it fits in, and hangs
+        // where the line wraps.
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close }, "text-align: center; white-space: pre-wrap", 24, 32 },
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close, .{ .text = "bbbbbbbb" } }, "text-align: center; white-space: pre-wrap", 16, 36 },
+        // The space at the end is none that `justify` adds room after.
+        .{ &.{ .{ .text = "aa bb " }, .{ .open = "f" }, .close, .{ .text = "cccccccc" } }, "text-align: justify", 40, 8 },
+        .{ &.{ .{ .text = "aa. " }, .{ .open = "f" }, .close }, "text-align: right; hanging-punctuation: force-end", 16, 64 },
+    }) |case| {
+        const items, const declared, const width, const offset = case;
+        var window = try open(items, ".p { width: 80px; white-space: normal; " ++ declared ++ " }" ++ floated);
+        defer window.deinit();
+        const line = keptOf(&window).lines.lines.items[0];
+        if (std.mem.eql(u8, declared, "text-align: justify")) try testing.expectEqual(32, line.stretch);
+        errdefer std.debug.print("{s}: {d} {d}\n", .{ declared, line.width, line.offset });
+        try testing.expectEqual(width, line.width);
+        try testing.expectEqual(offset, line.offset);
+    }
+}
+
 test "a forced break in an inline box gives the line it ends the height of the box, and no other (CSS 2.2 §10.8)" {
     const Case = struct { []const Item, []const f32 };
     inline for ([_]Case{

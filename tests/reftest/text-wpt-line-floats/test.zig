@@ -1,7 +1,8 @@
 //! A float after text that has no room beside it goes below its line, one that
 //! clears goes below the floats it clears (CSS 2.2 §9.5), a forced break in an
-//! inline box gives its line the height of the box (§10.8), and a block out of
-//! flow after the edge of an inline box stands below its line (§10.6.4).
+//! inline box gives its line the height of the box (§10.8), a block out of
+//! flow after the edge of an inline box stands below its line (§10.6.4), and a
+//! space before a float at the end of a line goes (css-text-3 §4.1.2).
 
 const zui = @import("zui");
 
@@ -26,6 +27,8 @@ pub fn declare(ui: *zui.Ui) void {
         .{ &.{ "line", "holds" }, &.{ .{ .class = "near" }, .{ .class = "under" }, .{ .bytes = "Lines go around both floats and then on across." } } },
         .{ &.{"line"}, &.{ .{ .bytes = "one" }, .{ .class = "tall", .bytes = "\n" }, .{ .bytes = "two" } } },
         .{ &.{"line"}, &.{ .{ .class = "edge", .inside = "out", .bytes = "one" }, .{ .bytes = "\ntwo" } } },
+        .{ &.{ "line", "center" }, &.{ .{ .bytes = "centered " }, .{ .class = "small" } } },
+        .{ &.{ "line", "right" }, &.{ .{ .bytes = "to the right " }, .{ .class = "small" } } },
     }) |case| {
         const p = ui.openParagraph(.{ .classes = classes(case[0]) }, .{});
         defer ui.closeParagraph(p);

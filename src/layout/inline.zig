@@ -589,12 +589,21 @@ pub const Content = struct {
 
     /// Whether glyph `g` is a space that leaves no room at the end of a line,
     /// in the inline boxes around it either, as a collapsible one goes there
-    /// (css-text-3 §4.1.2).
+    /// (css-text-3 §4.1.2), or the placeholder of a float.
     inline fn isRemovable(content: Content, g: u32) bool {
         const cluster = content.glyphs[g].cluster;
-        if (cluster >= content.text.len or content.text[cluster] != ' ') return false;
+        if (cluster >= content.text.len) return false;
+        if (content.text[cluster] != ' ') return isFloat(content.text, content.glyphs, content.units, content.owners, g);
         const unit = content.units[content.owners[g]];
         return !unit.keeps_spaces and !unit.holds_spaces;
+    }
+
+    /// The first of the glyphs right before `glyph` that `isRemovable` holds
+    /// for, and none before `first`, or `glyph` where there is none.
+    inline fn removableFrom(content: Content, first: u32, glyph: u32) u32 {
+        var from = glyph;
+        while (from > first and content.isRemovable(from - 1)) from -= 1;
+        return from;
     }
 
     /// Whether glyph `g` stands for a word separator, where `justify` adds
@@ -1021,7 +1030,7 @@ pub const Lines = struct {
             is_after_break = !line.is_soft;
             const is_last = index == last;
             hyphen.mark(line, room);
-            if (!line.is_soft) holdEndSpaces(content, line, room);
+            if (!line.is_soft) holdEndSpaces(content, line, line.end, room);
             const end = line.end;
             try lines.endLine(gpa, content, line, room, is_last and (is_clamped or lines.goes_on));
             line.top = top;
@@ -1418,7 +1427,7 @@ pub const Lines = struct {
                 made = wraps.next(&cutter, band.width()).?;
             }
             const is_last = cutter.isDone();
-            if (!made.is_soft) holdEndSpaces(content, &made, band.width());
+            if (!made.is_soft) holdEndSpaces(content, &made, made.end, band.width());
             const end = made.end;
             if (wraps.is_wrapped) try lines.endLine(gpa, content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
@@ -1509,6 +1518,7 @@ pub const Lines = struct {
             }
             const is_last = cutter.isDone();
             const end = made.end;
+            if (!made.is_soft) holdEndSpaces(content, &made, flowEnd(content, made), band.width());
             if (wraps.is_wrapped) try lines.endLine(gpa, content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
             const above = lines.lines.items[0 .. lines.lines.items.len - 1];
@@ -2062,14 +2072,14 @@ pub const Lines = struct {
     /// before `g`.
     inline fn penAt(content: Content, line: Line, g: u32, x: f32) f32 {
         const pen = x - line.x + line.offset;
-        return if (line.stretch == 0) pen else pen + line.stretch * separatorsBefore(content.text, content.glyphs, line, g);
+        return if (line.stretch == 0) pen else pen + line.stretch * separatorsBefore(content.text, content.glyphs, content.units, content.owners, line, g);
     }
 
     /// How many separators that `justify` adds room after `line` has before
     /// glyph `g`.
-    fn separatorsBefore(bytes: []const u8, glyphs: []const text.ShapedGlyph, line: Line, g: u32) f32 {
+    fn separatorsBefore(bytes: []const u8, glyphs: []const text.ShapedGlyph, units: []const Unit, owners: []const u32, line: Line, g: u32) f32 {
         var separators: u32 = 0;
-        for (line.first..@min(g, hangStart(bytes, glyphs, line.first, line.end))) |s| separators += @intFromBool(startsSeparator(bytes, glyphs[s].cluster));
+        for (line.first..@min(g, hangStart(bytes, glyphs, units, owners, line.first, line.end))) |s| separators += @intFromBool(startsSeparator(bytes, glyphs[s].cluster));
         return @floatFromInt(separators);
     }
 };
@@ -2165,14 +2175,14 @@ fn cover(into: *geometry.Rect, rect: geometry.Rect) void {
 }
 
 /// Widens `line`, which a forced break or the paragraph's end ends, by the
-/// white space at its end that fits in `room`, where its run holds it: a
+/// white space before glyph `end` that fits in `room`, where its run holds it: a
 /// space that a sheet preserves and lets a line wrap after hangs there
 /// only as far as it does not fit, so what fits counts in the line's
 /// width, in its alignment and in a max-content size (css-text-4 §4.3.2,
 /// phase II).
-fn holdEndSpaces(content: Content, line: *Line, room: f32) void {
-    if (line.end == line.first or !content.units[content.owners[line.end - 1]].holds_spaces) return;
-    const last = content.glyphs[line.end - 1];
+fn holdEndSpaces(content: Content, line: *Line, end: u32, room: f32) void {
+    if (end == line.first or !content.units[content.owners[end - 1]].holds_spaces) return;
+    const last = content.glyphs[end - 1];
     line.width = @max(line.width, @min(last.x + last.advance - line.x, room));
 }
 
@@ -2180,8 +2190,10 @@ fn holdEndSpaces(content: Content, line: *Line, room: f32) void {
 fn hangOf(content: Content, line: Line) f32 {
     var hang: f32 = 0;
     for (content.glyphs[contentEnd(content, line)..line.end]) |glyph| hang += glyph.advance;
-    if (hang == 0 or line.is_soft or !content.units[content.owners[line.end - 1]].holds_spaces) return hang;
-    const last = content.glyphs[line.end - 1];
+    if (hang == 0 or line.is_soft) return hang;
+    const end = flowEnd(content, line);
+    if (!content.units[content.owners[end - 1]].holds_spaces) return hang;
+    const last = content.glyphs[end - 1];
     return @max(last.x + last.advance - line.x - line.width, 0);
 }
 
@@ -2196,14 +2208,31 @@ pub fn startsSeparator(bytes: []const u8, at: u32) bool {
 /// The glyph after the last one of `line` that is not white space that
 /// hangs.
 inline fn contentEnd(content: Content, line: Line) u32 {
-    return hangStart(content.text, content.glyphs, line.first, line.end);
+    return hangStart(content.text, content.glyphs, content.units, content.owners, line.first, line.end);
 }
 
 /// `contentEnd` of the line from glyph `first` to `last`. It takes no
 /// `Content`, whose address would have each line of `Lines.layOut` copy it.
-pub fn hangStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, first: u32, last: u32) u32 {
+pub fn hangStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, units: []const Unit, owners: []const u32, first: u32, last: u32) u32 {
     var end = last;
-    while (end > first and white_space.isHanging(bytes, glyphs[end - 1].cluster)) end -= 1;
+    while (end > first and (white_space.isHanging(bytes, glyphs[end - 1].cluster) or isFloat(bytes, glyphs, units, owners, end - 1))) end -= 1;
+    return end;
+}
+
+/// Whether glyph `g` is the placeholder of a float, which is on no line
+/// (CSS 2.2 §9.5).
+inline fn isFloat(bytes: []const u8, glyphs: []const text.ShapedGlyph, units: []const Unit, owners: []const u32, g: u32) bool {
+    const cluster = glyphs[g].cluster;
+    // The first byte of the placeholder starts few other characters.
+    if (cluster >= bytes.len or bytes[cluster] != object_replacement[0]) return false;
+    return units[owners[g]].float != .none;
+}
+
+/// The glyph after the last one of `line` that is not the placeholder of a
+/// float.
+inline fn flowEnd(content: Content, line: Line) u32 {
+    var end = line.end;
+    while (end > line.first and isFloat(content.text, content.glyphs, content.units, content.owners, end - 1)) end -= 1;
     return end;
 }
 
@@ -2216,9 +2245,7 @@ inline fn stretchEnd(content: Content, line: Line) u32 {
 /// The first of the collapsible spaces that go at the end of `line`, or its
 /// end where none does.
 inline fn removedFrom(content: Content, line: Line) u32 {
-    var from = line.end;
-    while (from > line.first and content.isRemovable(from - 1)) from -= 1;
-    return from;
+    return content.removableFrom(line.first, line.end);
 }
 
 /// The advances of the glyphs of `glyphs` from `from` up to `end`.
@@ -2244,7 +2271,7 @@ fn clusterEnd(content: Content, line: Line, room: f32, keeps_space: bool) wrap.B
             right = @max(right, content.glyphs[next].x + content.glyphs[next].advance);
         }
         if (right - line.x > room + wrap.tolerance) break;
-        if (keeps_space or !white_space.isHanging(content.text, cluster)) {
+        if (keeps_space or !(white_space.isHanging(content.text, cluster) or isFloat(content.text, content.glyphs, content.units, content.owners, g))) {
             end = next;
             width = right - line.x;
         }
@@ -2599,6 +2626,10 @@ fn lineAlign(text_align: TextAlign, wrapping: text_wrap.Wrapping, is_last: bool)
 
 /// U+00AD, after which a line may break and show a hyphen.
 const soft_hyphen = "\u{ad}";
+
+/// The text that stands for a float or an atomic inline among the runs of a
+/// paragraph.
+pub const object_replacement = "\u{fffc}";
 
 /// How far a line starts in from its paragraph's start edge.
 const LineIndent = struct {
@@ -3075,6 +3106,16 @@ pub const Builder = struct {
         if (builder.keeps_offsets) try keepOffsets(shaped, gpa, glyphs);
     }
 
+    /// Appends the placeholder of a float at byte `offset`. It is no content of
+    /// a line, so the white space before it hangs where the line ends after it.
+    pub fn addFloat(builder: *Builder, gpa: Allocator, offset: u32, placeholder: text.ShapedGlyph) Allocator.Error!void {
+        // The edges and the opportunities before the float may add content.
+        try builder.reach(gpa, offset, @intCast(builder.shaped.glyphs.items.len));
+        const content_end = builder.content_end;
+        try builder.addItem(gpa, offset, &.{placeholder});
+        builder.content_end = content_end;
+    }
+
     /// Appends how far each of `glyphs`, an item as the stack shaped it,
     /// stands off its pen. An edge moves the pen and the glyph alike.
     fn keepOffsets(shaped: *Shaped, gpa: Allocator, glyphs: []const text.ShapedGlyph) Allocator.Error!void {
@@ -3131,9 +3172,7 @@ pub const Builder = struct {
     /// §4.1.2).
     fn removableBefore(builder: *const Builder, glyph: u32) f32 {
         const view = builder.shaped.content();
-        var from = glyph;
-        while (from > 0 and view.isRemovable(from - 1)) from -= 1;
-        return advancesIn(view.glyphs, from, glyph);
+        return advancesIn(view.glyphs, view.removableFrom(0, glyph), glyph);
     }
 
     /// Where the line after a forced break before glyph `glyph` starts: before
@@ -3508,7 +3547,8 @@ pub const Kept = struct {
     pub fn isOpen(kept: *const Kept, box: Box) bool {
         const last = kept.lines.lines.getLastOrNull() orelse return false;
         if (box.end <= last.end) return false;
-        return hangStart(kept.shaped.text.items, kept.shaped.glyphs.items, last.first, box.end) > last.end;
+        const shaped = &kept.shaped;
+        return hangStart(shaped.text.items, shaped.glyphs.items, shaped.units.items, shaped.owners.items, last.first, box.end) > last.end;
     }
 
     /// `Scratch.takeWidth` of a paragraph that `flow_width` may tell another
