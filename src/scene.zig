@@ -6606,7 +6606,9 @@ noinline fn paintSpatial(
 /// establishes a context, and each transformed element in it, draws into a
 /// plane of its own. A transformed element in no context draws through its
 /// transform alone, and a context inside a plane it is not part of draws
-/// flat into that plane.
+/// flat into that plane. An element that an effect draws as a group
+/// flattens what is inside it, whatever its `transform-style` ("Grouping
+/// property values").
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
@@ -6628,7 +6630,7 @@ fn placePlanes(tape: *Tape) void {
         }
         const parent = parents[declared.node];
         const is_participant = parent != declared.node and if (tape.transformOf(parent)) |found|
-            transforms[found].style == .preserve_3d
+            transforms[found].style == .preserve_3d and !isGrouping(tape, parent)
         else
             false;
         // An element whose transition or animation moves its transform has
@@ -6639,12 +6641,18 @@ fn placePlanes(tape: *Tape) void {
         declared.plane = none;
         declared.role = if (is_participant)
             (if (is_transformed or declared.backface == .hidden) .participant else .none)
-        else if (declared.style == .preserve_3d or is_transformed)
+        else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node)))
             (if (innermost == none) .root else .flattened)
         else
             .none;
         if (declared.role != .none) innermost = @intCast(i);
     }
+}
+
+/// Whether an effect draws the element at `node` as one picture.
+fn isGrouping(tape: *const Tape, node: u32) bool {
+    const found = tape.decorOf(node) orelse return false;
+    return tape.decors.items[found].effect.isContext();
 }
 
 /// The elements of `tape` whose `display` is `none` and that are inside no
