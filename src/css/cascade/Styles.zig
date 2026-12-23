@@ -3322,16 +3322,17 @@ pub const Parent = struct {
     }
 
     /// What `rareContextOf` finds.
-    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes, .container });
+    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes, .container, .siblings });
 
     /// `contextOf` for a value that needs the element's color scheme and
-    /// the accent, its attributes or its containers, or in a sheet that
-    /// measures fonts (`Rules.has_font_metrics`), whose metrics are then of
-    /// the element's own font and of the root's.
+    /// the accent, its attributes, its containers or its siblings, or in a
+    /// sheet that measures fonts (`Rules.has_font_metrics`), whose metrics
+    /// are then of the element's own font and of the root's.
     noinline fn rareContextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
         const property = value.property;
         if (value.needs.contains(.attributes)) styles.resolver.declared = parent.attributed();
-        if (value.needs.contains(.container)) styles.resolver.container = parent.units();
+        if (value.needs.contains(.container)) styles.resolver.place.container = parent.units();
+        if (value.needs.contains(.siblings)) styles.resolver.place.siblings = tree.positionOf(parent.core, parent.element);
         var own = parent.core.font_proportions;
         var root = own;
         if (styles.rules.has_font_metrics) {

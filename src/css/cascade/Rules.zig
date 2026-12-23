@@ -521,9 +521,15 @@ pub const Need = enum {
     /// The sizes of the element's query containers, for `cqw` and its kin
     /// in a value that `query.Units.Scaled` cannot blend.
     container,
+    /// The element's place among its siblings, for `sibling-index()` and
+    /// `sibling-count()`.
+    siblings,
 };
 
 pub const Needs = std.EnumSet(Need);
+
+/// What tells apart two elements of the same rules and the same parent.
+const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
 
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
@@ -562,6 +568,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 .substitution => needs.insert(.customs),
                 .attribute => needs.setUnion(.initMany(&.{ .customs, .attributes })),
                 .scheme => needs.insert(.scheme),
+                .siblings => needs.insert(.siblings),
                 // A `media()` test of `if()` reads the window's size and
                 // the user's preferences.
                 .window => needs.setUnion(.initMany(&.{ .viewport, .scheme })),
@@ -584,11 +591,19 @@ pub fn systemColorOf(property: Style.Property, raw: []const u8) ?css_color.Syste
 }
 
 /// What a function that `needsOf` knows needs of the element.
-const Function = enum { substitution, attribute, scheme, window };
+const Function = enum { substitution, attribute, scheme, window, siblings };
 
 const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{ "var", .substitution }, .{ "if", .substitution }, .{ "attr", .attribute }, .{ "light-dark", .scheme }, .{ "media", .window },
+    .{ "var", .substitution },       .{ "if", .substitution },        .{ "attr", .attribute }, .{ "light-dark", .scheme }, .{ "media", .window },
+    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings },
 });
+
+/// Which count of the element's siblings the function token `raw` opens
+/// (css-values-5 §tree-counting), or null for another function.
+pub fn siblingCounter(raw: []const u8) ?enum { index, count } {
+    if (functionOf(raw) != .siblings) return null;
+    return if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "sibling-index")) .index else .count;
+}
 
 /// What the function token `raw`, its name and `(`, needs, or null for a
 /// function that needs nothing of its own. A name with an escape is
@@ -968,8 +983,8 @@ pub const Feature = enum {
     /// or `hyphenate-character`, which each element puts into the spacing of
     /// its texts with the language of its `lang`.
     hyphenation,
-    /// A value holds an `attr()`, which two elements of the same rules may
-    /// read otherwise.
+    /// A value holds an `attr()`, or counts siblings, which two elements of
+    /// the same rules may read otherwise.
     attributes,
 };
 
@@ -993,7 +1008,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .hyphenation => hyphenation.isUsedBy(rules),
         .attributes => for (rules.contextual) |contextual| {
-            if (contextual.needs.contains(.attributes)) break true;
+            if (contextual.needs.intersectWith(needs_of_one).count() != 0) break true;
         } else for (rules.custom_applications) |custom| {
             if (attributes.holdsAttr(rules.sheet.tokens[custom.value.start..custom.value.end], rules.sheet.source)) break true;
         } else false,
@@ -1454,11 +1469,11 @@ pub fn contextualOf(rules: *const Rules, value: u32) Contextual {
 }
 
 /// Whether one of `entries` has a value that reads an attribute of the
-/// element.
+/// element, or its place among its siblings.
 pub fn readsAttributes(rules: *const Rules, entries: []const u32) bool {
     for (entries) |entry| for (rules.applicationsOf(entry)) |application| {
         if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
-        if (rules.contextualOf(application.value).needs.contains(.attributes)) return true;
+        if (rules.contextualOf(application.value).needs.intersectWith(needs_of_one).count() != 0) return true;
     };
     return false;
 }
@@ -1716,6 +1731,8 @@ const Builder = struct {
     has_scheme_customs: bool = false,
     /// Whether a custom property's value holds a container query unit.
     has_container_customs: bool = false,
+    /// Whether one counts the element's siblings.
+    has_sibling_customs: bool = false,
     has_container_units: bool = false,
     has_control_colors: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
@@ -2129,6 +2146,7 @@ const Builder = struct {
             if (needs.contains(.viewport)) b.has_viewport_customs = true;
             if (needs.contains(.scheme)) b.has_scheme_customs = true;
             if (needs.contains(.container)) b.has_container_customs = true;
+            if (needs.contains(.siblings)) b.has_sibling_customs = true;
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -2347,6 +2365,9 @@ const Builder = struct {
                     const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
+                    // The class reads no count of siblings, which then
+                    // waits as well.
+                    const waits = reasons[class] == .context or (reasons[class] == .value and needsOf(tokens, b.sheet.source, .color).contains(.siblings));
                     for (longhands) |property| {
                         if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
                             try b.add(property, declaration.important, order, value);
@@ -2360,7 +2381,7 @@ const Builder = struct {
                             try b.add(property, declaration.important, order, .initial);
                             continue;
                         }
-                        if (reasons[class] != .context) continue;
+                        if (!waits) continue;
                         const needs = needsOf(tokens, b.sheet.source, property);
                         if (needs.count() == 0) continue;
                         try b.addContextual(property, declaration.important, order, @intCast(d), needs, longhands.len > 1);
@@ -2503,6 +2524,7 @@ const Builder = struct {
         var all = needs;
         if (b.has_scheme_customs and needs.contains(.customs)) all.insert(.scheme);
         if (b.has_container_customs and needs.contains(.customs)) all.insert(.container);
+        if (b.has_sibling_customs and needs.contains(.customs)) all.insert(.siblings);
         try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = all, .is_shorthand = is_shorthand });
         try b.applications.append(b.gpa, .{
             .property = property,
@@ -2660,6 +2682,7 @@ const SupportsDecider = struct {
         if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
         // Only an element decides what a `var()` stands for.
         if (css_values.hasVar(tokens, sheet.source)) return decider.parses(raw, sheet.rangeText(value));
+        if (needsOf(tokens, sheet.source, .color).contains(.siblings)) return decider.compilesCounted(raw, sheet, tokens);
         return decider.compiles(raw, sheet.rangeText(value));
     }
 
@@ -2717,6 +2740,25 @@ const SupportsDecider = struct {
         };
         defer parsed.deinit(decider.gpa);
         return parsed.declarations.len == 1;
+    }
+
+    /// `compiles` of `tokens` with a number for each count of siblings.
+    noinline fn compilesCounted(decider: *SupportsDecider, name: []const u8, sheet: *const Sheet, tokens: []const Token) bool {
+        var value: std.Io.Writer.Allocating = .init(decider.gpa);
+        defer value.deinit();
+        var is_counter = false;
+        for (tokens) |token| {
+            const raw = token.loc.slice(sheet.source);
+            if (token.tag == .function and siblingCounter(raw) != null) {
+                is_counter = true;
+            } else if (!is_counter) {
+                value.writer.writeAll(raw) catch return decider.fail();
+            } else if (token.tag == .r_paren) {
+                is_counter = false;
+                value.writer.writeAll("1") catch return decider.fail();
+            } else if (token.tag != .whitespace) return false;
+        }
+        return decider.compiles(name, value.written());
     }
 
     /// Whether `name: value` reads as a class's declaration that zui maps.

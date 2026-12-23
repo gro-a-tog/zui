@@ -17,6 +17,7 @@ const fonts = @import("../fonts.zig");
 const geometry = @import("../../geometry.zig");
 const Weight = @import("../../text.zig").Font.Weight;
 const registered = @import("../registered.zig");
+const tree = @import("../tree.zig");
 const Tape = @import("../../Tape.zig");
 const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
@@ -53,9 +54,8 @@ scratch: ?std.heap.ArenaAllocator = null,
 /// What the element whose value `resolve` computes declares, where the value
 /// holds an `attr()`.
 declared: Tape.Declared = .{},
-/// What container query units measure for that element, where the value
-/// needs them.
-container: query.Units = .{ .sizes = @splat(0) },
+/// Where that element stands, where the value needs to know.
+place: Place = .{},
 /// How many values were built from holes.
 filled: u64 = 0,
 /// The lists of families and of features that substituted values name,
@@ -104,6 +104,15 @@ pub const Outcome = union(enum) {
     /// A value zui cannot compute, such as a percentage of padding, which
     /// leaves the property to the declarations below it.
     skip,
+};
+
+/// What only the tree around an element tells, which few values need.
+pub const Place = struct {
+    /// What container query units measure for the element.
+    container: query.Units = .{ .sizes = @splat(0) },
+    /// What `sibling-index()` and `sibling-count()` are (css-values-5
+    /// §tree-counting).
+    siblings: tree.Position = .{ .index = 1, .count = 1 },
 };
 
 /// What an element knows that a contextual value may need.
@@ -237,7 +246,8 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
         if (Customs.keywordOf(tokens, source)) |keyword| return .{ .value = keyword };
     }
     var key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context, weight) };
-    if (needs.contains(.container)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.container.sizes));
+    if (needs.contains(.container)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.container.sizes));
+    if (needs.contains(.siblings)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.siblings));
     if (resolver.memo.get(key)) |outcome| return outcome;
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
     const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context, weight);
@@ -364,7 +374,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();
-    const is_written = write(&out.writer, sheet, source, contextual, tokens, context, resolver.container, weight) catch return error.OutOfMemory;
+    const is_written = write(&out.writer, sheet, source, contextual, tokens, context, &resolver.place, weight) catch return error.OutOfMemory;
     if (!is_written) return .skip;
     const invalid: Outcome = if (has_substituted) .unset else .skip;
     const written = out.written();
@@ -412,10 +422,10 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
 /// the place of what they need, and a NUL after it. Returns false when the
 /// element cannot give a unit what it needs, such as `cap` with no metrics
 /// of its font.
-fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, container: query.Units, weight: Weight) std.Io.Writer.Error!bool {
+fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     try writer.print(".d {{ {s}: ", .{sheet.propertyName(declaration)});
-    if (!try writeValue(writer, source, contextual.property, tokens, context, container, weight)) return false;
+    if (!try writeValue(writer, source, contextual.property, tokens, context, place, weight)) return false;
     try writer.writeAll(" }\n\x00");
     return true;
 }
@@ -425,7 +435,7 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
 /// picks is written in its place, with what it needs in turn put in place.
 /// An empty comment keeps apart two tokens that no source holds side by
 /// side (css-syntax-3 §9).
-fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, container: query.Units, weight: Weight) std.Io.Writer.Error!bool {
+fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
     const is_font_percent = property == .font_size or property == .line_height;
     var i: usize = 0;
@@ -436,7 +446,7 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
         switch (token.tag) {
             .dimension => if (css_values.Numeric.fromToken(token, source)) |numeric| {
                 if (query.Units.Basis.of(numeric.unit)) |basis| {
-                    try writer.print("{d}px", .{numeric.value * container.sizes[@backingInt(basis)] / 100});
+                    try writer.print("{d}px", .{numeric.value * place.container.sizes[@backingInt(basis)] / 100});
                     continue;
                 }
                 if (numeric.unit.stage() == .restyle) {
@@ -481,10 +491,19 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
             .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "light-dark")) {
                 if (lightDarkArguments(tokens, i)) |arguments| {
                     const chosen = if (context.scheme == .light) arguments.light else arguments.dark;
-                    if (!try writeValue(writer, source, property, tokens[chosen.start..chosen.end], context, container, weight)) return false;
+                    if (!try writeValue(writer, source, property, tokens[chosen.start..chosen.end], context, place, weight)) return false;
                     i = arguments.end;
                     continue;
                 }
+            } else if (Rules.siblingCounter(raw)) |counter| {
+                const end = if (i + 1 < tokens.len and tokens[i + 1].tag == .whitespace) i + 2 else i + 1;
+                if (end >= tokens.len or tokens[end].tag != .r_paren) return false;
+                try writer.print("{d}", .{switch (counter) {
+                    .index => place.siblings.index,
+                    .count => place.siblings.count,
+                }});
+                i = end;
+                continue;
             },
             .whitespace => {
                 try writer.writeByte(' ');
