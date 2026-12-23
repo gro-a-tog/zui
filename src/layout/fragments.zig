@@ -2530,22 +2530,23 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
     const past = end.bottom - first.start - count * @max(row.height, least_height);
     const step = @max(past / count, if (row.shortage < inf) @min(row.shortage, past) else 0);
     if (step <= tolerance) return;
-    if (row.height + tolerance < row.limit) return growTo(walk, c, @max(row.height + step, (end.bottom - first.start) / count));
+    if (row.height + tolerance < row.limit) return growTo(walk, c, marks[0][1] - 1, @max(row.height + step, (end.bottom - first.start) / count));
     // The columns around that hold them to their height grow first.
-    var holder = c;
-    while (holder.outer != none) {
-        holder = &all[holder.outer];
+    at = flow;
+    for (marks[1..@max(depth, 1)]) |mark| {
+        at = cut.places.items[all[at].node].flow;
+        const holder = &all[at];
         if (holder.declared.column_fill != .balance) return;
-        const held = holder.rows.items[holder.rows.items.len - 1];
-        if (held.height + tolerance < held.limit) return growTo(walk, holder, held.height + step);
+        const held = holder.rows.items[mark[1] - 1];
+        if (held.height + tolerance < held.limit) return growTo(walk, holder, mark[1] - 1, held.height + step);
     }
 }
 
-/// Has the last row of columns of `c` stand at least `height` high in the
+/// Has row `r` of the columns of `c` stand at least `height` high in the
 /// passes that follow.
-fn growTo(walk: *Walk, c: *Container, height: f32) void {
+fn growTo(walk: *Walk, c: *Container, r: usize, height: f32) void {
     c.floor = height;
-    c.floor_row = @intCast(c.rows.items.len - 1);
+    c.floor_row = @intCast(r);
     walk.scratch.is_changed = true;
 }
 
@@ -3002,6 +3003,16 @@ test "balanced columns grow until what is out of flow ends in one of them" {
     const around: Tree = .{ .box = .{ .display = .block, .position = .relative }, .of = &.{out} };
     try expectCut(&.{ &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 40 } }, &.{.{ 100, 40, 100, 0 }}, &.{ .{ 100, 40, 50, 20 }, .{ 200, 0, 50, 60 }, .{ 300, 0, 50, 20 } } }, .block(.{ .height = .{ .fixed = 60 } }, &two, &.{ .high(100), around }));
     try expectCut(&.{ &.{.{ 0, 0, 100, 100 }}, &.{.{ 0, 100, 100, 0 }}, &.{.{ 100, 0, 50, 100 }} }, .block(.{}, &two, &.{ .kept(100), around }));
+    // Those around grow first where they hold the inner ones to their height.
+    const one: style.Lengths = .{ .columns = .{ .column_count = 1 } };
+    const inner: Tree = .block(.{}, &two, &.{ .kept(100), .kept(100), around });
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 200 }},
+        &.{.{ 0, 0, 100, 100 }},
+        &.{.{ 0, 100, 100, 100 }},
+        &.{.{ 0, 200, 100, 0 }},
+        &.{.{ 100, 0, 50, 100 }},
+    }, .block(.{}, &one, &.{inner}));
 }
 
 test "a relative offset moves each fragment after the break, css-break-3 §5.1" {
