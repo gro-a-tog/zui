@@ -3614,10 +3614,6 @@ css/CSS2/tables/table-anonymous-objects-075.xht
 css/CSS2/tables/table-anonymous-objects-076.xht
 css/CSS2/tables/table-anonymous-objects-077.xht
 css/CSS2/tables/table-anonymous-objects-078.xht
-css/CSS2/tables/table-anonymous-objects-081.xht
-css/CSS2/tables/table-anonymous-objects-082.xht
-css/CSS2/tables/table-anonymous-objects-083.xht
-css/CSS2/tables/table-anonymous-objects-084.xht
 css/CSS2/tables/table-anonymous-objects-087.xht
 css/CSS2/tables/table-anonymous-objects-088.xht
 css/CSS2/tables/table-anonymous-objects-089.xht
