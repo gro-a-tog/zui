@@ -108,6 +108,9 @@ pub const Plan = struct {
     /// Whether the viewport has taken the `overflow` of the root or the body,
     /// if one gives it any.
     is_viewport_known: bool = false,
+    /// Whether the page's sheet names `:empty`, which white space that no
+    /// line shows keeps from matching.
+    asks_empty: bool,
 
     pub const no_node = std.math.maxInt(u32);
 
@@ -135,7 +138,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -427,7 +430,10 @@ const Walk = struct {
         while (children.next()) |child| switch (walk.classOf(child)) {
             .inline_level => has_inline = true,
             .block_level => has_block = true,
-            .space, .neutral => {},
+            .space => if (walk.plan.asks_empty) {
+                has_inline = true;
+            },
+            .neutral => {},
         };
         if (has_inline and !has_block) {
             const opened = walk.openParagraph(node);

@@ -204,10 +204,12 @@ test "the typed child-indexed pseudo-classes match as the examples of Selectors 
     }, "tr > td:last-of-type {}", &.{"2"});
 }
 
-test ":root, :scope and :empty match as Selectors Level 4 says" {
+test ":root and :scope match as Selectors Level 4 says, and white space keeps an element from :empty as Level 3 says" {
     var outline: Outline = try .init(testing.allocator, &.{
         .{ .depth = 0, .tag = "html", .name = "html" },
         .{ .depth = 1, .tag = "p", .name = "bare" },
+        .{ .depth = 1, .tag = "p", .name = "no-bytes" },
+        .{ .depth = 2, .text = "" },
         .{ .depth = 1, .tag = "p", .name = "space" },
         .{ .depth = 2, .text = " " },
         .{ .depth = 1, .tag = "p", .name = "spaces" },
@@ -226,10 +228,11 @@ test ":root, :scope and :empty match as Selectors Level 4 says" {
     // Overview.bs:2917: with no scoping root, `:scope` is `:root`.
     try outline.expect(":root {}", &.{"html"});
     try outline.expect(":scope > div {}", &.{ "text", "element", "nbsp", "slot" });
-    // §the-empty-pseudo, Overview.bs:3778 and :3789: a `p` with nothing or
-    // white space in it is empty, and a `div` with text, an element or a
-    // no-break space is not. A slot holds the first element of its view.
-    try outline.expect("p:empty {}", &.{ "bare", "space", "spaces", "inner", "mounted" });
+    // selectors-3 §empty-pseudo: a `p` with nothing in it is empty, and one
+    // with white space, or a `div` with text or an element, is not. A slot
+    // holds the first element of its view.
+    try outline.expect("p:empty {}", &.{ "bare", "no-bytes", "inner", "mounted" });
+    try outline.expect("p:not(:empty) {}", &.{ "space", "spaces" });
     try outline.expect("div:empty {}", &.{});
 }
 
