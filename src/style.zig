@@ -347,7 +347,7 @@ pub const AlignMain = enum(u8) {
     /// Whether it takes more than the direction of its container to
     /// resolve, which only an element with a rare layout does.
     pub fn isRare(alignment: AlignMain) bool {
-        return @backingInt(alignment) >= @backingInt(AlignMain.start_safe);
+        return @backingInt(alignment) >= @backingInt(AlignMain.center_unsafe);
     }
 };
 
@@ -386,13 +386,6 @@ pub const AlignCross = enum(u8) {
 
     /// Whether only an element with a rare layout resolves it.
     pub fn isRare(alignment: AlignCross) bool {
-        return @backingInt(alignment) >= @backingInt(AlignCross.fill);
-    }
-
-    /// Whether a child larger than its line runs past both ends or the
-    /// start, for an alignment that is not rare.
-    pub inline fn isUnsafe(alignment: AlignCross) bool {
-        std.safety.assert(!alignment.isRare());
         return @backingInt(alignment) >= @backingInt(AlignCross.center_unsafe);
     }
 
