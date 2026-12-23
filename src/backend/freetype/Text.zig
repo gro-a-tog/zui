@@ -3171,6 +3171,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
         .embolden = if (face.made.bold) madeBoldStrength(size) else 0,
         .slant = face.made.slant,
+        .is_darkened = stack.is_darkened and !face.is_undarkened,
     });
     const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
     if (bitmap.width == 0 or bitmap.height == 0) {
@@ -3933,6 +3934,34 @@ test "a darkened glyph covers more than a plain one at 12 pixels, and is the pla
             12 => try testing.expect(darkened_ink * 100 > plain_ink * 105),
             else => try testing.expectEqual(plain_ink, darkened_ink),
         }
+    }
+}
+
+test "a darkened glyph covers no pixel column that the plain one leaves bare" {
+    const gpa = testing.allocator;
+    var darkened: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer darkened.deinit();
+    var plain: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .stem_darkening = false });
+    defer plain.deinit();
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    const font = try darkened.matchFont(.{});
+    try testing.expectEqual(font, try plain.matchFont(.{}));
+    for ([_]f32{ 12, 14, 16, 20 }) |px| {
+        glyphs.clearRetainingCapacity();
+        // Each has room at its left to give. An `o` of 20 pixels fills its
+        // columns from edge to edge, and takes one more.
+        try darkened.shape(gpa, "Hled", font, px, .left_to_right, &glyphs);
+        for (glyphs.items) |glyph| for (0..4) |quarter| {
+            const key: text.GlyphKey = .{ .font = font, .glyph = glyph.glyph, .size = text.GlyphKey.sizeFromPixels(px), .subpixel_x = @intCast(quarter) };
+            const plain_image = try plain.rasterize(gpa, key, &bitmap);
+            const image = try darkened.rasterize(gpa, key, &bitmap);
+            try testing.expectEqual(plain_image.bearing_x, image.bearing_x);
+            try testing.expectEqual(plain_image.width, image.width);
+        };
     }
 }
 
