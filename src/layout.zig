@@ -9453,6 +9453,8 @@ test "a table that is a flex item is no smaller than its columns, and one of fix
     const share_row = try append(&tape, .box, share, .{ .display = .table_row });
     const share_cell = try append(&tape, .box, share_row, .{ .display = .table_cell });
     _ = try append(&tape, .box, share_cell, fixed(50, 10));
+    const bare_holder = try append(&tape, .box, root, .{ .display = .block, .float = .left });
+    const bare = try append(&tape, .box, bare_holder, .{ .display = .table, .table_layout = .fixed, .width = .{ .percent = 1 }, .height = .{ .fixed = 20 } });
 
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
 
@@ -9460,6 +9462,9 @@ test "a table that is a flex item is no smaller than its columns, and one of fix
     try std.testing.expectEqual(150, rects[@backingInt(table)].w);
     try std.testing.expectEqual(300, rects[@backingInt(holder)].w);
     try std.testing.expectEqual(300, rects[@backingInt(share)].w);
+    // A table with nothing in it is one too.
+    try std.testing.expectEqual(300, rects[@backingInt(bare_holder)].w);
+    try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = 20, .w = 300, .h = 20 }, rects[@backingInt(bare)]);
 }
 
 test "an automatic repeat counts one track in the min-content width of a grid whatever width it declares (css-grid-2 §7.2.3.2)" {

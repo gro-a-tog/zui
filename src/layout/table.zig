@@ -1952,8 +1952,9 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
     inherit.handDownTable(source.ends, source.flexbox, source.rare_layouts, scratch.handed.items);
     markBlocks(scratch.places.items, &source);
     for (0..len) |n| {
-        if (source.kinds[n] != .box or source.ends[n] == n + 1) continue;
+        if (source.kinds[n] != .box) continue;
         const display = source.displayOf(n);
+        // A table with nothing in it is one too.
         const is_table = display.isTable();
         if (!is_table and !isHost(&source, scratch.places.items, n)) continue;
         if (scratch.count == scratch.tables.items.len) try scratch.tables.append(gpa, .empty);
