@@ -66,6 +66,9 @@ css/css-break/widows-orphans-022.html
 css/css-break/widows-orphans-023.html
 css/css-multicol/column-count-used-001.html
 
+# Waits for multi-column layout (css-multicol-1): its reference draws two boxes of three columns as a table of three cells, and it passed while the cells of a table stacked as the columns do. (PPP)
+css/css-multicol/multicol-fill-000.xht
+
 # Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The second passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
 css/css-multicol/multicol-span-all-rule-002.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
@@ -188,9 +191,7 @@ css/filter-effects/filter-outsets-clipped-by-document-edge.html
 # Contradicts css-lists-3 §4.4: it wants the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
 css/css-lists/li-value-reversed-007a.html
 
-# Waits for the cells of a table that hold only text to stand in a row and not below each other.
+# Waits for `font-family: monospace` alone to make `medium` 13 pixels, as every browser has it and no specification asks: the columns of the reference are as wide as a text of that size.
 css/css-tables/col-definite-size-001.html
 css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
-css/css-values/calc-width-table-auto-1.html
-css/css-values/calc-width-table-fixed-1.html
