@@ -650,6 +650,48 @@ test "a flow_root, a scroll container and a flex container keep their children's
     try built.expectRect(t, 0, 170, 100, 10);
 }
 
+test "align-content moves the content of a block container as one box, which starts at the top where it does not fit (css-align-3 5.1.1, 4.4)" {
+    const cases = [_]struct { alignment: Built.style.AlignContent, fits: f32, over: f32 }{
+        .{ .alignment = .flow_start, .fits = 0, .over = 0 },
+        .{ .alignment = .center_auto, .fits = 25, .over = 0 },
+        .{ .alignment = .center_unsafe, .fits = 25, .over = -10 },
+        .{ .alignment = .end_auto, .fits = 50, .over = 0 },
+        .{ .alignment = .flow_end_unsafe, .fits = 50, .over = -20 },
+        .{ .alignment = .space_between, .fits = 0, .over = 0 },
+        .{ .alignment = .space_around, .fits = 25, .over = 0 },
+    };
+    for (cases) |case| {
+        var built: Built = .{};
+        defer built.deinit();
+        const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+        const tall = try built.box(root, .{ .display = .block, .align_content = case.alignment, .height = .{ .fixed = 110 }, .padding = .{ .top = 10 } });
+        const a = try built.box(tall, Built.high(20, .{ .margin = Built.margins(5, 5) }));
+        const b = try built.box(tall, Built.high(10, .{ .margin = Built.margins(5, 10) }));
+        const low = try built.box(root, .{ .display = .block, .align_content = case.alignment, .height = .{ .fixed = 20 } });
+        const c = try built.box(low, Built.high(40, .{}));
+        _ = try built.layOut(1000);
+        try built.expectRect(a, 0, 15 + case.fits, 100, 20);
+        try built.expectRect(b, 0, 40 + case.fits, 100, 10);
+        try built.expectRect(c, 0, 110 + case.over, 100, 40);
+    }
+}
+
+test "align-content keeps the margins and the floats of a block container's children inside (css-align-3 5.1.1)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+    const fitted = try built.box(root, .{ .display = .block, .align_content = .center_auto });
+    const a = try built.box(fitted, Built.high(20, .{ .margin = Built.margins(5, 5) }));
+    const held = try built.box(root, .{ .display = .block, .align_content = .flow_end_auto, .height = .{ .fixed = 100 } });
+    const b = try built.box(held, Built.high(10, .{}));
+    const float = try built.box(held, .{ .float = .left, .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 } });
+    _ = try built.layOut(1000);
+    try built.expectRect(fitted, 0, 0, 100, 30);
+    try built.expectRect(a, 0, 5, 100, 20);
+    try built.expectRect(b, 0, 90, 100, 10);
+    try built.expectRect(float, 0, 100, 20, 30);
+}
+
 test "a percent height is of a parent with a height of its own, and is auto otherwise (CSS 2.2 10.5)" {
     var built: Built = .{};
     defer built.deinit();

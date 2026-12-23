@@ -328,7 +328,7 @@ pub const RareLayout = struct {
     pub inline fn init(node: u32, box: style.Box) RareLayout {
         return .{
             .node = node,
-            .display = box.display,
+            .display = box.display.aligned(box.align_content),
             .reverse = box.reverse,
             .wrap = box.wrap,
             .line_gap = box.line_gap,

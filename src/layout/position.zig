@@ -1339,6 +1339,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     if (isBlockContainer(tape, parent)) {
         var y = content.y;
         if (!down) return .{ .x = content.x, .y = y };
+        var is_first = true;
         var c = parent + 1;
         while (c < n) {
             if (ends[c] > n) {
@@ -1351,9 +1352,11 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
                 const flexbox = rareLayoutOf(tape, c);
                 const below = resolveLength(flexbox.margin.bottom, lengthsOf(tape, &flexbox).margin.bottom, content.w) orelse 0;
                 y = rects[c].y + rects[c].h + below;
+                is_first = false;
             }
             c = ends[c];
         }
+        if (is_first and rareLayoutOf(tape, parent).align_content != .stretch) y = alignedTop(scratch, tape, n, parent, content);
         return .{ .x = content.x, .y = y };
     }
     if (against != .boxes) {
@@ -1388,6 +1391,29 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         .x = content.x + if (is_cross_mirrored) free[0] - cross else cross,
         .y = content.y + if (is_main_mirrored) free[1] - main else main,
     };
+}
+
+/// The top of the content of block container `parent`, which its
+/// `align-content` moves, for a box out of flow `n` that no child in flow
+/// comes before: over the first child in flow after it, or where content of
+/// no height goes (css-align-3 §5.1.1).
+noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect) f32 {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    var c = ends[n];
+    while (c < ends[parent]) {
+        const flexbox = rareLayoutOf(tape, c);
+        if (flexbox.display == .contents) {
+            c += 1;
+            continue;
+        }
+        if (!scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and flexbox.float == .none) {
+            return rects[c].y - (resolveLength(flexbox.margin.top, lengthsOf(tape, &flexbox).margin.top, content.w) orelse 0);
+        }
+        c = ends[c];
+    }
+    return content.y + alignment.ofBlocks(rareLayoutOf(tape, parent).align_content).offset(content.h);
 }
 
 /// Moves each `relative` element from `begin` up to `end` by its insets,
@@ -2966,6 +2992,38 @@ test "an absolute element with auto insets keeps its static position, in block f
         .{ yellow, .{ .x = 100, .w = 100, .h = 50 } },
         .{ green, .{ .x = 10, .y = 35, .w = 30, .h = 30 } },
         .{ red, .{ .x = 140, .y = 20, .w = 20, .h = 10 } },
+    });
+}
+
+const Aligned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Aligned, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        const out = sized(20, 10, red, .{ .position = .absolute });
+        {
+            const alone = ui.open(.{ .display = .block, .height = .{ .fixed = 50 }, .align_content = .end_auto });
+            defer ui.close(alone);
+            declare(ui, out);
+        }
+        const around = ui.open(.{ .display = .block, .height = .{ .fixed = 50 }, .align_content = .center_auto });
+        defer ui.close(around);
+        declare(ui, out);
+        declare(ui, sized(40, 10, blue, .{ .margin = .{ .top = .{ .fixed = 4 }, .bottom = .{ .fixed = 6 } } }));
+        declare(ui, sized(20, 10, green, .{ .position = .absolute }));
+    }
+};
+
+test "a box out of flow stands with the content that align-content moves (css-align-3 5.1.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Aligned, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ blue, .{ .y = 69, .w = 40, .h = 10 } },
+        .{ red, .{ .y = 50, .w = 20, .h = 10 } },
+        .{ red, .{ .y = 65, .w = 20, .h = 10 } },
+        .{ green, .{ .y = 85, .w = 20, .h = 10 } },
     });
 }
 

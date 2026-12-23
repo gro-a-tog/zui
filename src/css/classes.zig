@@ -3908,15 +3908,25 @@ const FlexDirection = struct { direction: style.Direction, reverse: bool };
 /// (css-align-3 §typedef-self-position and its kin).
 const AlignKeyword = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
 
-/// A keyword of an alignment, and whether `safe` stands before it. A
-/// position alone is `unsafe`, as browsers have it (css-align-3 §4.4).
+/// A keyword of an alignment, and the overflow keyword before it. A
+/// position alone is `unsafe`, as browsers have it (css-align-3 §4.4), but
+/// for the content of a block container.
 const Alignment = struct {
     keyword: AlignKeyword,
-    is_safe: bool = false,
+    overflow: enum { auto, safe, unsafe } = .auto,
 
     /// `safe` or `unsafe` by the overflow keyword.
     fn pick(alignment: Alignment, comptime T: type, safe: T, unsafe: T) T {
-        return if (alignment.is_safe) safe else unsafe;
+        return if (alignment.overflow == .safe) safe else unsafe;
+    }
+
+    /// The `align-content` of lines and of blocks by the overflow keyword.
+    fn pickContent(alignment: Alignment, safe: style.AlignContent, unsafe: style.AlignContent, auto: style.AlignContent) style.AlignContent {
+        return switch (alignment.overflow) {
+            .auto => auto,
+            .safe => safe,
+            .unsafe => unsafe,
+        };
     }
 };
 
@@ -4006,9 +4016,9 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
         .start, .baseline => .{ .flex = .flow_start, .grid = .start },
         .last_baseline => .{ .flex = .flow_end, .grid = .end_safe },
         .flex_start => .{ .flex = alignment.pick(style.AlignContent, .start_safe, .start), .grid = .start },
-        .end => .{ .flex = alignment.pick(style.AlignContent, .flow_end, .flow_end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
-        .flex_end => .{ .flex = alignment.pick(style.AlignContent, .end, .end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
-        .center => .{ .flex = alignment.pick(style.AlignContent, .center, .center_unsafe), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
+        .end => .{ .flex = alignment.pickContent(.flow_end, .flow_end_unsafe, .flow_end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pickContent(.end, .end_unsafe, .end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .center => .{ .flex = alignment.pickContent(.center, .center_unsafe, .center_auto), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
@@ -6561,13 +6571,13 @@ const Values = struct {
         if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .{ .keyword = .baseline } else null;
         if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .{ .keyword = .last_baseline } else null;
         const is_safe = v.isKeyword("safe");
-        const is_position = is_safe or v.isKeyword("unsafe");
+        const is_unsafe = !is_safe and v.isKeyword("unsafe");
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
         const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
         return switch (found) {
-            .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .is_safe = is_safe },
-            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_position) null else .{ .keyword = found },
+            .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
+            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
         };
     }
 
@@ -8130,7 +8140,7 @@ test "order and the alignment of one item, of the lines and of the content" {
     try expectSome(grid.SelfAlignment, .end, c.justify_self);
     try expectSome(style.AlignCross, .center_unsafe, c.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
-    try expectSome(style.AlignContent, .flow_end_unsafe, c.align_content);
+    try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
     // An order that is not an integer, and a distribution of one item.
     try expectReasons(app, &.{ .value, .value });

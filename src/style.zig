@@ -190,6 +190,13 @@ pub const Display = enum(u5) {
         return display == .block or display == .@"inline";
     }
 
+    /// The `display` that a box whose content goes by `alignment` lays out
+    /// as: a block container that aligns its content starts a block
+    /// formatting context (css-align-3 §5.1.1).
+    pub inline fn aligned(display: Display, alignment: AlignContent) Display {
+        return if (alignment != .stretch and display == .block) .flow_root else display;
+    }
+
     /// Whether it is a block container: its children stack as blocks,
     /// which a table cell's and a caption's do too (CSS 2.2 section 17.4),
     /// and an `inline` and an `inline_block` outside a paragraph.
@@ -441,7 +448,9 @@ pub const AlignSelf = enum(u8) {
 /// Where the lines of a container that wraps go across the direction when
 /// free space is left over: CSS's `align-content`. A container with one
 /// line, or that does not wrap, gives the line the whole of its content box.
-/// `unsafe` is as `AlignMain` says.
+/// `unsafe` is as `AlignMain` says. On a block container, which any but
+/// `stretch` makes a `flow_root`, it moves all of the content down as one
+/// box.
 pub const AlignContent = enum(u8) {
     start,
     center,
@@ -459,6 +468,11 @@ pub const AlignContent = enum(u8) {
     flow_start,
     flow_end,
     flow_end_unsafe,
+    /// CSS's `center` with neither `safe` nor `unsafe`, which lines take as
+    /// `unsafe` and a block container as `safe`.
+    center_auto,
+    end_auto,
+    flow_end_auto,
 };
 
 /// Whether children that do not fit along the direction start a new line:

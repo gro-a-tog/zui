@@ -109,12 +109,25 @@ pub fn ofLines(alignment: style.AlignContent, way: Way) Shares {
         .start, .stretch, .space_between => .{},
         .start_safe => .safe(0, way),
         .center, .space_around, .space_evenly => .safe(0.5, way),
-        .center_unsafe => .unsafe(0.5),
+        .center_unsafe, .center_auto => .unsafe(0.5),
         .end => .safe(1, way),
-        .end_unsafe => .unsafe(1),
+        .end_unsafe, .end_auto => .unsafe(1),
         .flow_start => .safe(flowStart(way), way),
         .flow_end => .safe(1 - flowStart(way), way),
-        .flow_end_unsafe => .unsafe(1 - flowStart(way)),
+        .flow_end_unsafe, .flow_end_auto => .unsafe(1 - flowStart(way)),
+    };
+}
+
+/// Of `align-content` in a block container, for all its content as one box,
+/// which starts at the top where it does not fit unless it is `unsafe`
+/// (css-align-3 §4.4).
+pub fn ofBlocks(alignment: style.AlignContent) Shares {
+    return switch (alignment) {
+        .start, .stretch, .space_between, .start_safe, .flow_start => .{},
+        .center, .center_auto, .space_around, .space_evenly => .safe(0.5, .{}),
+        .center_unsafe => .unsafe(0.5),
+        .end, .end_auto, .flow_end, .flow_end_auto => .safe(1, .{}),
+        .end_unsafe, .flow_end_unsafe => .unsafe(1),
     };
 }
 

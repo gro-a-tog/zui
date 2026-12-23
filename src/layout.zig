@@ -1319,8 +1319,8 @@ inline fn spreadMain(alignment: style.AlignMain, free: f32, count: u32) ?Spread 
 fn spreadLines(alignment: style.AlignContent, free: f32, count: u32, way: css_alignment.Way) Spread {
     const plain: ?Spread = switch (alignment) {
         .start, .stretch => .{},
-        .center, .center_unsafe => spreadMain(.center, free, count),
-        .end, .end_unsafe => spreadMain(.end, free, count),
+        .center, .center_unsafe, .center_auto => spreadMain(.center, free, count),
+        .end, .end_unsafe, .end_auto => spreadMain(.end, free, count),
         .space_between => spreadMain(.space_between, free, count),
         .space_around => spreadMain(.space_around, free, count),
         .space_evenly => spreadMain(.space_evenly, free, count),
@@ -2167,13 +2167,40 @@ fn Pass(
                     const layout = &columns.layout[n];
                     const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
                     if (pass.isDefiniteLate(n)) try pass.resolvePercentHeights(n, inner);
+                    const from = if (columns.rareLayoutOf(n).align_content == .stretch) start else start + pass.contentShift(n, pass.stackHeight(n));
                     var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
-                        columns.rect[c].y = start + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+                        columns.rect[c].y = from + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
                     }
                 },
             }
+        }
+
+        /// How far down its content box the `align-content` of block
+        /// container `n` moves its content, which is `content` high
+        /// (css-align-3 §5.1.1). A table cell's rows move its content
+        /// instead. Out of line, as few blocks align their content.
+        noinline fn contentShift(pass: *const Self, n: usize, content: f32) f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(n);
+            if (flexbox.display == .table_cell) return 0;
+            const padding = columns.layout[n].padding;
+            return css_alignment.ofBlocks(flexbox.align_content).offset(columns.rect[n].h - padding.top - padding.bottom - content);
+        }
+
+        /// The height of the children of block container `n` in flow, which
+        /// starts a block formatting context, from the heights they have.
+        noinline fn stackHeight(pass: *const Self, n: usize) f32 {
+            const columns = pass.columns;
+            const padding = columns.layout[n].padding;
+            const width = @max(columns.rect[n].w - padding.left - padding.right, 0);
+            var stack: block.Stack = .init(false, .empty);
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (!pass.isFloat(c)) _ = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+            }
+            return stack.finish(false, .empty, false).content;
         }
 
         /// Whether block container `n` has a definite height, as
@@ -2380,6 +2407,7 @@ fn Pass(
                 },
                 .vertical => {
                     const offsets = floats.offsets.items;
+                    const from = if (columns.rareLayoutOf(n).align_content == .stretch) start else start + try pass.floatsShift(n, floats);
                     // A walk places every child of a container it reaches,
                     // and a container it did not reach holds no float.
                     if (std.math.isNan(offsets[n + 1])) {
@@ -2389,14 +2417,20 @@ fn Pass(
                         var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
                         var c = n + 1;
                         while (c < columns.end[n]) : (c = columns.end[c]) {
-                            columns.rect[c].y = start + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+                            columns.rect[c].y = from + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
                         }
                         return;
                     }
                     var c = n + 1;
-                    while (c < columns.end[n]) : (c = columns.end[c]) columns.rect[c].y = start + offsets[c];
+                    while (c < columns.end[n]) : (c = columns.end[c]) columns.rect[c].y = from + offsets[c];
                 },
             }
+        }
+
+        /// `contentShift` for a block container whose content is as high as
+        /// its floats where it is the root they float in.
+        noinline fn floatsShift(pass: *const Self, n: usize, floats: *css_float.Scratch) Error!f32 {
+            return pass.contentShift(n, if (floats.roots.items[n]) try pass.walkFloats(n, floats) else pass.stackHeight(n));
         }
 
         /// The width of float `c` in a content box `inner` wide, of which
@@ -3130,6 +3164,9 @@ fn Pass(
                 const own = pass.childBaseline(c, which == .first) orelse continue;
                 found = layout.padding.top + top + own;
                 if (which == .first) break;
+            }
+            if (columns.rareLayoutOf(n).align_content != .stretch) {
+                if (found) |*baseline| baseline.* += pass.contentShift(n, pass.stackHeight(n));
             }
             return found;
         }

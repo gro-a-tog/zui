@@ -2466,7 +2466,7 @@ pub fn nextRecords(
     const used = classes.overflowOf(s.overflow_x, s.overflow_y);
     const flexbox: Tape.RareLayout = .{
         .node = node,
-        .display = s.display.box(),
+        .display = s.display.box().aligned(s.align_content),
         .reverse = s.reverse,
         .wrap = s.wrap,
         .line_gap = gaps.line_gap.px,
