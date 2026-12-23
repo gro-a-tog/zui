@@ -1432,7 +1432,7 @@ pub const Lines = struct {
             if (box.vertical_align.isLineEdge()) {
                 shifts[b] = 0;
                 roots[b] = @intCast(b);
-                extents[b] = .{ 0, 0 };
+                extents[b] = own;
             } else {
                 shifts[b] = shifts[box.parent];
                 if (box.vertical_align.kind != .baseline) shifts[b] += box.vertical_align.shiftIn(parent, own, box.line_height, content.scale);
@@ -1449,18 +1449,19 @@ pub const Lines = struct {
             }
             const parent = boxes[unit.box];
             const base = shifts[unit.box];
+            const own: [2]f32 = .{ -unit.ascent, unit.height - unit.ascent };
             // The shift of an atomic inline is that of its own baseline. It
             // takes the line height of the box it is in.
             if (unit.vertical_align.isLineEdge()) {
                 shifts[at] = 0;
                 roots[at] = @intCast(at);
-                extents[at] = .{ 0, 0 };
+                extents[at] = own;
             } else {
                 shifts[at] = base;
-                if (unit.vertical_align.kind != .baseline) shifts[at] += unit.vertical_align.shiftIn(parent, .{ -unit.ascent, unit.height - unit.ascent }, parent.line_height, content.scale);
+                if (unit.vertical_align.kind != .baseline) shifts[at] += unit.vertical_align.shiftIn(parent, own, parent.line_height, content.scale);
                 roots[at] = roots[unit.box];
             }
-            grow(&extents[roots[at]], shifts[at] - unit.ascent, shifts[at] - unit.ascent + unit.height);
+            grow(&extents[roots[at]], shifts[at] + own[0], shifts[at] + own[1]);
         }
         if (is_rare) for (content.fallbacks) |fallback| {
             if (!touches(fallback.first, fallback.end, line.*)) continue;
@@ -5625,6 +5626,36 @@ test "text-box-trim cuts a block to the edges of its first and last lines that t
     try testing.expectEqual(144, glyphs[12].y);
     try testing.expectEqual(Rect{ .x = 0, .y = 200, .w = 24, .h = 66 }, rects[14]);
     try testing.expectEqual(208, glyphs[16].y);
+}
+
+/// A paragraph with a box at the top of its line, one on its baseline and
+/// one at its bottom.
+const Tight = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Tight, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("line")} }, .{});
+        defer ui.closeParagraph(p);
+        inline for (.{ "top", "low", "bottom" }) |name| {
+            const span = ui.open(.{ .classes = comptime &.{.fromName(name)}, .background = blue });
+            defer ui.close(span);
+            ui.write("a", .{});
+        }
+    }
+};
+
+test "a box at the top or the bottom of a line with negative leading makes the line no higher than its line height (CSS 2.2 §10.8.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tight, .{}, .{ .sheet =
+        \\.line { font-size: 32px; line-height: 8px }
+        \\.top { vertical-align: top }
+        \\.bottom { vertical-align: bottom }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(8, rectsOf(&window)[0].h);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| if (record.kind == .quad) try testing.expectEqual(-12, record.rect.y);
 }
 
 fn declareTrimmedBox(ui: *Ui, _: TestProps) void {
