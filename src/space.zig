@@ -181,10 +181,32 @@ pub const Mat4 = extern struct {
         };
     }
 
+    /// CSS's `rotate3d(x, y, z, angle)`, with the angle in radians, by the
+    /// matrix of css-transforms-2 §Rotate3dDefined. A turn about one of the
+    /// axes is the same as `rotationX`, `rotationY` or `rotationZ` gives, and
+    /// an `axis` of no length turns nothing.
+    pub fn rotation(axis: Vec3, angle: f32) Mat4 {
+        const length = axis.mag();
+        if (length == 0) return .identity;
+        if (axis.y == 0 and axis.z == 0) return rotationX(if (axis.x < 0) -angle else angle);
+        if (axis.x == 0 and axis.z == 0) return rotationY(if (axis.y < 0) -angle else angle);
+        if (axis.x == 0 and axis.y == 0) return rotationZ(if (axis.z < 0) -angle else angle);
+        const x = axis.x / length;
+        const y = axis.y / length;
+        const z = axis.z / length;
+        const s, const c = sinCos(angle);
+        const rest = 1 - c;
+        return .{
+            .r0 = .{ .x = 1 - (y * y + z * z) * rest, .y = x * y * rest - z * s, .z = x * z * rest + y * s, .w = 0 },
+            .r1 = .{ .x = x * y * rest + z * s, .y = 1 - (x * x + z * z) * rest, .z = y * z * rest - x * s, .w = 0 },
+            .r2 = .{ .x = x * z * rest - y * s, .y = y * z * rest + x * s, .z = 1 - (x * x + y * y) * rest, .w = 0 },
+            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+        };
+    }
+
     /// CSS's `rotateX(angle)`, with the angle in radians.
     pub fn rotationX(angle: f32) Mat4 {
-        const c = @cos(angle);
-        const s = @sin(angle);
+        const s, const c = sinCos(angle);
         return .{
             .r0 = .{ .x = 1, .y = 0, .z = 0, .w = 0 },
             .r1 = .{ .x = 0, .y = c, .z = -s, .w = 0 },
@@ -195,8 +217,7 @@ pub const Mat4 = extern struct {
 
     /// CSS's `rotateY(angle)`, with the angle in radians.
     pub fn rotationY(angle: f32) Mat4 {
-        const c = @cos(angle);
-        const s = @sin(angle);
+        const s, const c = sinCos(angle);
         return .{
             .r0 = .{ .x = c, .y = 0, .z = s, .w = 0 },
             .r1 = .{ .x = 0, .y = 1, .z = 0, .w = 0 },
@@ -209,8 +230,7 @@ pub const Mat4 = extern struct {
     /// radians. A positive angle turns clockwise on screen, since y grows
     /// downward.
     pub fn rotationZ(angle: f32) Mat4 {
-        const c = @cos(angle);
-        const s = @sin(angle);
+        const s, const c = sinCos(angle);
         return .{
             .r0 = .{ .x = c, .y = -s, .z = 0, .w = 0 },
             .r1 = .{ .x = s, .y = c, .z = 0, .w = 0 },
@@ -234,6 +254,21 @@ pub const Mat4 = extern struct {
         return translation(origin).times(self).times(translation(origin.scaled(-1)));
     }
 };
+
+/// The sine and the cosine of `angle` radians, exact for an angle that is as
+/// near to a whole number of right angles as an `f32` gets, so that a full
+/// turn moves nothing.
+fn sinCos(angle: f32) [2]f32 {
+    const quarters = @round(angle * (2.0 / std.math.pi));
+    if (@abs(angle - quarters * (std.math.pi / 2.0)) <= @abs(angle) * (2 * std.math.floatEps(f32))) {
+        const quarter = @mod(quarters, 4);
+        if (quarter == 0) return .{ 0, 1 };
+        if (quarter == 1) return .{ 1, 0 };
+        if (quarter == 2) return .{ 0, -1 };
+        return .{ -1, 0 };
+    }
+    return .{ @sin(angle), @cos(angle) };
+}
 
 /// A line in a plane's own coordinates, and the side of it to keep: the
 /// points where `a * x + b * y + c` is not negative.
@@ -330,6 +365,25 @@ test "a perspective draws a point in front of the plane larger and keeps it in f
     try std.testing.expectApproxEqAbs(@as(f32, 840), near.x, 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 640 + 100.0 / 1.5), far.x, 1e-3);
     try std.testing.expect(near.z > far.z);
+}
+
+test "a turn by right angles is exact, and one about an axis is that axis's own" {
+    const right = std.math.pi / 2.0;
+    try std.testing.expectEqual(Mat4.identity, Mat4.rotationZ(4 * right));
+    try std.testing.expectEqual(Mat4.scaling(.{ .x = -1, .y = -1, .z = 1 }), Mat4.rotationZ(-2 * right));
+    try std.testing.expectEqual(Mat4.rotationX(-right), Mat4.rotationX(3 * right));
+    try std.testing.expectEqual(@as(f32, 1), Mat4.rotationZ(5 * right).r1.x);
+    try std.testing.expectEqual(@sin(@as(f32, 1e-6)), Mat4.rotationZ(1e-6).r1.x);
+    for ([_]f32{ 0.3, right, 2.5 }) |angle| {
+        try std.testing.expectEqual(Mat4.rotationX(angle), Mat4.rotation(.{ .x = 2, .y = 0, .z = 0 }, angle));
+        try std.testing.expectEqual(Mat4.rotationY(-angle), Mat4.rotation(.{ .x = 0, .y = -1, .z = 0 }, angle));
+        try std.testing.expectEqual(Mat4.rotationZ(angle), Mat4.rotation(.{ .x = 0, .y = 0, .z = 1 }, angle));
+    }
+    // A third of a turn about the diagonal takes x to y, y to z and z to x.
+    const m = Mat4.rotation(.{ .x = 1, .y = 1, .z = 1 }, 2 * std.math.pi / 3.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), m.r1.x, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), m.r2.y, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), m.r0.z, 1e-6);
 }
 
 test "a quarter turn about y takes x to minus z" {

@@ -1144,20 +1144,7 @@ pub const Rotate = struct {
 
     /// The matrix of the turn.
     pub fn matrix(rotate: Rotate) space.Mat4 {
-        const length = rotate.axis.mag();
-        if (length == 0) return .identity;
-        const x = rotate.axis.x / length;
-        const y = rotate.axis.y / length;
-        const z = rotate.axis.z / length;
-        const half = rotate.angle * std.math.pi / 360.0;
-        const sc = @sin(half) * @cos(half);
-        const sq = @sin(half) * @sin(half);
-        return .{
-            .r0 = .{ .x = 1 - 2 * (y * y + z * z) * sq, .y = 2 * (x * y * sq - z * sc), .z = 2 * (x * z * sq + y * sc), .w = 0 },
-            .r1 = .{ .x = 2 * (x * y * sq + z * sc), .y = 1 - 2 * (x * x + z * z) * sq, .z = 2 * (y * z * sq - x * sc), .w = 0 },
-            .r2 = .{ .x = 2 * (x * z * sq - y * sc), .y = 2 * (y * z * sq + x * sc), .z = 1 - 2 * (x * x + y * y) * sq, .w = 0 },
-            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
-        };
+        return .rotation(rotate.axis, std.math.degreesToRadians(rotate.angle));
     }
 };
 

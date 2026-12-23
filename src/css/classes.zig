@@ -4213,25 +4213,6 @@ const Lines = struct {
 /// hold. A longer one reads as a value zui does not map.
 const max_parts = 64;
 
-/// CSS's `rotate3d(x, y, z, angle)`, with the angle in radians, by the
-/// matrix of css-transforms-2 §Rotate3dDefined. An axis of no length turns
-/// nothing.
-fn rotation(axis: space.Vec3, angle: f32) space.Mat4 {
-    const length = axis.mag();
-    if (length == 0) return .identity;
-    const x = axis.x / length;
-    const y = axis.y / length;
-    const z = axis.z / length;
-    const sc = @sin(angle / 2) * @cos(angle / 2);
-    const sq = @sin(angle / 2) * @sin(angle / 2);
-    return .{
-        .r0 = .{ .x = 1 - 2 * (y * y + z * z) * sq, .y = 2 * (x * y * sq - z * sc), .z = 2 * (x * z * sq + y * sc), .w = 0 },
-        .r1 = .{ .x = 2 * (x * y * sq + z * sc), .y = 1 - 2 * (x * x + z * z) * sq, .z = 2 * (y * z * sq - x * sc), .w = 0 },
-        .r2 = .{ .x = 2 * (x * z * sq - y * sc), .y = 2 * (y * z * sq + x * sc), .z = 1 - 2 * (x * x + y * y) * sq, .w = 0 },
-        .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
-    };
-}
-
 /// CSS's `skew(ax, ay)`, with the angles in radians.
 fn skewing(ax: f32, ay: f32) space.Mat4 {
     var m: space.Mat4 = .identity;
@@ -7419,7 +7400,7 @@ const Values = struct {
                 const z = v.argument(2, .number) orelse return null;
                 if (!v.isDelim(',')) return null;
                 const a = (v.angle() orelse return null) * radians;
-                break :rotate rotation(.{ .x = x, .y = y, .z = z }, a);
+                break :rotate .rotation(.{ .x = x, .y = y, .z = z }, a);
             },
             .skew => skew: {
                 const ax = v.angle() orelse return null;
