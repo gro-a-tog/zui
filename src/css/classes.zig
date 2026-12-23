@@ -4533,11 +4533,12 @@ const Values = struct {
                 v.context = true;
                 return null;
             },
-            // `line-height: 0` is a number, a line of no height, which the
-            // smallest number that is not 0 stands for, since 0 is `normal`.
-            .number => return style.line_height.times(@max(@as(f32, @floatCast(numeric.value)), std.math.floatTrueMin(f32))),
-            else => return @floatCast(numeric.value),
+            else => {},
         }
+        // A line of no height has the smallest height that is not 0, since 0 is
+        // `normal`.
+        const height = @max(@as(f32, @floatCast(numeric.value)), std.math.floatMin(f32));
+        return if (numeric.unit == .number) style.line_height.times(height) else height;
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,

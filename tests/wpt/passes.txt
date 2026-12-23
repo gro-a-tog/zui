@@ -6008,6 +6008,7 @@ css/css-flexbox/flex-basis-006.html
 css/css-flexbox/flex-basis-007.html
 css/css-flexbox/flex-basis-008.html
 css/css-flexbox/flex-basis-012.html
+css/css-flexbox/flex-basis-item-margins-001.html
 css/css-flexbox/flex-box-wrap.html
 css/css-flexbox/flex-child-percent-basis-resize-1.html
 css/css-flexbox/flex-direction-column-reverse.html
@@ -6415,6 +6416,7 @@ css/css-flexbox/min-size-auto-overflow-clip.html
 css/css-flexbox/multiline-column-max-height.html
 css/css-flexbox/multiline-last-baseline-item-count.html
 css/css-flexbox/multiline-reverse-wrap-baseline.html
+css/css-flexbox/negative-margins-001.html
 css/css-flexbox/order-painting.html
 css/css-flexbox/order/order-abs-children-painting-order-different-container.html
 css/css-flexbox/order/order-abs-children-painting-order.html
@@ -6441,7 +6443,9 @@ css/css-flexbox/percentage-padding-005.html
 css/css-flexbox/percentage-size-subitems-001.html
 css/css-flexbox/percentage-widths-001.html
 css/css-flexbox/position-relative-percentage-top-002.html
+css/css-flexbox/stretch-obeys-min-max-001.html
 css/css-flexbox/stretch-obeys-min-max-002.html
+css/css-flexbox/stretch-obeys-min-max-003.html
 css/css-flexbox/stretched-child-in-nested-flexbox-001.html
 css/css-flexbox/stretched-child-in-nested-flexbox-002.html
 css/css-flexbox/stretched-child-in-nested-flexbox-003.html
@@ -8425,10 +8429,12 @@ css/css-tables/absolute-tables-015.html
 css/css-tables/absolute-tables-016.html
 css/css-tables/anonymous-table-cell-margin-collapsing.html
 css/css-tables/anonymous-table-ws-001.html
+css/css-tables/background-clip-001.html
 css/css-tables/baseline-empty-cell-001.html
 css/css-tables/border-collapse-empty-cell.html
 css/css-tables/border-collapse-rowspan-cell.html
 css/css-tables/border-conflict-resolution.html
+css/css-tables/box-shadow-001.html
 css/css-tables/calc-percent-plus-0px-auto.html
 css/css-tables/calc-percent-plus-0px-fixed.html
 css/css-tables/caption-relative-positioning.html
