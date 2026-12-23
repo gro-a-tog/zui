@@ -1794,6 +1794,7 @@ css/CSS2/margin-padding-clear/padding-left-applies-to-006.xht
 css/CSS2/margin-padding-clear/padding-left-applies-to-007.xht
 css/CSS2/margin-padding-clear/padding-left-applies-to-008.xht
 css/CSS2/margin-padding-clear/padding-left-applies-to-009.xht
+css/CSS2/margin-padding-clear/padding-left-applies-to-010.xht
 css/CSS2/margin-padding-clear/padding-left-applies-to-012.xht
 css/CSS2/margin-padding-clear/padding-left-applies-to-013.xht
 css/CSS2/margin-padding-clear/padding-left-applies-to-014.xht
@@ -3489,6 +3490,7 @@ css/CSS2/text/text-indent-115-ref-inline-margin.xht
 css/CSS2/text/text-indent-115.xht
 css/CSS2/text/text-indent-applies-to-001.xht
 css/CSS2/text/text-indent-applies-to-002.xht
+css/CSS2/text/text-indent-applies-to-003.xht
 css/CSS2/text/text-indent-applies-to-005.xht
 css/CSS2/text/text-indent-applies-to-006.xht
 css/CSS2/text/text-indent-applies-to-007.xht
