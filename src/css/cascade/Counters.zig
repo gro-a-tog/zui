@@ -221,11 +221,11 @@ const Instance = struct {
     end: u32,
     is_reversed: bool = false,
     /// For a reversed counter with no integer, what §4.4.2 adds up of the
-    /// elements that count it, whether none has yet, and whether a set
-    /// ended the count.
+    /// elements that count it, the last increment other than 0, negated, and
+    /// whether a set ended the count.
     is_counted: bool = false,
     num: i32 = 0,
-    is_first: bool = true,
+    last: i32 = 0,
     is_set: bool = false,
 
     const whole = std.math.maxInt(u32);
@@ -834,11 +834,11 @@ fn finish(counters: *Counters, gpa: Allocator, instance: Instance) Allocator.Err
     if (!instance.is_counted) return;
     for (counters.starts.items) |*start| {
         if (start.view == instance.view and start.origin == instance.origin and start.name == instance.name) {
-            start.value = instance.num;
+            start.value = instance.num +% instance.last;
             return;
         }
     }
-    try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = instance.num });
+    try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = instance.num +% instance.last });
 }
 
 fn startOf(counters: *const Counters, row: u32, origin: u32, name: lists.Name) ?i32 {
@@ -885,12 +885,13 @@ fn apply(counters: *Counters, styles: *const Styles, core: *Core, row: u32, step
     var names_item = false;
     for (counters.ops[step.increment.start..step.increment.end]) |op| {
         names_item = names_item or op.name == lists.Name.list_item;
-        try counters.increment(gpa, row, node, parent, end, op.name, op.value);
+        try counters.increment(gpa, row, node, parent, end, op, counters.setsCounter(step, op.name));
     }
     if (step.is_item and !names_item) {
         // In a reversed list, a list item counts down (css-lists-3 §4.6).
         const is_reversed = if (counters.changeable(.list_item)) |at| counters.stack.items[at].is_reversed else false;
-        try counters.increment(gpa, row, node, parent, end, .list_item, if (is_reversed) -1 else 1);
+        const op: lists.Op = .{ .name = .list_item, .value = if (is_reversed) -1 else 1 };
+        try counters.increment(gpa, row, node, parent, end, op, counters.setsCounter(step, .list_item));
     }
     for (counters.ops[step.set.start..step.set.end]) |op| try counters.set(gpa, row, node, parent, end, op);
     if (step.is_scope) try counters.scopes.append(gpa, .{
@@ -945,14 +946,22 @@ fn instanceOf(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: 
     return &counters.stack.items[counters.stack.items.len - 1];
 }
 
-fn increment(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, name: lists.Name, by: i32) Allocator.Error!void {
-    const instance = try counters.instanceOf(gpa, row, node, parent, end, name);
-    instance.value +%= by;
+/// Whether the element of `step` sets the counter named `name`.
+fn setsCounter(counters: *const Counters, step: Step, name: lists.Name) bool {
+    for (counters.ops[step.set.start..step.set.end]) |op| if (op.name == name) return true;
+    return false;
+}
+
+/// Adds the value of `op` to its counter. `sets` says whether the element
+/// sets the counter after it.
+fn increment(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, op: lists.Op, sets: bool) Allocator.Error!void {
+    const instance = try counters.instanceOf(gpa, row, node, parent, end, op.name);
+    instance.value +%= op.value;
     if (instance.is_counted and !instance.is_set) {
-        // §4.4.2 counts the first element's increment twice.
-        if (instance.is_first) instance.num -%= by;
-        instance.is_first = false;
-        instance.num -%= by;
+        if (op.value != 0) instance.last = -%op.value;
+        // §4.4.2 counts the value that an element sets in place of what it
+        // adds.
+        if (!sets) instance.num -%= op.value;
     }
 }
 
