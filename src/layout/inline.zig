@@ -3221,10 +3221,11 @@ pub const Builder = struct {
                 }
                 try shaped.breaks.append(gpa, .{
                     .glyph = glyph,
-                    .x = if (builder.open_pen) |pen| (if (opportunity.mandatory) builder.penAfterBreak(glyph) else pen) else builder.pen,
+                    .x = builder.open_pen orelse builder.pen,
                     .content_end = builder.content_end,
                     .mandatory = opportunity.mandatory,
                 });
+                if (opportunity.mandatory and builder.open_pen != null) shaped.breaks.items[shaped.breaks.items.len - 1].x = builder.penAfterBreak(glyph);
                 continue;
             }
             const edge = builder.edges[builder.next_edge];
