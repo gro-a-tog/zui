@@ -849,7 +849,8 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "padding-inline-start", &.{.padding_left} },
         .{ "padding-block", &.{ .padding_top, .padding_bottom } },
         .{ "padding-inline", &.{ .padding_left, .padding_right } },
-        .{ "text-align", &.{.text_align} },
+        .{ "text-align", &.{ .text_align, .text_align_last } },
+        .{ "text-align-all", &.{.text_align} },
         .{ "direction", &.{.text_direction} },
         .{ "unicode-bidi", &.{.unicode_bidi} },
         .{ "vertical-align", &.{.vertical_align} },
@@ -1012,6 +1013,8 @@ pub const Value = union(enum) {
     revert_layer,
     /// The value as if the declaration's style rule were not there.
     revert_rule,
+    /// The parent's alignment, for a property of `text-align` alone.
+    match_parent,
     direction: style.Direction,
     align_main: style.AlignMain,
     align_cross: style.AlignCross,
@@ -1180,10 +1183,11 @@ pub const Value = union(enum) {
         return null;
     }
 
-    /// Whether it is a CSS-wide keyword, which the cascade resolves.
+    /// Whether it is a keyword that the cascade resolves: a CSS-wide one or
+    /// `match-parent`.
     pub fn isKeyword(value: Value) bool {
         return switch (value) {
-            .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule => true,
+            .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule, .match_parent => true,
             else => false,
         };
     }

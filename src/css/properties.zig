@@ -423,6 +423,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "tab-size", .target = .box, .fields = &.{} },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
+    .{ .property = "text-align-all", .target = .line, .fields = &.{"text_align"} },
     .{ .property = "text-align-last", .target = .box, .fields = &.{} },
     // The edges of a text's block are no field of the box either: the
     // cascade hands them to the texts in their `style.TextSpacing`.

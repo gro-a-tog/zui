@@ -2017,8 +2017,12 @@ const Builder = struct {
                     setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_color"), @as(?Color, parts.color), at);
                 },
             }
-        } else if (eql(u8, property, "text-align")) {
-            entry.class.line.text_align = values.keyword(inline_layout.TextAlign, &.{
+        } else if (eql(u8, property, "text-align") or eql(u8, property, "text-align-all")) {
+            // `justify-all` sets the longhand of the last line too, which
+            // each other value resets (css-text-3 §6.1).
+            const is_all = eql(u8, property, "text-align") and values.isKeyword("justify-all");
+            if (is_all) setLonghand(entry, .text_align_last, .justify, values.declaration);
+            entry.class.line.text_align = if (is_all) .justify else values.keyword(inline_layout.TextAlign, &.{
                 .{ "start", .start }, .{ "left", .left },     .{ "end", .end },
                 .{ "right", .right }, .{ "center", .center }, .{ "justify", .justify },
             }) orelse return false;
@@ -3834,6 +3838,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "word-break", &[_]Longhands.Name{.word_break} },
     .{ "line-break", &[_]Longhands.Name{.line_break} },
     .{ "hyphens", &[_]Longhands.Name{.hyphens} },
+    .{ "text-align", &[_]Longhands.Name{.text_align_last} },
     .{ "text-align-last", &[_]Longhands.Name{.text_align_last} },
     .{ "text-justify", &[_]Longhands.Name{.text_justify} },
     .{ "text-overflow", &[_]Longhands.Name{ .text_overflow, .text_overflow_strings } },

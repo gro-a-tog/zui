@@ -33,6 +33,7 @@ const LiveReaders = @import("LiveReaders.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const text_wrap = @import("../../text/wrapping.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
@@ -4318,9 +4319,35 @@ noinline fn resolveFrom(
                 at = below.value;
                 if (rank.isBelow(Rules.Rank.attached) and !isLeftWith(declared, parent, property)) return null;
             },
+            .match_parent => return if (parent.isRoot()) initialOf(property, color) else matchParent(property, parent),
             else => return value,
         }
     }
+}
+
+/// The alignment that `match-parent` gives `property`: the parent's, with
+/// `start` and `end` as the sides the parent's direction puts them on
+/// (css-text-3 §6.1). An `auto` of `text-align-last` is where the parent's
+/// last lines go.
+noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
+    const own: *const Own = parent.own orelse &.{};
+    const is_rtl = own.direction == .right_to_left;
+    const all = own.text_align.physical(is_rtl);
+    if (property == .text_align) return .of(inline_layout.TextAlign, all);
+    const last = if (parent.core.groups.spacings) |table| table.get(parent.around.spacing).wrapping.align_last else .auto;
+    const start: text_wrap.AlignLast = if (is_rtl) .right else .left;
+    const end: text_wrap.AlignLast = if (is_rtl) .left else .right;
+    return .of(?text_wrap.AlignLast, switch (last) {
+        .auto => switch (all) {
+            .center => .center,
+            .right => .right,
+            .left => .left,
+            .justify, .start, .end => start,
+        },
+        .start => start,
+        .end => end,
+        .left, .right, .center, .justify => last,
+    });
 }
 
 /// The rank that every declaration of the user agent origin is below and

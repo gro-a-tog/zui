@@ -350,3 +350,35 @@ test "an inline box whose display is none leaves its text out of the lines (css-
         try testing.expectEqual(8, penOf(&window, 1).x);
     }
 }
+
+test "match-parent takes the side the parent aligns to, by the direction of the parent (css-text-3 §6.1)" {
+    const words: []const Item = &.{.{ .text = "ab" }};
+    const p = " .p { width: 80px; direction: ltr; text-align: match-parent }";
+    inline for (.{
+        .{ ".outer { direction: rtl }", 64 },
+        .{ ".outer { direction: rtl; text-align: end }", 0 },
+        .{ ".outer { text-align: center }", 32 },
+        // The last line alone takes the parent's own last line.
+        .{ ".outer { direction: rtl; text-align: justify }", 64 },
+        .{ ".outer { direction: rtl; text-align: justify; text-align-last: end }", 0 },
+        .{ ".outer { text-align: justify; text-align-last: center }", 32 },
+    }) |case| {
+        var window = try open(words, case[0] ++ p);
+        defer window.deinit();
+        try testing.expectEqual(case[1], penOf(&window, 0).x);
+    }
+}
+
+test "text-align sets the last line too, and text-align-all leaves it (css-text-3 §6.1, §6.2)" {
+    inline for (.{
+        .{ "text-align: justify-all", 32 },
+        .{ "text-align: justify", 16 },
+        .{ "text-align-last: justify; text-align: justify", 16 },
+        .{ "text-align-last: justify; text-align-all: justify", 32 },
+        .{ "text-align: justify; text-align-last: justify", 32 },
+    }) |case| {
+        var window = try open(&.{.{ .text = "a b" }}, ".p { width: 40px; white-space: normal; " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], penOf(&window, 2).x);
+    }
+}
