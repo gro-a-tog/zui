@@ -7531,7 +7531,7 @@ test "a sheet compiled with recovery keeps what CSS keeps of it and lists each e
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { column-count: 2; padding: 1em; width: stretch; gap: 4px; }
+        \\.a { column-count: 2; padding: 1em; width: dashed; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
@@ -8061,8 +8061,10 @@ test "a calculation of a length and a percentage is a size of both, and one that
     try std.testing.expectEqual(0, lengthsOf(app.class("a").with(app.class("c")).box).width);
     try std.testing.expectEqual(null, (style.Box{}).with(app.class("a").box).with(app.class("c").box).lengths);
     // `min()` of a length and a percentage keeps its tree until layout
-    // knows the basis, which zui's field cannot hold.
-    try expectReasons(app, &.{.context});
+    // knows the basis.
+    try expectSome(style.Sizing, .{ .percent = 0 }, app.class("e").box.width);
+    try std.testing.expectEqual(style.Calculation.nodes, std.meta.activeTag(lengthsOf(app.class("e").box).calculations.width.?.*));
+    try expectReasons(app, &.{});
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {
