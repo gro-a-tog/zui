@@ -7275,7 +7275,8 @@ const Values = struct {
         var has_axis = false;
         var has_angle = false;
         while (!v.isEnd()) {
-            if (!has_angle) if (v.angle()) |degrees| {
+            // A number is part of the axis, 0 too, which `angle` reads.
+            if (!has_angle and v.peek().?.tag != .number) if (v.angle()) |degrees| {
                 result.angle = degrees;
                 has_angle = true;
                 continue;
@@ -9023,7 +9024,7 @@ test "a var() that fails gives a class's property its initial value, or its inhe
 test "translate, rotate, scale and transform-box read into their longhands, each with none, and a value of none of them reads as nothing (css-transforms-2 §individual-transforms)" {
     const source =
         \\.t { translate: 10px 50% 2px; rotate: y 0.25turn; scale: 2 50%; transform-box: content-box }
-        \\.a { translate: -16px; rotate: 1 1 0 45deg; scale: 3 }
+        \\.a { translate: -16px; rotate: 0 1 0 45deg; scale: 3 }
         \\.b { rotate: 30deg z; translate: none; rotate: none; scale: none }
         \\.bad { translate: 1px 2px 3%; rotate: x y 10deg; scale: 1px; transform-box: padding-box }
     ;
@@ -9038,7 +9039,7 @@ test "translate, rotate, scale and transform-box read into their longhands, each
     try std.testing.expectEqual(style.TransformBox.content_box, t.transform_box.?);
     const a = compiled.classes[1].longhands;
     try std.testing.expectEqual(style.Translate{ .x = .pixels(-16) }, a.translate.?.?);
-    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 1, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
+    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
     try std.testing.expectEqual(style.Scale{ .x = 3, .y = 3 }, a.scale.?.?);
     const b = compiled.classes[2].longhands;
     try std.testing.expectEqual(@as(?style.Translate, null), b.translate.?);
