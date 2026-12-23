@@ -347,10 +347,7 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
     const window: Rect = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
     // An element that stands against the window is never a pop-up.
     const at = if (entry.anchored.is_fixed) fixedAt(entry, tape, size, window) else anchoredAt(core, tape, entry, size, window);
-    const by: Point = .{
-        .x = @round((at.x - entry.origin.x - rects[entry.node].x) * scale) / scale,
-        .y = @round((at.y - entry.origin.y - rects[entry.node].y) * scale) / scale,
-    };
+    const by = position.wayTo(at, .{ .x = entry.origin.x + rects[entry.node].x, .y = entry.origin.y + rects[entry.node].y }, scale);
     if (by.x == 0 and by.y == 0) return;
     for (rects[entry.node..nodes.items(.end)[entry.node]]) |*rect| {
         rect.x += by.x;
@@ -1035,6 +1032,56 @@ test "a press with its move off a menu item whose hover changes its color and it
     try testing.expectEqual(0, log.page_clicks);
     try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
     try testing.expect(try driver.isFocused(.{ .id = .named("trigger") }));
+}
+
+/// Two elements of the top layer that half a pixel of room centers, in a view
+/// whose body runs once: a dialog 100 by 101, and a menu 61 wide under a
+/// trigger 40 wide at 50,5.
+const Centered = struct {
+    pub const Props = struct { has_dialog: bool };
+
+    pub fn render(_: *Centered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(CenteredTop, .{ .has_dialog = props.has_dialog }, .{ .id = .named("top"), .width = .fill });
+    }
+};
+
+const CenteredTop = struct {
+    pub const Props = struct { has_dialog: bool };
+
+    pub fn render(_: *CenteredTop, ui: *Ui, props: Props) !void {
+        const row_box = ui.open(.{ .padding = .{ .left = 50, .top = 5 } });
+        defer ui.close(row_box);
+        if (props.has_dialog) {
+            const dialog_box = ui.openModal(.{ .id = .named("centered"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 101 } }, .{});
+            return ui.close(dialog_box.node);
+        }
+        const trigger = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 } });
+        ui.close(trigger);
+        ui.close(ui.open(.{
+            .id = .named("centered"),
+            .position = .{ .anchored = .{ .to = trigger, .side = .bottom, .alignment = .center } },
+            .width = .{ .fixed = 61 },
+            .height = .{ .fixed = 30 },
+        }));
+    }
+};
+
+test "an element of the top layer that half a pixel centers stands still from one layout to the next" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for ([_]bool{ true, false }, [_]Rect{
+        .{ .x = 50, .y = 50, .w = 100, .h = 101 },
+        .{ .x = 40, .y = 25, .w = 61, .h = 30 },
+    }) |has_dialog, expected| {
+        const driver = try harness.openWindow(Centered, .{ .has_dialog = has_dialog }, window_options);
+        for (0..4) |_| {
+            try testing.expectEqual(expected, (try driver.find(.{ .id = .named("centered") })).rect);
+            driver.window.invalidate();
+            try driver.settle();
+        }
+    }
 }
 
 test "a warm frame with an open menu allocates nothing" {
