@@ -207,6 +207,10 @@ pub const Cut = struct {
     broken: std.ArrayList(Fragment) = .empty,
     early: std.ArrayList(Early) = .empty,
     floats: std.ArrayList(Float) = .empty,
+    /// The boxes being placed that go beside no float, the outermost first,
+    /// and the columns that those which are placed start under a float in.
+    apart: std.ArrayList(Apart) = .empty,
+    lows: std.ArrayList(Low) = .empty,
     /// The rows of boxes being placed, and their boxes.
     bands: std.ArrayList(Band) = .empty,
     items: std.ArrayList(Item) = .empty,
@@ -229,6 +233,8 @@ pub const Cut = struct {
         cut.broken.deinit(gpa);
         cut.early.deinit(gpa);
         cut.floats.deinit(gpa);
+        cut.apart.deinit(gpa);
+        cut.lows.deinit(gpa);
         cut.bands.deinit(gpa);
         cut.items.deinit(gpa);
     }
@@ -302,6 +308,13 @@ const Early = struct { flow: u32, node: u32, line: u32 };
 /// before the cut and is `bottom` in `column` after it. The flow met it in
 /// column `from`, when there were `pieces` pieces and `floats` floats.
 const Float = struct { node: u32, side: style.Float, natural: f32, bottom: f32, from: u32, column: u32, pieces: usize, floats: usize };
+
+/// A box that no float may overlap, which the first `floats` floats came
+/// before (CSS 2.2 §9.5), and the `State.over` around it.
+const Apart = struct { node: u32, floats: usize, over: f32 };
+
+/// Where box `node` goes on in column `column`, under the floats there.
+const Low = struct { node: u32, column: u32, top: f32, over: f32 };
 
 /// Boxes that stand beside each other and go on by themselves: a line of a
 /// flex container, or a row of a grid or a table.
@@ -569,7 +582,42 @@ const Walk = struct {
     /// Where content starts in column `k`.
     fn startOf(walk: *const Walk, k: u32) f32 {
         if (walk.state.is_whole) return -inf;
-        return walk.container().columns.items[k].start + walk.state.overAt(k);
+        const start = walk.container().columns.items[k].start;
+        if (walk.cutOf().apart.items.len != 0) return walk.startUnder(k, start);
+        return start + walk.state.overAt(k);
+    }
+
+    /// `startOf` where the column starts at `start` and a box around the
+    /// content goes beside no float.
+    noinline fn startUnder(walk: *const Walk, k: u32, start: f32) f32 {
+        const over = walk.state.overAt(k);
+        var top = start;
+        var taken: f32 = 0;
+        for (walk.cutOf().apart.items) |apart| {
+            if (walk.cutOf().places.items[apart.node].flow != walk.state.flow) continue;
+            const around = @min(apart.over, over);
+            top = walk.clearOf(apart, k, top + around - taken);
+            taken = around;
+        }
+        return top + over - taken;
+    }
+
+    /// Where box `apart` has room in column `k` from `top` on: under each
+    /// float that stands there and would overlap it.
+    fn clearOf(walk: *const Walk, apart: Apart, k: u32, top: f32) f32 {
+        const rect = walk.rects[apart.node];
+        var under = top;
+        for (walk.cutOf().floats.items[0..apart.floats]) |float| {
+            const place = walk.cutOf().places.items[float.node];
+            if (place.flow != walk.state.flow or k < place.first or k > place.last) continue;
+            if (k == place.first and place.top - walk.marginOf(float.node, .top) > under + tolerance) continue;
+            const beside = walk.rects[float.node];
+            const left = beside.x - walk.marginOf(float.node, .left);
+            const right = beside.x + beside.w + walk.marginOf(float.node, .right);
+            if (@min(right, rect.x + rect.w) - @max(left, rect.x) <= tolerance) continue;
+            under = @max(under, if (k == place.last) float.bottom else walk.endOf(k));
+        }
+        return under;
     }
 
     fn isMeasuring(walk: *const Walk) bool {
@@ -606,6 +654,14 @@ const Walk = struct {
     /// The column after `k`, for content whose flow stands at `y`. Walks the
     /// container again where its columns can grow to hold what is left.
     fn next(walk: *Walk, k: u32, y: f32) Error!u32 {
+        var column = try walk.columnAfter(k, y);
+        if (walk.cutOf().apart.items.len == 0) return column;
+        // The floats before a box that goes beside none may fill a column.
+        while (walk.startOf(column) > walk.endOf(column) - tolerance) column = try walk.columnAfter(column, walk.endOf(column));
+        return column;
+    }
+
+    fn columnAfter(walk: *Walk, k: u32, y: f32) Error!u32 {
         const c = walk.container();
         const gpa = walk.gpaOf();
         c.columns.items[k].stop = inf;
@@ -1118,6 +1174,55 @@ const Walk = struct {
     /// Null where nothing of it has room there. It has where `is_pinned`,
     /// since nothing stands before it in the column.
     fn box(walk: *Walk, n: u32, top: f32, k: u32, is_pinned: bool) Error!?End {
+        if (walk.cutOf().floats.items.len != 0 and !walk.state.is_whole and walk.isApart(n)) return walk.boxApart(n, top, k, is_pinned);
+        return walk.boxOf(n, top, k, is_pinned);
+    }
+
+    /// Whether `n` is in a flow where it goes beside no float that would
+    /// overlap it: a table, a picture or a formatting context (CSS 2.2 §9.5).
+    fn isApart(walk: *const Walk, n: u32) bool {
+        if (n == 0 or walk.kinds[n] == .text or walk.floatOf(n) != .none or walk.isOut(n)) return false;
+        const parent = walk.parents[n];
+        return walk.isContextRoot(n) and walk.isBlockContainer(walk.displayOf(parent)) and !walk.isGrid(parent);
+    }
+
+    /// `box` for one that goes beside no float, in each column that it goes
+    /// through.
+    noinline fn boxApart(walk: *Walk, n: u32, top: f32, k: u32, is_pinned: bool) Error!?End {
+        const cut = walk.cutOf();
+        const gpa = walk.gpaOf();
+        const over = walk.state.over;
+        const count = cut.apart.items.len;
+        const apart: Apart = .{ .node = n, .floats = cut.floats.items.len, .over = over };
+        // `startUnder` asks whose flow it is in.
+        cut.places.items[n].flow = walk.state.flow;
+        try cut.apart.append(gpa, apart);
+        defer cut.apart.shrinkRetainingCapacity(count);
+        var at: End = .{ .bottom = walk.clearOf(apart, k, top), .column = k };
+        var pinned = is_pinned;
+        if (at.bottom > top + tolerance and at.bottom > walk.endOf(k) - tolerance) {
+            at.column = try walk.next(k, walk.endOf(k));
+            at.bottom = walk.startOf(at.column);
+            walk.state.best = null;
+            pinned = true;
+        }
+        const end = try walk.boxOf(n, at.bottom, at.column, pinned) orelse return null;
+        var i = cut.lows.items.len;
+        while (i != 0) {
+            i -= 1;
+            if (cut.lows.items[i].node == n) _ = cut.lows.swapRemove(i);
+        }
+        const place = cut.places.items[n];
+        if (!place.isSet() or place.flow != walk.state.flow) return end;
+        for (place.first + 1..place.last + 1) |column| {
+            const low = walk.startOf(@intCast(column));
+            if (low <= walk.container().columns.items[column].start + walk.state.overAt(@intCast(column)) + tolerance) continue;
+            try cut.lows.append(gpa, .{ .node = n, .column = @intCast(column), .top = low, .over = over });
+        }
+        return end;
+    }
+
+    fn boxOf(walk: *Walk, n: u32, top: f32, k: u32, is_pinned: bool) Error!?End {
         const mark = walk.cutOf().pieces.items.len;
         const declared = walk.declaredOf(n);
         const was = walk.state;
@@ -1901,6 +2006,10 @@ const Walk = struct {
         for (floats) |float| {
             if (clear == .none) {
                 if (@abs(float.natural - y) > tolerance) continue;
+                // One in a later column leaves it the rest of this one.
+                if (!walk.state.is_whole and walk.cutOf().places.items[float.node].first > at.column and walk.isApart(c)) {
+                    return .{ .bottom = cursor.natural + cursor.shift + walk.topMargin(c), .column = at.column };
+                }
             } else {
                 if (float.natural > y + tolerance) continue;
                 if ((clear == .left and float.side != .left) or (clear == .right and float.side != .right)) continue;
@@ -3096,6 +3205,7 @@ pub noinline fn cutFlow(tape: *Tape, scale: f32, rows: []const TextRow) Allocato
     cut.pieces.clearRetainingCapacity();
     cut.early.clearRetainingCapacity();
     cut.floats.clearRetainingCapacity();
+    cut.lows.clearRetainingCapacity();
     cut.broken.clearRetainingCapacity();
     var walk: Walk = .init(tape, scale, rows);
     for (scratch.all(), 0..) |*container, m| {
@@ -3635,7 +3745,8 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
             const whole = place.bottom - place.top;
             var hull: ?Rect = null;
             for (columns[place.first .. place.last + 1], place.first..) |column, k| {
-                const start = if (k == place.first) place.top else column.start + if (k <= place.until) place.over else 0;
+                const over = if (k <= place.until) place.over else 0;
+                const start = if (k == place.first) place.top else if (lowOf(tape, n, @intCast(k))) |low| low.top + @max(over - low.over, 0) else column.start + over;
                 const limit = column.start + column.heightFor(n, ends) - if (k < place.until) place.under else 0;
                 const end = if (k == place.last) place.bottom else @max(@min(limit, place.stop), start);
                 var part: Rect = .{ .x = natural.x, .y = start + moved + column.by.y, .w = natural.w, .h = @max(end - start, 0) };
@@ -3665,6 +3776,20 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
         if (pieces.len != 0) finishLines(tape, n, from);
     }
     try repeatHeads(tape);
+}
+
+/// Where the innermost box around `n`, or `n` itself, goes on under a float in
+/// column `k` of the flow of `n`.
+fn lowOf(tape: *const Tape, n: u32, k: u32) ?Low {
+    const cut = &tape.columnScratch().?.cut;
+    const ends = tape.nodes.items(.end);
+    var found: ?Low = null;
+    for (cut.lows.items) |low| {
+        if (low.column != k or n < low.node or n >= ends[low.node]) continue;
+        if (cut.places.items[low.node].flow != cut.places.items[n].flow) continue;
+        if (found == null or low.node > found.?.node) found = low;
+    }
+    return found;
 }
 
 /// Moves `rect` across by `by`, from the first column of `container`. An
@@ -5046,6 +5171,66 @@ test "a box beside a float that goes over to the next column takes the room that
         &.{.{ 0, 20, 100, 40 }},
         &.{.{ 140, 0, 60, 40 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), float, beside, beside }));
+}
+
+test "a formatting context goes on under the floats of each column that leave it no room, CSS 2.2 §9.5" {
+    const avoiding: style.Lengths = .{ .columns = .{ .break_inside = .avoid } };
+    const wide = struct {
+        fn float(height: f32) Tree {
+            return .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 100 }, .height = .{ .fixed = height }, .lengths = &avoiding } };
+        }
+
+        fn root(height: f32, children: []const Tree) Tree {
+            return .{ .box = .{ .display = .flow_root, .width = .{ .fixed = 100 }, .height = .{ .fixed = height } }, .of = children };
+        }
+    };
+    const filled: style.Box = .{ .height = .{ .fixed = 60 } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{.{ 100, 0, 100, 20 }},
+        &.{ .{ 0, 50, 100, 10 }, .{ 100, 20, 100, 40 }, .{ 200, 0, 100, 10 } },
+        &.{ .{ 0, 50, 100, 10 }, .{ 100, 20, 100, 40 }, .{ 200, 0, 100, 10 } },
+    }, .block(filled, &two_filled, &.{ .high(50), wide.float(20), wide.root(60, &.{.high(60)}) }));
+    // One that fills a column has it go on in the next.
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{.{ 100, 0, 100, 60 }},
+        &.{ .{ 0, 50, 100, 10 }, .{ 100, 60, 100, 0 }, .{ 200, 0, 100, 40 } },
+    }, .block(filled, &two_filled, &.{ .high(50), wide.float(60), wide.root(50, &.{}) }));
+    // One that goes over goes under it too, as does what is in it.
+    var kept = wide.root(40, &.{.high(30)});
+    kept.box.lengths = &avoiding;
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{.{ 100, 0, 100, 20 }},
+        &.{.{ 100, 20, 100, 40 }},
+        &.{.{ 100, 20, 100, 30 }},
+    }, .block(filled, &two_filled, &.{ .high(50), wide.float(20), kept }));
+    // A box that has room beside it does not go under.
+    var slim = wide.float(20);
+    slim.box.width = .{ .fixed = 40 };
+    var beside = wide.root(60, &.{});
+    beside.box.width = .{ .fixed = 60 };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{.{ 100, 0, 40, 20 }},
+        &.{ .{ 40, 50, 60, 10 }, .{ 140, 0, 60, 50 } },
+    }, .block(filled, &two_filled, &.{ .high(50), slim, beside }));
+}
+
+test "a box with its own edges in each column stands under the float that its formatting context is under, css-break-3 §5.4" {
+    const avoiding: style.Lengths = .{ .columns = .{ .break_inside = .avoid } };
+    const cloning: style.Lengths = .{ .columns = .{ .box_decoration_break = .clone } };
+    const float: Tree = .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .lengths = &avoiding } };
+    const cloned: Tree = .{ .box = .{ .display = .block, .padding = .{ .top = 5, .bottom = 5 }, .lengths = &cloning }, .of = &.{.high(40)} };
+    const root: Tree = .{ .box = .{ .display = .flow_root, .width = .{ .fixed = 100 } }, .of = &.{cloned} };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 45 }},
+        &.{.{ 100, 0, 100, 20 }},
+        &.{ .{ 0, 45, 100, 15 }, .{ 100, 20, 100, 40 }, .{ 200, 0, 100, 15 } },
+        &.{ .{ 0, 45, 100, 15 }, .{ 100, 20, 100, 40 }, .{ 200, 0, 100, 15 } },
+        &.{ .{ 0, 50, 100, 5 }, .{ 100, 25, 100, 30 }, .{ 200, 5, 100, 5 } },
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(45), float, root }));
 }
 
 const BesideColumns = struct {
