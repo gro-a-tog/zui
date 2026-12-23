@@ -609,7 +609,7 @@ const Walk = struct {
             const left = beside.x - walk.marginOf(float.node, .left);
             const right = beside.x + beside.w + walk.marginOf(float.node, .right);
             if (@min(right, rect.x + rect.w) - @max(left, rect.x) <= tolerance) continue;
-            under = @max(under, float.bottom);
+            under = @max(under, if (k == place.last) float.bottom else walk.endOf(k));
         }
         return under;
     }
@@ -1175,7 +1175,7 @@ const Walk = struct {
     /// Whether `n` is in a flow where it goes beside no float that would
     /// overlap it: a table, a picture or a formatting context (CSS 2.2 §9.5).
     fn isApart(walk: *const Walk, n: u32) bool {
-        if (n == 0 or walk.kinds[n] == .text) return false;
+        if (n == 0 or walk.kinds[n] == .text or walk.floatOf(n) != .none) return false;
         const parent = walk.parents[n];
         return walk.isContextRoot(n) and walk.isBlockContainer(walk.displayOf(parent)) and !walk.isGrid(parent);
     }
@@ -5180,6 +5180,13 @@ test "a formatting context goes on under the floats of each column that leave it
         &.{.{ 100, 20, 100, 40 }},
         &.{.{ 100, 20, 100, 30 }},
     }, .block(filled, &two_filled, &.{ .high(50), wide.float(20), kept }));
+    // One longer than a column has it go on under its end.
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{ .{ 100, 0, 100, 60 }, .{ 200, 0, 100, 20 } },
+        &.{ .{ 0, 50, 100, 10 }, .{ 100, 60, 100, 0 }, .{ 200, 20, 100, 30 } },
+        &.{ .{ 0, 50, 100, 10 }, .{ 100, 60, 100, 0 }, .{ 200, 20, 100, 30 } },
+    }, .block(filled, &two_filled, &.{ .high(50), wide.float(80), wide.root(40, &.{.high(40)}) }));
     // A box that has room beside it does not go under.
     var slim = wide.float(20);
     slim.box.width = .{ .fixed = 40 };
@@ -5240,6 +5247,20 @@ test "a box with its own edges in each column stands under the float that its fo
         &.{ .{ 0, 50, 100, 5 }, .{ 100, 20, 100, 35 } },
         &.{ .{ 0, 50, 100, 5 }, .{ 100, 20, 100, 35 } },
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(45), float, around }));
+}
+
+test "a float and the formatting context beside it move on together, css-break-3 §4.1" {
+    const floating: Tree = .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } } };
+    const slim: Tree = .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 20 }, .height = .{ .fixed = 100 } } };
+    const root: Tree = .{ .box = .{ .display = .flow_root, .width = .{ .fixed = 80 }, .height = .{ .fixed = 100 }, .lengths = &.{ .columns = .{ .break_inside = .avoid } } } };
+    // Nothing parts the top of the box from the context, which has no room.
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{.{ 0, 50, 100, 40 }},
+        &.{.{ 100, 0, 100, 100 }},
+        &.{.{ 100, 0, 20, 100 }},
+        &.{.{ 120, 0, 80, 100 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{ .high(50), floating, .{ .box = .{ .display = .block, .clear = .both }, .of = &.{ slim, root } } }));
 }
 
 test "a formatting context stands where the last height of its columns has it, CSS 2.2 §9.5" {
