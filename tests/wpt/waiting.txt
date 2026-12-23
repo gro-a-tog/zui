@@ -94,9 +94,6 @@ css/CSS2/box-display/display-007.xht
 # Waits for `filter` to make its element the containing block of the boxes out of flow inside it (filter-effects-1 §5). The test passed while its reference, a relative inline box as the containing block, was placed as wrongly as it was. (PPP)
 css/filter-effects/filtered-inline-is-container-with-block-content.html
 
-# Waits for a clamp to hide the block-level boxes after its clamp point (css-overflow-4 §5). The two blocks after the fifth line passed at no width, as items of the row that an inline box holding blocks was laid out as, until the loader declared such a box as none (CSS 2.2 §9.2.1.1). (PFF)
-css/css-overflow/line-clamp/line-clamp-031.html
-
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
 css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
@@ -125,9 +122,6 @@ css/css-text/shaping/shaping-024.html
 
 # Waits for justification between characters to turn off optional ligatures, as letter spacing does.
 css/css-text/letter-spacing/letter-spacing-ligatures-001.html
-
-# Waits for someone to look: the test page draws as it says, the left box taller, and the reference page draws both boxes alike with Gentium Plus loaded.
-css/css-overflow/line-clamp/block-ellipsis-010.html
 
 # Waits for an element whose transform is inside a transformed element to draw through both: zui draws this table, inside a transformed div, with no transform at all. The owner parked it on 2026-12-16, when the paint of a paragraph in a view with a plane landed: until then the table's text sat a pixel below its line, which made the picture differ from the untransformed table of the mismatch reference, and that alone passed the test.
 css/css-transforms/transform-table-003.html
