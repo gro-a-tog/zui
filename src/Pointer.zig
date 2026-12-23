@@ -769,12 +769,18 @@ pub fn refresh(core: *Core) Allocator.Error!void {
                 });
             }
             if (core.overlays.has_backdrop) cutAtModal(core, &pointer.spare);
-        } else if (hit.isBlind(core)) return;
+        }
     }
     // The list that is about to be the spare gets as much room, so that
     // going back to elements this deep allocates nothing.
     try pointer.hovered.ensureTotalCapacity(core.gpa, pointer.spare.items.len);
     std.mem.swap(std.ArrayList(Over), &pointer.hovered, &pointer.spare);
+    // Asked only when the pointer left everything, since a scroll that moves
+    // nothing under it comes here twice a frame.
+    if (pointer.spare.items.len != 0 and pointer.hovered.items.len == 0 and pointer.position != null and hit.isBlind(core)) {
+        std.mem.swap(std.ArrayList(Over), &pointer.hovered, &pointer.spare);
+        return;
+    }
 
     // An element the pointer left goes back to rest, and one it is on shows
     // its look, which a paint since the last refresh may have undone.
@@ -2240,6 +2246,49 @@ test "a press lands on what is under it though a move elsewhere, in the same bat
         .{ .pointer_button = .{ .position = second, .button = .left, .pressed = false } },
     });
     try testing.expectEqual([2]u32{ 0, 1 }, clicks);
+}
+
+/// A box as wide as 60 pixels, in a view of its own.
+const Cell = struct {
+    pub const Props = struct { grows: bool };
+
+    pub fn render(_: *Cell, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true, .classes = if (props.grows) comptime &.{.named("size")} else comptime &.{.named("color")} });
+        ui.close(box);
+    }
+};
+
+/// A cell whose hover changes its color, over one whose hover also lays it
+/// out again.
+const Cells = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Cells, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .direction = .column, .width = .fill, .height = .fill });
+        defer ui.close(page);
+        for ([_]bool{ false, true }, 0..) |grows, index| {
+            _ = ui.mount(Cell, .{ .grows = grows }, .{ .id = .index(index), .width = .fill, .height = .{ .fixed = 20 } });
+        }
+    }
+};
+
+test "a press that lays the window out before the frame leaves the frame all of its damage" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Cells, .{}, .{
+        .has_damage = true,
+        .size = .{ .w = 200, .h = 200 },
+        .sheet = ".color:hover { background: #f00 } .size:hover { background: #0f0; padding-left: 1px }",
+    });
+    try driver.moveTo(.{ .x = 10, .y = 10 });
+    const drawn = &driver.window.core.scene;
+    drawn.damage.clear();
+    const second: Point = .{ .x = 10, .y = 30 };
+    try driver.act(&.{
+        .{ .pointer_move = second },
+        .{ .pointer_button = .{ .position = second, .button = .left, .pressed = true } },
+    });
+    for ([_]f32{ 0, 20 }) |y| try testing.expect(drawn.damage.holds(.of(.{ .x = 0, .y = y, .w = 60, .h = 20 }, drawn.scale, drawn.pixelSize())));
 }
 
 test "a hover that asks for a layout holds while the pointer moves on, and lays out once" {
