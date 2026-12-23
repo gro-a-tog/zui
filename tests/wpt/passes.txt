@@ -5245,6 +5245,7 @@ css/css-flexbox/fit-content-item-001.html
 css/css-flexbox/fit-content-item-002.html
 css/css-flexbox/fit-content-item-003.html
 css/css-flexbox/fit-content-item-004.html
+css/css-flexbox/fixed-table-layout-with-percentage-width-in-flex-item.html
 css/css-flexbox/flex-001.htm
 css/css-flexbox/flex-002.htm
 css/css-flexbox/flex-003.htm
@@ -5296,6 +5297,7 @@ css/css-flexbox/flex-grow-005.html
 css/css-flexbox/flex-grow-006.html
 css/css-flexbox/flex-grow-007.html
 css/css-flexbox/flex-grow-008.html
+css/css-flexbox/flex-grow-009.html
 css/css-flexbox/flex-height-min-content.html
 css/css-flexbox/flex-inline.html
 css/css-flexbox/flex-item-and-percentage-abspos.html
@@ -5681,6 +5683,7 @@ css/css-flexbox/gap-007-rl.html
 css/css-flexbox/gap-007-rtl.html
 css/css-flexbox/gap-008-ltr.html
 css/css-flexbox/gap-009-ltr.html
+css/css-flexbox/gap-010-ltr.html
 css/css-flexbox/gap-011.html
 css/css-flexbox/gap-012.html
 css/css-flexbox/gap-013.html
@@ -5764,6 +5767,7 @@ css/css-flexbox/percentage-heights-021.html
 css/css-flexbox/percentage-max-height-005.html
 css/css-flexbox/percentage-padding-002.html
 css/css-flexbox/percentage-padding-005.html
+css/css-flexbox/percentage-size-quirks-003.html
 css/css-flexbox/percentage-size-subitems-001.html
 css/css-flexbox/percentage-widths-001.html
 css/css-flexbox/position-fixed-001.html
@@ -7739,6 +7743,7 @@ css/css-tables/collapsed-border-positioned-tr-td.html
 css/css-tables/collapsed-border-sideways-rl-rtl-overflow.html
 css/css-tables/collapsed-border-vertical-lr-rtl-overflow.html
 css/css-tables/collapsed-border-vertical-rtl-overflow.html
+css/css-tables/empty-table-height.html
 css/css-tables/fixed-table-layout-collapsed-border-rtl-002.html
 css/css-tables/height-distribution/extra-height-given-to-all-row-groups-001.html
 css/css-tables/height-distribution/extra-height-given-to-all-row-groups-002.html

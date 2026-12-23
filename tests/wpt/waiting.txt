@@ -92,15 +92,6 @@ css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 # Waits for `@scope` to reach a pseudo-element (css-cascade-6 §2.5). (PPP)
 css/css-cascade/scope-pseudo-element.html
 
-# Waits for a subgrid inside a subgrid to take its own gap over its parent's (css-grid-2 §9): the rows of the inner one stand 20px apart, the gap of the grid, where its `gap: 100px` asks for 100. A block grid of the same content does the same, on master too. The inline grid around them has the reference's size and place. (PPP)
-css/css-grid/subgrid/grid-gap-004.html
-
-# Waits for a grid item that clips with `overflow: hidden` to have no automatic minimum size, as one with `overflow: auto` has none (css-grid-2 §6.6), and for a flex item to stretch to its container's definite height, which its reference needs (css-flexbox-1 §9.4). A block grid and a block flex container of the same content do the same, on master too. (PPP)
-css/css-grid/grid-items/grid-item-min-size-auto-overflow-001.html
-
-# Waits for `contain-intrinsic-size` (css-sizing-4 `#intrinsic-size-override`), which zui does not read: an inline grid under `contain: size` is as wide as its `min-width`, where the reference's is the 200px of its intrinsic size. (PPP)
-css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-026.html
-
 # Waits for the baseline alignment of the items of a grid whose rows are sized by those items (css-grid-1 `#row-align`). Only Chrome passes. (FPF)
 css/css-grid/alignment/grid-baseline-align-cycles-001.html
 

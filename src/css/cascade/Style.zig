@@ -3417,8 +3417,9 @@ const SheetClips = struct {
     }
 };
 
+const Harness = @import("../../testing/Harness.zig");
+
 test "an item with overflow: clip keeps its automatic minimum size, and one that hides its content has none (css-overflow-3 §3.1, css-flexbox-1 §4.5)" {
-    const Harness = @import("../../testing/Harness.zig");
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const window = try harness.openWindow(SheetClips, .{}, .{
@@ -3430,7 +3431,6 @@ test "an item with overflow: clip keeps its automatic minimum size, and one that
 }
 
 test "a sheet's overflow makes a scroll container that the wheel scrolls, and its cursor shapes the pointer over it" {
-    const Harness = @import("../../testing/Harness.zig");
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const window = try harness.openWindow(SheetList, .{}, .{
