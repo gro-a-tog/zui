@@ -26,6 +26,9 @@ text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
 line_clamp: ?text_wrap.Clamp = null,
 /// Null is `none`: it acts on the element's own box and no text takes it.
 white_space_trim: ?Trim = null,
+/// `-webkit-box-orient`, which no element hands down and the cascade reads
+/// alone, in `Style.settleBox`.
+box_orient: ?classes.BoxOrient = null,
 
 /// Each property at its initial value.
 pub const initial: Wrapping = .of(.initial);

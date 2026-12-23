@@ -44,6 +44,8 @@ views: std.ArrayList(View) = .empty,
 is_stale: bool = false,
 /// The counters in scope during the walk, outermost first.
 stack: std.ArrayList(Instance) = .empty,
+/// The elements with style containment around the walk, outermost first.
+scopes: std.ArrayList(Scope) = .empty,
 /// The starts that the last walk worked out for its reversed counters with
 /// no integer, which the walk after it gives them.
 starts: std.ArrayList(Start) = .empty,
@@ -114,10 +116,13 @@ pub const Step = struct {
     /// It is a list item, which increments `list-item` where its own
     /// increments name no such counter.
     is_item: bool = false,
+    /// It has style containment, which scopes the counters and the quotes of
+    /// what is inside it.
+    is_scope: bool = false,
     use: Use = .none,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and !step.is_item and step.use == .none;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and !step.is_item and !step.is_scope and step.use == .none;
     }
 };
 
@@ -216,14 +221,30 @@ const Instance = struct {
     end: u32,
     is_reversed: bool = false,
     /// For a reversed counter with no integer, what §4.4.2 adds up of the
-    /// elements that count it, whether none has yet, and whether a set
-    /// ended the count.
+    /// elements that count it, the last increment other than 0, negated, and
+    /// whether a set ended the count.
     is_counted: bool = false,
     num: i32 = 0,
-    is_first: bool = true,
+    last: i32 = 0,
     is_set: bool = false,
 
     const whole = std.math.maxInt(u32);
+};
+
+/// An element with style containment around the walk. An increment or a set
+/// inside it reaches none of the counters outside it, and the quotes inside
+/// it change no depth outside it (css-contain-2 §containment-style).
+const Scope = struct {
+    view: u32,
+    node: u32,
+    /// Its parent, as `Instance.parent` has it.
+    parent: u32,
+    /// One past the last element inside it.
+    end: u32,
+    /// How many counters were in scope around what is inside it.
+    outside: u32,
+    /// How deep the quotes before it nest.
+    quote_depth: u32,
 };
 
 /// The start that a walk worked out for a reversed counter with no
@@ -293,6 +314,7 @@ pub fn deinit(counters: *Counters, gpa: Allocator) void {
     for (counters.views.items) |*view| view.deinit(gpa);
     counters.views.deinit(gpa);
     counters.stack.deinit(gpa);
+    counters.scopes.deinit(gpa);
     counters.starts.deinit(gpa);
     counters.* = undefined;
 }
@@ -502,6 +524,8 @@ pub const Noted = struct {
     /// Whether it makes a box. One that makes none, and every element
     /// inside it, changes no counter (css-lists-3 §4.5).
     has_box: bool,
+    /// Whether it has style containment.
+    is_scope: bool,
     use: Use,
 };
 
@@ -529,6 +553,7 @@ fn stepOf(counters: *const Counters, rules: *const Rules, entries: []const u32, 
         .increment = found.increment orelse .empty,
         .set = found.set orelse .empty,
         .is_item = noted.is_item,
+        .is_scope = noted.is_scope,
         .use = noted.use,
     };
 }
@@ -729,6 +754,7 @@ pub fn walk(counters: *Counters, styles: *const Styles, core: *Core) Allocator.E
 
 fn walkTree(counters: *Counters, styles: *const Styles, core: *Core) Allocator.Error!void {
     counters.stack.clearRetainingCapacity();
+    counters.scopes.clearRetainingCapacity();
     counters.quote_depth = 0;
     try counters.walkView(styles, core, Core.root);
     while (counters.stack.pop()) |instance| try counters.finish(core.gpa, instance);
@@ -769,8 +795,13 @@ fn walkView(counters: *Counters, styles: *const Styles, core: *Core, row: u32) A
 }
 
 /// Ends the scope of each counter of view `row` that reaches no element at
-/// or after `node`.
+/// or after `node`, and leaves each element with style containment that ends
+/// before it.
 fn leaveInside(counters: *Counters, gpa: Allocator, row: u32, node: u32) Allocator.Error!void {
+    while (counters.scopes.getLastOrNull()) |top| {
+        if (top.view != row or top.end > node) break;
+        counters.leaveScope();
+    }
     while (counters.stack.getLastOrNull()) |top| {
         if (top.view != row or top.end > node or top.end == Instance.whole) return;
         try counters.finish(gpa, counters.stack.pop().?);
@@ -780,10 +811,18 @@ fn leaveInside(counters: *Counters, gpa: Allocator, row: u32, node: u32) Allocat
 /// Ends the scope of each counter that view `row` made, as the walk leaves
 /// it: none reaches past the view's slot, which holds the view alone.
 fn leaveView(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!void {
+    while (counters.scopes.getLastOrNull()) |top| {
+        if (top.view != row) break;
+        counters.leaveScope();
+    }
     while (counters.stack.getLastOrNull()) |top| {
         if (top.view != row) return;
         try counters.finish(gpa, counters.stack.pop().?);
     }
+}
+
+fn leaveScope(counters: *Counters) void {
+    counters.quote_depth = counters.scopes.pop().?.quote_depth;
 }
 
 /// Keeps the start a reversed counter with no integer works out from the
@@ -792,11 +831,11 @@ fn finish(counters: *Counters, gpa: Allocator, instance: Instance) Allocator.Err
     if (!instance.is_counted) return;
     for (counters.starts.items) |*start| {
         if (start.view == instance.view and start.origin == instance.origin and start.name == instance.name) {
-            start.value = instance.num;
+            start.value = instance.num +% instance.last;
             return;
         }
     }
-    try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = instance.num });
+    try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = instance.num +% instance.last });
 }
 
 fn startOf(counters: *const Counters, row: u32, origin: u32, name: lists.Name) ?i32 {
@@ -808,8 +847,19 @@ fn startOf(counters: *const Counters, row: u32, origin: u32, name: lists.Name) ?
 
 /// The innermost counter named `name` in scope, as an index into `stack`.
 fn innermost(counters: *const Counters, name: lists.Name) ?usize {
+    return counters.innermostPast(0, name);
+}
+
+/// The innermost counter named `name` that an element may change: one inside
+/// the innermost style containment around the walk.
+fn changeable(counters: *const Counters, name: lists.Name) ?usize {
+    const scope = counters.scopes.getLastOrNull() orelse return counters.innermost(name);
+    return counters.innermostPast(scope.outside, name);
+}
+
+fn innermostPast(counters: *const Counters, outside: usize, name: lists.Name) ?usize {
     var i = counters.stack.items.len;
-    while (i > 0) {
+    while (i > outside) {
         i -= 1;
         if (counters.stack.items[i].name == name) return i;
     }
@@ -832,14 +882,23 @@ fn apply(counters: *Counters, styles: *const Styles, core: *Core, row: u32, step
     var names_item = false;
     for (counters.ops[step.increment.start..step.increment.end]) |op| {
         names_item = names_item or op.name == lists.Name.list_item;
-        try counters.increment(gpa, row, node, parent, end, op.name, op.value);
+        try counters.increment(gpa, row, node, parent, end, op, counters.setsCounter(step, op.name));
     }
     if (step.is_item and !names_item) {
         // In a reversed list, a list item counts down (css-lists-3 §4.6).
-        const is_reversed = if (counters.innermost(.list_item)) |at| counters.stack.items[at].is_reversed else false;
-        try counters.increment(gpa, row, node, parent, end, .list_item, if (is_reversed) -1 else 1);
+        const is_reversed = if (counters.changeable(.list_item)) |at| counters.stack.items[at].is_reversed else false;
+        const op: lists.Op = .{ .name = .list_item, .value = if (is_reversed) -1 else 1 };
+        try counters.increment(gpa, row, node, parent, end, op, counters.setsCounter(step, .list_item));
     }
     for (counters.ops[step.set.start..step.set.end]) |op| try counters.set(gpa, row, node, parent, end, op);
+    if (step.is_scope) try counters.scopes.append(gpa, .{
+        .view = row,
+        .node = node,
+        .parent = parent,
+        .end = nodes.items(.end)[node],
+        .outside = @intCast(counters.stack.items.len),
+        .quote_depth = counters.quote_depth,
+    });
     if (step.use == .none) return false;
     return counters.write(gpa, styles, core, tape, row, step);
 }
@@ -859,7 +918,7 @@ fn reset(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, 
         if (counters.startOf(row, node, op.name)) |start| instance.value = start else counters.has_counted = true;
     }
     // A sibling's counter of the same name gives way (css-lists-3 §4.4).
-    if (counters.innermost(op.name)) |at| {
+    if (counters.changeable(op.name)) |at| {
         const before = &counters.stack.items[at];
         if (before.view == row and before.parent == parent) {
             try counters.finish(gpa, before.*);
@@ -870,22 +929,36 @@ fn reset(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, 
     try counters.stack.append(gpa, instance);
 }
 
-/// The innermost counter named `name`, which an element that changes one
-/// with none in scope makes with the value 0.
+/// The innermost counter named `name` that an element may change, which it
+/// makes with the value 0 where there is none.
 fn instanceOf(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, name: lists.Name) Allocator.Error!*Instance {
-    if (counters.innermost(name)) |at| return &counters.stack.items[at];
+    if (counters.changeable(name)) |at| return &counters.stack.items[at];
+    if (counters.scopes.getLastOrNull()) |scope| {
+        // Inside style containment it is as though the contained element had
+        // set the counter to 0 (css-contain-2 §containment-style).
+        try counters.stack.insert(gpa, scope.outside, .{ .name = name, .value = 0, .view = scope.view, .origin = scope.node, .parent = scope.parent, .end = scope.end });
+        return &counters.stack.items[scope.outside];
+    }
     try counters.stack.append(gpa, .{ .name = name, .value = 0, .view = row, .origin = node, .parent = parent, .end = end });
     return &counters.stack.items[counters.stack.items.len - 1];
 }
 
-fn increment(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, name: lists.Name, by: i32) Allocator.Error!void {
-    const instance = try counters.instanceOf(gpa, row, node, parent, end, name);
-    instance.value +%= by;
+/// Whether the element of `step` sets the counter named `name`.
+fn setsCounter(counters: *const Counters, step: Step, name: lists.Name) bool {
+    for (counters.ops[step.set.start..step.set.end]) |op| if (op.name == name) return true;
+    return false;
+}
+
+/// Adds the value of `op` to its counter. `sets` says whether the element
+/// sets the counter after it.
+fn increment(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, op: lists.Op, sets: bool) Allocator.Error!void {
+    const instance = try counters.instanceOf(gpa, row, node, parent, end, op.name);
+    instance.value +%= op.value;
     if (instance.is_counted and !instance.is_set) {
-        // §4.4.2 counts the first element's increment twice.
-        if (instance.is_first) instance.num -%= by;
-        instance.is_first = false;
-        instance.num -%= by;
+        if (op.value != 0) instance.last = -%op.value;
+        // §4.4.2 counts the value that an element sets in place of what it
+        // adds.
+        if (!sets) instance.num -%= op.value;
     }
 }
 

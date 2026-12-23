@@ -375,12 +375,19 @@ pub const Display = enum(u5) {
     /// and increments the `list-item` counter (css-display-3 §2.3,
     /// css-lists-3 §3).
     list_item,
+    /// `-webkit-box` and `-webkit-inline-box`, which the cascade computes to a
+    /// block that clamps its lines or to a flex container
+    /// (css-overflow-4 §webkit-line-clamp).
+    webkit_box,
+    webkit_inline_box,
     grid,
     inline_grid,
 
     /// The `display` of a box of this display.
     pub fn box(display: Display) style.Display {
         return switch (display) {
+            .webkit_box => .flex,
+            .webkit_inline_box => .inline_flex,
             .grid => .flex,
             .inline_grid => .inline_flex,
             .list_item => .block,
@@ -405,6 +412,10 @@ pub const Display = enum(u5) {
     }
 };
 
+/// The axis that `-webkit-box-orient` lays the children of a `-webkit-box`
+/// along.
+pub const BoxOrient = enum(u1) { horizontal, vertical };
+
 /// The value of `grid-template-columns` or `grid-template-rows`: its parts,
 /// and whether it is `subgrid`, whose parts are then the names of its lines
 /// alone (css-grid-2 §subgrid-listing).
@@ -421,7 +432,18 @@ pub const AutoFlow = struct {
 
 /// What `overflow-x` or `overflow-y` does along its axis (css-overflow-3
 /// §overflow-control).
-pub const Overflow = enum(u3) { visible, hidden, clip, scroll, auto };
+pub const Overflow = enum(u3) {
+    visible,
+    clip,
+    hidden,
+    scroll,
+    auto,
+
+    /// Whether it makes its box a scroll container (css-overflow-3 §3.1).
+    pub fn isScrolling(overflow: Overflow) bool {
+        return @backingInt(overflow) > @backingInt(Overflow.clip);
+    }
+};
 
 /// The longhands of the properties whose fields of `style.Box` depend on
 /// each other, as a rule declares them, null where it declares none. A
@@ -608,7 +630,8 @@ pub const Longhands = struct {
     /// `white-space-collapse`, `text-wrap-mode` and `text-wrap-style`,
     /// css-text-3's `overflow-wrap`, `word-break`, `line-break`, `hyphens`,
     /// `text-align-last` and `text-justify`, and css-overflow's `text-overflow`
-    /// and `line-clamp`, which `max-lines` and `-webkit-line-clamp` set too. The
+    /// and `line-clamp`, which `max-lines` and `-webkit-line-clamp` set too, and
+    /// `-webkit-box-orient`, which says whether the latter applies. The
     /// cascade keeps them in `css.cascade.Style.Wrapping`.
     white_space_collapse: ?text_wrap.Collapse = null,
     text_wrap_mode: ?text_wrap.Mode = null,
@@ -627,6 +650,7 @@ pub const Longhands = struct {
     text_emphasis_color: ?EmphasisTint = null,
     text_emphasis_position: ?text.emphasis.Position = null,
     text_emphasis_skip: ?text.emphasis.Skip = null,
+    box_orient: ?BoxOrient = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
     /// No field of the box holds them, so the cascade composes them into
@@ -654,6 +678,12 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
+    /// css-overflow-4's `overflow-clip-margin` (§3.2), by side. No field of
+    /// the box holds it: the cascade writes it beside the element's clip.
+    overflow_clip_margin_top: ?style.ClipMargin.Side = null,
+    overflow_clip_margin_right: ?style.ClipMargin.Side = null,
+    overflow_clip_margin_bottom: ?style.ClipMargin.Side = null,
+    overflow_clip_margin_left: ?style.ClipMargin.Side = null,
     /// How a scroll container scrolls and where it rests: `scroll-behavior`,
     /// `overscroll-behavior` by axis, and css-scroll-snap-1's
     /// `scroll-snap-type`, `scroll-snap-align`, `scroll-snap-stop`,
@@ -690,6 +720,7 @@ pub const Longhands = struct {
         .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
         .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
         .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
+        .box_orient,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -697,7 +728,9 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter } ++ of_clip_margin;
+    /// The sides of `overflow-clip-margin`.
+    pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
     /// The longhands of scrolling, which the cascade gives the window and
     /// no class composes.
     pub const of_scrolling = [_]Name{
@@ -962,10 +995,11 @@ pub fn gapsOf(direction: style.Direction, row_gap: style.Distance, column_gap: s
 
 /// How a box clips and scrolls for `overflow-x` and `overflow-y`. One that
 /// clips or scrolls on one axis makes `visible` on the other `auto` and
-/// `clip` there `hidden`, as css-overflow-3 computes them. zui clips both
-/// axes or none, so `clip` beside `visible` clips both.
+/// `clip` there `hidden`, as css-overflow-3 computes them. A box holds one
+/// `clip` for both axes, so of a `clip` beside `visible` the cascade opens the
+/// other axis (`Tape.Clip.Edge`), which a class cannot.
 pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.Scroll } {
-    const scrolls = isScrollContainer(x) or isScrollContainer(y);
+    const scrolls = x.isScrolling() or y.isScrolling();
     const used_x = if (scrolls) computedOverflow(x) else x;
     const used_y = if (scrolls) computedOverflow(y) else y;
     const horizontal = used_x == .scroll or used_x == .auto;
@@ -978,12 +1012,8 @@ pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.S
 /// gutter at its inline edges when `scrollbar-gutter` asks for one: when its
 /// vertical overflow, once used, is `hidden`, `scroll` or `auto` (§3.1).
 pub fn hasGutter(x: Overflow, y: Overflow) bool {
-    const used_y = if (isScrollContainer(x) or isScrollContainer(y)) computedOverflow(y) else y;
-    return isScrollContainer(used_y);
-}
-
-fn isScrollContainer(overflow: Overflow) bool {
-    return overflow == .hidden or overflow == .scroll or overflow == .auto;
+    const used_y = if (x.isScrolling() or y.isScrolling()) computedOverflow(y) else y;
+    return used_y.isScrolling();
 }
 
 fn computedOverflow(overflow: Overflow) Overflow {
@@ -2076,6 +2106,11 @@ const Builder = struct {
             setLonghand(entry, .scrollbar_color, values.scrollbarColor() orelse return false, values.declaration);
         } else if (eql(u8, property, "scrollbar-gutter")) {
             setLonghand(entry, .scrollbar_gutter, values.scrollbarGutter() orelse return false, values.declaration);
+        } else if (std.mem.startsWith(u8, property, "overflow-clip-margin")) {
+            const side = values.clipMarginSide() orelse return false;
+            inline for (Longhands.of_clip_margin) |name| {
+                if (std.mem.findScalar(Longhands.Name, longhandsOf(property), name) != null) setLonghand(entry, name, side, values.declaration);
+            }
         } else if (applyScrolling(entry, property, values)) |done| {
             return done;
         } else if (eql(u8, property, "font")) {
@@ -2584,7 +2619,8 @@ const Builder = struct {
     /// css-text-3, css-text-4 and css-overflow write them: `white-space`
     /// and `text-wrap` as shorthands of their longhands, `word-wrap` as the
     /// alias of `overflow-wrap` that `properties.lookup` makes it, and
-    /// `-webkit-line-clamp` and `max-lines` into `line-clamp`. Returns null
+    /// `-webkit-line-clamp` and `max-lines` into `line-clamp`, with
+    /// `-webkit-box-orient`, which the first asks of its box. Returns null
     /// when `property` is none of them, and false when zui cannot read the
     /// value.
     fn applyWrap(entry: *Entry, property: []const u8, values: *Values) ?bool {
@@ -2650,8 +2686,22 @@ const Builder = struct {
                 .{ "auto", .auto },                       .{ "none", .none },                  .{ "inter-word", .inter_word },
                 .{ "inter-character", .inter_character }, .{ "distribute", .inter_character },
             }) orelse return false, at);
-        } else if (eql(u8, property, "line-clamp") or eql(u8, property, "-webkit-line-clamp")) {
-            setLonghand(entry, .line_clamp, values.lineClamp(true) orelse return false, at);
+        } else if (eql(u8, property, "line-clamp")) {
+            var clamp = values.lineClamp(true) orelse return false;
+            if (!values.isEnd()) {
+                if (clamp.lines == 0 or !values.isKeyword("-webkit-legacy")) return false;
+                clamp.is_legacy = true;
+            }
+            setLonghand(entry, .line_clamp, clamp, at);
+        } else if (eql(u8, property, "-webkit-line-clamp")) {
+            var clamp = values.lineClamp(true) orelse return false;
+            clamp.is_legacy = clamp.lines != 0;
+            setLonghand(entry, .line_clamp, clamp, at);
+        } else if (eql(u8, property, "-webkit-box-orient")) {
+            setLonghand(entry, .box_orient, values.keyword(BoxOrient, &.{
+                .{ "horizontal", .horizontal }, .{ "inline-axis", .horizontal },
+                .{ "vertical", .vertical },     .{ "block-axis", .vertical },
+            }) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
             setLonghand(entry, .line_clamp, values.lineClamp(false) orelse return false, at);
         } else return null;
@@ -3581,6 +3631,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "scrollbar-width")) return &.{.scrollbar_width};
     if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
+    if (clip_margin_longhands.get(property)) |names| return names;
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
@@ -3648,6 +3699,18 @@ const pair_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(
     .{ "border-inline-style", &[_]Longhands.Name{ .border_left_style, .border_right_style } },
     .{ "border-block-color", &[_]Longhands.Name{ .border_top_color, .border_bottom_color } },
     .{ "border-inline-color", &[_]Longhands.Name{ .border_left_color, .border_right_color } },
+    .{ "overflow-clip-margin-block", &[_]Longhands.Name{ .overflow_clip_margin_top, .overflow_clip_margin_bottom } },
+    .{ "overflow-clip-margin-inline", &[_]Longhands.Name{ .overflow_clip_margin_left, .overflow_clip_margin_right } },
+});
+
+/// The longhands of `overflow-clip-margin` and of its physical sides, as
+/// `longhandsOf` reads them.
+const clip_margin_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "overflow-clip-margin", &Longhands.of_clip_margin },
+    .{ "overflow-clip-margin-top", &[_]Longhands.Name{.overflow_clip_margin_top} },
+    .{ "overflow-clip-margin-right", &[_]Longhands.Name{.overflow_clip_margin_right} },
+    .{ "overflow-clip-margin-bottom", &[_]Longhands.Name{.overflow_clip_margin_bottom} },
+    .{ "overflow-clip-margin-left", &[_]Longhands.Name{.overflow_clip_margin_left} },
 });
 
 /// The longhands that the properties of paint set, as `longhandsOf` reads
@@ -3848,6 +3911,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-emphasis-position", &[_]Longhands.Name{.text_emphasis_position} },
     .{ "text-emphasis-skip", &[_]Longhands.Name{.text_emphasis_skip} },
     .{ "line-clamp", &[_]Longhands.Name{.line_clamp} },
+    .{ "-webkit-line-clamp", &[_]Longhands.Name{.line_clamp} },
+    .{ "-webkit-box-orient", &[_]Longhands.Name{.box_orient} },
     .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
 
@@ -4906,6 +4971,27 @@ const Values = struct {
         if (v.isKeyword("both-edges")) return if (v.isKeyword("stable")) .stable_both_edges else null;
         if (!v.isKeyword("stable")) return null;
         return if (v.isKeyword("both-edges")) .stable_both_edges else .stable;
+    }
+
+    /// `<visual-box> || <length>`.
+    fn clipMarginSide(v: *Values) ?style.ClipMargin.Side {
+        var read: style.ClipMargin.Side = .{};
+        var has_box = false;
+        var has_length = false;
+        while (v.peek()) |token| {
+            if (token.tag == .ident) {
+                if (has_box) return null;
+                has_box = true;
+                read.box = v.keyword(@FieldType(style.ClipMargin.Side, "box"), &.{
+                    .{ "padding-box", .padding }, .{ "content-box", .content }, .{ "border-box", .border },
+                }) orelse return null;
+            } else {
+                if (has_length) return null;
+                has_length = true;
+                read.length = v.signedLength() orelse return null;
+            }
+        }
+        return if (has_box or has_length) read else null;
     }
 
     fn cursor(v: *Values) ?style.Cursor {
@@ -6553,7 +6639,11 @@ const Values = struct {
         if (v.isListItem()) return if (listItem(v)) .list_item else null;
         const outer = v.next() orelse return null;
         if (outer.tag != .ident) return null;
-        const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse return null;
+        const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse {
+            if (!v.isEnd()) return null;
+            if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-box")) return .webkit_box;
+            return if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-inline-box")) .webkit_inline_box else null;
+        };
         if (v.isEnd()) return switch (first) {
             .list_item => unreachable,
             .flex => .flex,
@@ -6679,12 +6769,12 @@ const Values = struct {
         return v.keyword(style.FlexWrap, &.{ .{ "nowrap", .nowrap }, .{ "wrap", .wrap }, .{ "wrap-reverse", .wrap_reverse } });
     }
 
-    /// An integer, or a math function that rounds to one.
+    /// An integer, or a math function that rounds to one. One past the range
+    /// of an `i32` is the end of the range nearest to it (css-values-4 §5.1).
     fn integer(v: *Values) ?i32 {
         _ = v.next() orelse return null;
         const numeric = v.numericOf(.{ .numbers = true, .integer = true }, null) orelse return null;
-        if (@abs(numeric.value) > std.math.maxInt(i32)) return null;
-        return @intFromFloat(numeric.value);
+        return std.math.lossyCast(i32, numeric.value);
     }
 
     /// A value of `flex-basis`: `auto`, `content`, or a length or a
@@ -8660,6 +8750,17 @@ test "position, the insets and their shorthands, and z-index" {
     try expectSome(?i32, null, app.class("e").box.z_index);
     try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset.?.?.*);
     try expectReasons(app, &.{ .value, .value, .value });
+}
+
+test "an integer past 32 bits is the nearest one that fits (css-values-4 §5.1)" {
+    const app = comptime sheet(
+        \\.a { z-index: -2147483649 } .b { z-index: 2147483648 } .c { z-index: 99999999999 } .d { order: -99999999999 }
+    );
+    try expectSome(?i32, std.math.minInt(i32), app.class("a").box.z_index);
+    try expectSome(?i32, std.math.maxInt(i32), app.class("b").box.z_index);
+    try expectSome(?i32, std.math.maxInt(i32), app.class("c").box.z_index);
+    try expectSome(i32, std.math.minInt(i32), app.class("d").box.order);
+    try expectReasons(app, &.{});
 }
 
 test "float and clear, with the logical keywords of css-logical-1" {
