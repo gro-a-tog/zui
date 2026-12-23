@@ -750,6 +750,7 @@ css/CSS2/floats-clear/no-clearance-due-to-large-margin-after-left-right.html
 css/CSS2/floats-clear/no-clearance-due-to-large-margin.html
 css/CSS2/floats-clear/second-float-inside-empty-cleared-block-after-margin.html
 css/CSS2/floats-clear/second-float-inside-empty-cleared-block.html
+css/CSS2/floats/float-after-float-with-negative-margin-avoids-earlier-float.html
 css/CSS2/floats/float-after-wrapped-out-of-flow-box.html
 css/CSS2/floats/float-avoider-next-to-float-with-empty-margin-box.html
 css/CSS2/floats/float-avoids-float-with-margin-001.html
@@ -790,6 +791,8 @@ css/CSS2/floats/floats-placement-vertical-001a.xht
 css/CSS2/floats/floats-placement-vertical-001b.xht
 css/CSS2/floats/floats-placement-vertical-001c.xht
 css/CSS2/floats/floats-placement-vertical-003.xht
+css/CSS2/floats/floats-placement-vertical-004-ref.xht
+css/CSS2/floats/floats-placement-vertical-004-ref2.xht
 css/CSS2/floats/floats-rule3-outside-left-002.xht
 css/CSS2/floats/floats-rule3-outside-right-002.xht
 css/CSS2/floats/floats-rule7-outside-left-001.xht
