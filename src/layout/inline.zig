@@ -1610,9 +1610,10 @@ pub const Lines = struct {
         // A fragment of each box on the line, from its start edge when it
         // starts here and from the line's first glyph otherwise, to its end
         // edge when it ends here and to the line's content otherwise.
-        const end = removedFrom(content, line);
         for (content.boxes[1..], 1..) |box, b| {
             if (!lines.is_present.items[b]) continue;
+            // Found here, since few lines hold a box.
+            const end = removedFrom(content, line);
             const starts = box.first >= line.first and (box.first < line.end or (is_last and box.first == line.end));
             const ends = box.end <= line.end and (box.end > line.first or box.first == box.end);
             const left = if (starts)
