@@ -1368,7 +1368,7 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
             const n = @backingInt(node);
             return switch (leaf.kinds[n]) {
-                .text => text_element.baselines(leaf.system, leaf.tape, leaf.payloads[n], leaf.core.scene.scale, leaf.core.frame, width),
+                .text => text_element.baselines(leaf.system, leaf.core.gpa, leaf.tape, leaf.payloads[n], leaf.core.scene.scale, leaf.core.frame, width),
                 .slot => leaf.viewBaselines(leaf.payloads[n], width),
                 .box, .icon => null,
             };

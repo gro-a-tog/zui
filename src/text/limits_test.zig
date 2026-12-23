@@ -397,3 +397,39 @@ test "an inline-block takes the paragraph's width and a text in it wraps" {
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 100, .h = 32 }, rectOf(&window, 4));
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 100, .h = 32 }, rectOf(&window, 5));
 }
+
+/// A row as wide as the window that lines up the first baselines of a text and
+/// of a view, whose text stands 10 lower.
+const Aligned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Aligned, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .baseline });
+        defer ui.close(row);
+        ui.write("ab", .{ .size = 16 });
+        _ = ui.mount(Padded, .{}, .{});
+    }
+
+    const Padded = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Padded, ui: *Ui, _: Padded.Props) !void {
+            const box = ui.open(.{ .padding = .{ .top = 10, .bottom = 3 } });
+            defer ui.close(box);
+            ui.write("cd", .{ .size = 16 });
+        }
+    };
+};
+
+test "a view that a resize leaves as it was keeps its baseline, also where the cache dropped its line" {
+    var window = try open(Aligned, .{}, null);
+    defer window.deinit();
+    try testing.expectEqual(10, rectOf(&window, 1).y);
+    for ([_]bool{ false, true }, [_]f32{ 500, 510 }) |is_dropped, width| {
+        if (is_dropped) window.text.lines.clearRetainingCapacity(testing.allocator);
+        try window.resize(.{ .w = width, .h = 300 }, 1);
+        try window.frame();
+        try testing.expectEqual(10, rectOf(&window, 1).y);
+        try testing.expectEqual(0, rectOf(&window, 2).y);
+    }
+}

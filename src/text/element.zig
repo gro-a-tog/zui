@@ -61,18 +61,24 @@ pub fn measure(
 /// below the top of its content box in a box `width` logical pixels wide,
 /// in logical pixels: the baselines of its first and its last rows as
 /// `measure` cuts them, or of its first and last line boxes for the anchor
-/// of a paragraph. Null for a text that `measure` has not looked up in
-/// frame `frame`, whose line may be gone. It shapes nothing and fails with
-/// nothing, so that layout can ask it while it aligns.
-pub fn baselines(system: anytype, tape: *Tape, index: u32, scale: f32, frame: u32, width: f32) ?Baselines {
+/// of a paragraph. Null for a text whose line is gone and fails to shape
+/// again: it fails with nothing, so that layout can ask it while it aligns.
+pub fn baselines(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, frame: u32, width: f32) ?Baselines {
     const run = &tape.texts.items[index];
     if (run.max_lines == Tape.paragraph_lines) return paragraphBaselines(tape, index, scale);
-    if (run.used != frame or !system.lines.isLive(run.line)) return null;
+    if (run.used != frame or !system.lines.isLive(run.line)) findAgain(system, gpa, tape, run, scale, frame) catch return null;
     const line = system.lines.at(run.line);
     if (line.tall != null) return tallBaselines(line, run.*, width, scale);
     const height = if (isWhole(run.*, width)) content(system, run, scale).h else cutSize(system, run.*, width, scale).h;
     const first = line.baseline / scale;
     return .{ .first = first, .last = @max(height - (line.line_height - line.baseline) / scale, first), .row_height = line.line_height / scale };
+}
+
+/// `find` for a text of a view that keeps its last layout, which measured
+/// nothing in this frame. Out of line, as few frames ask for one.
+noinline fn findAgain(system: anytype, gpa: Allocator, tape: *const Tape, run: *Tape.Text, scale: f32, frame: u32) @TypeOf(system.*).Error!void {
+    @branchHint(.cold);
+    return find(system, gpa, tape, run, scale, frame);
 }
 
 /// `baselines` for a text whose rows a fallback face makes taller, where
