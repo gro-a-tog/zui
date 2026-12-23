@@ -5,7 +5,6 @@
 //! still move, and the floats inside those boxes, which wait with them.
 
 const std = @import("std");
-const assert = std.safety.assert;
 const style = @import("../style.zig");
 const Strut = @import("block.zig").Strut;
 
