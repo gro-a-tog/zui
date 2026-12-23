@@ -5168,9 +5168,12 @@ const Runs = struct {
                 runs.innermost = clip;
                 return .{ .kind = .open, .start = clip, .end = clip };
             }
-            // A group and a clip that end together paint nothing between
-            // them, so either may end first.
-            if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
+            // Of a group and a clip that end together, the one inside the
+            // other ends first, so that the clip does not cut the record that
+            // closes the group.
+            if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start and
+                (runs.innermost == Tape.Clip.none or runs.clips[runs.innermost].node < runs.decors[runs.group].node))
+            {
                 const group = runs.group;
                 runs.group = runs.decors[group].parent;
                 runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
@@ -5279,9 +5282,11 @@ const Runs = struct {
 
     /// Passes over each element of `hidden` that starts where the walk
     /// stands, with everything inside it, once no open clip or group ends
-    /// there: such an element follows them, so they close first, as
-    /// `PlaneRuns.next` closes them before it passes over one.
+    /// there and no clip opens there: such an element follows the first and
+    /// is inside the second, so they close and open first, as
+    /// `PlaneRuns.next` has them before it passes over one.
     fn skipHidden(runs: *Runs, comptime decorated: bool) void {
+        if (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node + 1 == runs.start) return;
         while (runs.hidden.len != 0 and runs.hidden[0] == runs.start and !runs.closesAt(runs.start, decorated)) {
             const end = runs.ends[runs.hidden[0]];
             runs.hidden = runs.hidden[1..];
@@ -6812,7 +6817,9 @@ const PlaneRuns = struct {
             runs.innermost = clip;
             return .{ .kind = .open, .start = clip, .end = clip };
         }
-        if (group_end == start) {
+        const holds_clip = runs.group != Tape.Decor.none and runs.innermost != Tape.Clip.none and
+            runs.clips[runs.innermost].node >= runs.decors[runs.group].node;
+        if (group_end == start and !holds_clip) {
             const group = runs.group;
             runs.group = runs.decors[group].parent;
             runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
@@ -7384,6 +7391,56 @@ test "a group or a clip that ends where an element whose display is none starts 
     const panel = segment.clips.items[1];
     try testing.expectEqual(1, panel.end - panel.first);
     try testing.expectEqual(green, segment.records.items[panel.first].color);
+}
+
+/// A panel that clips, whose first child is a box whose `display` is `none`,
+/// and in it a box twice its size.
+const HiddenFirst = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HiddenFirst, ui: *Ui, _: Props) !void {
+        const panel = ui.open(.{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .display = .none, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 80 }, .background = green }));
+    }
+};
+
+test "a clip whose first child is an element whose display is none clips what comes after it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HiddenFirst, .{}, .{ .size = .{ .w = 200, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const segment = &window.core.scene.segments.items[0];
+    try testing.expectEqual(1, segment.clips.items.len);
+    const panel = segment.clips.items[0];
+    try testing.expectEqual(Rect{ .w = 40, .h = 40 }, panel.rect);
+    try testing.expectEqual(1, panel.end - panel.first);
+    try testing.expectEqual(green, segment.records.items[panel.first].color);
+}
+
+/// A panel in a group of its own, whose last child is an empty box that
+/// clips and so ends where the group ends.
+const ClipLastInGroup = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ClipLastInGroup, ui: *Ui, _: Props) !void {
+        const panel = ui.open(.{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .background = blue, .filter = &.{.{ .opacity = 0.5 }} });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .width = .{ .fixed = 0 }, .height = .{ .fixed = 0 }, .clip = true }));
+    }
+};
+
+test "a clip that ends with the group around it holds no record that closes the group" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ClipLastInGroup, .{}, .{ .size = .{ .w = 200, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const segment = &window.core.scene.segments.items[0];
+    try testing.expectEqual(1, segment.clips.items.len);
+    const clip = segment.clips.items[0];
+    try testing.expectEqual(clip.first, clip.end);
+    var shown: usize = 0;
+    for (window.core.scene.items.items) |item| shown += item.len;
+    try testing.expectEqual(segment.records.items.len, shown);
 }
 
 /// A panel 100 by 40 turned a quarter about its middle, with a box 20 by 20
