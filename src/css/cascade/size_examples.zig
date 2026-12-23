@@ -6,6 +6,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Ui = @import("../../Ui.zig");
 const compiled_classes = @import("../classes.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
@@ -217,4 +218,52 @@ test "zoom multiplies the lengths of a calculation and no percentage, and a wind
     try window.resize(.{ .w = 300, .h = 200 }, 1);
     try window.frame();
     try expectSize(&window, "wide", 150, 10);
+}
+
+/// A page of four boxes, whose class `on` is a value behind a pointer.
+const Moving = struct {
+    pub const Props = struct { is_on: *const bool };
+
+    pub fn render(_: *Moving, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(page);
+        inline for (.{ "from", "to", "limit", "framed" }) |name| {
+            const both: []const Tape.Class = &.{ .named(name), .named("on") };
+            ui.close(ui.open(.{ .id = .named(name), .classes = both[0..if (props.is_on.*) 2 else 1] }));
+        }
+    }
+};
+
+test "a size that only layout works out moves to no other, and a motion over one shows its own value" {
+    const sheet =
+        \\.page { display: block; width: 400px; height: 300px }
+        \\.page > * { height: 10px; transition: width 1s linear allow-discrete, min-width 1s linear allow-discrete }
+        \\.from { width: min(100%, 200px) }
+        \\.from.on { width: 100% }
+        \\.to { width: 100% }
+        \\.to.on { width: min(100%, 200px) }
+        \\.limit { width: 0; min-width: min(100%, 200px) }
+        \\.limit.on { min-width: 50px }
+        \\.framed { width: min(100%, 200px) }
+        \\.framed.on { animation: grow 1s linear }
+        \\@keyframes grow { from { width: 0%; min-width: min(10%, 7px) } to { width: 100% } }
+    ;
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Moving, .{ .is_on = &is_on }, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    try expectSize(&window, "from", 200, 10);
+    try expectSize(&window, "to", 400, 10);
+    try expectSize(&window, "limit", 200, 10);
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try expectSize(&window, "framed", 0, 10);
+    try window.runTimers(.fromNanoseconds(std.time.ns_per_s / 4));
+    try window.runFrameTimers();
+    try window.frame();
+    try expectSize(&window, "from", 400, 10);
+    try expectSize(&window, "to", 200, 10);
+    try expectSize(&window, "limit", 50, 10);
+    try expectSize(&window, "framed", 100, 10);
 }

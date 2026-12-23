@@ -2831,10 +2831,10 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property) Shown {
     const lengths = tape.lengthsOf(&record) orelse &no_lengths;
     return switch (property) {
         .margin => sidesShown(record.margin, lengths.margin),
-        .min_width => lengthShown(record.min_width, lengths.min_width),
-        .max_width => lengthShown(record.max_width, lengths.max_width),
-        .min_height => lengthShown(record.min_height, lengths.min_height),
-        .max_height => lengthShown(record.max_height, lengths.max_height),
+        inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(lengths.calculations, @tagName(limit)) != null)
+            calculated
+        else
+            lengthShown(@field(record, @tagName(limit)), @field(lengths, @tagName(limit))),
         else => unreachable,
     };
 }
@@ -3056,8 +3056,16 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const index = tape.decorOf(node) orelse return false;
             tape.decors.items[index].opacity = std.math.clamp(v[0], 0, 1);
         },
-        .width => layout.width = shownSizing(tape, node, shown),
-        .height => layout.height = shownSizing(tape, node, shown),
+        inline .width, .height => |size| {
+            if (shown.eql(calculated)) return false;
+            @field(layout, @tagName(size)) = shownSizing(tape, node, shown);
+            if (shown.class == .percent) if (lengthsAt(tape, node)) |lengths| {
+                if (@field(lengths.calculations, @tagName(size)) != null) {
+                    @field(lengths.calculations, @tagName(size)) = null;
+                    @field(lengths, @tagName(size)) = 0;
+                }
+            };
+        },
         .padding => layout.padding = plus(paint.border_widths, edgesOf(v)),
         .gap => layout.gap = v[0],
         .border_widths => {
@@ -3078,6 +3086,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             }
         },
         .margin, .min_width, .max_width, .min_height, .max_height => {
+            if (shown.eql(calculated)) return false;
             const found = rareLayoutOf(tape, node) orelse return false;
             const record = &tape.rare_layouts.items[found];
             // A value between a length and a percentage keeps both parts
@@ -3091,6 +3100,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                         const mixed = mixedOf(v, 0);
                         @field(record, name) = mixed.length;
                         @field(found_lengths, name) = mixed.offset;
+                        @field(found_lengths.calculations, name) = null;
                     } else {
                         @field(record, name) = lengthOf(v, 0);
                     }
@@ -3246,20 +3256,30 @@ fn sizingShown(sizing: style.Sizing) Shown {
     };
 }
 
+/// A size or a limit that only layout works out. It moves to no other, and
+/// `write` leaves what the element declares.
+const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
+
 /// The width or the height `sizing` of element `node` of `tape`, marked
 /// when its lengths say that it was written as `calc-size()`.
 fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime property: Property) Shown {
     var shown = sizingShown(sizing);
-    if (lengthsAt(tape, node)) |lengths| shown.is_calc_size = @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size");
+    if (lengthsAt(tape, node)) |lengths| {
+        const name = @tagName(property);
+        if (sizing == .percent and @field(lengths.calculations, name) != null) return calculated;
+        shown.is_calc_size = @field(lengths, "is_" ++ name ++ "_calc_size");
+    }
     return shown;
 }
 
 /// What `allows` lets a size move between `before` and `after`: to and
 /// from a keyword also where either side was written as `calc-size()`,
-/// which interpolates with a length (css-sizing-4 §7.2).
+/// which interpolates with a length (css-sizing-4 §7.2), and to and from
+/// what only layout works out by no flip.
 fn allowsBetween(allows: Allows, before: Shown, after: Shown) Allows {
     var both = allows;
     both.keywords = allows.keywords or before.is_calc_size or after.is_calc_size;
+    both.discrete = allows.discrete and !before.eql(calculated) and !after.eql(calculated);
     return both;
 }
 

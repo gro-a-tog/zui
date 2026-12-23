@@ -1474,8 +1474,14 @@ const Builder = struct {
                     frame.shadow = shadow orelse .{ .color = .transparent };
                 },
                 .opacity => frame.opacity = box.opacity orelse frame.opacity,
-                .width => frame.width = box.width orelse frame.width,
-                .height => frame.height = box.height orelse frame.height,
+                inline .width, .height, .min_width, .max_width, .min_height, .max_height => |property| {
+                    const name = @tagName(property);
+                    // A keyframe has no place for a calculation that only
+                    // layout works out, and sets nothing by one.
+                    if (@field(classes.lengthsOf(box).calculations, name) == null) {
+                        @field(frame, name) = @field(box, name) orelse @field(frame, name);
+                    }
+                },
                 .padding => frame.padding = box.padding orelse frame.padding,
                 .gap => frame.gap = box.gap orelse frame.gap,
                 .color => frame.color = inherited.color orelse frame.color,
@@ -1507,10 +1513,6 @@ const Builder = struct {
                 .inset => if (box.inset) |found| {
                     frame.inset = if (found) |inset| inset.* else .{};
                 },
-                .min_width => frame.min_width = box.min_width orelse frame.min_width,
-                .max_width => frame.max_width = box.max_width orelse frame.max_width,
-                .min_height => frame.min_height = box.min_height orelse frame.min_height,
-                .max_height => frame.max_height = box.max_height orelse frame.max_height,
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
                 .filter => if (box.filter) |filters| {
