@@ -642,7 +642,7 @@ test Projection {
     try std.testing.expectEqual(Point{ .x = 10, .y = 0 }, map.shift().?);
     // Seen from 100 pixels away and turned by 80 degrees, the far half of a
     // wide box lies behind the viewer, and what is left has bounds.
-    const turned: Map = .init(space.Mat4.perspective(100).times(.rotationY(80 * std.math.rad_per_deg)), 1);
+    const turned: Map = .init(space.Mat4.perspective(100).times(.rotationY(80 * std.math.pi / 180.0)), 1);
     const bounds = turned.bounds(.{ .x = -400, .y = -10, .w = 800, .h = 20 });
     try std.testing.expect(bounds.w > 0 and bounds.h > 0 and std.math.isFinite(bounds.w));
 }
