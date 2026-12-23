@@ -480,12 +480,9 @@ pub inline fn move(core: *Core, to: ?Point) Allocator.Error!void {
     if (to) |point| if (core.pointer.held != null) try follow(core, point);
 }
 
-/// Button `button` went down at `at`. A move may restyle an element so that
-/// its view lays out again, and the hit test then finds nothing until the
-/// next frame, so a press where the move left the pointer lands on what the
-/// move found.
+/// Button `button` went down at `at`, in a window that is laid out.
 pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
-    if (!isBlindAt(core, at)) try place(core, at);
+    try place(core, at);
     const pointer = &core.pointer;
     if (pointer.held) |held| {
         if (held.button != button) return;
@@ -528,9 +525,13 @@ fn pressText(core: *Core, at: Point) Allocator.Error!void {
 /// unless its `overscroll-behavior` keeps it (css-overscroll-behavior-1
 /// §3). An element that is `scrollable` takes whatever is left, in an
 /// event pass, and nothing past it takes anything.
-pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
+///
+/// Returns `error.NotLaidOut`, and scrolls nothing, when the window waits
+/// for a layout, which the hit test needs.
+pub fn scroll(core: *Core, at: Point, delta: Point) (Allocator.Error || error{NotLaidOut})!void {
     try place(core, at);
-    const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return;
+    const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse
+        return if (hit.isBlind(core)) error.NotLaidOut else {};
     var rest = delta;
     var reader: ?hit.Hit = null;
     var ancestors: hit.Ancestors = .init(core, top);
@@ -621,10 +622,8 @@ pub fn scrollChained(core: *Core, at: Point, delta: Point, chain: *scrolling.Cha
 /// Button `button` went up at `at`. When it went down on a clickable element
 /// that is the innermost one a press lands on under the pointer now, and
 /// the press did not become a drag, that is a click, and the bodies on the
-/// way to the element's view run for it. The release of a drag ends it. A
-/// release where the button went down, before a frame showed the press,
-/// clicks the element the press found, since a press that restyles its
-/// element leaves the hit test blind until the next layout.
+/// way to the element's view run for it. The release of a drag ends it. The
+/// window is laid out, as for `press`.
 pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
     try place(core, at);
     const pointer = &core.pointer;
@@ -635,9 +634,8 @@ pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
 
     if (!held.over.flags.clickable) return;
     const target = locate(core, held.over.ref) orelse return;
-    if (pointer.innermostPressable()) |now| {
-        if (!std.meta.eql(now.ref, held.over.ref)) return;
-    } else if (!core.views.items(.dirty)[target.view].layout or !std.meta.eql(at, held.start)) return;
+    const now = pointer.innermostPressable() orelse return;
+    if (!std.meta.eql(now.ref, held.over.ref)) return;
     try event_pass.run(core, target.view, .{ .pointer = .{
         .target = held.over.ref.element,
         .event = .{ .click = .{ .button = button, .count = held.count, .position = at, .mods = core.modifiers } },
@@ -742,13 +740,6 @@ fn innermostPressable(pointer: *const Pointer) ?Over {
     return null;
 }
 
-/// Whether the pointer is at `at` already while the hit test finds nothing
-/// in any view, so that a test there finds no more than the last one did.
-fn isBlindAt(core: *const Core, at: Point) bool {
-    const position = core.pointer.position orelse return false;
-    return std.meta.eql(position, at) and hit.isBlind(core);
-}
-
 /// Puts the pointer at `to`, or outside the window when `to` is null.
 fn place(core: *Core, to: ?Point) Allocator.Error!void {
     core.pointer.position = to;
@@ -757,7 +748,8 @@ fn place(core: *Core, to: ?Point) Allocator.Error!void {
 
 /// Finds again which elements the pointer is over, rewrites the record of
 /// every element whose look that changes, and finds the pointer's shape.
-/// When memory runs out, the pointer is over what it was over before.
+/// When memory runs out, the pointer is over what it was over before, and
+/// so it is until the next layout in a window that waits for one.
 pub fn refresh(core: *Core) Allocator.Error!void {
     const pointer = &core.pointer;
     if (pointer.position == null and pointer.hovered.items.len == 0) return;
@@ -783,6 +775,12 @@ pub fn refresh(core: *Core) Allocator.Error!void {
     // going back to elements this deep allocates nothing.
     try pointer.hovered.ensureTotalCapacity(core.gpa, pointer.spare.items.len);
     std.mem.swap(std.ArrayList(Over), &pointer.hovered, &pointer.spare);
+    // Asked only when the pointer left everything, since a scroll that moves
+    // nothing under it comes here twice a frame.
+    if (pointer.spare.items.len != 0 and pointer.hovered.items.len == 0 and pointer.position != null and hit.isBlind(core)) {
+        std.mem.swap(std.ArrayList(Over), &pointer.hovered, &pointer.spare);
+        return;
+    }
 
     // An element the pointer left goes back to rest, and one it is on shows
     // its look, which a paint since the last refresh may have undone.
@@ -2192,6 +2190,121 @@ test "a press away from where its move left the pointer lands on nothing the mov
         .{ .pointer_button = .{ .position = away, .button = .left, .pressed = false } },
     });
     try testing.expectEqual(0, clicks);
+}
+
+/// Two buttons over a list of rows, each row and button with a class, so
+/// that a sheet may give them a hover that lays them out again.
+const Restyled = struct {
+    pub const Props = struct { clicks: *[2]u32 };
+
+    pub fn render(_: *Restyled, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .direction = .column, .width = .fill, .height = .fill });
+        defer ui.close(page);
+        for (props.clicks, 0..) |*count, index| {
+            const button = ui.open(.{ .id = .index(index), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true, .classes = comptime &.{.named("part")} });
+            ui.close(button);
+            if (ui.wasClicked(button)) count.* += 1;
+        }
+        const list = ui.open(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 100 }, .scroll = .vertical });
+        defer ui.close(list);
+        for (0..20) |index| ui.close(ui.open(.{ .id = .index(index), .width = .fill, .height = .{ .fixed = 20 }, .clickable = true, .classes = comptime &.{.named("part")} }));
+    }
+
+    const sheet = ".part:hover { padding-left: 1px }";
+};
+
+test "a wheel scrolls what the pointer is over though the move before it, in the same batch, asked for a layout" {
+    var clicks: [2]u32 = @splat(0);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Restyled, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 200 }, .sheet = Restyled.sheet });
+    const list: Harness.Target = .{ .id = .named("list") };
+    const at: Point = .{ .x = 100, .y = 70 };
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .scroll = .{ .position = at, .delta = .{ .x = 0, .y = 30 } } },
+    });
+    try testing.expectEqual(30, (try driver.scrollOffset(list)).y);
+    // A touchpad tells its scroll in another event.
+    const next: Point = .{ .x = 100, .y = 110 };
+    try driver.act(&.{
+        .{ .pointer_move = next },
+        .{ .scroll_from = .{ .position = next, .delta = .{ .x = 0, .y = 30 }, .source = .finger } },
+    });
+    try testing.expectEqual(60, (try driver.scrollOffset(list)).y);
+}
+
+test "a press lands on what is under it though a move elsewhere, in the same batch, asked for a layout" {
+    var clicks: [2]u32 = @splat(0);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Restyled, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 200 }, .sheet = Restyled.sheet });
+    const second: Point = .{ .x = 10, .y = 30 };
+    try driver.act(&.{
+        .{ .pointer_move = .{ .x = 10, .y = 10 } },
+        .{ .pointer_button = .{ .position = second, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = second, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual([2]u32{ 0, 1 }, clicks);
+}
+
+/// A box as wide as 60 pixels, in a view of its own.
+const Cell = struct {
+    pub const Props = struct { grows: bool };
+
+    pub fn render(_: *Cell, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true, .classes = if (props.grows) comptime &.{.named("size")} else comptime &.{.named("color")} });
+        ui.close(box);
+    }
+};
+
+/// A cell whose hover changes its color, over one whose hover also lays it
+/// out again.
+const Cells = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Cells, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .direction = .column, .width = .fill, .height = .fill });
+        defer ui.close(page);
+        for ([_]bool{ false, true }, 0..) |grows, index| {
+            _ = ui.mount(Cell, .{ .grows = grows }, .{ .id = .index(index), .width = .fill, .height = .{ .fixed = 20 } });
+        }
+    }
+};
+
+test "a press that lays the window out before the frame leaves the frame all of its damage" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Cells, .{}, .{
+        .has_damage = true,
+        .size = .{ .w = 200, .h = 200 },
+        .sheet = ".color:hover { background: #f00 } .size:hover { background: #0f0; padding-left: 1px }",
+    });
+    try driver.moveTo(.{ .x = 10, .y = 10 });
+    const drawn = &driver.window.core.scene;
+    drawn.damage.clear();
+    const second: Point = .{ .x = 10, .y = 30 };
+    try driver.act(&.{
+        .{ .pointer_move = second },
+        .{ .pointer_button = .{ .position = second, .button = .left, .pressed = true } },
+    });
+    for ([_]f32{ 0, 20 }) |y| try testing.expect(drawn.damage.holds(.of(.{ .x = 0, .y = y, .w = 60, .h = 20 }, drawn.scale, drawn.pixelSize())));
+}
+
+test "a hover that asks for a layout holds while the pointer moves on, and lays out once" {
+    var clicks: [2]u32 = @splat(0);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Restyled, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 200 }, .sheet = Restyled.sheet });
+    const window = &driver.window;
+    // A mouse tells of several moves between two frames.
+    for (0..4) |round| {
+        for (0..3) |step| try window.dispatch(.{ .pointer_move = .{ .x = @floatFromInt(10 + 3 * round + step), .y = 10 } });
+        try testing.expectEqual(1, window.core.pointer.hovered.items.len);
+        try window.frame();
+        try testing.expectEqual(@intFromBool(round == 0), window.core.stats.layouts);
+        try testing.expect(!window.needsFrame());
+    }
 }
 
 test "a press that moves no more than a few pixels is a click, and its moves run no body" {
