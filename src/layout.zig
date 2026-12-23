@@ -6264,7 +6264,9 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
 
 test {
     _ = block;
+    _ = css_alignment;
     _ = css_float;
+    _ = css_grid_area;
 }
 
 /// Appends an element to a tape built by hand, in declaration order, and
