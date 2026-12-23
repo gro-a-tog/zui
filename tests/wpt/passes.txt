@@ -5446,6 +5446,7 @@ css/css-contain/contain-layout-017.html
 css/css-contain/contain-layout-018.html
 css/css-contain/contain-layout-baseline-001.html
 css/css-contain/contain-layout-baseline-004.html
+css/css-contain/contain-layout-baseline-006.html
 css/css-contain/contain-layout-breaks-001.html
 css/css-contain/contain-layout-containing-block-absolute-001.html
 css/css-contain/contain-layout-containing-block-fixed-001.html
@@ -6017,6 +6018,7 @@ css/css-flexbox/flex-basis-012.html
 css/css-flexbox/flex-basis-item-margins-001.html
 css/css-flexbox/flex-box-wrap.html
 css/css-flexbox/flex-child-percent-basis-resize-1.html
+css/css-flexbox/flex-container-margin.html
 css/css-flexbox/flex-direction-column-reverse.html
 css/css-flexbox/flex-direction-column.html
 css/css-flexbox/flex-direction-row-reverse.html
@@ -7473,6 +7475,7 @@ css/css-lists/counters-003.html
 css/css-lists/counters-004.html
 css/css-lists/counters-005.html
 css/css-lists/counters-006.html
+css/css-lists/counters-scope-001.html
 css/css-lists/counters-scope-004.html
 css/css-lists/foo-counter-reversed-006a.html
 css/css-lists/foo-counter-reversed-006b.html
@@ -7759,6 +7762,7 @@ css/css-overflow/line-clamp/line-clamp-037.html
 css/css-overflow/line-clamp/line-clamp-038.html
 css/css-overflow/line-clamp/line-clamp-042.html
 css/css-overflow/line-clamp/line-clamp-051.html
+css/css-overflow/line-clamp/line-clamp-052.html
 css/css-overflow/line-clamp/line-clamp-053.html
 css/css-overflow/line-clamp/line-clamp-054.html
 css/css-overflow/line-clamp/line-clamp-057.html
@@ -8434,6 +8438,7 @@ css/css-tables/absolute-tables-007.html
 css/css-tables/absolute-tables-008.tentative.html
 css/css-tables/absolute-tables-009.tentative.html
 css/css-tables/absolute-tables-010.tentative.html
+css/css-tables/absolute-tables-011.tentative.html
 css/css-tables/absolute-tables-012.html
 css/css-tables/absolute-tables-013.html
 css/css-tables/absolute-tables-014.html
@@ -10274,6 +10279,7 @@ css/css-values/calc-size/calc-size-no-body-height-quirk-001.html
 css/css-values/calc-text-indent-1.html
 css/css-values/calc-transform-origin-1.html
 css/css-values/calc-width-block-1.html
+css/css-values/calc-width-block-intrinsic-1.html
 css/css-values/calc-width-table-auto-1.html
 css/css-values/calc-width-table-fixed-1.html
 css/css-values/cap-unit-001.html
