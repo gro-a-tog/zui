@@ -8,8 +8,7 @@
    unlayered rule of a page and every layer the page names after it beats,
    and its first rule sets back to CSS's initial values the properties
    where zui's defaults differ. A `revert` goes to zui's defaults, not to
-   this sheet, which `.audit/probes/wpt-css/README.md` lists among the
-   loader's departures. */
+   this sheet. */
 
 @layer zui-user-agent {
 

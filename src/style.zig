@@ -2010,7 +2010,7 @@ const box_size = 768;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(
-        "style.Box is {d} bytes, and box_size in src/style.zig records {d}. Put a group that most elements leave unset behind a pointer to a constant, as Box.transition is (docs/research/css-engine.md, \"How zui stores them\"). If the size must change, set box_size to {d} in the commit that changes it, and say why in its message.",
+        "style.Box is {d} bytes, and box_size in src/style.zig records {d}. Put a group that most elements leave unset behind a pointer to a constant, as Box.transition is, since a feature costs nothing where it is not used (AGENTS.md, \"Speed is the point\"). If the size must change, set box_size to {d} in the commit that changes it, and say why in its message.",
         .{ @sizeOf(Box), box_size, @sizeOf(Box) },
     ));
 }
