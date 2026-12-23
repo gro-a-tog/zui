@@ -210,7 +210,7 @@ test "a clamp counts the lines of its own formatting context, keeps the margins 
         // A block's lines count, so the last has none left.
         .{ .sheet = ".inside { display: block }", .inside = 16, .last = 0 },
         .{ .sheet = ".inside { display: flow-root }", .inside = 48, .last = 16 },
-        .{ .sheet = ".inside { overflow: hidden }", .inside = 48, .last = 16 },
+        .{ .sheet = ".clamp, .inside { overflow: hidden }", .inside = 48, .last = 16 },
         .{ .sheet = ".inside { display: flex; flex-direction: row }", .inside = 48, .last = 16 },
         .{ .sheet = ".inside { display: grid }", .inside = 48, .last = 16 },
         // One that starts another clamp counts its own.

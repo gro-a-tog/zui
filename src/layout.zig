@@ -2100,7 +2100,7 @@ fn Pass(
             }
             try pass.walkBlocks(root, &walk, floats);
             const flow = @max(walk.edge + walk.margins.collapsed(), 0);
-            if (pass.columns.rareLayoutOf(root).context == .line_clamp) return flow;
+            if (pass.columns.rareLayoutOf(root).is_clamped) return flow;
             return @max(flow, css_float.lowest(floats.current()));
         }
 

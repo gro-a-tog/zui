@@ -277,6 +277,9 @@ pub const RareLayout = struct {
     /// Whether its padding has a share of its containing block's width in
     /// its lengths, which layout asks of every record.
     has_padding_share: bool = false,
+    /// Whether a clamp counts its lines, so that its floats make it no taller
+    /// (css-overflow-4 §line-clamp-containers).
+    is_clamped: bool = false,
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
@@ -309,9 +312,6 @@ pub const RareLayout = struct {
         around,
         /// One of its own.
         own,
-        /// One of its own whose lines a clamp counts, and whose floats make it
-        /// no taller (css-overflow-4 §line-clamp-containers).
-        line_clamp,
         /// One of its own, as a scroll container has (css-overflow-3 §3.1),
         /// which has no automatic minimum either (css-flexbox-1 §4.5). A
         /// body's `clip` stands for `hidden`, so a box that sets it is one.
