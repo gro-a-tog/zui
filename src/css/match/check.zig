@@ -228,11 +228,11 @@ pub const Context = struct {
         return null;
     }
 
-    /// Whether the user action pseudo-classes of `compound` are left to the
-    /// cascade while it is checked against `element`.
-    fn isDeferred(context: *const Context, compound: Index.Compound, element: tree.Element) bool {
+    /// Whether the user action pseudo-classes of the compound that starts at
+    /// `start` are left to the cascade while it is checked against `element`.
+    fn isDeferred(context: *const Context, start: u32, element: tree.Element) bool {
         const deferred = context.deferred orelse return false;
-        return deferred.compound == compound.start and std.meta.eql(deferred.element, element);
+        return deferred.compound == start and std.meta.eql(deferred.element, element);
     }
 
     /// What `element` declares for selectors.
@@ -416,10 +416,10 @@ pub const Context = struct {
                             if (declared == null) declared = context.declaredOf(element);
                             if (declared.?.states.contains(prepared.state)) return false;
                         },
-                        .user_state => if (!context.isDeferred(compound, element) and !context.input.has(element, prepared.user_state)) return false,
+                        .user_state => if (!context.isDeferred(compound.start, element) and !context.input.has(element, prepared.user_state)) return false,
                         .nesting => if (!context.matchesNesting(element, scope)) return false,
                         .pseudo => break :pseudo,
-                        .namespaced => switch (context.matchesNamespaced(compound, i, element)) {
+                        .namespaced => switch (context.matchesNamespaced(compound.start, i, element)) {
                             .no => return false,
                             .yes => {},
                             .pseudo => break :pseudo,
@@ -434,10 +434,12 @@ pub const Context = struct {
         return true;
     }
 
-    /// Whether `element` is in the namespace that part `i` of `compound`
-    /// asks for and meets the rest of the part, where `pseudo` leaves a
-    /// pseudo-class to test. Out of line, as few sheets name a namespace.
-    noinline fn matchesNamespaced(context: *Context, compound: Index.Compound, i: u32, element: tree.Element) enum { no, yes, pseudo } {
+    /// Whether `element` is in the namespace that part `i` of the compound
+    /// that starts at `start` asks for and meets the rest of the part, where
+    /// `pseudo` leaves a pseudo-class to test. Out of line, as few sheets
+    /// name a namespace. It takes no pointer to the compound, for which LLVM
+    /// would pass the compound in memory to `matchesCompound` too.
+    noinline fn matchesNamespaced(context: *Context, start: u32, i: u32, element: tree.Element) enum { no, yes, pseudo } {
         const tests = context.index.namespace_tests;
         const asked = tests[std.sort.binarySearch(namespaces.Test, tests, i, namespaces.Test.order).?];
         const declared = context.declaredOf(element);
@@ -454,7 +456,7 @@ pub const Context = struct {
             .class => hasClass(declared.classes, prepared.atom),
             .state => declared.states.contains(prepared.state),
             .not_state => !declared.states.contains(prepared.state),
-            .user_state => context.isDeferred(compound, element) or context.input.has(element, prepared.user_state),
+            .user_state => context.isDeferred(start, element) or context.input.has(element, prepared.user_state),
             .pseudo => return .pseudo,
             // `[*|name]` is met by the attribute in a namespace too.
             .attribute => met: {
