@@ -42,7 +42,6 @@ under the commit's short hash, and each comparison's report under
 
 import argparse
 import concurrent.futures
-import contextlib
 import fcntl
 import hashlib
 import os
@@ -58,14 +57,15 @@ OUT = os.path.join(ROOT, ".verify", "compare")
 
 # What of a commit the build of the benchmark does not read, by the start of
 # its path. Every hidden file is among it.
-UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/compare.py", "bench/latency.py", "bench/steady.py")
+UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/baseline", "bench/compare.py", "bench/latency.py", "bench/steady.py")
 # How many binaries are kept.
-KEPT = 12
+KEPT = 20
 # How many release builds of the benchmark run at once over all checkouts,
-# and the gigabytes of memory that must be free for one to start: it takes
-# six, and one that began just before may not have taken its own yet.
+# and the gigabytes of memory that must be free for one to start.
 BUILDS = 2
 GIGABYTES = 12
+# The gigabytes that a compiler grows to, by a word of its command line.
+GROWS = {"-Ofast": 7, "test": 3.5}
 
 # For each kind of scene: the frames of the shorter run and the warm-up of
 # both. The longer run measures twice as many frames. The counts keep a run
@@ -121,29 +121,54 @@ def keep(built, binary):
 
 
 def available():
-    """The gigabytes of memory that a program can take."""
-    with open("/proc/meminfo") as file:
+    """The gigabytes of memory that a program can take. ZUI_MEMINFO names
+    another /proc/meminfo, for a test."""
+    with open(os.environ.get("ZUI_MEMINFO", "/proc/meminfo")) as file:
         line = next(line for line in file if line.startswith("MemAvailable:"))
-    return int(line.split()[1]) // 1048576
+    return int(line.split()[1]) / 1048576
 
 
-@contextlib.contextmanager
-def place(directory):
-    """Holds one of the BUILDS places, once one is free and memory is too."""
-    told = False
-    while True:
-        for i in range(BUILDS if available() >= GIGABYTES else 0):
-            with open(directory / f".place-{i}", "w") as file:
-                try:
-                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                yield
-                return
-        if not told:
-            print(f"compare.py: waiting for {GIGABYTES} GB of memory and one of {BUILDS} places to build in", file=sys.stderr)
-            told = True
-        time.sleep(2)
+def unpromised():
+    """The gigabytes that are available without those that the compilers now
+    at work have not taken yet."""
+    free = available()
+    for process in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            words = (process / "cmdline").read_bytes().decode(errors="replace").split("\0")
+            held = int((process / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1073741824
+        except (OSError, IndexError):
+            continue  # It ended, or is another user's.
+        if words[0].endswith("/zig"):
+            free -= max(0, max((size for word, size in GROWS.items() if word in words), default=0) - held)
+    return free
+
+
+def hold(path):
+    """The lock file of `path`, held until it is closed, or None when
+    another holds it."""
+    file = open(path, "w")
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        file.close()
+        return None
+    return file
+
+
+def claim(binary):
+    """The locks under which one builds `binary`: its own, so that nobody
+    builds it twice, and one of the BUILDS places. None while another builds
+    it, no place is free or memory is short."""
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    lock = hold(binary.with_name(f".lock-{binary.name}"))
+    if lock is None:
+        return None
+    if unpromised() >= GIGABYTES:
+        for i in range(BUILDS):
+            if place := hold(binary.with_name(f".place-{i}")):
+                return lock, place
+    lock.close()
+    return None
 
 
 def build(commit, patch=None, video=False):
@@ -159,15 +184,22 @@ def build(commit, patch=None, video=False):
     short += mark
     compiler = subprocess.run(["zig", "version"], check=True, capture_output=True, text=True).stdout.strip()
     binary = program(sha, compiler, video, mark)
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    with open(binary.with_name(f".lock-{binary.name}"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not binary.exists():
-            with place(binary.parent):
+    told = False
+    while not binary.exists():
+        if locks := claim(binary):
+            try:
                 keep(make(sha, short, patch, video), binary)
+            finally:
+                for lock in locks:
+                    lock.close()
             shutil.rmtree(os.path.join(OUT, short, "out"))
-        # The newest are the ones that stay.
-        os.utime(binary)
+            break
+        if not told:
+            print(f"compare.py: waiting for {short}, which another builds, or for {GIGABYTES} GB of memory and one of {BUILDS} places", file=sys.stderr)
+            told = True
+        time.sleep(2)
+    # The newest are the ones that stay.
+    os.utime(binary)
     return short, str(binary)
 
 
