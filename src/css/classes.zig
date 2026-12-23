@@ -4170,22 +4170,28 @@ fn decode(raw: []const u8, out: []u8) usize {
 
 /// What a `calc-size()` comes to once its basis is simplified
 /// (css-sizing-4 §7.2.1): the size that `keyword` lays out at, times
-/// `scale`, plus `sum`. A basis of `any`, a length or a percentage keeps no
+/// `scale`, plus `sum`, or what `calculation` makes of that size where it
+/// is no such sum. A basis of `any`, a length or a percentage keeps no
 /// keyword, and `sum` is then the whole size.
 const CalcSize = struct {
     keyword: ?style.Sizing = null,
     scale: f64 = 0,
     sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
+    calculation: ?*const style.Calculation = null,
 
-    /// The width or the height it gives, as `Values.boxSize` reads one, or
-    /// null when it scales a size of content or adds to one, which layout
-    /// keeps no field for. For sizing it resolves to its calculation
-    /// (css-sizing-4 §7), so one that does not name `size` is that
-    /// calculation.
-    fn resolved(size: CalcSize) ?style.Mixed(style.Sizing) {
+    /// The width or the height it gives, as `Values.boxSize` reads one. For
+    /// sizing it resolves to its calculation (css-sizing-4 §7), so one that
+    /// does not name `size` is that calculation. Null when `b` has no
+    /// memory left for a calculation.
+    fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
+        if (size.calculation) |found| return .calculatedOf(size.keyword.?, found);
         if (size.keyword != null and size.scale != 0) {
             const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
-            return if (is_size) .{ .length = size.keyword.? } else null;
+            if (is_size) return .{ .length = size.keyword.? };
+            const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
+                .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
+            })) orelse return null;
+            return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, .{ .of_content = nodes }) orelse return null);
         }
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
@@ -4510,10 +4516,7 @@ const Values = struct {
         const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
         const tree = nodes[0..@min(table.len, nodes.len)];
         if (value == .numeric or value.lengthPercentage(tree, .{ .font = v.font }) != null) return null;
-        var kept: [css_values.max_nodes]css_values.Node = undefined;
-        var room: css_values.Table = .{ .nodes = &kept };
-        const calc = css_values.beforeLayout(value, tree, .{ .font = v.font }, &room) orelse return null;
-        const lasting = v.builder.keep(css_values.Node, calc.nodes(&kept)) orelse return null;
+        const lasting = v.keepTree(value, tree) orelse return null;
         const found = v.builder.keepOne(style.Calculation, .{ .nodes = lasting }) orelse return null;
         v.index = @intCast(reader.index);
         return found;
@@ -4528,7 +4531,7 @@ const Values = struct {
         if (v.opens("calc-size(")) {
             v.index += 1;
             const size = v.calcSize() orelse return null;
-            return size.resolved();
+            return size.resolved(v.builder);
         }
         return v.resolvedSize(style.Sizing);
     }
@@ -4557,8 +4560,7 @@ const Values = struct {
     /// up to its `)`, which it reads too: its basis simplified as
     /// css-sizing-4 §7.2.1 says, and its calculation with the basis put in
     /// for `size`. Null when it does not read, and when its calculation is
-    /// no line in a `size` that a keyword gives, which layout could not
-    /// resolve.
+    /// no line in a `size` that another calculation gives.
     fn calcSize(v: *Values) ?CalcSize {
         const basis: CalcSize = basis: {
             if (v.isKeyword("any")) {
@@ -4582,13 +4584,17 @@ const Values = struct {
 
     /// The calculation of a `calc-size()` that the next token starts, with
     /// `size` standing for what `basis` comes to: as it is when that is a
-    /// length, and otherwise as a line in it, which it is unless a
-    /// function other than `calc()` holds `size`.
+    /// length, as a line in it unless a function other than `calc()` holds
+    /// `size`, and otherwise as a tree over the keyword that `basis` is.
     fn substituted(v: *Values, basis: CalcSize) ?CalcSize {
         if (basis.keyword == null and basis.sum.fraction == 0) {
             return .{ .sum = v.sizeSum(basis.sum.length) orelse return null };
         }
-        if (!v.isLinear()) return null;
+        if (!v.isLinear()) {
+            if (basis.keyword == null or basis.scale != 1 or basis.sum.length != 0 or basis.sum.fraction != 0 or basis.calculation != null) return null;
+            return .{ .keyword = basis.keyword, .calculation = v.contentTree() orelse return null };
+        }
+        if (basis.calculation != null) return null;
         const start = v.index;
         const at_zero = v.sizeSum(0) orelse return null;
         v.index = start;
@@ -4602,6 +4608,29 @@ const Values = struct {
                 .fraction = slope * basis.sum.fraction + at_zero.fraction,
             },
         };
+    }
+
+    /// The calculation that the next token starts, as an argument of
+    /// `calc-size()`, over a size of content that `size` names.
+    fn contentTree(v: *Values) ?*const style.Calculation {
+        var reader = v.readerAt(v.index);
+        reader.keywords = &.{.{ .name = "size", .value = 1, .unit = .size }};
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
+        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse return null;
+        v.index = @intCast(reader.index);
+        return v.builder.keepOne(style.Calculation, .{ .of_content = lasting });
+    }
+
+    /// The tree of `value`, a calculation under `nodes`, as layout takes
+    /// one, kept past the build, or null when it needs more than layout
+    /// knows.
+    fn keepTree(v: *Values, value: css_values.Value, nodes: []const css_values.Node) ?[]const css_values.Node {
+        var kept: [css_values.max_nodes]css_values.Node = undefined;
+        var room: css_values.Table = .{ .nodes = &kept };
+        const calc = css_values.beforeLayout(value, nodes, .{ .font = v.font }, &room) orelse return null;
+        return v.builder.keep(css_values.Node, calc.nodes(&kept));
     }
 
     /// Whether the calculation that the next token starts is a line in
@@ -6642,12 +6671,34 @@ const Values = struct {
         };
     }
 
+    /// The limit that a `calc-size()` gives, which the next token opens.
+    /// The basis of a maximum is no `auto`.
+    fn calcLimit(v: *Values, is_minimum: bool) ?style.Mixed(style.Length) {
+        v.index += 1;
+        const size = v.calcSize() orelse return null;
+        const read = size.resolved(v.builder) orelse return null;
+        return .{
+            .length = switch (read.length) {
+                .fit => if (is_minimum) .auto else return null,
+                .fixed => |px| .{ .fixed = px },
+                .percent => |share| .{ .percent = share },
+                .min_content => .min_content,
+                .max_content => .max_content,
+                .fit_content => |limit| if (std.math.isInf(limit.px)) .fit_content else return null,
+                .grow => unreachable,
+            },
+            .offset = read.offset,
+            .calculation = read.calculation,
+        };
+    }
+
     /// A minimum, whose `auto` is the automatic minimum, or a maximum,
     /// whose `none` is no maximum, as a length or a percentage that is not
     /// negative, a calculation of both, or a size of content
     /// (css-sizing-3 §3.2). `fit-content()` with a limit reads as null.
     fn sizeLength(v: *Values, bound: enum { minimum, maximum }) ?style.Mixed(style.Length) {
         if (v.isKeyword(if (bound == .minimum) "auto" else "none")) return .{ .length = .auto };
+        if (v.opens("calc-size(")) return v.calcLimit(bound == .minimum);
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
@@ -8850,7 +8901,9 @@ test "a calc-size() resolves its calculation with its basis put in for size, and
         \\.d { width: calc-size(auto, 0px); height: calc-size(auto, 25%) }
         \\.e { width: calc-size(50%, (size + 4px) / 2); height: calc-size(calc-size(max-content, size), size) }
         \\.p { width: 10px }
-        \\.x { width: calc-size(any, size) } .y { width: calc-size(auto, size + 10px) } .z { width: calc-size(auto, min(size, 10px)) }
+        \\.f { width: calc-size(auto, size + 10px); height: calc-size(calc-size(auto, size * 2), size - 25%) }
+        \\.g { width: calc-size(fit-content, min(size, 10px)); min-height: calc-size(auto, size / 2) }
+        \\.x { width: calc-size(any, size) } .y { width: calc-size(calc-size(auto, size + 1px), min(size, 9px)) } .z { max-width: calc-size(auto, size) }
     );
     try expectSome(style.Sizing, .auto, app.class("a").box.width);
     try expectSome(style.Sizing, .min_content, app.class("a").box.height);
@@ -8872,8 +8925,17 @@ test "a calc-size() resolves its calculation with its basis put in for size, and
     // one.
     try std.testing.expect(!lengthsOf(app.class("p").box).is_width_calc_size);
     try std.testing.expect(!lengthsOf(app.class("a").with(app.class("p")).box).is_width_calc_size);
-    // `size` with a basis of `any`, and a size of content that a
-    // calculation scales or adds to, which layout has no field for.
+    // A calculation over a size of content keeps the keyword beside it.
+    const f = lengthsOf(app.class("f").box).calculations;
+    try expectSome(style.Sizing, .auto, app.class("f").box.width);
+    try std.testing.expectEqual(60, f.width.?.resolveContent(100, 50));
+    try std.testing.expectEqual(75, f.height.?.resolveContent(100, 50));
+    const g = lengthsOf(app.class("g").box).calculations;
+    try expectSome(style.Sizing, .fit_content_stretch, app.class("g").box.width);
+    try std.testing.expectEqual(10, g.width.?.resolveContent(100, 50));
+    try std.testing.expectEqual(25, g.min_height.?.resolveContent(100, 50));
+    // `size` with a basis of `any`, a function of a size that another
+    // calculation gives, and an `auto` that is no maximum.
     try expectReasons(app, &.{ .value, .value, .value });
 }
 

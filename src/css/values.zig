@@ -652,6 +652,14 @@ pub fn beforeLayout(value: Value, nodes: []const Node, context: Context, table: 
     return kept;
 }
 
+/// The tree of the sum of `terms`, as `beforeLayout` keeps one.
+pub fn sumOf(terms: *const [3]Numeric) [4]Node {
+    var nodes: [4]Node = undefined;
+    nodes[0] = .{ .tag = .sum, .first = @fromBackingInt(1) };
+    for (terms, nodes[1..], 2..) |term, *node, next| node.* = .{ .tag = .value, .value = term, .next = if (next == nodes.len) .none else @fromBackingInt(@intCast(next)) };
+    return nodes;
+}
+
 /// What the tree of `nodes`, as `beforeLayout` keeps one, comes to in
 /// pixels where its percentages are of `basis` and `size` is `size`. NaN is
 /// zero, and an infinity is the largest length (§calc-ieee).

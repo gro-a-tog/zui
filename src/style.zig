@@ -439,6 +439,11 @@ pub fn Mixed(comptime T: type) type {
         pub fn calculated(calculation: *const Calculation) Self {
             return .{ .length = .{ .percent = 0 }, .offset = Calculation.placeholder, .calculation = calculation };
         }
+
+        /// The size of content `length` as `calculation` makes it.
+        pub fn calculatedOf(length: T, calculation: *const Calculation) Self {
+            return .{ .length = length, .offset = Calculation.placeholder, .calculation = calculation };
+        }
     };
 }
 
@@ -494,6 +499,13 @@ pub const Lengths = struct {
     /// opens the element.
     pub fn hasPaddingShare(lengths: *const Lengths) bool {
         return !std.meta.eql(lengths.padding, geometry.Edges{});
+    }
+
+    /// `ratio`, the aspect ratio beside these lengths, as a rare layout
+    /// record holds it: `Tape.RareLayout.calculated_ratio` where there is
+    /// none and a calculation is over a size of content.
+    pub fn markRatio(lengths: *const Lengths, ratio: f32) f32 {
+        return if (ratio == 0 and lengths.calculations.areOverContent()) Tape.RareLayout.calculated_ratio else ratio;
     }
 
     /// Whether `partial`, a class whose fields hold no sum, leaves each

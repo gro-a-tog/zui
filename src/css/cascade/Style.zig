@@ -1867,7 +1867,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         result.max_width = flexbox.max_width;
         result.min_height = flexbox.min_height;
         result.max_height = flexbox.max_height;
-        result.aspect_ratio = flexbox.aspect_ratio;
+        // A mark of a `calc-size()` is no ratio.
+        result.aspect_ratio = @max(flexbox.aspect_ratio, 0);
         result.box_sizing = flexbox.box_sizing;
         result.float = flexbox.float;
         result.clear = flexbox.clear;
@@ -2546,7 +2547,7 @@ pub fn nextRecords(
         .max_width = s.max_width,
         .min_height = s.min_height,
         .max_height = s.max_height,
-        .aspect_ratio = s.aspect_ratio,
+        .aspect_ratio = if (s.lengths) |lengths| lengths.markRatio(s.aspect_ratio) else s.aspect_ratio,
         .box_sizing = s.box_sizing,
         .float = s.float,
         .clear = s.clear,

@@ -1308,12 +1308,41 @@ fn Pass(
             const flexbox = pass.columns.rareLayoutOf(i);
             return switch (axis.sizing(&pass.columns.layout[i])) {
                 .fixed => extent + extra,
-                .fit => if (flexbox.aspect_ratio > 0) pass.ratioExtent(axis, i, extent) else extent,
+                .fit => if (flexbox.aspect_ratio != 0) pass.derivedExtent(axis, i, extent) else extent,
                 .grow, .percent => extent,
                 // A size of content is the size its ratio gives the box
                 // from its other size (css-sizing-4 §5.1).
-                .min_content, .max_content, .fit_content => if (flexbox.aspect_ratio > 0) pass.ratioIntrinsic(axis, i, extent) else extent,
+                .min_content, .max_content, .fit_content => if (flexbox.aspect_ratio != 0) pass.derivedIntrinsic(axis, i, extent) else extent,
             };
+        }
+
+        /// The extent along `axis` of element `i`, whose size there is `auto`,
+        /// from `extent`, which its content gives it, by its aspect ratio
+        /// and then by a `calc-size()`, one of which it has. Out of line, as
+        /// few boxes have either.
+        noinline fn derivedExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
+            const own = if (pass.columns.rareLayoutOf(i).aspect_ratio > 0) pass.ratioExtent(axis, i, extent) else extent;
+            return pass.calculated(axis, axis.names().size, i, null, own);
+        }
+
+        /// `derivedExtent` for a size of content.
+        noinline fn derivedIntrinsic(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
+            const own = if (pass.columns.rareLayoutOf(i).aspect_ratio > 0) pass.ratioIntrinsic(axis, i, extent) else extent;
+            return pass.calculated(axis, axis.names().size, i, null, own);
+        }
+
+        /// `extent`, the border box of element `i` along `axis` as a size of
+        /// content or an automatic minimum gives it, as the `calc-size()` of
+        /// `which` makes it, or as it is where that is none (css-sizing-4
+        /// §7). A percentage is of `basis`, and nothing while that is not
+        /// known. Out of line, as few boxes have one.
+        noinline fn calculated(pass: Self, comptime axis: Axis, comptime which: style.Calculations.Name, i: usize, basis: ?f32, extent: f32) f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(i);
+            const calculation = @field(columns.lengthsOf(flexbox).calculations, @tagName(which)) orelse return extent;
+            const padding = columns.layout[i].padding;
+            const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
+            return @max(calculation.resolveContent(basis orelse 0, extent - extra), 0) + extra;
         }
 
         /// The extent along `axis` of element `i`, which has an aspect ratio and a
@@ -1324,7 +1353,7 @@ fn Pass(
         noinline fn ratioExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             pass.scratch.has_ratio = true;
             const ratio = pass.transferred(axis, i) orelse (if (axis == .horizontal) pass.stretchedInRow(i) else null) orelse return extent;
-            return if (pass.hasContentFloor(axis, i)) @max(extent, ratio) else ratio;
+            return if (pass.hasContentFloor(axis, i)) @max(pass.calculated(axis, axis.names().minimum, i, null, extent), ratio) else ratio;
         }
 
         /// The width that the aspect ratio of element `i` makes of the height its
@@ -1367,14 +1396,18 @@ fn Pass(
         /// content and its width give: a width that the ratio makes of a
         /// definite height is its min-content width too (css-sizing-4
         /// §5.1), and no less than its content where `hasContentFloor`
-        /// says so. Out of line, as few boxes have a ratio.
-        noinline fn ratioContribution(pass: Self, i: usize, own: f32) f32 {
+        /// says so. A `calc-size()` makes its own of what comes of that. Out
+        /// of line, as few boxes have either.
+        noinline fn derivedContribution(pass: Self, i: usize, own: f32) f32 {
             switch (pass.columns.layout[i].width) {
                 .fit, .min_content, .max_content, .fit_content => {},
                 .grow, .fixed, .percent => return own,
             }
-            const ratio = pass.transferred(.horizontal, i) orelse return own;
-            return if (pass.hasContentFloor(.horizontal, i)) @max(own, ratio) else ratio;
+            const contribution = if (pass.transferred(.horizontal, i)) |ratio|
+                (if (pass.hasContentFloor(.horizontal, i)) @max(pass.calculated(.horizontal, .min_width, i, null, own), ratio) else ratio)
+            else
+                own;
+            return pass.calculated(.horizontal, .width, i, null, contribution);
         }
 
         /// Whether the size that the aspect ratio of element `i` gives it
@@ -1886,8 +1919,25 @@ fn Pass(
                 },
                 .grow, .fixed, .percent, .min_content, .max_content, .fit_content => {},
             }
-            if (flexbox.aspect_ratio > 0) try pass.ratioAcross(c, &declared);
+            if (flexbox.aspect_ratio != 0) try pass.deriveAcross(c, inner, room, &declared);
             return declared;
+        }
+
+        /// What the aspect ratio of block `c`, and then its `calc-size()`,
+        /// make of `declared`, in a content box `inner` wide of which its
+        /// margins leave it `room`.
+        noinline fn deriveAcross(pass: Self, c: usize, inner: f32, room: f32, declared: *block.Declared) Error!void {
+            if (pass.columns.rareLayoutOf(c).aspect_ratio > 0) try pass.ratioAcross(c, declared);
+            const width = switch (pass.columns.layout[c].width) {
+                .fit => declared.width orelse @max(@min(room, declared.most), declared.floor),
+                // The pass going up made these with no width for a
+                // percentage to be of.
+                .min_content => try pass.minContent(c),
+                .max_content => try pass.contentOf(.horizontal, c),
+                .grow, .fixed, .percent, .fit_content => return,
+            };
+            if (pass.columns.lengthsOf(pass.columns.rareLayoutOf(c)).calculations.width == null) return;
+            declared.width = pass.calculated(.horizontal, .width, c, inner, width);
         }
 
         /// What the aspect ratio of block `c` makes of `declared`. A width
@@ -1902,7 +1952,7 @@ fn Pass(
             if (pass.columns.layout[c].width == .fit) {
                 if (pass.transferred(.horizontal, c)) |width| {
                     declared.width = width;
-                    if (pass.hasContentFloor(.horizontal, c)) declared.least = @max(declared.least, @min(try pass.minContent(c), declared.most));
+                    if (pass.hasContentFloor(.horizontal, c)) declared.least = @max(declared.least, @min(pass.calculated(.horizontal, .min_width, c, null, try pass.minContent(c)), declared.most));
                 }
             }
             pass.transferLimits(c, declared);
@@ -3119,8 +3169,12 @@ fn Pass(
         fn fitBase(pass: Self, comptime axis: Axis, c: usize) Error!f32 {
             const fit = axis.sizing(&pass.columns.layout[c]).fit;
             const extent = @max(@min(try pass.contentOf(axis, c), fit.max), fit.min);
-            const ratio = pass.transferred(axis, c) orelse return extent;
-            return if (pass.hasContentFloor(axis, c)) @max(extent, ratio) else ratio;
+            if (pass.columns.rareLayoutOf(c).aspect_ratio == 0) return extent;
+            const own = if (pass.transferred(axis, c)) |ratio|
+                (if (pass.hasContentFloor(axis, c)) @max(pass.calculated(axis, axis.names().minimum, c, null, extent), ratio) else ratio)
+            else
+                extent;
+            return pass.calculated(axis, axis.names().size, c, null, own);
         }
 
         /// The least main size that a minimum of `auto` gives child `c`: the
@@ -3138,7 +3192,7 @@ fn Pass(
             const sizing = axis.sizing(layout);
             if (sizing == .grow and flexbox.flex.basis == .auto) return measured;
             if (layout.scroll != .none or flexbox.is_clipping) return 0;
-            if (pass.shrinkOf(axis, c) == 0 and base >= measured) return 0;
+            if (pass.shrinkOf(axis, c) == 0 and base >= measured and flexbox.aspect_ratio >= 0) return 0;
             // An item whose sizes are both lengths has met no ratio on the
             // way here, and `prepareRatios` has its minimum to raise.
             if (flexbox.aspect_ratio > 0) pass.scratch.has_ratio = true;
@@ -3148,12 +3202,13 @@ fn Pass(
                 .vertical => try pass.contentOf(.vertical, c),
             };
             least = @min(least, resolveLimit(axis, axis.names().maximum, flexbox, columns.lengthsOf(flexbox), extra, inner, std.math.inf(f32)));
-            return switch (sizing) {
+            const held = switch (sizing) {
                 .fixed => |length| @min(least, @max(length, 0) + extra),
                 .percent => |fraction| @min(least, @max(fraction * inner + addedTo(axis, axis.names().size, flexbox, columns.lengthsOf(flexbox), inner, extra), 0) + extra),
                 .fit, .grow => least,
                 .min_content, .max_content, .fit_content => @min(least, measured),
             };
+            return if (flexbox.aspect_ratio != 0) pass.calculated(axis, axis.names().minimum, c, inner, held) else held;
         }
 
         /// What element `c` needs along `axis` for its content and padding,
@@ -3250,7 +3305,7 @@ fn Pass(
                     .max_content => columns.rect[i].w,
                     .fit_content => |limit| if (isFixedLimit(limit)) columns.rect[i].w else padded,
                 };
-                const sized = if (flexible and flexbox.aspect_ratio > 0) pass.ratioContribution(i, own) else own;
+                const sized = if (flexible and flexbox.aspect_ratio != 0) pass.derivedContribution(i, own) else own;
                 columns.rect[i].x = columns.clampLimits(.horizontal, flexbox, extra, null, sized);
             }
             unreachable;
@@ -3292,6 +3347,12 @@ fn Pass(
         /// in its extent, or its width already where the limit is a length
         /// alone.
         fn fitContentWidth(pass: Self, c: usize, limit: style.Distance, inner: ?f32, room: f32) Error!f32 {
+            if (pass.columns.rareLayoutOf(c).aspect_ratio < 0) {
+                // What the pass going up left is the calculation's already.
+                const content = try pass.contentOf(.horizontal, c);
+                const width = if (isFixedLimit(limit)) limit.px + pass.extraAcross(c) else if (std.math.isInf(limit.px)) room else if (inner) |known| limit.resolve(known) + pass.extraAcross(c) else content;
+                return pass.calculated(.horizontal, .width, c, inner, @min(content, @max(try pass.minContent(c), width)));
+            }
             const most = pass.columns.rect[c].w;
             if (isFixedLimit(limit)) return most;
             const bound = if (std.math.isInf(limit.px))

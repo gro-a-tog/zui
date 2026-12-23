@@ -95,6 +95,43 @@ test "a size that stretches is its containing block's less its margins (css-sizi
     try expectSize(&window, "limited", 300, 5);
 }
 
+test "a calc-size() over a size of content sizes the element by its calculation (css-sizing-4 §7)" {
+    const inside: Element = .{ .box = .{ .classes = classes(&.{"inside"}) } };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .id = .named("twice"), .classes = classes(&.{"twice"}) }, .children = &.{inside} },
+        .{ .box = .{ .id = .named("half"), .classes = classes(&.{"half"}) }, .children = &.{inside} },
+        .{ .box = .{ .id = .named("most"), .classes = classes(&.{"most"}) }, .children = &.{inside} },
+        .{ .box = .{ .classes = classes(&.{"outer"}), .id = .named("outer") }, .children = &.{
+            .{ .box = .{ .classes = classes(&.{"added"}) }, .children = &.{inside} },
+        } },
+        .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{
+            .{ .box = .{ .id = .named("least"), .classes = classes(&.{"least"}) }, .children = &.{inside} },
+        } },
+        .{ .box = .{ .id = .named("ratio"), .classes = classes(&.{"ratio"}) } },
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px; height: 300px }
+        \\.page * { display: block }
+        \\.inside { width: 50px; height: 20px }
+        \\.twice { height: calc-size(auto, size * 2 + 1px); box-sizing: content-box; padding: 5px 0 }
+        \\.half { width: calc-size(auto, size / 2); height: calc-size(min-content, min(size, 15px)) }
+        \\.most { width: calc-size(max-content, size + 10%) }
+        \\.outer { width: max-content }
+        \\.added { width: calc-size(auto, size + 30px) }
+        \\.page .row { display: flex; flex-direction: row; width: 0 }
+        \\.least { min-width: calc-size(auto, size + 20px) }
+        \\.ratio { aspect-ratio: 1 / 2; height: 100px; width: calc-size(auto, size + 50px) }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "twice", 400, 51);
+    try expectSize(&window, "half", 200, 15);
+    try expectSize(&window, "most", 90, 20);
+    try expectSize(&window, "outer", 80, 20);
+    try expectSize(&window, "least", 70, 20);
+    try expectSize(&window, "ratio", 100, 100);
+}
+
 test "zoom multiplies the lengths of a calculation and no percentage, and a window of another size works it out again" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{ leaf("zoomed", &.{"zoomed"}), leaf("wide", &.{"wide"}) } };
     const sheet =

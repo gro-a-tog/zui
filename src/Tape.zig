@@ -263,6 +263,7 @@ pub const RareLayout = struct {
     max_width: style.Length = .auto,
     min_height: style.Length = .auto,
     max_height: style.Length = .auto,
+    /// As `style.Box.aspect_ratio` has it, or `calculated_ratio`.
     aspect_ratio: f32 = 0,
     box_sizing: style.BoxSizing = .border_box,
     /// The axes along which its size does not depend on its content, which
@@ -315,6 +316,11 @@ pub const RareLayout = struct {
         size,
     };
 
+    /// The aspect ratio of an element that has none and a `calc-size()`
+    /// over a size of content. Less than zero, it is no ratio, and layout
+    /// finds either with one test.
+    pub const calculated_ratio: f32 = -1;
+
     /// What `box` declares for the element at `node`, past its lengths,
     /// which `Tape.appendRareLayout` keeps. Inline, so that `Ui.open` hands
     /// over these fields alone and the box can stay in registers.
@@ -334,7 +340,7 @@ pub const RareLayout = struct {
             .max_width = box.max_width,
             .min_height = box.min_height,
             .max_height = box.max_height,
-            .aspect_ratio = box.aspect_ratio,
+            .aspect_ratio = if (box.lengths) |lengths| lengths.markRatio(box.aspect_ratio) else box.aspect_ratio,
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
