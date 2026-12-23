@@ -184,10 +184,10 @@ pub const Transforms = struct {
     /// The whole transform where it takes shares of the element's box, of
     /// which `transform` holds the functions before the first.
     sized_transform: ?*const style.SizedTransform = null,
-    transform_origin: style.Origin = .{},
+    transform_origin: style.Pivot = .{},
     transform_style: style.TransformStyle = .flat,
     perspective: ?f32 = null,
-    perspective_origin: style.Origin = .{},
+    perspective_origin: style.Pivot = .{},
     backface_visibility: style.BackfaceVisibility = .visible,
     /// The individual transforms, null for `none`, and the box their origin
     /// and shares are of, as `style.Individual` holds them.
@@ -1040,7 +1040,7 @@ pub const Value = union(enum) {
     line: grid.Line,
     matrix: ?space.Mat4,
     sized_transform: *const style.SizedTransform,
-    origin: style.Origin,
+    pivot: style.Pivot,
     transform_style: style.TransformStyle,
     distance: ?f32,
     backface: style.BackfaceVisibility,
@@ -1224,7 +1224,7 @@ pub const Value = union(enum) {
             .{ []const []const u8, .areas },                                    .{ []const grid.TrackSize, .track_sizes },
             .{ classes.AutoFlow, .auto_flow },                                  .{ grid.SelfAlignment, .self_alignment },
             .{ grid.ContentAlignment, .content_alignment },                     .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                                          .{ style.Origin, .origin },
+            .{ ?space.Mat4, .matrix },                                          .{ style.Pivot, .pivot },
             .{ style.TransformStyle, .transform_style },                        .{ ?f32, .distance },
             .{ style.BackfaceVisibility, .backface },                           .{ classes.Overflow, .overflow },
             .{ style.Position, .position },                                     .{ ?i32, .level },
@@ -2620,7 +2620,7 @@ pub fn nextRecords(
     // transform nothing, so most elements stop at the first test.
     const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
         transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.offset_path != null or
-        !std.meta.eql(transforms.transform_origin, style.Origin{}) or !std.meta.eql(transforms.perspective_origin, style.Origin{}));
+        !std.meta.eql(transforms.transform_origin, style.Pivot{}) or !std.meta.eql(transforms.perspective_origin, style.Pivot{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 
     if (declared_records.clip != null or (clips and has_box)) {
@@ -3084,7 +3084,7 @@ test "two rules that each set part of a rare group give an element both parts, a
     }
     const turned = try declared(arena.allocator(), actual, 1);
     try testing.expect(turned.rare(.transforms).transform != null);
-    try testing.expectEqual(style.Origin{ .x = 0, .y = 0 }, turned.rare(.transforms).transform_origin);
+    try testing.expectEqual(style.Pivot{ .at = .top_left }, turned.rare(.transforms).transform_origin);
     try testing.expectEqual(200, turned.rare(.transforms).perspective.?);
     const placed = Records.of(actual, 2).position.?;
     try testing.expectEqual(style.Position.absolute, placed.position);

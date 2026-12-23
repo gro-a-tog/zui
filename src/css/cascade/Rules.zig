@@ -2607,6 +2607,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         // A box holds its further shadows behind a pointer, and a style as a list.
         .more_shadows => .of([]const style.Shadow, if (box.more_shadows orelse return null) |shadows| shadows.list else &.{}),
         .transform => if (named.longhands.sized_transform) |sized| .{ .sized_transform = sized } else .{ .matrix = box.transform orelse return null },
+        inline .transform_origin, .perspective_origin => |tag| .{ .pivot = .init(@field(box, @tagName(tag)) orelse return null, @field(classes.lengthsOf(box), @tagName(tag))) },
         .border_widths => .{ .edges = box.border.widths orelse return null },
         .border_color => .{ .color = box.border.color orelse return null },
         // `currentcolor` in `color` is the inherited color, which a class

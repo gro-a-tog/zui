@@ -1430,7 +1430,8 @@ fn offsetMatrix(tape: *const Tape, declared: Tape.Transform, offset: *const styl
     const rect = nodes.items(.rect)[declared.node];
     const block = nodes.items(.rect)[nodes.items(.parent)[declared.node]];
     const box = referenceBox(tape, declared);
-    const origin: geometry.Point = .{ .x = box.x + declared.origin.x * box.w, .y = box.y + declared.origin.y * box.h };
+    const pivot = declared.origin.in(box);
+    const origin: geometry.Point = .{ .x = pivot.x, .y = pivot.y };
     const anchor = if (offset.anchor) |at| placeIn(at, rect) else origin;
     const start = if (offset.position) |at| placeIn(at, block) else geometry.Point{ .x = block.x + block.w / 2, .y = block.y + block.h / 2 };
     const sample = samplePath(offset.path, block, start, declared.individual.distance);

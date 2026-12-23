@@ -877,13 +877,13 @@ pub const Transform = struct {
     /// The whole transform where it takes shares of the element's box, of
     /// which `matrix` holds the functions before the first.
     sized: ?*const style.SizedTransform = null,
-    origin: style.Origin,
+    origin: style.Pivot,
     /// The style it is drawn with, which is `flat` for an element that clips
     /// or whose opacity is under one, whatever it declared, as CSS's
     /// grouping properties make it.
     style: style.TransformStyle,
     perspective: ?f32,
-    perspective_origin: style.Origin,
+    perspective_origin: style.Pivot,
     backface: style.BackfaceVisibility,
     /// How the element moves to new values of what it declares, which
     /// `animation` reads when the body that declares it ends.
@@ -926,13 +926,14 @@ pub const Transform = struct {
     /// What `box` declares for the element at `node`.
     pub fn init(node: u32, box: style.Box) Transform {
         const groups = box.isClip() or box.opacity != 1;
+        const lengths = box.lengths orelse &style.Lengths{};
         return .{
             .node = node,
             .matrix = box.transform,
-            .origin = box.transform_origin,
+            .origin = .init(box.transform_origin, lengths.transform_origin),
             .style = if (groups) .flat else box.transform_style,
             .perspective = box.perspective,
-            .perspective_origin = box.perspective_origin,
+            .perspective_origin = .init(box.perspective_origin, lengths.perspective_origin),
             .backface = box.backface_visibility,
             .transition = box.transition,
             .animation = box.animation,

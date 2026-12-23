@@ -174,7 +174,7 @@ pub const Class = struct {
         }
         if (over.inset != null) merged.inset = top.inset;
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
-        inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
+        inline for (.{ "min_width", "max_width", "min_height", "max_height", "transform_origin", "perspective_origin" }) |name| {
             if (@field(over, name) != null) @field(merged, name) = @field(top, name);
         }
         const sides = .{ "top", "right", "bottom", "left" };
@@ -2997,8 +2997,16 @@ const Builder = struct {
                     },
                 }
             },
-            .@"transform-origin" => box.transform_origin = values.origin(true) orelse return false,
-            .@"perspective-origin" => box.perspective_origin = values.origin(false) orelse return false,
+            .@"transform-origin" => {
+                const pivot = values.pivot() orelse return false;
+                box.transform_origin = pivot.shares();
+                entry.lengths.transform_origin = pivot.offset();
+            },
+            .@"perspective-origin" => {
+                const pivot: style.Pivot = .{ .at = values.position() orelse return false };
+                box.perspective_origin = pivot.shares();
+                entry.lengths.perspective_origin = pivot.offset();
+            },
             .@"transform-style" => box.transform_style = values.keyword(style.TransformStyle, &.{ .{ "flat", .flat }, .{ "preserve-3d", .preserve_3d } }) orelse return false,
             .@"backface-visibility" => box.backface_visibility = values.keyword(style.BackfaceVisibility, &.{ .{ "visible", .visible }, .{ "hidden", .hidden } }) orelse return false,
             .perspective => box.perspective = values.perspective() orelse return false,
@@ -4130,7 +4138,7 @@ fn offsetsOf(sides: [4]style.Mixed(style.Length)) geometry.Edges {
 fn setsLengths(box: style.Partial(style.Box)) bool {
     return box.width != null or box.height != null or box.margin != null or box.inset != null or box.padding != null or
         box.min_width != null or box.max_width != null or box.min_height != null or box.max_height != null or
-        box.flex != null or box.aspect_ratio != null;
+        box.flex != null or box.aspect_ratio != null or box.transform_origin != null or box.perspective_origin != null;
 }
 
 /// The lengths group that a class's box holds, at zui's defaults where it
@@ -5632,12 +5640,18 @@ const Values = struct {
         var len: usize = 0;
         while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart() orelse return null;
         if (len > 2) return edgePosition(parts[0..len]);
-        const first = parts[0];
-        const second: ?PositionPart = if (len > 1) parts[1] else null;
+        return placeOf(parts[0], if (len > 1) parts[1] else null);
+    }
+
+    /// The place that one or two parts give, or null when both are of one
+    /// axis or a distance stands on the axis of the other.
+    fn placeOf(first: PositionPart, second: ?PositionPart) ?style.paint.Position {
         var result: style.paint.Position = .center;
         if (second) |down| {
-            // A vertical keyword first turns the pair around.
+            // A vertical keyword first turns the pair around, and a
+            // distance keeps the axis of where it stands.
             const swapped = first.axis == .y or down.axis == .x;
+            if (swapped and (first.edge == .none or down.edge == .none)) return null;
             const x = if (swapped) down else first;
             const y = if (swapped) first else down;
             if (x.axis == .y or y.axis == .x) return null;
@@ -7225,79 +7239,16 @@ const Values = struct {
         return @max(distance, 1);
     }
 
-    /// A value of `transform-origin`, or of `perspective-origin` when not
-    /// `takes_z`: one or two of the keywords and percentages of a position,
-    /// and a length toward the viewer. A length across the box needs the
-    /// box's size, which only layout knows, and waits for context.
-    fn origin(v: *Values, takes_z: bool) ?style.Origin {
-        const Part = union(enum) { x: f32, y: f32, center, fraction: f32 };
-        var parts: [2]Part = undefined;
-        var len: usize = 0;
-        while (len < 2 and !v.isEnd()) {
-            const token = v.peek().?;
-            if (token.tag == .ident) {
-                parts[len] = if (v.isKeyword("left")) .{ .x = 0 } else if (v.isKeyword("right")) .{ .x = 1 } else if (v.isKeyword("top")) .{ .y = 0 } else if (v.isKeyword("bottom")) .{ .y = 1 } else if (v.isKeyword("center")) .center else return null;
-                len += 1;
-                continue;
-            }
-            if (token.tag == .number or token.tag == .percentage or token.tag == .dimension or token.tag == .function) {
-                const start = v.index;
-                v.index += 1;
-                const numeric = v.numericOf(.length_percentage, null) orelse return null;
-                if (numeric.unit != .percent) {
-                    // A length here may be the depth, after two parts.
-                    if (len < 2 and numeric.value != 0) {
-                        if (len == 0 or !takes_z) {
-                            v.context = true;
-                            return null;
-                        }
-                        v.index = start;
-                        break;
-                    }
-                    parts[len] = .{ .fraction = 0 };
-                } else parts[len] = .{ .fraction = @floatCast(numeric.value / 100) };
-                len += 1;
-                continue;
-            }
-            return null;
-        }
-        if (len == 0) return null;
-        var result: style.Origin = .{};
-        switch (len) {
-            1 => switch (parts[0]) {
-                .x, .fraction => |x| result.x = x,
-                .y => |y| result.y = y,
-                .center => {},
-            },
-            else => {
-                // Two keywords may come in either order, and a percentage
-                // takes its axis from where it stands.
-                const swap = parts[0] == .y or parts[1] == .x;
-                const first = if (swap) parts[1] else parts[0];
-                const second = if (swap) parts[0] else parts[1];
-                switch (first) {
-                    .x => |x| result.x = x,
-                    .fraction => |x| if (swap) return null else {
-                        result.x = x;
-                    },
-                    .center => {},
-                    .y => return null,
-                }
-                switch (second) {
-                    .y => |y| result.y = y,
-                    .fraction => |y| if (swap) return null else {
-                        result.y = y;
-                    },
-                    .center => {},
-                    .x => return null,
-                }
-            },
-        }
-        if (takes_z and !v.isEnd()) {
-            if (len < 2) return null;
-            result.z = v.signedLength() orelse return null;
-        }
-        return result;
+    /// A value of `transform-origin`: one or two parts of a position, and a
+    /// length toward the viewer after two (css-transforms-1
+    /// §transform-origin-property).
+    fn pivot(v: *Values) ?style.Pivot {
+        const first = v.positionPart() orelse return null;
+        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart() orelse return null else null;
+        return .{
+            .at = placeOf(first, second) orelse return null,
+            .z = if (second == null or v.isEnd()) 0 else v.signedLength() orelse return null,
+        };
     }
 
     /// A value of `translate` but `none`: a length or a percentage along x,
@@ -8736,7 +8687,9 @@ test "the origins, the perspective, the transform style and the back face" {
         \\.a { transform-origin: left top; perspective-origin: 25% 75%; perspective: 500px; transform-style: preserve-3d; backface-visibility: hidden }
         \\.b { transform-origin: bottom right 10px; perspective-origin: top; perspective: none }
         \\.c { transform-origin: 30% center 2px; perspective: 0 }
-        \\.d { transform-origin: 10px 20px }
+        \\.d { transform-origin: 10px 20px; perspective-origin: right 10px top 20% }
+        \\.e { transform-origin: calc(50% + 4px) bottom; transform-origin: top 5px }
+        \\.f { transform-origin: left }
     );
     const a = app.class("a").box;
     try expectSome(style.Origin, .{ .x = 0, .y = 0 }, a.transform_origin);
@@ -8751,8 +8704,20 @@ test "the origins, the perspective, the transform style and the back face" {
     try expectSome(style.Origin, .{ .x = 0.3, .y = 0.5, .z = 2 }, app.class("c").box.transform_origin);
     // A perspective is 1px at least.
     try expectSome(?f32, 1, app.class("c").box.perspective);
-    // An origin in pixels across the box needs the box's size.
-    try expectReasons(app, &.{.context});
+    // Lengths go beside the shares of the box, and a value that does not
+    // read, as a length on the axis of `top`, leaves the one before it.
+    const d = app.class("d").box;
+    try expectSome(style.Origin, .{ .x = 0, .y = 0 }, d.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = 10, .y = 20 }, lengthsOf(d).transform_origin);
+    try expectSome(style.Origin, .{ .x = 1, .y = 0.2 }, d.perspective_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = -10 }, lengthsOf(d).perspective_origin);
+    const e = app.class("e").box;
+    try expectSome(style.Origin, .{ .x = 0.5, .y = 1 }, e.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = 4 }, lengthsOf(e).transform_origin);
+    const merged = comptime lengthsOf(app.class("d").with(app.class("f")).box);
+    try std.testing.expectEqual(geometry.Point{}, merged.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = -10 }, merged.perspective_origin);
+    try expectReasons(app, &.{.value});
 }
 
 test "overflow maps onto clip and scroll" {

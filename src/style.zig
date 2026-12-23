@@ -460,6 +460,10 @@ pub const Lengths = struct {
     /// its parent's width is final, and while it measures content, as
     /// WebKit does, it adds nothing.
     padding: geometry.Edges = .{},
+    /// What the shares of `transform_origin` and `perspective_origin` add
+    /// across the box and down it.
+    transform_origin: geometry.Point = .{},
+    perspective_origin: geometry.Point = .{},
     /// Whether `aspect_ratio` came with `auto`, as `aspect-ratio: auto 2/1`
     /// declares it: the ratio is then of the content box, whatever
     /// `box_sizing` says, and a picture's own ratio wins over it
@@ -483,6 +487,11 @@ pub const Lengths = struct {
         return !std.meta.eql(lengths.padding, geometry.Edges{});
     }
 
+    /// Whether an origin of a transform or of a perspective adds a length.
+    pub fn hasOrigin(lengths: *const Lengths) bool {
+        return !std.meta.eql(lengths.transform_origin, geometry.Point{}) or !std.meta.eql(lengths.perspective_origin, geometry.Point{});
+    }
+
     /// Whether `partial`, a class whose fields hold no sum, leaves each
     /// sum of `lengths` in place: it sets no field whose sum `lengths`
     /// holds. A merge at run time keeps no new group, so a class that
@@ -499,6 +508,8 @@ pub const Lengths = struct {
         if (lengths.min_height != 0 and partial.min_height != null) return false;
         if (lengths.max_height != 0 and partial.max_height != null) return false;
         if (lengths.basis != 0 and partial.flex != null) return false;
+        if (!std.meta.eql(lengths.transform_origin, geometry.Point{}) and partial.transform_origin != null) return false;
+        if (!std.meta.eql(lengths.perspective_origin, geometry.Point{}) and partial.perspective_origin != null) return false;
         if (lengths.is_ratio_auto and partial.aspect_ratio != null) return false;
         return true;
     }
@@ -826,6 +837,36 @@ pub const Origin = struct {
     x: f32 = 0.5,
     y: f32 = 0.5,
     z: f32 = 0,
+};
+
+/// An `Origin` with the lengths that `Lengths` keeps for it: where a
+/// transform turns, or where the viewer of a perspective stands.
+pub const Pivot = struct {
+    at: paint.Position = .center,
+    z: f32 = 0,
+
+    /// The pivot whose shares are `origin` and whose lengths are `lengths`.
+    pub fn init(origin: Origin, lengths: geometry.Point) Pivot {
+        return .{
+            .at = .{ .x = .{ .px = lengths.x, .percent = origin.x }, .y = .{ .px = lengths.y, .percent = origin.y } },
+            .z = origin.z,
+        };
+    }
+
+    /// The shares of the box, which `Box` holds.
+    pub fn shares(pivot: Pivot) Origin {
+        return .{ .x = pivot.at.x.percent, .y = pivot.at.y.percent, .z = pivot.z };
+    }
+
+    /// The lengths past the shares, which `Lengths` holds.
+    pub fn offset(pivot: Pivot) geometry.Point {
+        return .{ .x = pivot.at.x.px, .y = pivot.at.y.px };
+    }
+
+    /// The point in the coordinates that `box` is in.
+    pub fn in(pivot: Pivot, box: geometry.Rect) space.Vec3 {
+        return .{ .x = box.x + pivot.at.x.resolve(box.w), .y = box.y + pivot.at.y.resolve(box.h), .z = pivot.z };
+    }
 };
 
 /// Whether an element shows when its back faces the viewer, as CSS's
@@ -1927,7 +1968,8 @@ pub const Box = struct {
     pub inline fn hasTransform(box: Box) bool {
         return (box.transform != null or box.transform_style != .flat or box.perspective != null or
             box.backface_visibility != .visible or box.transition != null or box.animation != null or
-            !std.meta.eql(box.transform_origin, Origin{}) or !std.meta.eql(box.perspective_origin, Origin{})) and box.display != .contents;
+            !std.meta.eql(box.transform_origin, Origin{}) or !std.meta.eql(box.perspective_origin, Origin{}) or
+            (box.lengths != null and box.lengths.?.hasOrigin())) and box.display != .contents;
     }
 
     /// Whether the element clips its children, which is whether the tape

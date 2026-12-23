@@ -6360,6 +6360,10 @@ pub const Plane = struct {
     /// Written by the sort: takes a point of the plane, with z = 0, to
     /// device pixels from the view's origin, once divided by its w.
     placed: space.Mat4 = .identity,
+    /// Written by the sort: whether its matrix, or that of a plane around
+    /// it, has no inverse, so that it and what is inside it show nothing
+    /// (css-transforms-1 §transform-rendering).
+    is_collapsed: bool = false,
 
     pub const none = std.math.maxInt(u32);
 
@@ -6379,13 +6383,13 @@ pub const Plane = struct {
         return if (plane.role == .flattened) own.flattened() else own;
     }
 
-    /// Whether a plane its context sorts hides because its back faces the
-    /// viewer, by the test of css-transforms-2 on its accumulated 3D
-    /// transformation matrix. The sort has placed it: `placed` is that
+    /// Whether a plane its context sorts hides, for it is collapsed or its
+    /// back faces the viewer, by the test of css-transforms-2 on its
+    /// accumulated 3D transformation matrix. The sort has placed it: `placed` is that
     /// matrix, from the root of the plane's context down, times the window's
     /// scale, which keeps the test's answer.
     pub fn isHidden(plane: Plane) bool {
-        return plane.backface == .hidden and plane.placed.showsBack();
+        return plane.is_collapsed or (plane.backface == .hidden and plane.placed.showsBack());
     }
 };
 
@@ -6646,6 +6650,12 @@ fn placePlanes(tape: *Tape) void {
             declared.role = .none;
             continue;
         }
+        if (isInlineBox(tape, declared.node)) {
+            declared.outer = innermost;
+            declared.plane = none;
+            declared.role = .none;
+            continue;
+        }
         const parent = parents[declared.node];
         const is_participant = parent != declared.node and if (tape.transformOf(parent)) |found|
             transforms[found].style == .preserve_3d and !isGrouping(tape, parent)
@@ -6665,6 +6675,21 @@ fn placePlanes(tape: *Tape) void {
             .none;
         if (declared.role != .none) innermost = @intCast(i);
     }
+}
+
+/// Whether the element at `node` is an inline box of a paragraph, which no
+/// transform applies to (css-transforms-1 §terminology).
+fn isInlineBox(tape: *const Tape, node: u32) bool {
+    return displayOf(tape, node) == .@"inline" and lineHolderOf(tape, node) == .paragraph;
+}
+
+fn displayOf(tape: *const Tape, node: u32) style.Display {
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, node, orderRareLayout) orelse return .flex;
+    return tape.rare_layouts.items[found].display;
+}
+
+fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {
+    return std.math.order(node, record.node);
 }
 
 /// Whether an effect draws the element at `node` as one picture.
@@ -6983,11 +7008,7 @@ fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatia
         .outer = outer,
         .role = declared.role,
         .transform = animation.shownOf(animations, tape, declared.*),
-        .origin = .{
-            .x = rect.x + (declared.origin.x * rect.w),
-            .y = rect.y + (declared.origin.y * rect.h),
-            .z = declared.origin.z,
-        },
+        .origin = declared.origin.in(rect),
         .perspective = perspectiveOf(tape, index),
         .outline = .{},
         .context = context,
@@ -7036,15 +7057,9 @@ fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
     while (true) {
         if (tape.transformOf(at)) |found| {
             const holder = tape.declaredTransforms()[found];
-            if (holder.perspective) |distance| {
-                const box = rects[at];
-                const origin: space.Vec3 = .{
-                    .x = box.x + (holder.perspective_origin.x * box.w),
-                    .y = box.y + (holder.perspective_origin.y * box.h),
-                    .z = 0,
-                };
-                result = space.Mat4.perspective(@max(distance, 1)).about(origin).times(result);
-            }
+            if (holder.perspective) |distance| if (!isInlineBox(tape, at)) {
+                result = space.Mat4.perspective(@max(distance, 1)).about(holder.perspective_origin.in(rects[at])).times(result);
+            };
         }
         if (at == top or parents[at] == at) break;
         at = parents[at];
@@ -7127,7 +7142,11 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     const base: space.Mat4 = .scaling(.{ .x = s, .y = s, .z = s });
     spatial.pieces.clearRetainingCapacity();
     spatial.half_planes.clearRetainingCapacity();
-    for (planes) |*plane| plane.placed = (if (plane.outer == Plane.none) base else planes[plane.outer].placed).times(plane.step());
+    for (planes) |*plane| {
+        const outer: ?*const Plane = if (plane.outer == Plane.none) null else &planes[plane.outer];
+        plane.is_collapsed = (outer != null and outer.?.is_collapsed) or plane.matrix().determinant() == 0;
+        plane.placed = if (plane.is_collapsed) .scaling(.{ .x = 0, .y = 0, .z = 0 }) else (if (outer) |around| around.placed else base).times(plane.step());
+    }
     const view = &scene.segments.items[index];
     var bounds = spatial.flat_bounds;
     for (spatial.contexts.items, 0..) |*context, which| {
@@ -7574,7 +7593,7 @@ fn Emitter(comptime Visitor: type) type {
                     },
                     .plane => {
                         const held_plane = spatial.planes.items[inner.index];
-                        switch (held_plane.role) {
+                        if (!held_plane.is_collapsed) switch (held_plane.role) {
                             .participant => if (mode == .paint_order) if (frame.projection) |projection| {
                                 const map = projection.map.times(held_plane.matrix());
                                 // `map` is its accumulated matrix, from the
@@ -7610,7 +7629,7 @@ fn Emitter(comptime Visitor: type) type {
                                 }
                             },
                             .none => {},
-                        }
+                        };
                     },
                 }
                 first = inner.end;
@@ -7830,6 +7849,7 @@ test {
     _ = @import("scene/border_image.zig");
     _ = @import("scene/PlaneGroups.zig");
     _ = @import("scene/plane_groups_test.zig");
+    _ = @import("scene/planes_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
