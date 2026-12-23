@@ -317,7 +317,7 @@ pub const Direction = enum(u1) { column, row };
 /// keyword has it, so that a scroll reaches all of them. `start` keeps them
 /// at its own start, and an alignment that ends in `unsafe` lets them run
 /// past either edge, as CSS's `center` and `end` do.
-pub const AlignMain = enum(u8) {
+pub const AlignMain = enum(u5) {
     start,
     center,
     end,
@@ -355,7 +355,9 @@ pub const AlignMain = enum(u8) {
 /// gives a child that fits its content the whole of its line, and never
 /// makes it smaller than its content. `unsafe` is as `AlignMain` says. CSS's
 /// own `stretch` is `fill`.
-pub const AlignCross = enum(u8) {
+pub const AlignCross = enum(u5) {
+    // Less than a byte wide, since LLVM extends a whole byte twice where
+    // the loop over the children of a row switches on it.
     start,
     center,
     end,
@@ -403,7 +405,7 @@ pub const AlignCross = enum(u8) {
 
 /// Where one child goes across the direction, over its parent's
 /// `align_cross`: CSS's `align-self`.
-pub const AlignSelf = enum(u8) {
+pub const AlignSelf = enum(u5) {
     /// As its parent's `align_cross` says.
     auto,
     start,
@@ -442,7 +444,7 @@ pub const AlignSelf = enum(u8) {
 /// free space is left over: CSS's `align-content`. A container with one
 /// line, or that does not wrap, gives the line the whole of its content box.
 /// `unsafe` is as `AlignMain` says.
-pub const AlignContent = enum(u8) {
+pub const AlignContent = enum(u5) {
     start,
     center,
     end,
