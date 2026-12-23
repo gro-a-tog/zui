@@ -10423,6 +10423,7 @@ css/selectors/old-tests/css3-modsel-148.xml
 css/selectors/old-tests/css3-modsel-149.xml
 css/selectors/old-tests/css3-modsel-149b.xml
 css/selectors/old-tests/css3-modsel-14b.xml
+css/selectors/old-tests/css3-modsel-151.xml
 css/selectors/old-tests/css3-modsel-152.xml
 css/selectors/old-tests/css3-modsel-154.xml
 css/selectors/old-tests/css3-modsel-155.xml
