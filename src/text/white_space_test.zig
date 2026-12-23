@@ -376,6 +376,40 @@ test "the lines of an item that a flex container stretches are cut at the exact 
     try expectLines(&window, &.{ "aaa ", "bb" });
 }
 
+test "a view as wide as its lines holds them whole, whether or not it has a grid" {
+    const Label = struct {
+        pub const Props = struct { has_grid: bool };
+
+        const template: @import("../layout/grid.zig").Template = .{ .columns = &.{.{ .track = .auto }} };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .grid = if (props.has_grid) &template else null });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("aaa bb", .{});
+        }
+    };
+    const Row = struct {
+        pub const Props = struct { has_grid: bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            _ = ui.mount(Label, .{ .has_grid = props.has_grid }, .{ .id = .named("label") });
+        }
+    };
+    inline for (.{ false, true }) |has_grid| {
+        // The words are 48.3 wide, which the slot of the view is drawn 48 or
+        // 49 wide for.
+        var window: Window = try .init(testing.allocator, testing.io, Row, .{ .has_grid = has_grid }, .{ .sheet = ".p { font-size: 16px; white-space: normal; letter-spacing: 0.05px }" });
+        defer window.deinit();
+        try window.frame();
+        const kept = &window.core.views.items(.tape)[Core.root + 1].paragraphScratch().?.kept.items[0];
+        try testing.expectEqual(1, kept.lines.lines.items.len);
+    }
+}
+
 test "a plain text is cut at the exact width of its block, and not at its whole pixels" {
     const Plain = struct {
         pub const Props = struct {};

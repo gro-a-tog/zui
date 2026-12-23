@@ -293,25 +293,21 @@ inline fn runWith(
     // lays out by passes that look for them. Any other tape pays one test here
     // and runs passes that never look.
     if (tape.layout_scratch) |scratch| {
-        if (positioned and scratch.has_columns and tape.rare_layouts.items.len != 0) {
+        // Grids and columns share a test, so that the others pay for one.
+        if ((tape.grids.items.len | @backingInt(scratch.columns_use)) != 0) {
             @branchHint(.unlikely);
-            return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
+            if (positioned and scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
+            if (tape.declaredParagraphs().len != 0) return runLines(positioned, Error, tape, space, context, leafSize);
+            if (positioned and tape.declaredPositions().len != 0) return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
+            if (isGridded(tape)) return runScratch(positioned, true, Error, tape, space, context, leafSize);
         }
         if (tape.declaredParagraphs().len != 0) {
             @branchHint(.unlikely);
-            const size = try @call(.never_inline, runParagraphs, .{ positioned, Error, tape, space, context, leafSize });
-            if (!positioned) return size;
-            // The slot of the view takes this size and hands it back as the
-            // space to lay out in, which has to hold the lines.
-            return .{ .w = @ceil(size.w * space.scale - wrap.tolerance) / space.scale, .h = size.h };
+            return runLines(positioned, Error, tape, space, context, leafSize);
         }
         if (positioned and tape.declaredPositions().len != 0) {
             @branchHint(.unlikely);
             return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
-        }
-        if (isGridded(tape)) {
-            @branchHint(.unlikely);
-            return runScratch(positioned, true, Error, tape, space, context, leafSize);
         }
         if (tape.rare_layouts.items.len != 0) {
             @branchHint(.unlikely);
@@ -329,10 +325,26 @@ inline fn runWith(
     return runAs(false, false, .none, Error, tape, space, context, leafSize);
 }
 
+/// `runParagraphs`, out of line. The slot of a view takes the size of its tape
+/// and hands it back as the space to lay out in, which has to hold the lines,
+/// so a whole tape is as wide as the device pixels its lines reach into.
+inline fn runLines(
+    comptime positioned: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    const size = try @call(.never_inline, runParagraphs, .{ positioned, Error, tape, space, context, leafSize });
+    if (!positioned) return size;
+    return .{ .w = @ceil(size.w * space.scale - wrap.tolerance) / space.scale, .h = size.h };
+}
+
 /// Whether the passes of `tape`, which has scratch, are those that look for
 /// grids. They alone look for columns too, so that the others pay for neither.
 inline fn isGridded(tape: *const Tape) bool {
-    return (tape.grids.items.len | tape.layout_scratch.?.columns_running) != 0;
+    return tape.grids.items.len != 0 or tape.layout_scratch.?.columns_use == .running;
 }
 
 /// `run` for a tape that lays an element's content out in columns: as one
@@ -350,10 +362,10 @@ fn runColumns(
     const scratch = tape.layout_scratch.?;
     columns.is_running = true;
     columns.scale = space.scale;
-    scratch.columns_running = 1;
+    scratch.columns_use = .running;
     defer {
         columns.is_running = false;
-        scratch.columns_running = 0;
+        scratch.columns_use = .declared;
     }
     var rounds: u32 = 0;
     while (true) : (rounds += 1) {
