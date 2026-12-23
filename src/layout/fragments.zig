@@ -938,20 +938,39 @@ const Walk = struct {
         return row.y > around.start + outer.overAt(row.outer) + tolerance;
     }
 
+    /// How high a row may be that goes on after `row`, in the next tier or in
+    /// the next column around.
+    fn roomAfter(walk: *const Walk, row: *const Row) f32 {
+        const tier = walk.state.tier;
+        if (tier.end < inf and walk.fillsTier(row)) return tier.end - tier.top;
+        const outer = walk.state.outer orelse return 0;
+        const around = &walk.scratch.all()[outer.flow].columns.items[row.outer];
+        return around.height - outer.over - outer.under;
+    }
+
     /// A column for something `height` high that column `k`, which holds
     /// nothing yet, is too low for: the first of a new row in the next column
-    /// around, where that has more room. Null where none does.
-    fn higher(walk: *Walk, k: u32, height: f32) Error!?u32 {
+    /// around, where that has more room. Null where none does, or where the
+    /// break that this takes keeps the rules no better than `appeal`, that of
+    /// what stays.
+    fn higher(walk: *Walk, k: u32, height: f32, appeal: Appeal) Error!?u32 {
         if (walk.state.is_whole) return null;
         const c = walk.container();
-        const r = c.rows.items.len - 1;
+        const r = c.columns.items[k].row;
         const row = c.rows.items[r];
-        const plan = &c.plan.items[r];
-        if (plan.phase == .measuring or k + 1 != c.columns.items.len or !walk.hasMoreRoom(row)) return null;
         if (height + walk.state.over + walk.state.under <= row.height + tolerance) return null;
+        if (r + 1 < c.rows.items.len) {
+            // What stands beside the flow has opened the next row already.
+            const below = c.rows.items[r + 1];
+            return if (!below.is_under_span and below.height > row.height + tolerance) below.first else null;
+        }
+        const plan = &c.plan.items[r];
+        if (plan.phase == .measuring or (k == row.first and k + 1 != c.columns.items.len) or !walk.hasMoreRoom(row)) return null;
         if (plan.height + tolerance < row.limit) return null;
+        if (appeal == .violates_lines and height > walk.roomAfter(&row) + tolerance) return null;
         if (k != row.first) {
-            _ = c.columns.pop();
+            // The boxes around it go on through the columns that it leaves.
+            while (c.columns.items.len - row.first < c.count) _ = try walk.next(@intCast(c.columns.items.len - 1), walk.startOf(k));
             if (walk.state.tier.end < inf and walk.fillsTier(&row)) try walk.nextTier(&row) else try walk.nextRow(walk.state.outer.?);
             return @intCast(c.columns.items.len - 1);
         }
@@ -961,6 +980,7 @@ const Walk = struct {
             return walk.restart(walk.state.flow);
         }
         if (walk.state.is_pinned) return null;
+        if (walk.state.outer.?.best) |best| if (@backingInt(best.appeal) <= @backingInt(appeal)) return null;
         walk.has_no_room = true;
         return walk.restart(walk.state.flow);
     }
@@ -1087,7 +1107,7 @@ const Walk = struct {
         if (over > tolerance) {
             walk.noteShortage(over);
             if (!is_pinned) return null;
-            if (try walk.higher(k, rect.h)) |column| return walk.whole(n, walk.startOf(column), column, true);
+            if (try walk.higher(k, rect.h, .last_resort)) |column| return walk.whole(n, walk.startOf(column), column, true);
             walk.stretch(k, top + rect.h);
         }
         try walk.putWhole(n, top - rect.y, k);
@@ -1109,7 +1129,8 @@ const Walk = struct {
             if (over > tolerance) {
                 walk.noteShortage(over);
                 if (!is_pinned) return null;
-                if (try walk.higher(k, height)) |column| return walk.box(n, walk.startOf(column), column, true);
+                if (try walk.higher(k, height, .violates_avoid)) |column| return walk.box(n, walk.startOf(column), column, true);
+                walk.state.is_violating = true;
             }
             walk.state.is_avoiding = true;
         }
@@ -2550,9 +2571,9 @@ const Walk = struct {
             // before the first child goes before the container.
             column = try walk.next(column, at);
             at = walk.startOf(column);
-            inner.tier.pass(at - placed);
         }
         var end = try walk.box(c, at, column, is_first and !walk.state.is_whole and at <= walk.startOf(column) + tolerance) orelse try walk.afterBreak(c, column, at);
+        inner.tier.pass(walk.cutOf().places.items[c].top - placed);
         const is_ended = !walk.state.is_whole and walk.endsForced(c, m);
         if (is_ended) {
             const next_column = try walk.next(end.column, end.bottom);
@@ -3001,8 +3022,19 @@ const Walk = struct {
                 // Not all can have their number of lines, so those above the break
                 // have theirs before those under it.
                 at = if (at < i and first + orphans <= i) first + orphans else i;
+                if (first == 0 and i != 0 and !walk.state.is_violating and !walk.state.is_avoiding) {
+                    const least = if (all.count < orphans + widows) all.count else @max(orphans, 1);
+                    if (try walk.higher(column, all.of(least - 1, walk.scale)[1] - all.of(0, walk.scale)[0], .violates_lines)) |higher_one| {
+                        float = walk.takeBackFloats(n, all, float, all.of(0, walk.scale)[0]);
+                        column = higher_one;
+                        by = walk.shiftTo(all, 0, column);
+                        is_moved = true;
+                        i = 0;
+                        continue;
+                    }
+                }
                 if (at == first) {
-                    if (first == 0) if (try walk.higher(column, height)) |higher_one| {
+                    if (first == 0) if (try walk.higher(column, height, .last_resort)) |higher_one| {
                         column = higher_one;
                         by = walk.shiftTo(all, 0, column);
                         is_moved = true;
@@ -3964,6 +3996,28 @@ test "a column fills before the next under column-fill: auto, and more columns t
     try expectCut(&.{&.{ .{ 0, 0, 100, 40 }, .{ 100, 0, 100, 40 }, .{ 200, 0, 100, 20 } }}, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{.high(100)}));
 }
 
+test "a box that a short row has no column for leaves the row and goes on in the next, and the boxes around it go through all of the row, css-multicol-1 §8.2" {
+    // The second line of the flexbox finds the row that the first opened.
+    const flexbox: Tree = .{ .box = .{ .direction = .column, .wrap = .wrap, .height = .{ .fixed = 250 } }, .of = &.{ narrow(50), narrowKept(200), narrow(50), narrowKept(200) } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{ .{ 0, 50, 100, 50 }, .{ 100, 0, 100, 100 } },
+        &.{ .{ 0, 50, 50, 50 }, .{ 50, 50, 50, 50 }, .{ 100, 0, 50, 100 }, .{ 150, 0, 50, 50 } },
+        &.{.{ 0, 50, 25, 50 }},
+        &.{ .{ 100, 0, 25, 100 }, .{ 150, 0, 25, 100 } },
+        &.{.{ 25, 50, 25, 50 }},
+        &.{ .{ 125, 0, 25, 100 }, .{ 175, 0, 25, 100 } },
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{ .high(50), .block(.{}, &two_filled, &.{flexbox}) }));
+}
+
+fn narrow(height: f32) Tree {
+    return .block(.{ .width = .{ .fixed = 25 }, .height = .{ .fixed = height } }, &.{}, &.{});
+}
+
+fn narrowKept(height: f32) Tree {
+    return .block(.{ .width = .{ .fixed = 25 }, .height = .{ .fixed = height } }, &.{ .columns = .{ .break_inside = .avoid } }, &.{});
+}
+
 test "a box that may not break goes to the next column, and one higher than every column goes past the end, css-break-3 §3 and §4.4" {
     try expectCut(&.{ &.{.{ 0, 0, 100, 50 }}, &.{.{ 100, 0, 100, 50 }} }, .block(.{ .height = .{ .fixed = 80 } }, &two_filled, &.{ .high(50), .kept(50) }));
     const clipping: Tree = .{ .box = .{ .display = .block, .height = .{ .fixed = 120 }, .clip = true } };
@@ -4318,6 +4372,23 @@ test "a row that goes on in the next column around counts none of the edges betw
         &.{ .{ 0, 10, 100, 80 }, .{ 100, 10, 100, 80 }, .{ 200, 10, 100, 80 }, .{ 300, 10, 100, 20 } },
         &.{ .{ 0, 10, 50, 80 }, .{ 50, 10, 50, 80 }, .{ 100, 10, 50, 20 }, .{ 150, 10, 50, 20 }, .{ 200, 10, 50, 60 } },
     }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{ .padding = .{ .top = 10, .bottom = 10 } }, &cloned, &.{.block(.{}, &lengths, &.{.high(260)})})}));
+}
+
+test "what spans the columns takes none of its row where it goes to the next column around" {
+    const lengths = tiered(150, 10, .auto);
+    const kept: style.Lengths = .{ .columns = .{ .column_span = .all, .break_inside = .avoid } };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 60 } },
+        &.{ .{ 0, 0, 50, 90 }, .{ 50, 0, 50, 90 } },
+        &.{.{ 100, 0, 100, 20 }},
+        &.{ .{ 100, 20, 50, 40 }, .{ 150, 20, 50, 20 } },
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{}, &lengths, &.{ .high(180), .block(.{ .height = .{ .fixed = 20 } }, &kept, &.{}), .high(60) })}));
+    const last: style.Lengths = .{ .columns = .{ .column_span = .all, .break_after = .column } };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 100 }, .{ 200, 0, 100, 30 } },
+        &.{.{ 0, 0, 100, 20 }},
+        &.{ .{ 100, 0, 50, 100 }, .{ 150, 0, 50, 80 } },
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{}, &lengths, &.{ .block(.{ .height = .{ .fixed = 20 } }, &last, &.{}), .high(180) })}));
 }
 
 test "column-wrap: wrap takes the height of the container, or that of the columns up to a forced break, css-multicol-2 §3.4" {
@@ -4847,6 +4918,52 @@ test "a break leaves as many lines before it as orphans asks and after it as wid
         const driver = try harness.openWindow(FourLines, case.props, .{ .size = .{ .w = 300, .h = 200 } });
         const tape = &driver.window.core.views.items(.tape)[0];
         const pieces = tape.columnScratch().?.cut.piecesOf(tape.paragraphScratch().?.declared.items[0].node);
+        try testing.expectEqual(case.pieces.len, pieces.len);
+        for (case.pieces, pieces) |expected, piece| try testing.expectEqual(expected, .{ piece.first, piece.end, piece.column });
+    }
+}
+
+/// Three lines in columns inside a column, which leaves the first row of them
+/// 40 of its 100 pixels.
+const ShortRow = struct {
+    pub const Props = struct {
+        /// How high a box above the lines is, and whether no break may go
+        /// through it.
+        above: f32 = 0,
+        is_kept: bool = false,
+        /// Whether no break may go before the columns.
+        is_held: bool = false,
+    };
+
+    pub fn render(_: *ShortRow, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 600 }, .height = .{ .fixed = 100 }, .lengths = &two_filled });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 60 } }));
+        const columns = ui.open(.{ .display = .block, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto, .break_before = if (props.is_held) .avoid else .auto } } });
+        defer ui.close(columns);
+        if (props.above != 0) ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.above }, .lengths = if (props.is_kept) &.{ .columns = .{ .break_inside = .avoid } } else null }));
+        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.write("aa\nbb\ncc", .{ .size = 20, .line_height = 20 });
+    }
+};
+
+test "lines go to the next column around where a short row keeps too few of them together, css-break-3 §4.4" {
+    const Case = struct { props: ShortRow.Props, pieces: []const [3]u32, first_row: f32 };
+    for ([_]Case{
+        // A break before the columns keeps every rule.
+        .{ .props = .{}, .pieces = &.{}, .first_row = 100 },
+        .{ .props = .{ .above = 50 }, .pieces = &.{.{ 0, 3, 3 }}, .first_row = 40 },
+        // No break between the rows keeps the rule that the box above broke.
+        .{ .props = .{ .above = 50, .is_kept = true, .is_held = true }, .pieces = &.{ .{ 0, 2, 2 }, .{ 2, 3, 3 } }, .first_row = 40 },
+    }) |case| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(ShortRow, case.props, .{ .size = .{ .w = 700, .h = 200 } });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const scratch = tape.columnScratch().?;
+        const pieces = scratch.cut.piecesOf(tape.paragraphScratch().?.declared.items[0].node);
+        try testing.expectEqual(case.first_row, scratch.all()[1].rows.items[0].limit);
         try testing.expectEqual(case.pieces.len, pieces.len);
         for (case.pieces, pieces) |expected, piece| try testing.expectEqual(expected, .{ piece.first, piece.end, piece.column });
     }
