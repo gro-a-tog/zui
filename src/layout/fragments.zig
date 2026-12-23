@@ -82,6 +82,9 @@ pub const Row = struct {
     shown: f32 = 0,
     /// The least height that would hold one more thing in one of its columns.
     shortage: f32 = inf,
+    /// Whether it holds content, all of which ends above the element that
+    /// spans the columns under it.
+    is_apart: bool = false,
 };
 
 /// What the walks so far found of a row of columns.
@@ -1531,10 +1534,10 @@ const Walk = struct {
                         walk.state.best = null;
                         top = walk.startOf(column) + lead;
                         pinned = true;
-                    } else {
-                        walk.offer(c, 0, appeal);
-                        if (top - lead <= walk.startOf(column) + tolerance) pinned = true;
-                    }
+                    } else if (top - lead <= walk.startOf(column) + tolerance) {
+                        // A break here would leave the column empty.
+                        pinned = true;
+                    } else walk.offer(c, 0, appeal);
                 }
             }
             const end = try walk.box(c, top, column, pinned) orelse moved: {
@@ -1726,8 +1729,8 @@ const Walk = struct {
                     top = walk.startOf(column);
                     is_top = true;
                 } else {
-                    walk.offer(n, line, appeal);
                     is_top = top <= walk.startOf(column) + tolerance;
+                    if (!is_top) walk.offer(n, line, appeal);
                 }
             }
             const end = try walk.bandAt(b, range[0], top, column, is_top) orelse moved: {
@@ -2112,9 +2115,18 @@ const Walk = struct {
             return walk.restart(walk.state.flow);
         }
         const bottom = try walk.closeRow(y, k);
-        // The boxes around it end where their content did, and go on after it.
-        const last = &m.columns.items[m.columns.items.len - 1];
-        if (k + 1 == m.columns.items.len) last.height = std.math.clamp(y - last.start, 0, last.height);
+        m.rows.items[r].is_apart = !is_empty and walk.parents[c] == m.node;
+        if (m.floor > 0 and m.floor_row == r) {
+            // What is out of flow goes on through all of the row.
+            while (m.columns.items.len - m.rows.items[r].first < m.count) {
+                _ = try walk.next(@intCast(m.columns.items.len - 1), y);
+                m.columns.items[m.columns.items.len - 1].is_hidden = true;
+            }
+        } else if (k + 1 == m.columns.items.len) {
+            // The boxes around it end where their content did, and go on after it.
+            const last = &m.columns.items[k];
+            last.height = std.math.clamp(y - last.start, 0, last.height);
+        }
         const row = m.rows.items[m.rows.items.len - 1];
         const top_margin = walk.topMargin(c);
         const above = if (is_empty) walk.state.margin else 0;
@@ -2494,7 +2506,9 @@ const Walk = struct {
                     pieces.shrinkRetainingCapacity(mark);
                     return null;
                 }
-                at = i;
+                // Not all can have their number of lines, so those above the break
+                // have theirs before those under it.
+                at = if (at < i and first + orphans <= i) first + orphans else i;
                 if (at == first) {
                     if (first == 0) if (try walk.higher(column, height)) |higher_one| {
                         column = higher_one;
@@ -2737,7 +2751,8 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
     states[0].orphans, states[0].widows = leastLines(walk, n);
     walk.is_out = true;
     const c = &all[flow];
-    const row = c.rows.items[c.rows.items.len - 1];
+    const r = rowUnder(walk, c, flow, around);
+    const row = c.rows.items[r];
     const pieces = cut.pieces.items.len;
     const top = walk.rects[n].y;
     walk.forgetEarly(flow);
@@ -2757,15 +2772,17 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
         }
     };
     cut.floats.clearRetainingCapacity();
-    if (c.declared.column_fill != .balance or c.columns.items.len - row.first <= c.count) return;
     // Balanced columns are as high as it takes for what is out of flow to
     // end in one of them.
+    const is_last = r + 1 == marks[0][1];
+    if (is_last and (c.declared.column_fill != .balance or c.columns.items.len - row.first <= c.count)) return;
     const count: f32 = @floatFromInt(c.count);
     const first = c.columns.items[row.first];
     const past = end.bottom - first.start - count * @max(row.height, least_height);
     const step = @max(past / count, if (row.shortage < inf) @min(row.shortage, past) else 0);
     if (step <= tolerance) return;
-    if (row.height + tolerance < row.limit) return growTo(walk, c, marks[0][1] - 1, @max(row.height + step, (end.bottom - first.start) / count));
+    if (row.height + tolerance < row.limit) return growTo(walk, c, r, @max(row.height + step, (end.bottom - first.start) / count));
+    if (!is_last) return;
     // The columns around that hold them to their height grow first.
     at = flow;
     for (marks[1..@max(depth, 1)]) |mark| {
@@ -2775,6 +2792,17 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
         const held = holder.rows.items[mark[1] - 1];
         if (held.height + tolerance < held.limit) return growTo(walk, holder, mark[1] - 1, held.height + step);
     }
+}
+
+/// The row of columns of `c`, the container `flow`, that holds what is out of
+/// flow in `around`: the one that an element which spans the columns ends under
+/// it, or else the last.
+fn rowUnder(walk: *const Walk, c: *const Container, flow: u32, around: u32) usize {
+    const last = c.rows.items.len - 1;
+    const place = walk.cutOf().places.items[around];
+    if (around == c.node or !place.isSet() or place.flow != flow) return last;
+    const r = c.columns.items[place.last].row;
+    return if (r < last and c.rows.items[r].is_apart and c.declared.column_height == null) r else last;
 }
 
 /// Has row `r` of the columns of `c` stand at least `height` high in the
@@ -3214,6 +3242,20 @@ test "a box under one that spans the columns stands in the first column though n
     }, .block(.{ .height = .{ .fixed = 20 } }, &two, &.{ .high(40), wide, whole }));
 }
 
+test "columns over a spanning box grow until what is out of flow in them ends there" {
+    const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{});
+    const past: Tree = .{ .box = .{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 } }, .width = .{ .fixed = 20 }, .height = .{ .fixed = 80 } } };
+    var holder: Tree = .block(.{}, &.{}, &.{ .high(20), past });
+    holder.box.position = .relative;
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 20 }},
+        &.{.{ 0, 0, 100, 20 }},
+        &.{ .{ 0, 0, 20, 40 }, .{ 100, 0, 20, 40 } },
+        &.{.{ 0, 40, 200, 10 }},
+        &.{ .{ 0, 50, 100, 10 }, .{ 100, 50, 100, 10 } },
+    }, .block(.{}, &two, &.{ holder, wide, .high(20) }));
+}
+
 test "a box whose first child spans the columns has all of its height under it" {
     const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{});
     try expectCut(&.{
@@ -3485,6 +3527,8 @@ test "a break leaves as many lines before it as orphans asks and after it as wid
         .{ .props = .{ .top = 0, .orphans = 1, .widows = 2 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         .{ .props = .{ .top = 20, .orphans = 2, .widows = 2 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         .{ .props = .{ .top = 20, .orphans = 3, .widows = 1 }, .pieces = &.{ .{ 0, 3, 1 }, .{ 3, 4, 2 } } },
+        // Four lines are too few for both, so those above the break come first.
+        .{ .props = .{ .orphans = 2, .widows = 3 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         // The rule for lines goes before the one of `avoid` (§4.4).
         .{ .props = .{ .top = 20, .orphans = 3, .widows = 1, .avoids_before = true }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         // The box stays above a break between its top and the line that a
