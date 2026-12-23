@@ -313,10 +313,7 @@ noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u3
 fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     const paragraphs = tape.paragraphScratch() orelse return false;
     const fragments = paragraphs.fragmentsOf(tape, n) orelse return false;
-    const nodes = tape.nodes.slice();
-    const box = nodes.items(.rect)[fragments.paragraph];
-    const padding = nodes.items(.layout)[fragments.paragraph].padding;
-    return fragments.holds(.{ .x = box.x + padding.left, .y = box.y + padding.top }, scale, point);
+    return fragments.holds(position.lineOrigin(tape, fragments.paragraph, n), scale, point);
 }
 
 /// `findIn` for a view that hides elements, or whose slot hands it a hidden
@@ -365,7 +362,7 @@ fn isRoundOnly(tape: *const Tape) bool {
     if (!tape.hasRoundClip()) return false;
     const scratch = tape.positionScratch().?;
     return scratch.records.items.len == 0 and scratch.proxies.items.len == 0 and scratch.lifts.items.len == 0 and
-        !position.hasFloat(tape) and !position.isOrdered(tape);
+        !position.isLayered(tape) and !position.isOrdered(tape);
 }
 
 /// `findStacked` among the elements of view `index` that paint in what it

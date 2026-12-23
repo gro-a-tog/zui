@@ -126,6 +126,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .scrollbar_colors => ".a { scrollbar-color: #ff0000 #0000ff }",
         .scrolling => ".a { scroll-snap-align: start }",
         .text_overflow => ".a { overflow: hidden; text-overflow: ellipsis }",
+        .line_clamp => ".a { line-clamp: 2 } .p { display: flow-root }",
         .important_wrap_mode => ".a { white-space: nowrap !important }",
         .hyphenation => ".a { hyphenate-character: \"=\" }",
         .attributes => ".b { width: attr(data-width px, 5px) }",
@@ -154,6 +155,8 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .scrolling => window.core.scrolling.styled.count() != 0,
         // The paragraph inside takes no `text-overflow` from the box.
         .text_overflow => tape.texts.items[0].spacing == .none or tape.spacings.?.get(tape.texts.items[0].spacing).wrapping.overflow == .unset,
+        // The clamp of the box counts no line of a formatting context inside it.
+        .line_clamp => tape.texts.items[0].spacing == .none or !tape.spacings.?.get(tape.texts.items[0].spacing).wrapping.isClamped(),
         // The box hands its texts a mode marked important.
         .important_wrap_mode => window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).wrapping.is_mode_important,
         // The box hands its texts the string its sheet gives a hyphen.

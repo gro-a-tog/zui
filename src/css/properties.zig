@@ -36,6 +36,11 @@ pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
     if (raw.len >= 2 and (raw[0] == '\\' or raw[1] == '\\') and isDashed(raw)) return .custom;
     if (raw.len >= 2 and raw[0] == '-') {
+        // css-overflow-4 §webkit-line-clamp keeps the two for the pages that
+        // clamp with them.
+        inline for (.{ "-webkit-line-clamp", "-webkit-box-orient" }) |name| {
+            if (tokenizer.eqlKeyword(raw, name)) return @fromBackingInt(@as(u16, comptime indexOf(name)));
+        }
         if (std.ascii.startsWithIgnoreCase(raw, webkit_prefix)) if (lookup(raw[webkit_prefix.len..])) |name| {
             if (std.mem.findScalar(Name, &webkit_aliases, name) != null) return name;
         };
@@ -83,24 +88,23 @@ const aliases = [_]struct { []const u8, []const u8 }{
 const webkit_prefix = "-webkit-";
 
 /// The properties that a name of WebKit's prefix is an alias of: the legacy
-/// name aliases of the Compatibility Standard §css-simple-aliases,
-/// `-webkit-line-clamp`, which css-overflow-4 §4.2 keeps, and
-/// `-webkit-user-select`, which css-ui-4 §6.2 does.
+/// name aliases of the Compatibility Standard §css-simple-aliases, and
+/// `-webkit-user-select`, which css-ui-4 §6.2 keeps.
 const webkit_aliases = list: {
     const all = [_][]const u8{
-        "align-content",             "align-items",         "align-self",                 "animation",
-        "animation-delay",           "animation-direction", "animation-duration",         "animation-fill-mode",
-        "animation-iteration-count", "animation-name",      "animation-play-state",       "animation-timing-function",
-        "backface-visibility",       "background-clip",     "background-origin",          "background-size",
-        "border-bottom-left-radius", "border-radius",       "border-top-left-radius",     "border-bottom-right-radius",
-        "border-top-right-radius",   "box-shadow",          "box-sizing",                 "filter",
-        "flex",                      "flex-basis",          "flex-direction",             "flex-flow",
-        "flex-grow",                 "flex-shrink",         "flex-wrap",                  "justify-content",
-        "line-clamp",                "mask",                "mask-clip",                  "mask-image",
-        "mask-origin",               "mask-position",       "mask-repeat",                "mask-size",
-        "order",                     "perspective",         "perspective-origin",         "transform",
-        "transform-origin",          "transform-style",     "transition",                 "transition-delay",
-        "transition-duration",       "transition-property", "transition-timing-function", "user-select",
+        "align-content",             "align-items",                "align-self",             "animation",
+        "animation-delay",           "animation-direction",        "animation-duration",     "animation-fill-mode",
+        "animation-iteration-count", "animation-name",             "animation-play-state",   "animation-timing-function",
+        "backface-visibility",       "background-clip",            "background-origin",      "background-size",
+        "border-bottom-left-radius", "border-radius",              "border-top-left-radius", "border-bottom-right-radius",
+        "border-top-right-radius",   "box-shadow",                 "box-sizing",             "filter",
+        "flex",                      "flex-basis",                 "flex-direction",         "flex-flow",
+        "flex-grow",                 "flex-shrink",                "flex-wrap",              "justify-content",
+        "mask",                      "mask-clip",                  "mask-image",             "mask-origin",
+        "mask-position",             "mask-repeat",                "mask-size",              "order",
+        "perspective",               "perspective-origin",         "transform",              "transform-origin",
+        "transform-style",           "transition",                 "transition-delay",       "transition-duration",
+        "transition-property",       "transition-timing-function", "user-select",
     };
     @setEvalBranchQuota(1000 * all.len);
     var result: [all.len]Name = undefined;
@@ -165,6 +169,8 @@ pub const Mapping = struct {
 
 /// The properties zui maps, sorted by name.
 pub const mapped = [_]Mapping{
+    .{ .property = "-webkit-box-orient", .target = .box, .fields = &.{} },
+    .{ .property = "-webkit-line-clamp", .target = .box, .fields = &.{} },
     .{ .property = "align-content", .target = .box, .fields = &.{ "align_content", "grid" } },
     .{ .property = "align-items", .target = .box, .fields = &.{ "align_cross", "grid" } },
     .{ .property = "align-self", .target = .box, .fields = &.{"align_self"} },
@@ -388,6 +394,18 @@ pub const mapped = [_]Mapping{
     .{ .property = "outline-style", .target = .box, .fields = &.{"outline"} },
     .{ .property = "outline-width", .target = .box, .fields = &.{"outline"} },
     .{ .property = "overflow", .target = .box, .fields = &.{ "clip", "scroll" } },
+    // The cascade writes where a clip cuts beside the clip.
+    .{ .property = "overflow-clip-margin", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-block", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-block-end", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-block-start", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-bottom", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-inline", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-inline-end", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-inline-start", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-left", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-right", .target = .box, .fields = &.{} },
+    .{ .property = "overflow-clip-margin-top", .target = .box, .fields = &.{} },
     .{ .property = "overflow-wrap", .target = .box, .fields = &.{} },
     .{ .property = "overflow-x", .target = .box, .fields = &.{ "clip", "scroll" } },
     .{ .property = "overflow-y", .target = .box, .fields = &.{ "clip", "scroll" } },

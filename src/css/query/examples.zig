@@ -395,23 +395,48 @@ test "container-type, container-name and container, css-conditional-5 §containe
     try testing.expect(!Container.parseType(&sheet, d[0].value).?.is_scroll_state);
 }
 
-test "the size containment of contain and of a container's type, css-contain-3 §contain-property and css-conditional-5 §container-type" {
+test "what contain and a container's type contain, css-contain-3 §contain-property and css-conditional-5 §container-type" {
     var sheet = try Sheet.parse(testing.allocator,
         \\.a { contain: size; contain: inline-size layout; contain: strict; contain: content;
         \\  contain: none; contain: paint style; contain: size inline-size; contain: layout layout;
         \\  contain: none size; contain: 4px }
     , null);
     defer sheet.deinit(testing.allocator);
+    const Contain = @import("../../Tape.zig").RareLayout.Contain;
     const d = sheet.declarations;
-    const expected = [_]?@import("../../Tape.zig").RareLayout.Contain{ .size, .inline_size, .size, .none, .none, .none, null, null, null, null };
+    const expected = [_]?Contain{
+        .{ .size = .size },
+        .{ .size = .inline_size, .layout = true },
+        .{ .size = .size, .layout = true, .paint = true, .style = true },
+        .{ .layout = true, .paint = true, .style = true },
+        .none,
+        .{ .paint = true, .style = true },
+        null,
+        null,
+        null,
+        null,
+    };
     for (d, expected) |declaration, contain| try testing.expectEqual(contain, Container.parseContain(&sheet, declaration.value));
     // The more of the two: a container of size type has size containment
     // whatever `contain` says, and one of inline-size type with `contain:
     // size` has size containment.
-    try testing.expectEqual(.size, Container.containment(.none, .size));
-    try testing.expectEqual(.size, Container.containment(.size, .inline_size));
-    try testing.expectEqual(.inline_size, Container.containment(.none, .inline_size));
-    try testing.expectEqual(.none, Container.containment(.none, .normal));
+    try testing.expectEqual(Contain{ .size = .size, .style = true, .context = true }, Container.both(.none, Container.Kind.size.containment()));
+    try testing.expectEqual(Contain{ .size = .size, .paint = true, .style = true, .context = true }, Container.both(.{ .size = .size, .paint = true }, Container.Kind.inline_size.containment()));
+    try testing.expectEqual(Contain{ .size = .inline_size, .style = true, .context = true }, Container.both(.none, Container.Kind.inline_size.containment()));
+    try testing.expectEqual(Contain.none, Container.both(.none, Container.Kind.normal.containment()));
+}
+
+test "which margins margin-trim cuts, css-box-4 §margin-trim" {
+    var sheet = try Sheet.parse(testing.allocator,
+        \\.a { margin-trim: none; margin-trim: block; margin-trim: block-start; margin-trim: block-end;
+        \\  margin-trim: BLOCK-END block-start; margin-trim: inline; margin-trim: block block-end;
+        \\  margin-trim: block-start block-start; margin-trim: none block-end; margin-trim: 0 }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    const Contain = @import("../../Tape.zig").RareLayout.Contain;
+    const block: Contain = .{ .trims_start = true, .trims_end = true };
+    const expected = [_]?Contain{ .none, block, .{ .trims_start = true }, .{ .trims_end = true }, block, null, null, null, null, null };
+    for (sheet.declarations, expected) |declaration, trim| try testing.expectEqual(trim, Container.parseTrim(&sheet, declaration.value));
 }
 
 /// Supports the properties named in `supported`, and everything else but the

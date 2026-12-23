@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* What each kind of containment keeps inside a box, and what is skipped. The
+   counters show counter() alone, since counters() inside style containment
+   joins the counters outside it too, which WebKit leaves out. */
+.page { display: flex; flex-direction: row; gap: 10px; padding: 10px; width: 400px; line-height: 20px }
+.column { display: flow-root; width: 120px; height: 280px; background-color: #f1f5f9 }
+.sized { display: block; contain: size; min-height: 12px; margin: 10px; border: 2px solid #1d4ed8 }
+.spill { display: block; width: 30px; height: 30px; margin-bottom: 40px; background-color: #93c5fd }
+.tracks { display: grid; contain: size; grid-template: 20px 12px / 40px 30px; gap: 6px; margin: 40px 10px 10px; padding: 4px; background-color: #fde68a }
+.cell { width: 20px; height: 40px; background-color: #b45309 }
+.shut { display: block; content-visibility: hidden; padding: 8px; margin: 10px; background-color: #a7f3d0 }
+.open { display: block; content-visibility: auto; margin: 10px; background-color: #6ee7b7 }
+.block { display: block; height: 16px; margin: 8px; background-color: #047857 }
+.apart { display: block; contain: layout; margin: 10px; background-color: #ddd6fe }
+.float { float: left; width: 24px; height: 36px; margin-top: 6px; background-color: #7c3aed }
+.corner { display: block; position: fixed; right: 0; bottom: 0; width: 12px; height: 12px; background-color: #4c1d95 }
+.row { display: flex; flex-direction: row; align-items: baseline; margin: 10px }
+.item { display: block; width: 40px; height: 34px; background-color: #fbcfe8 }
+.bare { display: block; contain: layout; width: 40px; height: 34px; background-color: #f9a8d4 }
+.pane { display: block; contain: paint; width: 80px; height: 40px; margin: 10px; padding: 5px; border-radius: 12px; background-color: #fecaca }
+.wide { display: block; width: 100px; height: 60px; background-color: #b91c1c }
+.badge { display: block; position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; background-color: #0f172a }
+.list { display: block; counter-reset: n 7; margin: 10px }
+.scope { display: block; contain: style; background-color: #e2e8f0 }
+.line { display: block; counter-increment: n; height: 20px }
+.line::before { content: counter(n) }
+</style>
+<div class="page">
+  <div class="column">
+    <div class="sized"><div class="spill"></div></div>
+    <div class="tracks"><div class="cell"></div></div>
+    <div class="shut"><div class="block"></div></div>
+    <div class="open"><div class="block"></div></div>
+  </div>
+  <div class="column">
+    <div class="apart"><div class="float"></div><div class="corner"></div></div>
+    <div class="apart"><div class="block"></div></div>
+    <div class="row"><div class="item">one</div><div class="bare">two</div></div>
+  </div>
+  <div class="column">
+    <div class="pane"><div class="wide"></div><div class="badge"></div></div>
+    <div class="list">
+      <div class="line"></div>
+      <div class="scope"><div class="line"></div><div class="line"></div></div>
+      <div class="line"></div>
+    </div>
+  </div>
+</div>

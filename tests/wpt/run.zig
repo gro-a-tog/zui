@@ -355,6 +355,7 @@ fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.ge
     const root = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = root_node });
     if (root.display == .none) return null;
     if (root.background.a != 0) return root.background;
+    if (isContained(core, root_node)) return null;
     if (!document.is_xml or document.namespace(0) == .html) {
         var children = document.children(0);
         while (children.next()) |child| {
@@ -363,11 +364,20 @@ fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.ge
             if (body_node == declare.Plan.no_node) return null;
             const body = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = body_node });
             if (body.display == .none or body.display == .contents) return null;
-            if (body.background.a != 0) return body.background;
+            if (body.background.a != 0 and !isContained(core, body_node)) return body.background;
             return null;
         }
     }
     return null;
+}
+
+/// Whether the element at `node` of the root's tape has containment, which
+/// keeps the body's background its own (css-contain-2 §contain-property).
+fn isContained(core: anytype, node: u32) bool {
+    for (core.views.items(.tape)[0].rare_layouts.items) |record| {
+        if (record.node == node) return record.contain != zui.Tape.RareLayout.Contain.none;
+    }
+    return false;
 }
 
 /// What a run learns of a page beyond its outcome, for the report.

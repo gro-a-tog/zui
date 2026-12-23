@@ -48,12 +48,13 @@ pub const Display = struct {
         const is_out_of_flow = float != .none or position == .absolute or position == .fixed;
         const of_display: Display = switch (display) {
             .none => .{ .outer = .none },
-            .contents => .{ .outer = .contents, .is_out_of_flow = is_out_of_flow },
+            // It has no box to float or to place.
+            .contents => .{ .outer = .contents },
             .@"inline" => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
             .inline_block => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
-            .inline_flex, .inline_grid, .inline_table => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .inline_flex, .inline_grid, .inline_table, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .block, .flow_root, .list_item, .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
-            .flex, .grid, .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .flex, .grid, .webkit_box, .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
         };
         var result = of_display;
         result.is_offset = result.outer != .none and (position == .relative or position == .sticky);
@@ -496,7 +497,12 @@ const Walk = struct {
         var children = walk.document.children(node);
         while (children.next()) |child| {
             if (walk.document.kind(child) == .element) {
-                walk.block(child);
+                if (walk.plan.displays[child].outer == .contents) {
+                    // Its children are items of `node` too.
+                    const opened = walk.open(child);
+                    defer walk.ui.close(opened);
+                    walk.items(child);
+                } else walk.block(child);
                 continue;
             }
             const text = walk.document.text(child);
