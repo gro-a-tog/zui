@@ -871,10 +871,17 @@ pub const Table = struct {
         const spacing = table.spacingAcross();
         const available_width = width - table.gapsAcross();
         if (table.options.layout == .fixed) table.sizeFixed(available_width) else table.sizeAuto(available_width);
+        const columns = table.columns.items;
+        const scale = table.options.scale;
         var offset = spacing;
-        for (table.columns.items) |*column| {
-            column.offset = offset;
-            offset += column.size + spacing;
+        for (columns, 0..) |*column, i| {
+            // The lines between columns stand on whole device pixels, so that
+            // the halves of a collapsed border meet on one. Of two pixels as
+            // near, the first keeps the odd half where `halfAfter` puts it.
+            const end = offset + column.size;
+            column.offset = @ceil(offset * scale - 0.5) / scale;
+            column.size = if (i + 1 == columns.len) end - column.offset else @ceil(end * scale - 0.5) / scale - column.offset;
+            offset = end + spacing;
         }
     }
 
@@ -2381,9 +2388,10 @@ test "a table narrower than its columns' largest widths shares the room by them,
     table.measure();
     table.sizeColumns(200);
     // Each column in turn takes its share of what is left by its largest
-    // width, never below its least: 200 * 100 / 300, then the rest.
-    try testing.expectApproxEqAbs(66.667, table.columns.items[0].size, 1e-3);
-    try testing.expectApproxEqAbs(133.333, table.columns.items[1].size, 1e-3);
+    // width, never below its least: 200 * 100 / 300, on a whole device
+    // pixel, then the rest.
+    try testing.expectEqual(67, table.columns.items[0].size);
+    try testing.expectEqual(133, table.columns.items[1].size);
     // Below the least widths, the columns keep them and run past.
     table.sizeColumns(40);
     try testing.expectEqual(50, table.columns.items[0].size);
@@ -3014,6 +3022,23 @@ test "a percentage of a content box in fixed layout has the cell's border and pa
         &.{ .{ .box = side }, .{ .box = middle }, .{ .box = side } },
     )}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
     try expectRect(driver, .named("middle"), .{ .x = 50, .w = 100, .h = 0 });
+}
+
+test "the lines between columns stand on whole device pixels, and the table keeps its width" {
+    const gpa = testing.allocator;
+    var table = testTable(.{ .layout = .fixed });
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    _ = try table.addCell(gpa, .{});
+    _ = try table.addCell(gpa, .{ .width = .{ .fixed = 75.75 } });
+    _ = try table.addCell(gpa, .{});
+    try table.finish(gpa);
+    table.measure();
+    table.sizeColumns(100.75);
+    for ([_][2]f32{ .{ 0, 12 }, .{ 12, 76 }, .{ 88, 12.75 } }, table.columns.items) |expected, column| {
+        try testing.expectEqual(expected, .{ column.offset, column.size });
+    }
 }
 
 test "a table is no narrower than its columns and its caption, whatever it declares (CSS 2.2 §17.5.2, css-tables-3 §3.8.1)" {
