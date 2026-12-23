@@ -2163,6 +2163,14 @@ pub const Shaped = struct {
         shaped.* = undefined;
     }
 
+    /// Where the text after element `element` of the paragraph starts in
+    /// `text`.
+    fn textAfter(shaped: *const Shaped, element: u32) usize {
+        const units = shaped.units.items;
+        const next = std.sort.upperBound(Unit, units, element, orderUnit);
+        return if (next < units.len) units[next].text_start else shaped.text.items.len;
+    }
+
     /// Empties every list and keeps its room.
     pub fn clearRetainingCapacity(shaped: *Shaped) void {
         shaped.text.clearRetainingCapacity();
@@ -2538,6 +2546,9 @@ pub const Kept = struct {
     /// shrinks to fit and a percent are of, or infinity before layout knew
     /// it.
     part_limit: f32 = std.math.inf(f32),
+    /// The definite height of the paragraph's content box, which a percent
+    /// height of one of them is of, or infinity for one that has none.
+    part_height: f32 = std.math.inf(f32),
     /// What building and laying out the content of a paragraph with a
     /// first line or a first letter keeps, which nothing else reads.
     typographic: Typographic = .{},
@@ -2893,31 +2904,48 @@ pub const Scratch = struct {
         return lines.lines.items.len == 0 and lines.max_lines == 0;
     }
 
-    /// Where the box out of flow that `standing` stands for would be in flow,
-    /// in device pixels from the corner of its paragraph's content box: its
-    /// static position (CSS 2.2 §10.3.7 and §10.6.4). An inline-level box stands
-    /// where the pen stood at the top of its line, and a block-level one at the
-    /// start of a line of its own. Null where the lines say nothing of it, as
+    /// The corner at the start of a box out of flow among a paragraph's
+    /// lines, in device pixels from the corner of the paragraph's content
+    /// box. `x` is null at the start of the content box.
+    pub const Static = struct {
+        x: ?f32 = null,
+        y: f32,
+    };
+
+    /// The static position of the box out of flow that `standing` stands for
+    /// (CSS 2.2 §10.3.7 and §10.6.4): the pen's place on its line, or the start
+    /// of a line of its own for a block. Null where the lines do not have it, as
     /// for one a clamp cut.
-    pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool) ?geometry.Point {
+    pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool, is_reversed: bool) ?Static {
         const kept = &scratch.kept.items[standing.paragraph];
         const lines = &kept.lines;
         if (standing.box >= lines.box_rects.items.len) return null;
         const rect = lines.box_rects.items[standing.box];
         const box = kept.shaped.boxes.items[standing.box];
-        if (rect.w < 0) {
-            if (lines.natural_count > lines.lines.items.len) return null;
-            if (box.first != kept.shaped.glyphs.items.len) return null;
-            if (std.mem.endsWith(u8, kept.shaped.text.items, "\n")) return .{ .x = 0, .y = lines.size.h };
-            const last = lines.lines.last() orelse return null;
-            if (!is_block) return .{ .x = last.offset + last.width, .y = last.top };
-            return .{ .x = 0, .y = if (box.first == last.first) last.top else last.top + last.height };
+        const words = kept.shaped.text.items;
+        const at = kept.shaped.textAfter(box.element);
+        if (std.mem.startsWith(u8, words[at..], "\n") or (rect.w < 0 and box.first == kept.shaped.glyphs.items.len)) {
+            // No glyph stands for a forced break, so the breaks before the box
+            // say how many lines it is past the one of the glyph before it.
+            const breaks: u32 = @intCast(at - std.mem.trimEnd(u8, words[0..at], "\n").len);
+            const above = std.sort.partitionPoint(Line, lines.lines.items, box.first, startsBefore);
+            const index = (above -| 1) + breaks;
+            if (index >= lines.lines.items.len) return if (lines.natural_count > lines.lines.items.len) null else .{ .y = lines.size.h };
+            const line = lines.lines.items[index];
+            const is_first = breaks > 0 or above == 0;
+            if (is_block) return .{ .y = if (is_first) line.top else line.top + line.height };
+            return .{ .x = line.offset + if (is_first == is_reversed) line.width else 0, .y = line.top };
         }
+        if (rect.w < 0) return null;
         const middle = rect.y + rect.h / 2;
         for (lines.lines.items) |line| {
             if (middle >= line.top + line.height) continue;
-            if (!is_block) return .{ .x = rect.x, .y = line.top };
-            return .{ .x = 0, .y = if (box.first == line.first) line.top else line.top + line.height };
+            const is_first = box.first == line.first;
+            if (is_block) return .{ .y = if (is_first) line.top else line.top + line.height };
+            // A run that reads the other way starts at its far side.
+            const levels = kept.shaped.levels.items;
+            const is_far = is_reversed and is_first and levels.len > 0 and levels[box.first] % 2 == 0;
+            return .{ .x = if (is_far) line.offset + line.width else rect.x, .y = line.top };
         }
         return null;
     }
@@ -3032,14 +3060,14 @@ pub const Scratch = struct {
 };
 
 /// The side element `n` of `tape`, inside a paragraph, floats to: what its
-/// box declares, or `none` for an element that is no box. A float is a
+/// box declares, or `none` for an element that makes no box. A float is a
 /// block container of its own (CSS 2.2 §9.5), which layout sizes on its
 /// own with the paragraphs it holds.
 pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     if (tape.nodes.items(.kind)[n] != .box) return .none;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
-    return rare_layouts[found].float;
+    return if (rare_layouts[found].display == .contents) .none else rare_layouts[found].float;
 }
 
 /// Adds element `n`, whose subtree ends before `ends[n]`, to `hidden`, a
@@ -3072,7 +3100,15 @@ pub fn isOutOfFlow(tape: *const Tape, n: u32) bool {
     const positions = tape.declaredPositions();
     if (positions.len == 0) return false;
     const found = std.sort.binarySearch(Tape.Position, positions, n, orderPosition) orelse return false;
-    return positions[found].position.isOutOfFlow();
+    return positions[found].position.isOutOfFlow() and !isContents(tape, n);
+}
+
+/// Whether element `n` of `tape` makes no box, and the elements inside it do
+/// (css-display-3 §2.5).
+pub fn isContents(tape: *const Tape, n: u32) bool {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    return rare_layouts[found].display == .contents;
 }
 
 fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
@@ -3081,7 +3117,7 @@ fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
 
 /// Whether element `n` of `tape` is an atomic inline where a paragraph's
 /// lines hold it: a box whose `display` is `inline_block`, `inline_flex` or
-/// `inline_table`, which floats nowhere (css-display-3 §2.1). An
+/// `inline_table`, in flow and floating nowhere (css-display-3 §2.1). An
 /// `inline_block` is a block container of its own (CSS 2.2 §9.2.4), which
 /// layout sizes on its own with the paragraphs it holds, as it sizes a
 /// float.
@@ -3090,7 +3126,7 @@ pub fn isAtomic(tape: *const Tape, n: u32) bool {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     const record = rare_layouts[found];
-    return record.display.isAtomicInline() and record.float == .none;
+    return record.display.isAtomicInline() and record.float == .none and !isOutOfFlow(tape, n);
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`
@@ -3107,12 +3143,16 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     if (layouts[n].scroll != .none) return null;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
+    if (rare_layouts[found].contain.layout) return null;
     const takes_last = rare_layouts[found].display == .inline_block;
     // An inline block whose `overflow` is not `visible` stands on its
     // bottom margin edge, one that clips and does not scroll too (CSS 2.2
     // section 10.8.1). A flex or a grid container takes its baseline from
     // what it holds all the same (css-align-3 section 9.1).
-    if (takes_last and tape.clipOf(n) != null) return null;
+    // Paint containment clips and leaves the baseline (css-contain-2
+    // §containment-paint).
+    const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
+    if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
     var baseline: ?f32 = null;
     var c = n;
     while (c < ends[n]) {
@@ -3122,8 +3162,9 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
             .box => {
                 // A float inside is out of flow, and so is a positioned
                 // box that its parent lays out as though it were not
-                // there, and so are their lines.
-                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c))) {
+                // there, and so are their lines. A box with layout
+                // containment has no baseline (css-contain-2 section 3.2).
+                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c) or hasNoBaseline(tape, c))) {
                     c = ends[c];
                     continue;
                 }
@@ -3168,6 +3209,13 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     return baseline;
 }
 
+/// Whether layout containment leaves element `n` with no baseline.
+fn hasNoBaseline(tape: *const Tape, n: u32) bool {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    return rare_layouts[found].contain.layout;
+}
+
 /// The bottom margin of element `c` inside an atomic inline of the
 /// paragraph at element `paragraph`, when it is a block container, and
 /// null when it is none. A percent is of the width of its parent's content
@@ -3198,6 +3246,11 @@ fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
 
 pub fn orderUnit(element: u32, unit: Unit) std.math.Order {
     return std.math.order(element, unit.element);
+}
+
+/// Whether `line` starts before glyph `first`.
+fn startsBefore(first: u32, line: Line) bool {
+    return line.first < first;
 }
 
 /// The fragments of one inline box, among those of its paragraph.

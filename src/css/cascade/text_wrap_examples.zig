@@ -85,11 +85,11 @@ test "text-wrap sets its mode and its style, each at its initial value where it 
     }
 }
 
-test "word-wrap is overflow-wrap, and -webkit-line-clamp and max-lines are line-clamp" {
+test "word-wrap is overflow-wrap, and max-lines is line-clamp" {
     const root = page("a");
     var window = try examples.open(&root,
         \\.p { word-wrap: break-word; word-break: keep-all; line-break: anywhere; hyphens: none;
-        \\  text-align-last: center; text-justify: distribute; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: 2 }
+        \\  text-align-last: center; text-justify: distribute; overflow: hidden; text-overflow: ellipsis; line-clamp: 2 }
     );
     defer window.deinit();
     try testing.expectEqual(Wrapping{

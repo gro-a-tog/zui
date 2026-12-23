@@ -1,14 +1,15 @@
 //! What makes an element a query container: `container-type` and
 //! `container-name`, which `container` sets both of (css-conditional-5
-//! §container-type). `contain` gives size containment without making a query
-//! container (css-contain-3 §contain-property), and `containment` merges the
-//! two for layout. Each `parse` function returns null for an invalid value.
+//! §container-type). `contain` contains an element without making it a query
+//! container (css-contain-3 §contain-property), and `both` merges the two.
+//! Each `parse` function returns null for an invalid value.
 
 const std = @import("std");
 const Node = @import("Node.zig");
 const parse_query = @import("parse.zig");
 const Sheet = @import("../Sheet.zig");
 const Tape = @import("../../Tape.zig");
+const Contain = Tape.RareLayout.Contain;
 const Container = @This();
 
 kind: Kind = .normal,
@@ -36,54 +37,97 @@ pub const Kind = enum(u2) {
         };
     }
 
-    /// The size containment a container of this kind applies
+    /// What a container of this kind contains: its size along an axis or
+    /// both and its style, in a formatting context of its own
     /// (css-conditional-5 §container-type).
-    pub fn containment(kind: Kind) Tape.RareLayout.Contain {
+    pub fn containment(kind: Kind) Contain {
         return switch (kind) {
             .normal => .none,
-            .inline_size => .inline_size,
-            .size => .size,
+            .inline_size => .{ .size = .inline_size, .style = true, .context = true },
+            .size => .{ .size = .size, .style = true, .context = true },
         };
     }
 };
 
-/// The size containment of both `contain` and a container's kind: the
-/// more of the two, since `size` covers `inline-size`.
-pub fn containment(contain: Tape.RareLayout.Contain, kind: Kind) Tape.RareLayout.Contain {
-    const implied = kind.containment();
-    return if (@backingInt(implied) > @backingInt(contain)) implied else contain;
+/// What `a` and `b` contain together, the more of the two for the size, since
+/// `size` covers `inline-size`.
+pub fn both(a: Contain, b: Contain) Contain {
+    var result: Contain = @bitCast(@as(u16, @bitCast(a)) | @as(u16, @bitCast(b)));
+    result.size = if (@backingInt(a.size) > @backingInt(b.size)) a.size else b.size;
+    return result;
 }
 
-/// The size containment of a value of `contain`: `none`, `strict`,
-/// `content`, or one of `size` and `inline-size` with any of `layout`,
-/// `style` and `paint`. `strict` holds `size`, and zui contains nothing
-/// else that layout reads.
-pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.RareLayout.Contain {
+/// What a value of `contain` contains: nothing for `none`, everything for
+/// `strict`, everything but the size for `content`, or one of `size` and
+/// `inline-size` with any of `layout`, `style` and `paint`.
+pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Contain {
     var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
-    var contain: ?Tape.RareLayout.Contain = null;
+    var contain: Contain = .none;
     var count: u32 = 0;
-    var others: [3]bool = @splat(false);
     while (words.next()) |word| : (count += 1) {
-        const alone = for ([_][]const u8{ "none", "strict", "content" }) |keyword| {
-            if (std.ascii.eqlIgnoreCase(word, keyword)) break true;
-        } else false;
-        if (alone) {
-            if (count != 0 or words.next() != null or words.is_bad) return null;
-            return if (std.ascii.eqlIgnoreCase(word, "strict")) .size else .none;
-        }
+        const alone: ?Contain = for ([_]struct { []const u8, Contain }{
+            .{ "none", .none },
+            .{ "strict", .{ .size = .size, .layout = true, .paint = true, .style = true } },
+            .{ "content", .{ .layout = true, .paint = true, .style = true } },
+        }) |keyword| {
+            if (std.ascii.eqlIgnoreCase(word, keyword[0])) break keyword[1];
+        } else null;
+        if (alone) |found| return if (count != 0 or words.next() != null or words.is_bad) null else found;
         if (std.ascii.eqlIgnoreCase(word, "size") or std.ascii.eqlIgnoreCase(word, "inline-size")) {
-            if (contain != null) return null;
-            contain = if (word.len == 4) .size else .inline_size;
+            if (contain.size != .none) return null;
+            contain.size = if (word.len == 4) .size else .inline_size;
             continue;
         }
-        const other = for ([_][]const u8{ "layout", "style", "paint" }, 0..) |keyword, i| {
-            if (std.ascii.eqlIgnoreCase(word, keyword)) break i;
-        } else return null;
-        if (others[other]) return null;
-        others[other] = true;
+        const is_known = inline for (.{ "layout", "style", "paint" }) |keyword| {
+            if (std.ascii.eqlIgnoreCase(word, keyword)) {
+                if (@field(contain, keyword)) return null;
+                @field(contain, keyword) = true;
+                break true;
+            }
+        } else false;
+        if (!is_known) return null;
     }
     if (words.is_bad or count == 0) return null;
-    return contain orelse .none;
+    return contain;
+}
+
+/// What a value of `content-visibility` contains (css-contain-2
+/// §content-visibility). zui draws the contents of an `auto` element wherever
+/// it is, so one off the screen keeps the size its contents give it.
+pub fn parseVisibility(sheet: *const Sheet, value: Sheet.Range) ?Contain {
+    var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
+    const word = words.next() orelse return null;
+    if (words.next() != null or words.is_bad) return null;
+    if (std.ascii.eqlIgnoreCase(word, "visible")) return .none;
+    if (std.ascii.eqlIgnoreCase(word, "auto")) return .{ .layout = true, .paint = true, .style = true };
+    if (std.ascii.eqlIgnoreCase(word, "hidden")) return .{ .size = .size, .layout = true, .paint = true, .style = true, .skips_contents = true };
+    return null;
+}
+
+/// Which margins a value of `margin-trim` cuts: those at the start, those at
+/// the end, or both (css-box-4 §margin-trim).
+pub fn parseTrim(sheet: *const Sheet, value: Sheet.Range) ?Contain {
+    var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
+    const first = words.next() orelse return null;
+    const second = words.next();
+    if (words.next() != null or words.is_bad) return null;
+    if (second == null) {
+        if (std.ascii.eqlIgnoreCase(first, "none")) return .none;
+        if (std.ascii.eqlIgnoreCase(first, "block")) return .{ .trims_start = true, .trims_end = true };
+    }
+    var trim: Contain = .none;
+    for ([_]?[]const u8{ first, second }) |maybe_word| {
+        const word = maybe_word orelse continue;
+        const side: Contain = if (std.ascii.eqlIgnoreCase(word, "block-start"))
+            .{ .trims_start = true }
+        else if (std.ascii.eqlIgnoreCase(word, "block-end"))
+            .{ .trims_end = true }
+        else
+            return null;
+        if (side == trim) return null;
+        trim = both(trim, side);
+    }
+    return trim;
 }
 
 /// Whether it is a container that the container condition `wanted` can be

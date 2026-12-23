@@ -10,6 +10,7 @@ const Io = std.Io;
 const zui = @import("zui");
 const encoding = @import("encoding.zig");
 const Document = @import("Document.zig");
+const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
 const Page = @This();
 
@@ -156,6 +157,7 @@ const Loader = struct {
             while (it.next()) |class| if (std.mem.eql(u8, class, "reftest-wait")) loader.block(.script, "reftest-wait");
         }
         var style_rules: std.ArrayList(u8) = .empty;
+        var hints: std.ArrayList(u8) = .empty;
         for (0..document.len()) |i| {
             const node: Document.Index = @intCast(i);
             if (document.kind(node) != .element) continue;
@@ -163,7 +165,11 @@ const Loader = struct {
                 .svg => loader.block(.element, "svg"),
                 .mathml => loader.block(.element, "math"),
                 .other => {},
-                .html => try loader.loadElement(node),
+                .html => {
+                    try loader.loadElement(node);
+                    try loader.appendNumbering(&hints, node);
+                    try table_hints.append(loader.arena, &hints, document, node);
+                },
             }
             if (document.attribute(node, "style")) |declarations| {
                 const start = style_rules.items.len;
@@ -178,7 +184,42 @@ const Loader = struct {
             }
         }
         try loader.css.appendSlice(loader.arena, style_rules.items);
+        if (hints.items.len != 0) try loader.css.print(loader.arena, "@layer zui-user-agent {{\n{s}}}\n", .{hints.items});
         loader.sheet = try loader.arena.dupeSentinel(u8, loader.css.items, 0);
+    }
+
+    /// Appends to `out` the rules that the attributes of the list or the list
+    /// item at `node` stand for (HTML section 15.3.7, "Lists").
+    fn appendNumbering(loader: *Loader, out: *std.ArrayList(u8), node: Document.Index) Allocator.Error!void {
+        const document = loader.document;
+        const name = document.name(node);
+        const is_list = std.mem.eql(u8, name, "ol");
+        if (!is_list and !std.mem.eql(u8, name, "li")) return;
+        const attribute = if (is_list) "start" else "value";
+        const written = document.attribute(node, attribute) orelse "";
+        const number = if (std.mem.findAny(u8, written, "\"\\\n") == null) leadingInteger(written) else null;
+        if (!is_list) {
+            const value = number orelse return;
+            return out.print(loader.arena, "li[value=\"{s}\"] {{ counter-set: list-item {d}; }}\n", .{ written, value });
+        }
+        const is_reversed = document.attribute(node, "reversed") != null;
+        if (number) |start| {
+            // The first item counts before it shows its number.
+            const before = if (is_reversed) start +| 1 else start -| 1;
+            const counter = if (is_reversed) "reversed(list-item)" else "list-item";
+            const which = if (is_reversed) "[reversed]" else ":not([reversed])";
+            return out.print(loader.arena, "ol[start=\"{s}\"]{s} {{ counter-reset: {s} {d}; }}\n", .{ written, which, counter, before });
+        }
+        if (is_reversed) try out.appendSlice(loader.arena, "ol[reversed]:not([start]) { counter-reset: reversed(list-item); }\n");
+    }
+
+    /// The integer that `text` starts with, as HTML's rules for parsing
+    /// integers read one, or null.
+    fn leadingInteger(text: []const u8) ?i32 {
+        const trimmed = std.mem.trimStart(u8, text, " \t\n\r\x0c");
+        var end: usize = @intFromBool(trimmed.len != 0 and (trimmed[0] == '-' or trimmed[0] == '+'));
+        while (end < trimmed.len and std.ascii.isDigit(trimmed[end])) end += 1;
+        return std.fmt.parseInt(i32, trimmed[0..end], 10) catch null;
     }
 
     /// Ends what `out` holds from `start` on, one sheet, where its text

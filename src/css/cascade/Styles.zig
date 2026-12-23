@@ -38,6 +38,7 @@ const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
+const scene = @import("../../scene.zig");
 const classes = @import("../classes.zig");
 const attributes = @import("attributes.zig");
 const color_scheme = @import("../color_scheme.zig");
@@ -53,6 +54,7 @@ const text_element = @import("../../text/element.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const bidi = @import("../../text/bidi.zig");
 const Font = @import("../../text.zig").Font;
+const text_wrap = @import("../../text/wrapping.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -1457,35 +1459,26 @@ fn unpack(element: u64) tree.Element {
 }
 
 /// Where the scroll container `element` can scroll from its offset, with
-/// its content measured from the last layout as paint measures it in
-/// `scene.measureClip`, so that a query reads the layout that follows a
-/// restyle before any paint.
+/// its content measured from the last layout, so that a query reads the layout
+/// that follows a restyle before any paint.
 fn scrollableOf(core: *const Core, element: tree.Element) query.evaluate.Scrollable {
     const tape = &core.views.items(.tape)[element.view];
-    const clip = tape.clips.items[tape.clipOf(element.node) orelse return .{}];
+    const index = tape.clipOf(element.node) orelse return .{};
+    const clip = &tape.clips.items[index];
     if (clip.scroll == .none) return .{};
     const nodes = tape.nodes.slice();
     const n = element.node;
     const rect = nodes.items(.rect)[n];
     const widths = nodes.items(.paint)[n].border_widths;
-    const padding = nodes.items(.layout)[n].padding;
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    const inner_w = @max(rect.w - widths.left - widths.right, 0);
-    const inner_h = @max(rect.h - widths.top - widths.bottom, 0);
-    var right = rect.x + widths.left + inner_w;
-    var bottom = rect.y + widths.top + inner_h;
-    var child = n + 1;
-    while (child < ends[n]) : (child = ends[child]) {
-        right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
-        bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
-    }
-    if (clip.list) |list| {
-        const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
-        bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
-    }
-    const most_x = if (clip.scroll.isHorizontal()) @max(right - rect.x - widths.left - inner_w, 0) else 0;
-    const most_y = if (clip.scroll.isVertical()) @max(bottom - rect.y - widths.top - inner_h, 0) else 0;
+    const inner: geometry.Rect = .{
+        .x = rect.x + widths.left,
+        .y = rect.y + widths.top,
+        .w = @max(rect.w - widths.left - widths.right, 0),
+        .h = @max(rect.h - widths.top - widths.bottom, 0),
+    };
+    const content = scene.contentOf(tape, index, inner);
+    const most_x = if (clip.scroll.isHorizontal()) @max(content.w - inner.w, 0) else 0;
+    const most_y = if (clip.scroll.isVertical()) @max(content.h - inner.h, 0) else 0;
     const offset: geometry.Point = .{ .x = std.math.clamp(clip.offset.x, 0, most_x), .y = std.math.clamp(clip.offset.y, 0, most_y) };
     return .{ .top = offset.y > 0, .left = offset.x > 0, .bottom = offset.y < most_y, .right = offset.x < most_x };
 }
@@ -1592,9 +1585,9 @@ noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *
     return container;
 }
 
-/// The size containment that `contain` among `entries` gives an element,
-/// each declaration taken by its rank, with what the kind of `container`
-/// implies (css-contain-3 §containment-size, css-conditional-5
+/// What `contain`, `content-visibility` and `margin-trim` among `entries` do to
+/// an element, each declaration taken by its rank, with what the kind of
+/// `container` implies (css-contain-3 §contain-property, css-conditional-5
 /// §container-type). Inline, as `containerOf` is; the rest is
 /// `containmentAmong`.
 inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
@@ -1604,17 +1597,25 @@ inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?q
 
 noinline fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
     const kind: query.Container.Kind = if (container) |found| found.kind else .normal;
-    var contain: ?struct { Rules.Rank, Tape.RareLayout.Contain } = null;
+    const Won = struct { rank: Rules.Rank, contain: Tape.RareLayout.Contain };
+    var contain: ?Won = null;
+    var visibility: ?Won = null;
+    var trim: ?Won = null;
     for (entries) |entry| {
         const ranks = rules.ranksAt(entry, subject);
         for (rules.containersOf(entry)) |application| {
-            if (!application.sets_contain) continue;
+            if (!application.sets_contain and !application.sets_visibility and !application.sets_trim) continue;
             var rank = if (application.is_important) ranks.important else ranks.normal;
             rank.order = application.order;
-            if (contain == null or contain.?[0].isBelow(rank)) contain = .{ rank, application.contain };
+            const won = if (application.sets_contain) &contain else if (application.sets_visibility) &visibility else &trim;
+            if (won.* == null or won.*.?.rank.isBelow(rank)) won.* = .{ .rank = rank, .contain = application.contain };
         }
     }
-    return query.Container.containment(if (contain) |found| found[1] else .none, kind);
+    var all = kind.containment();
+    if (contain) |won| all = query.Container.both(all, won.contain);
+    if (visibility) |won| all = query.Container.both(all, won.contain);
+    if (trim) |won| all = query.Container.both(all, won.contain);
+    return all;
 }
 
 /// Whether a rule that matches `element`, its gates open or shut, sets
@@ -1630,15 +1631,6 @@ fn setsRecords(styles: *const Styles, element: tree.Element) bool {
 /// so that the same records with another node there are another element's.
 fn isNodeFree(records: Style.Records) bool {
     return records.grid == null and records.transform == null and records.clip == null and records.position == null and records.inline_align == null;
-}
-
-/// `records` of element `node` with the size containment `contain` in its
-/// rare layout record, which it gains for a containment.
-fn withContain(records: Style.Records, node: u32, contain: Tape.RareLayout.Contain) Style.Records {
-    var result = records;
-    if (contain != .none and result.flexbox == null) result.flexbox = .{ .node = node };
-    if (result.flexbox) |*record| record.contain = contain;
-    return result;
 }
 
 /// The size a container at `node` of view `row` is queried at: its content
@@ -1817,6 +1809,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // `text-overflow` acts on the lines of the element that sets it, and
     // CSS hands it to no element inside.
     const scopes_overflow = features.contains(.text_overflow);
+    const scopes_clamp = features.contains(.line_clamp);
     // An important `text-wrap-mode` ranks over the own `wrap` of the texts
     // inside the element it applies to, and no element inside inherits
     // that rank, as no element inherits a declaration's importance.
@@ -1932,6 +1925,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .end = nodes.items(.end)[node],
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
+                .is_scope = contain.style and computed.display != .contents,
                 .use = use,
             }, &subject);
             pointer = shared.pointer;
@@ -1974,6 +1968,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
+        if (scopes_clamp) own.spacing = try styles.withoutClamp(core, tape, node, outer, own.spacing);
         if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
         sources[node] = outer_source;
@@ -2003,6 +1998,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
+    if (styles.rules.may_overlap or styles.rules.trims_margins) if (tape.layout_scratch) |scratch| {
+        scratch.may_overlap = scratch.may_overlap or styles.rules.may_overlap;
+        scratch.trims_margins = styles.rules.trims_margins;
+    };
     if (writes_shadows) change = change.max(text_shadows.finish(tape));
     tape.spacings = core.groups.spacings;
     try view.groups.resize(gpa, nodes.len);
@@ -2778,6 +2777,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .end = nodes.items(.end)[node],
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
+        .is_scope = contain.style and styled.computed.display != .contents,
         .use = use,
     }, &subject);
     // The transitions the element's new values call for start as a body's
@@ -2793,7 +2793,8 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_visibility = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        const next_records = withContain(try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
+        var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
+        if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -3071,6 +3072,21 @@ noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Gro
     made.* = spacing;
     if (has_overflow) made.wrapping.overflow = .unset;
     if (has_importance) made.wrapping.is_mode_important = false;
+    return made;
+}
+
+/// `own`, the spacing element `node` hands down over the group `outer`, or
+/// null for the group's, without a clamp from outside its formatting context
+/// or on a box with no lines (css-overflow-4 §max-lines).
+noinline fn withoutClamp(styles: *Styles, core: *const Core, tape: *const Tape, node: u32, outer: inherit.Group, own: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
+    const spacing = if (own) |found| found.* else core.groups.spacingOf(core.groups.get(outer).spacing);
+    if (!spacing.wrapping.isClamped()) return own;
+    const is_own = own != null and spacing.wrapping.clamp_owner == text_wrap.Wrapping.ownerOf(node);
+    if (if (is_own) position.holdsLines(tape, node) else !position.hasOwnLines(tape, node)) return own;
+    const made = try styles.rare.allocator().create(style.TextSpacing);
+    made.* = spacing;
+    made.wrapping.clamp = .unset;
+    made.wrapping.clamp_owner = 0;
     return made;
 }
 
@@ -3851,7 +3867,7 @@ fn put(
     const is_bare = declared.isBare() and current.isEmpty();
     // Building and comparing the records cost each cell of the benchmark's
     // sheet about 450 instructions, the same for every cell of one style.
-    const next_records = withContain(if (is_bare and shared.bare_records != null) reused: {
+    var next_records = if (is_bare and shared.bare_records != null) reused: {
         var reused = shared.bare_records.?;
         if (reused.flexbox) |*record| record.node = node;
         break :reused reused;
@@ -3859,7 +3875,8 @@ fn put(
         const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
         if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
-    }, node, contain);
+    };
+    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
@@ -4087,7 +4104,7 @@ noinline fn cascadeRare(rules: *const Rules, entries: []const u32, declared: *co
 /// The body of `cascade`, compiled once for a plain sheet and once, with
 /// `is_rare`, for one that holds a rule inside `@scope`, a flow-relative
 /// property, a value that measures the element's font, a size that
-/// `calc-size()` may write or a `zoom`.
+/// `calc-size()` may write, a `zoom` or a `-webkit-box`.
 inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     // A rank and a value are read only where `set` holds their property, so
     // they stay undefined: a table of defaults would be filled for each
@@ -4137,6 +4154,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
     if (is_rare and rules.has_zoom) try zooming.apply(rules, parent, computed);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
+    if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
 }
 
 /// Gives an element that inherits a border whose color is `currentcolor`,
