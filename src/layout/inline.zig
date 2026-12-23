@@ -4041,6 +4041,53 @@ test "an inline-flex stands on the baseline of its first item in order, whose bo
     try testing.expectEqual(0, glyphs[2].y);
 }
 
+fn declareLeastChild(ui: *Ui, _: TestProps) void {
+    const part = ui.open(.{ .display = .inline_block });
+    const child = ui.open(.{ .display = .block, .min_width = .min_content });
+    ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 } }));
+    ui.close(child);
+    ui.close(part);
+    ui.write("a", .{});
+}
+
+test "an inline block whose child is held to its min-content width is as wide as its content (css-sizing-3 §5.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareLeastChild), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(1, glyphs.len);
+    try testing.expectEqual(20, glyphs[0].x);
+}
+
+/// Two paragraphs of glyphs 7.5 wide in a block that reads from right to
+/// left, one in the flow and one out of it.
+const Turned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Turned, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        ui.styleDirection(.right_to_left);
+        ui.styleText(.{ .size = 15, .line_height = 16 });
+        for ([_]style.Position{ .static, .absolute }) |position| {
+            const p = ui.openParagraph(.{ .position = position }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("abc", .{});
+        }
+    }
+};
+
+test "a text out of flow at its static position draws its glyphs where one in flow does (CSS 2.2 §10.3.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Turned, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(6, glyphs.len);
+    for (glyphs[0..3], glyphs[3..]) |in_flow, out| try testing.expectEqual(in_flow.x, out.x);
+}
+
 fn declareSharedBaseline(ui: *Ui, _: TestProps) void {
     for ([_][2]f32{ .{ 20, 10 }, .{ 10, 20 } }) |sizes| {
         const flex = ui.open(.{ .display = .inline_flex, .direction = .row, .align_cross = .baseline });

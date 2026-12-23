@@ -3425,6 +3425,7 @@ fn Pass(
             if (pass.scratch.has_content_limit) {
                 @branchHint(.unlikely);
                 axis.extent(root).* = try pass.clampContent(axis, 0, bound, null, extent);
+                if (axis == .horizontal) pass.scratch.root_width = root.w;
                 return;
             }
             axis.extent(root).* = columns.clampLimits(axis, flexbox, extra, bound, extent);

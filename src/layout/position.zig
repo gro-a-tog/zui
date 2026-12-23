@@ -1271,10 +1271,7 @@ fn placeOut(
     const y = cb.y + placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
     // A box with a text is laid out again from where it stands between
     // device pixels, so that the glyphs round as those of a box in flow do.
-    const corner: Point = .{
-        .x = if (across_static) 0 else offPixel(x - (margin_left orelse 0), space.scale),
-        .y = if (down_static) 0 else offPixel(y - (margin_top orelse 0), space.scale),
-    };
+    const corner: Point = .{ .x = offPixel(x - (margin_left orelse 0), space.scale), .y = offPixel(y - (margin_top orelse 0), space.scale) };
     if ((corner.x != 0 or corner.y != 0) and holdsText(scratch.part.nodes.items(.kind))) {
         var from = room;
         from.corner = corner;
