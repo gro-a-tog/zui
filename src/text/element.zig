@@ -106,7 +106,7 @@ noinline fn cutMeasure(
     width: ?f32,
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = tape.texts.items[index];
-    if (run.max_lines == Tape.paragraph_lines) return measureParagraph(system, gpa, tape, index, scale, width);
+    if (run.max_lines == Tape.paragraph_lines) return @call(.always_inline, measureParagraph, .{ system, gpa, tape, index, scale, width });
     // A text with no width counts no clamp, which cuts its rows only at a
     // width.
     if (width != null and run.spacing != .none) {
@@ -902,7 +902,7 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
         const paragraphs = tape.paragraphScratch() orelse return 0;
         const p = paragraphs.paragraphOfAnchor(index) orelse return 0;
         const kept = &paragraphs.kept.items[p];
-        const limit = kept.takeWidth(width, scale);
+        const limit = paragraphs.takeWidth(p, width, scale);
         if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
             try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
@@ -945,7 +945,7 @@ fn measureParagraph(
 ) @TypeOf(system.*).Error!geometry.Size {
     const paragraphs = tape.paragraphScratch() orelse return .{};
     const p = paragraphs.paragraphOfAnchor(index) orelse return .{};
-    const limit = if (width) |logical| paragraphs.kept.items[p].takeWidth(logical, scale) else std.math.inf(f32);
+    const limit = if (width) |logical| paragraphs.takeWidth(p, logical, scale) else std.math.inf(f32);
     // A clamp of a block around the paragraph counts the lines of the
     // texts before it, which a paragraph with no width has not.
     const clamped: Clamped = if (tape.texts.items[index].spacing != .none)
@@ -1154,20 +1154,21 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     sinkValue(sink, scale);
     sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     for (declared.node + 1..ends[declared.node]) |n| {
-        const head: [3]u32 = .{ @backingInt(kinds[n]), ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
-        sinkValue(sink, head);
+        const kind = @backingInt(kinds[n]);
+        const place: [2]u32 = .{ ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
+        // A text, which most elements are, is one value of at most 32 bytes,
+        // the longest that `std.mem.eql` compares in line.
+        if (kinds[n] != .text) sinkValue(sink, place ++ [_]u32{kind});
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                const look: [6]u32 = .{
+                sinkValue(sink, place ++ [_]u32{
+                    @bitCast([_]u8{ kind, @backingInt(run.font.weight), @intFromBool(run.font.italic), 0 }),
                     @backingInt(run.font.family),
-                    @backingInt(run.font.weight),
-                    @intFromBool(run.font.italic),
                     @bitCast(run.size),
                     @bitCast(run.line_height),
                     run.len,
-                };
-                sinkValue(sink, look);
+                });
                 sink.update(tape.textBytes(run));
             },
             .box => {

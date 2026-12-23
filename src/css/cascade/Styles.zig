@@ -35,7 +35,6 @@ const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
-const text_wrap = @import("../../text/wrapping.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
@@ -56,6 +55,7 @@ const text_element = @import("../../text/element.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const bidi = @import("../../text/bidi.zig");
 const Font = @import("../../text.zig").Font;
+const text_wrap = @import("../../text/wrapping.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -2832,8 +2832,9 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_visibility = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        var next_records = try styled.computed.nextRecords(true, gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
+        var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
+        if (styles.rules.features.contains(.white_space_trim)) try styled.computed.trimRecords(&next_records, styles.rare.allocator(), node);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -3943,11 +3944,12 @@ fn put(
         if (reused.flexbox) |*record| record.node = node;
         break :reused reused;
     } else next: {
-        const next = try computed.nextRecords(extended, gpa, arena, rules, tape, node, declared_style, declared.records, current);
+        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
         if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
+    if (extended and rules.features.contains(.white_space_trim)) try computed.trimRecords(&next_records, arena, node);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);

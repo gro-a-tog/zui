@@ -585,12 +585,10 @@ pub fn isInside(compiled: *const Holes, values: []const registered.Typed) bool {
 pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered.Typed) Allocator.Error!?Style.Value {
     if (!compiled.isInside(values)) return null;
     var filler: Fill(.cascade) = .{ .arena = arena, .compiled = compiled, .values = values };
-    switch (compiled.prototype) {
-        inline else => |payload, tag| {
-            if (comptime !isFillable(tag)) unreachable;
-            return @unionInit(Style.Value, @tagName(tag), try filler.copy(payload));
-        },
-    }
+    return switch (compiled.prototype) {
+        .images => |images| .{ .images = try filler.copy(images) },
+        else => try filler.copyPlain(&compiled.prototype),
+    };
 }
 
 /// A copy of `value` with every list it points into copied into
@@ -663,6 +661,18 @@ fn Fill(comptime caller: Caller) type {
         values: []const registered.Typed = &.{},
         leaf: u32 = 0,
         cursor: usize = 0,
+
+        /// `copy` of a value that is no list of images. Out of line, so that
+        /// a gradient, whose every frame fills its images, pays for no other
+        /// kind.
+        noinline fn copyPlain(filler: *@This(), value: *const Style.Value) Allocator.Error!Style.Value {
+            switch (value.*) {
+                inline else => |payload, tag| {
+                    if (comptime tag == .images or !isFillable(tag)) unreachable;
+                    return @unionInit(Style.Value, @tagName(tag), try filler.copy(payload));
+                },
+            }
+        }
 
         fn copy(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
             const T = @TypeOf(value);
