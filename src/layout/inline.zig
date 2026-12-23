@@ -851,10 +851,20 @@ pub const Lines = struct {
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
         if (!lines.trim.isNone()) lines.trimEdges();
-        if (lines.is_phantom) {
-            for (lines.lines.items) |*line| line.height = 0;
-            lines.size.h = if (lines.is_asked) 0 else @max(0, float.lowest(lines.own.items));
+        if (lines.is_phantom) lines.flatten(content.boxes[0]);
+    }
+
+    /// Makes the lines phantoms, with no height (css-inline-3 §2.1), and so
+    /// with none of the leading of `root` above their inline boxes.
+    noinline fn flatten(lines: *Lines, root: Box) void {
+        for (lines.lines.items) |*line| {
+            const leading = line.baseline - root.ascent;
+            for (lines.fragments.items) |*fragment| fragment.rect.y -= leading;
+            for (lines.box_rects.items) |*rect| rect.y -= leading;
+            line.baseline -= leading;
+            line.height = 0;
         }
+        lines.size.h = if (lines.is_asked) 0 else @max(0, float.lowest(lines.own.items));
     }
 
     /// Holds the rectangles that a far indent moved to `farthest`, past the
@@ -1546,14 +1556,14 @@ pub const Lines = struct {
             return;
         }
         // A width that layout rounded up from the line's own leaves less than
-        // a pixel, which is no space.
+        // a pixel, which is no space but at the end of the line's box.
         const is_full = free < 1;
         switch (text_align) {
             .left, .start => {},
-            .right, .end => line.offset = if (is_full) 0 else free,
+            .right, .end => line.offset = if (is_full and !content.isRightToLeft(line.first)) 0 else free,
             .center => line.offset = if (is_full) 0 else free / 2,
             .justify => {
-                if (is_full) return;
+                if (is_full and !content.isRightToLeft(line.first)) return;
                 if (content.isRightToLeft(line.first)) line.offset = free;
                 if (is_last or !line.is_soft) return;
                 var separators: u32 = 0;
@@ -3502,10 +3512,10 @@ pub const Scratch = struct {
         const box = kept.shaped.boxes.items[standing.box];
         const words = kept.shaped.text.items;
         const at = kept.shaped.textAfter(box.element);
-        if (std.mem.startsWith(u8, words[at..], "\n") or (rect.w < 0 and box.first == kept.shaped.glyphs.items.len)) {
-            // No glyph stands for a forced break, so the breaks before the box
-            // say how many lines it is past the one of the glyph before it.
-            const breaks: u32 = @intCast(at - std.mem.trimEnd(u8, words[0..at], "\n").len);
+        // No glyph stands for a forced break, so the breaks before the box
+        // say how many lines it is past the one of the glyph before it.
+        const breaks: u32 = @intCast(at - std.mem.trimEnd(u8, words[0..at], "\n").len);
+        if (std.mem.startsWith(u8, words[at..], "\n") or ((rect.w < 0 or breaks > 0) and box.first == kept.shaped.glyphs.items.len)) {
             const above = std.sort.partitionPoint(Line, lines.lines.items, box.first, startsBefore);
             const index = (above -| 1) + breaks;
             if (index >= lines.lines.items.len) return if (lines.natural_count > lines.lines.items.len) null else .{ .y = lines.size.h };
@@ -3740,12 +3750,12 @@ pub fn isAtomic(tape: *const Tape, n: u32) bool {
     return tape.nodes.items(.kind)[n] == .box and levelOf(tape, n) == .atomic;
 }
 
-/// `isAtomic` for a tape being laid out, which may be a part of another tape. A
-/// box out of flow makes no box on a part, and the positions of the layout
-/// scratch it shares are those of the elements of the whole tape.
-pub fn isAtomicOnPart(tape: *const Tape, n: u32) bool {
-    if (tape.nodes.items(.kind)[n] != .box) return false;
-    const rare_layouts = tape.rare_layouts.items;
+/// `isAtomic` for the part of a tape that layout gathered, whose record of a
+/// box out of flow says that it makes no box. The positions a part reaches
+/// are the whole tape's, where `n` is another element.
+pub fn isAtomicInPart(part: *const Tape, n: u32) bool {
+    if (part.nodes.items(.kind)[n] != .box) return false;
+    const rare_layouts = part.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     return rare_layouts[found].display.isAtomicInline() and rare_layouts[found].float == .none;
 }

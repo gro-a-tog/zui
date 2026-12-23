@@ -178,6 +178,13 @@ test "a paragraph whose lines hold nothing has no height, and the margins around
     try testing.expectEqual(16, rectOf(&edged, 1).h);
 }
 
+test "an inline box on a line that holds nothing stands at the top of the line, with none of its leading (css-inline-3 §2.1)" {
+    var window = try open(&.{ .{ .open = "r" }, .{ .open = "o" }, .close, .close }, ".p { line-height: 40px; white-space: normal } .r { position: relative } .o { position: absolute; top: 0; width: 5px; height: 5px }");
+    defer window.deinit();
+    try testing.expectEqual(0, rectOf(&window, 1).h);
+    try testing.expectEqual(0, rectOf(&window, 4).y);
+}
+
 test "a flow root holds the float of a paragraph whose lines hold nothing (CSS 2.2 §10.6.7)" {
     var window = try open(&.{ .{ .open = "f" }, .close }, ".p { display: flow-root } .f { float: left; width: 30px; height: 40px }");
     defer window.deinit();
@@ -315,6 +322,26 @@ test "the lines of a block are cut at its exact width, and align within its whol
     }
 }
 
+test "the lines of an item that a flex container stretches are cut at the exact width of the container (css-flexbox-1 §9.4)" {
+    const Stretched = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .block, .width = .fill });
+            defer ui.close(root);
+            const column = ui.open(.{ .classes = comptime &.{.fromName("column")} });
+            defer ui.close(column);
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("aaa bb", .{});
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Stretched, .{}, .{ .sheet = ".column { display: flex; flex-direction: column; width: 47.6px; font-size: 16px } .p { white-space: normal }" });
+    defer window.deinit();
+    try window.frame();
+    try expectLines(&window, &.{ "aaa ", "bb" });
+}
+
 test "a plain text is cut at the exact width of its block, and not at its whole pixels" {
     const Plain = struct {
         pub const Props = struct {};
@@ -340,6 +367,10 @@ test "a line that leaves less than a pixel stays at the start" {
         defer window.deinit();
         try testing.expectEqual(0, penOf(&window, 0).x);
     }
+    // One that reads right to left starts at the right.
+    var reversed = try open(&.{.{ .text = "aaa" }}, ".p { width: 24.5px; white-space: normal; direction: rtl }");
+    defer reversed.deinit();
+    try testing.expectEqual(0.5, penOf(&reversed, 0).x);
 }
 
 test "match-parent takes the side the parent aligns to, by the direction of the parent (css-text-3 §6.1)" {

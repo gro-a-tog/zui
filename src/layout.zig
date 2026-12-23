@@ -4604,7 +4604,7 @@ fn sizeFloats(
                 }
             }
             if (at == 0) break;
-            if (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomicOnPart(tape, at)) {
+            if (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomicInPart(tape, at)) {
                 if (paragraph == null) break;
                 is_past_part = true;
             }
@@ -4613,7 +4613,7 @@ fn sizeFloats(
         const p = paragraph orelse continue;
         at = paragraph_node;
         const is_float = inline_layout.floatOf(tape, n) != .none;
-        if (!is_float and !inline_layout.isAtomicOnPart(tape, n)) continue;
+        if (!is_float and !inline_layout.isAtomicInPart(tape, n)) continue;
         const kept = &paragraphs.kept.items[p];
         if (reset != at) {
             if (current) |done| {
@@ -5144,32 +5144,47 @@ inline fn isAskedExactly(copy: *const Tape, n: u32) bool {
 }
 
 /// The width to ask the paragraph at element `at` for, which is element `n`
-/// of `copy`, where layout asks for `width`. Tells it the width that block
-/// flow, or its own length, gave its content box, when `width` is that with
-/// its edges on device pixels.
+/// of `copy`, where layout asks for `width`. Tells it the width of its
+/// content box with its fraction, when `width` is that with its edges on
+/// device pixels.
 noinline fn flowWidth(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, n: u32, width: f32) f32 {
-    const layout = &copy.nodes.items(.layout)[n];
-    const padding = layout.padding.left + layout.padding.right;
-    const paragraphs = scratch.paragraphs.?;
     // A tape of plain rows and columns leaves the scratch of the layout
     // before it.
     const is_plain = copy.rare_layouts.items.len == 0 and copy.grids.items.len == 0;
+    const exact = contentWidth(scratch, copy, n, is_plain) orelse stretched: {
+        const layouts = copy.nodes.items(.layout);
+        const parent = copy.nodes.items(.parent)[n];
+        // An item that a flex container stretches across is as wide as the
+        // content box of the container (css-flexbox-1 §9.4).
+        if (n == 0 or is_plain or (layouts[n].width != .grow and layouts[n].width != .fit) or layouts[parent].direction != .column) return width;
+        const around = contentWidth(scratch, copy, parent, false) orelse return width;
+        break :stretched around - layouts[n].padding.left - layouts[n].padding.right;
+    };
+    return scratch.paragraphs.?.holdFlowWidth(at, @max(exact, 0), width);
+}
+
+/// The width of the content box of element `n` of `copy` with its fraction,
+/// as block flow or a length of its own gives it, or null for neither.
+/// `is_plain` says that the tape holds rows and columns alone.
+fn contentWidth(scratch: *const Tape.LayoutScratch, copy: *const Tape, n: u32, is_plain: bool) ?f32 {
+    const layout = &copy.nodes.items(.layout)[n];
+    const padding = layout.padding.left + layout.padding.right;
     if (!is_plain and scratch.has_parents) {
         // An element of the copy that makes no box is missing from the entries.
         const entries = scratch.block.entries.items;
         const exact = entries[if (entries.len == copy.nodes.len) n else scratch.block.before.items[n]].width;
-        if (exact != 0) return paragraphs.holdFlowWidth(at, @max(exact - padding, 0), width);
+        if (exact != 0) return exact - padding;
     }
     // A box that block flow did not place, as an item of a flex container
     // and a box out of flow are, is as wide as the length it declares.
     const length = switch (layout.width) {
         .fixed => |length| length,
-        else => return width,
+        else => return null,
     };
-    if (!is_plain and scratch.flexbox_index.items.len != copy.nodes.len) return width;
+    if (!is_plain and scratch.flexbox_index.items.len != copy.nodes.len) return null;
     const index = if (is_plain) Tape.RareLayout.none else scratch.flexbox_index.items[n];
     const record = if (index == Tape.RareLayout.none) &default_rare_layout else &copy.rare_layouts.items[index];
-    return paragraphs.holdFlowWidth(at, @max(length + boxExtra(record, padding) - padding, 0), width);
+    return length + boxExtra(record, padding) - padding;
 }
 
 /// Lays out the copy of a tape that `gatherParagraphs` made.

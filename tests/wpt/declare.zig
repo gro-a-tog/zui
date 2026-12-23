@@ -53,7 +53,7 @@ pub const Display = struct {
         const of_display: Display = switch (display) {
             .none => .{ .outer = .none },
             // It has no box to float or to place.
-            .contents => .{ .outer = .contents },
+            .contents => return .{ .outer = .contents },
             .@"inline" => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
             .inline_block => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
             .inline_flex, .inline_grid, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
@@ -625,7 +625,6 @@ const Walk = struct {
         const own = walk.plan.boxes[node];
         const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node];
         const box = if (!has_box) own.with(.{ .display = .contents }) else own.with(.{
-            .display = .block,
             .margin = .{},
             .padding = .{},
             .border = .{ .widths = .{} },
