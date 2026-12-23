@@ -204,6 +204,10 @@ test "a paragraph holds its own float only where it starts a formatting context 
         var window = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0] ++ ".p { overflow: hidden }");
         defer window.deinit();
         try testing.expectEqual(40, rectOf(&window, 1).h);
+        // One that is lower than its float keeps the float from the root.
+        var low = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0] ++ ".p { overflow: hidden; height: 10px }");
+        defer low.deinit();
+        try testing.expectEqual(20, rectOf(&low, 0).h);
         // The root starts one too, and the float reaches past the block after.
         var plain = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0]);
         defer plain.deinit();

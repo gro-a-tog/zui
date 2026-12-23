@@ -5541,7 +5541,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
         const n = flexbox.node;
         if (n == 0 or !columns.isBlock(parents[n])) continue;
         if (flexbox.float == .none) {
-            if (!flexbox.holds_float or !entries[n].is_in_flow or !flexbox.isInContext(columns.layout[n].scroll)) continue;
+            if (!flexbox.holds_float or !entries[n].is_in_flow) continue;
             floats.is_active = true;
         }
         var root = parents[n];

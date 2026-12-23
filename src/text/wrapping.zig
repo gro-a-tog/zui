@@ -86,8 +86,8 @@ pub const OverflowWrap = enum(u2) {
     anywhere,
 };
 
-/// css-text-3's `word-break`. `auto-phrase` reads as `normal`.
-pub const WordBreak = enum(u2) {
+/// css-text-4's `word-break`. `auto-phrase` reads as `normal`.
+pub const WordBreak = enum(u3) {
     normal,
     /// A line may break between any two letters.
     break_all,
@@ -95,6 +95,9 @@ pub const WordBreak = enum(u2) {
     keep_all,
     /// `normal` with `overflow-wrap: anywhere`.
     break_word,
+    /// `normal`, but a line may not break between two letters of a script
+    /// that puts no space between words, such as Thai.
+    manual,
 };
 
 /// css-text-3's `line-break`.
@@ -182,7 +185,7 @@ pub const Overflow = enum(u3) {
 
 /// css-overflow-4's `line-clamp`: the most lines a block shows, whether its
 /// height limits them, and whether the last one shown ends in an ellipsis.
-pub const Clamp = bitpack struct(u23) {
+pub const Clamp = bitpack struct(u22) {
     /// The most lines, when `is_set` and above 0. Zero with `is_set` is
     /// `none`.
     lines: u16 = 0,
@@ -207,7 +210,6 @@ pub const Clamp = bitpack struct(u23) {
     /// `line-clamp` makes it a line-clamp container (css-overflow-4 §5.3.1),
     /// which `max-lines` alone does not.
     is_container: bool = false,
-    _: u1 = 0,
 
     pub const unset: Clamp = .{};
     pub const none: Clamp = .{ .is_set = true };
@@ -295,6 +297,7 @@ pub const Wrapping = bitpack struct(u64) {
                 .normal, .break_word => .normal,
                 .break_all => .break_all,
                 .keep_all => .keep_all,
+                .manual => .manual,
             },
             .is_any = wrapping.line_break == .anywhere,
             .is_soft_hyphen_off = wrapping.hyphens == .none,

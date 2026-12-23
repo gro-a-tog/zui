@@ -28,4 +28,7 @@ test "a break after a solidus outside a box that avoids one goes before a space 
     const page = [_]Item{ .{ .text = "a/" }, .{ .inside = "i" }, .{ .text = "bb cc" }, .close };
     try expectLines(&page, avoid ++ ".c { width: 48px }", &.{ "a/", "bb cc" });
     try expectLines(&page, ".c { white-space: normal; width: 48px } .i { wrap-inside: auto }", &.{ "a/bb", "cc" });
+    // Of two places outside the box, the one after a solidus ranks last.
+    const ranked = [_]Item{ .{ .text = "aa b/" }, .{ .inside = "i" }, .{ .text = "bb cc" }, .close };
+    try expectLines(&ranked, avoid ++ ".c { width: 64px }", &.{ "aa", "b/bb cc" });
 }

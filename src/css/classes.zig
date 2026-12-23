@@ -2693,7 +2693,7 @@ const Builder = struct {
         } else if (eql(u8, property, "word-break")) {
             setLonghand(entry, .word_break, values.keyword(text_wrap.WordBreak, &.{
                 .{ "normal", .normal },         .{ "break-all", .break_all }, .{ "keep-all", .keep_all },
-                .{ "break-word", .break_word }, .{ "auto-phrase", .normal },
+                .{ "break-word", .break_word }, .{ "auto-phrase", .normal },  .{ "manual", .manual },
             }) orelse return false, at);
         } else if (eql(u8, property, "line-break")) {
             setLonghand(entry, .line_break, values.keyword(text_wrap.LineBreak, &.{

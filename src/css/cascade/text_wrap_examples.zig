@@ -108,6 +108,9 @@ test "word-wrap is overflow-wrap, and max-lines is line-clamp" {
         .overflow = .ellipsis,
         .clamp = .of(2, true),
     }, wrapping(&window, .named("p")));
+    try window.setSheet(".p { word-break: manual }", null);
+    try window.frame();
+    try testing.expectEqual(Wrapping{ .word_break = .manual }, wrapping(&window, .named("p")));
     try window.setSheet(".p { max-lines: 4 }", null);
     try window.frame();
     try testing.expectEqual(Wrapping{ .clamp = .of(4, false) }, wrapping(&window, .named("p")));
