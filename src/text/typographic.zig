@@ -477,19 +477,6 @@ pub noinline fn joinsLetter(
     return false;
 }
 
-/// The first unit of a paragraph that is a run, or null where an atomic
-/// inline comes before it.
-fn firstRun(units: []const Unit) ?usize {
-    for (units, 0..) |unit, u| {
-        if (unit.is_atomic) {
-            if (unit.float != .none) continue;
-            return null;
-        }
-        if (unit.text_end > unit.text_start) return u;
-    }
-    return null;
-}
-
 /// Splits unit `u` of `shaped` at byte `at`, which is inside it, into a
 /// unit before `at` and one from it, of the same element and box.
 fn split(gpa: Allocator, shaped: *inline_layout.Shaped, u: usize, at: u32) Allocator.Error!void {
@@ -788,8 +775,7 @@ pub noinline fn appendLetterRecords(
 /// `text/element.zig`'s `paintRun` for a run of a paragraph in a tape whose
 /// paragraphs have a first line or a first letter: each unit of the run
 /// copies its records in the color of the line or the letter they stand
-/// for, and the paragraph's first run paints the first line's background
-/// and the box of a floating first letter under them.
+/// for, over the box of a floating first letter.
 pub noinline fn paintRun(
     gpa: Allocator,
     tape: *Tape,
@@ -819,7 +805,7 @@ pub noinline fn paintRun(
     const letter_unit = typographic.letter_unit;
     const is_floating = typographic.isLetterFloating();
 
-    var count: usize = 2;
+    var count: usize = 1;
     for (start..end) |u| count += kept.unit_records.items[u][1] - kept.unit_records.items[u][0];
     if (is_floating) count += typographic.letter_records[1] - typographic.letter_records[0];
     const letter_box = if (!is_floating and letter_unit >= start and letter_unit < end) letterBox(kept) else null;
@@ -830,21 +816,6 @@ pub noinline fn paintRun(
     // text: a second caller kept LLVM from inlining it there, and cost the
     // benchmark's text scene 1.8% a frame, as `element.paintRun` says.
     try out.ensureTotalCapacity(gpa, out.items.len + count);
-    const first = firstRun(units) orelse 0;
-    if (firsts.line) |line| {
-        if (line.background.a != 0 and lines.len != 0 and first >= start and first < end) {
-            const root: inline_layout.Fragment = .{ .box = 0, .rect = .{
-                .x = lines[0].offset,
-                .y = lines[0].top + lines[0].baseline - typographic.line_ascent,
-                .w = lines[0].width,
-                .h = typographic.line_ascent + typographic.line_descent,
-            } };
-            out.appendAssumeCapacity(.quad(.{
-                .rect = inline_layout.Fragments.rectOf(root, origin, kept.corner.offset(), scale),
-                .background = line.background,
-            }));
-        }
-    }
     if (firsts.letter) |letter| {
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
             const rect = typographic.letter_rect;
@@ -883,6 +854,33 @@ pub noinline fn paintRun(
         place(out, kept.records.items[middle..range[1]], origin, run.color);
     }
     run.end_record = @intCast(out.items.len);
+}
+
+/// Appends the background that the first line of paragraph `p` of `tape` has,
+/// if any, to `out`, under all that the line holds, and leaves room there for
+/// `room` records after it. Returns the rectangle it fills, or an empty one.
+pub noinline fn paintLine(gpa: Allocator, tape: *Tape, p: u32, scale: f32, room: usize, out: *std.ArrayList(scene.Record)) Allocator.Error!geometry.Rect {
+    const paragraphs = tape.paragraphScratch().?;
+    const kept = &paragraphs.kept.items[p];
+    const node = paragraphs.declared.items[p].node;
+    const firsts = paragraphs.firstsOf(node) orelse return .{};
+    const line = firsts.line orelse return .{};
+    if (line.background.a == 0 or !kept.is_shaped or std.math.isNan(kept.limit) or kept.lines.lines.items.len == 0) return .{};
+    const first = kept.lines.lines.items[0];
+    const typographic = &kept.typographic;
+    const root: inline_layout.Fragment = .{ .box = 0, .rect = .{
+        .x = first.offset,
+        .y = first.top + first.baseline - typographic.line_ascent,
+        .w = first.width,
+        .h = typographic.line_ascent + typographic.line_descent,
+    } };
+    const box = tape.nodes.items(.rect)[node];
+    const padding = tape.nodes.items(.layout)[node].padding;
+    const origin: geometry.Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const rect = inline_layout.Fragments.rectOf(root, origin, kept.corner.offset(), scale);
+    try out.ensureTotalCapacity(gpa, out.items.len + 1 + room);
+    out.appendAssumeCapacity(.quad(.{ .rect = rect, .background = line.background }));
+    return rect;
 }
 
 /// `color` under an opacity, which fades each record, as an element's does.
@@ -1252,6 +1250,32 @@ test "the first line's records take its color and the first letter's its own, an
     const rect = background orelse return error.TestExpectedBackground;
     try testing.expectEqual(45, rect.w);
     try testing.expectEqual(11, rect.h);
+}
+
+test "the background of a first line goes under an atomic inline that starts it, and under the boxes of its runs" {
+    const Mixed = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = &.{.fromName("para")} }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 4 }, .background = .rgb(0x0000ff) }));
+            const run = ui.open(.{ .background = .rgb(0xff0000) });
+            defer ui.close(run);
+            ui.write("aa", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Mixed, .{}, .{ .sheet =
+        \\.para { font-size: 10px; width: 100px }
+        \\.para::first-line { background-color: #00ff00 }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const colors = [_]u24{ 0x00ff00, 0x0000ff, 0xff0000 };
+    for (colors, records[0..3]) |color, record| try testing.expectEqual(geometry.Color.rgb(color), record.color);
+    try testing.expectEqual(20, records[0].rect.w);
 }
 
 test "a warm frame of a paragraph with a first line and a floating first letter allocates nothing" {

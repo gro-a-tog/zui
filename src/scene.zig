@@ -26,6 +26,7 @@ const text_shadow = @import("scene/text_shadow.zig");
 const emphasis = @import("scene/emphasis.zig");
 const marks = @import("text/emphasis.zig");
 const text_element = @import("text/element.zig");
+const typographic = @import("text/typographic.zig");
 const video = @import("video.zig");
 const visibility = @import("visibility.zig");
 const Color = geometry.Color;
@@ -4569,10 +4570,11 @@ noinline fn paintInlineText(
     const rect = nodes.items(.rect)[n];
     const paragraph = paragraphs.declared[p].node;
     if (n == paragraph + 1) {
+        const line: Rect = if (tape.paragraphScratch().?.firsts.items.len != 0) try typographic.paintLine(gpa, tape, p, scene.scale, nodes.len + tape.decors.items.len, &segment.records) else .{};
         const anchor = &tape.texts.items[nodes.items(.payload)[n]];
         anchor.first_record = @intCast(segment.records.items.len);
         anchor.end_record = anchor.first_record;
-        return rect;
+        return if (line.w == 0) rect else hull(rect, line);
     }
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
