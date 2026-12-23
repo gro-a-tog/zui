@@ -18,6 +18,7 @@ test {
     _ = @import("fuzzy.zig");
     _ = @import("html.zig");
     _ = @import("manifest.zig");
+    _ = @import("waiting.zig");
 }
 
 const Backend = struct {

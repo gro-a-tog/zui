@@ -22,6 +22,7 @@ const text_selection = @import("selection.zig");
 const autoscroll = @import("autoscroll.zig");
 const view_transition = @import("view_transition.zig");
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const hud = @import("hud/root.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
@@ -792,6 +793,21 @@ fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).E
     markStage(stages, .layout);
     try core.paint(system);
     markStage(stages, .paint);
+}
+
+/// Runs the bodies that wait, lays the window out and paints its views, for
+/// an event that asks what is under it before the next frame, which composes
+/// what this changed. A second caller of `update` would keep LLVM from
+/// inlining it into the frame, so this calls the parts that have several.
+noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (core.scene.has_damage) core.damageLooks(core.pending.records_patched);
+    core.is_stale = true;
+    if (core.views.items(.dirty)[root].render) try core.render();
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    if (core.styles != null) try core.requery(system);
+    if (core.scene.animations.measures != 0) try core.remeasure(system);
+    if (core.overlays.is_active) try Layer.sync(core);
+    try core.paint(system);
 }
 
 /// Lays out the root view in the window, then what the sheet's container
@@ -2281,6 +2297,7 @@ pub fn Window(comptime Backend: type) type {
                 },
                 .pointer_button => |button| {
                     core.keyboard.is_pointer_hidden = false;
+                    if (hit.isBlind(core)) try window.layOut();
                     if (button.pressed) {
                         // A press stops a flick that coasts.
                         if (scroll.isMoving(core)) scroll.pressed(core);
@@ -2295,8 +2312,11 @@ pub fn Window(comptime Backend: type) type {
                 // A scroll goes straight to the pointer: a test here of what
                 // a scroll may tell cost the scroll scenes 45 instructions a
                 // frame. A motion it interrupts finds out at the next frame.
-                .scroll => |scrolled| try Pointer.scroll(core, scrolled.position, scrolled.delta),
-                .scroll_from => |scrolled| try scroll.hear(core, scrolled),
+                .scroll => |scrolled| Pointer.scroll(core, scrolled.position, scrolled.delta) catch |err| try window.scrollAgain(scrolled.position, scrolled.delta, err),
+                .scroll_from => |scrolled| {
+                    if (hit.isBlind(core)) try window.layOut();
+                    try scroll.hear(core, scrolled);
+                },
                 .key => |key| if (key.pressed) {
                     try Keyboard.keyDown(core, key.keystroke, key.repeat);
                     try tooltip.follow(core, event);
@@ -2315,9 +2335,30 @@ pub fn Window(comptime Backend: type) type {
                 .displays => |on| windowing.setWindowDisplays(core, on),
                 .drag_over => |over| try Pointer.dragOver(core, over.position, over.offer),
                 .drag_leave => try Pointer.dragLeave(core),
-                .drop => |dropped| try Pointer.drop(core, dropped),
+                .drop => |dropped| {
+                    if (hit.isBlind(core)) try window.layOut();
+                    try Pointer.drop(core, dropped);
+                },
                 .frame_ready, .close_requested, .presented => {},
             }
+        }
+
+        /// Lays the window out before the frame, for an event that needs to
+        /// know what is under it after an earlier one asked for a layout.
+        /// The next frame draws what changed.
+        fn layOut(window: *@This()) !void {
+            return window.core.layOut(&window.text);
+        }
+
+        /// The scroll by `delta` at `at` that `Pointer.scroll` refused with
+        /// `err`, once more in a window that is laid out.
+        noinline fn scrollAgain(window: *@This(), at: geometry.Point, delta: geometry.Point, err: (Allocator.Error || error{NotLaidOut})) !void {
+            if (err != error.NotLaidOut) return err;
+            try window.layOut();
+            // A second caller of `Pointer.scroll` would keep LLVM from
+            // inlining it above.
+            var chain: scroll.Chain = .{};
+            try Pointer.scrollChained(&window.core, at, delta, &chain);
         }
 
         /// Hands the frame overlay what it reads of `event`: the time of an

@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const inherit = @import("inherit.zig");
 const scene = @import("scene.zig");
 const style = @import("style.zig");
@@ -657,6 +658,172 @@ test "a sheet hides an element with visibility, and a child it makes visible sho
     try testing.expectEqual(band, (try driver.find(.{ .id = .named("band") })).rect);
     try driver.click(.{ .id = .named("button") });
     try testing.expectEqual(1, log.clicks);
+}
+
+/// Rows in a box that scrolls, each a view with a tool that a sheet hides
+/// until the pointer is on the row.
+const Rows = struct {
+    pub const Props = struct {};
+
+    const sheet = ".row { height: 40px } .tool { visibility: hidden; width: 20px; height: 20px } .row:hover .tool { visibility: visible }";
+
+    const Row = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Row, ui: *Ui, _: Row.Props) !void {
+            const row = ui.open(.{ .id = .named("row"), .width = .fill, .clickable = true, .classes = &.{.fromName("row")} });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .id = .named("tool"), .background = Bands.yellow, .clickable = true, .classes = &.{.fromName("tool")} }));
+        }
+    };
+
+    pub fn render(_: *Rows, ui: *Ui, _: Rows.Props) !void {
+        const list = ui.open(.{ .id = .named("list"), .width = .fill, .height = .fill, .scroll = .vertical });
+        defer ui.close(list);
+        for (0..20) |index| _ = ui.mount(Row, .{}, .{ .id = .index(index), .width = .fill });
+    }
+};
+
+test "a sheet that shows an element under the pointer lays nothing out, and the wheel that comes with the pointer scrolls" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Rows, .{}, .{ .size = .{ .w = 200, .h = 200 }, .sheet = Rows.sheet });
+    const gpa = testing.allocator;
+    const list: Harness.Target = .{ .id = .named("list") };
+
+    try driver.moveTo(.{ .x = 100, .y = 60 });
+    try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    {
+        const records = try driver.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(1, countColor(records, Bands.yellow));
+    }
+    // The pointer goes to another row and the wheel turns before a frame.
+    try driver.act(&.{
+        .{ .pointer_move = .{ .x = 100, .y = 100 } },
+        .{ .scroll = .{ .position = .{ .x = 100, .y = 100 }, .delta = .{ .x = 0, .y = 30 } } },
+    });
+    try testing.expectEqual(30, (try driver.scrollOffset(list)).y);
+}
+
+test "a hidden element that reaches over the row before it takes no pointer until its row has it" {
+    const over_edge = Rows.sheet ++ ".row { position: relative } .tool { position: absolute; top: -15px; left: 0 }";
+    // A plane keeps the tool in its row's view, which else hands it to the
+    // view around it.
+    inline for (.{ over_edge, over_edge ++ ".tool { transform: perspective(180px) translateZ(0) }" }) |sheet| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Rows, .{}, .{ .size = .{ .w = 200, .h = 200 }, .sheet = sheet });
+        // The end of the second row, under the hidden tool of the third.
+        const over: geometry.Point = .{ .x = 5, .y = 75 };
+        const second: Harness.Target = .{ .id = .named("row"), .in = .index(1) };
+        const third: Harness.Target = .{ .id = .named("row"), .in = .index(2) };
+        try driver.moveTo(over);
+        try testing.expect(driver.window.core.pointer.isOver((try driver.find(second)).key));
+        try driver.moveTo(.{ .x = 5, .y = 90 });
+        try driver.moveTo(over);
+        try testing.expect(driver.window.core.pointer.isOver((try driver.find(third)).key));
+    }
+}
+
+/// A box that hides, where `where` puts it, with a clickable pad of its own
+/// and a view with another.
+const Cover = struct {
+    const Where = enum { plane, stacked_plane, anchored };
+
+    pub const Props = struct { where: Where, hides: *const bool };
+
+    pub fn render(_: *Cover, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const trigger = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } });
+        ui.close(trigger);
+        var box: style.Box = .{ .direction = .row, .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } };
+        switch (props.where) {
+            .plane, .stacked_plane => box.transform = .perspective(180),
+            .anchored => box.position = .{ .anchored = .{ .to = trigger } },
+        }
+        const cover = ui.open(box);
+        defer ui.close(cover);
+        if (props.hides.*) ui.styleVisibility(.hidden);
+        ui.close(ui.open(.{ .id = .named("own"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clickable = true, .position = if (props.where == .stacked_plane) .relative else .static }));
+        _ = ui.mount(Pad, .{}, .{ .id = .named("slot"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 } });
+    }
+
+    const Pad = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Pad, ui: *Ui, _: Pad.Props) !void {
+            ui.close(ui.open(.{ .id = .named("pad"), .width = .fill, .height = .fill, .clickable = true }));
+        }
+    };
+};
+
+/// The key of the element that takes the pointer at `at`.
+fn keyAt(core: *const Core, at: geometry.Point) ?Tape.Key {
+    return hit.keyOf(core, hit.find(core, at, .pointer) orelse return null);
+}
+
+test "a box that hides keeps the pointer from its elements and from a view in it, in a plane and in an open anchored element" {
+    for (std.enums.values(Cover.Where)) |where| {
+        var hides = false;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Cover, .{ .where = where, .hides = &hides }, .{ .size = .{ .w = 200, .h = 200 } });
+        for ([_]bool{ false, true }) |is_hidden| {
+            hides = is_hidden;
+            driver.window.invalidate();
+            try driver.settle();
+            for ([_]Harness.Target{ .{ .id = .named("own") }, .{ .id = .named("pad") } }) |target| {
+                const found = try driver.find(target);
+                try testing.expectEqual(!is_hidden, keyAt(&driver.window.core, found.center()) == found.key);
+            }
+        }
+    }
+}
+
+/// Two boxes at one place, the first of them above the second by its
+/// `z-index`, and a paragraph with a link that wraps, in a view that hides
+/// another box.
+const Beside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Beside, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(page);
+        {
+            const words = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+            defer ui.closeParagraph(words);
+            ui.styleText(.{ .size = 16 });
+            ui.write("aaa ", .{});
+            const link = ui.open(.{ .id = .named("link"), .clickable = true });
+            defer ui.close(link);
+            ui.write("bbb ccc", .{});
+        }
+        for ([_]Tape.Id{ .named("above"), .named("below") }, [_]i32{ 1, 0 }) |id, level| ui.close(ui.open(.{
+            .id = id,
+            .position = .absolute,
+            .inset = &.{ .top = .{ .fixed = 100 }, .left = .{ .fixed = 0 } },
+            .width = .{ .fixed = 40 },
+            .height = .{ .fixed = 40 },
+            .z_index = level,
+            .clickable = true,
+        }));
+        const hidden = ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } });
+        defer ui.close(hidden);
+        ui.styleVisibility(.hidden);
+    }
+};
+
+test "a view that hides an element is hit in the order it paints, and an inline box in it on each of its lines" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Beside, .{}, .{ .size = .{ .w = 200, .h = 200 } });
+    const core = &driver.window.core;
+    try testing.expectEqual((try driver.find(.{ .id = .named("above") })).key, keyAt(core, .{ .x = 20, .y = 120 }));
+    const link = (try driver.find(.{ .id = .named("link") })).key;
+    try testing.expectEqual(link, keyAt(core, .{ .x = 40, .y = 8 }));
+    try testing.expectEqual(link, keyAt(core, .{ .x = 10, .y = 24 }));
 }
 
 /// A band hidden by its body, holding a view whose elements show where they
