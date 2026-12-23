@@ -26,6 +26,7 @@ const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const scene_fragments = @import("scene/fragments.zig");
+const css_fragments = @import("layout/fragments.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const text_element = @import("text/element.zig");
@@ -2448,6 +2449,7 @@ fn paintStacked(
     scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
     try position.plan(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
+    if (planes and broken) try scene_fragments.repeatPlanes(gpa, tape, scratch, &scene.spatial.items[index]);
     const view = &scene.segments.items[index];
     if (view.stacking.stickies == null) {
         const made = try gpa.create(std.ArrayList(Stacking.StickyRun));
@@ -2463,7 +2465,7 @@ fn paintStacked(
     }
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
-    const contexts = if (planes) tape.declaredTransforms().len else 0;
+    const contexts = if (planes) scene.spatial.items[index].contexts.capacity else 0;
     const reserve: Reserve = .{ .records = nodes.len + tape.decors.items.len + contexts, .runs = runs, .stickies = scratch.stickies.items.len };
     try reserve.ready(gpa, view);
     const spatial = if (planes) &scene.spatial.items[index] else {};
@@ -2532,15 +2534,14 @@ fn paintStacked(
         }
         if (is_held) {
             try paintHeldStep(scene, gpa, system, frame, tape, view, held, spatial, segments, step);
+            if (broken) try reserve.readyMore(gpa, view);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
             continue;
         }
         const drawn: ?Rect = switch (step.kind) {
             .own => if (broken) drawn: {
-                const drawn = try scene_fragments.paintOwn(scene, gpa, system, frame, tape, out, out_index, true, segments, step.index, step.alpha);
-                // The cuts it opened took the room of the steps' runs.
-                try out.clips.ensureUnusedCapacity(gpa, reserve.runs);
-                try out.stacking.sources.ensureUnusedCapacity(gpa, reserve.runs);
+                const drawn = try scene_fragments.paintOwn(scene, gpa, system, frame, tape, .{ .segment = out }, out_index, segments, step.index, step.alpha);
+                try reserve.readyMore(gpa, out);
                 break :drawn drawn;
             } else drawn: {
                 const rect = try paintOwn(scene, gpa, system, frame, tape, out, out_index, true, segments, step.index, step.alpha);
@@ -2639,7 +2640,7 @@ fn paintStacked(
             },
             .plane_open => drawn: {
                 if (!planes) unreachable;
-                try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index);
+                try (if (broken) scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index));
                 inner_plane = step.index;
                 break :drawn null;
             },
@@ -2696,6 +2697,14 @@ const Reserve = struct {
             segment.stacking.stickies = made;
         }
         try segment.stacking.stickies.?.ensureTotalCapacity(gpa, reserve.stickies);
+    }
+
+    /// Makes room in `segment` for the runs of every step again, once the cuts
+    /// of a broken box took some of it.
+    fn readyMore(reserve: Reserve, gpa: Allocator, segment: *Segment) Allocator.Error!void {
+        try segment.clips.ensureUnusedCapacity(gpa, reserve.runs);
+        try segment.stacking.sources.ensureUnusedCapacity(gpa, reserve.runs);
+        try segment.stacking.stickies.?.ensureUnusedCapacity(gpa, reserve.stickies);
     }
 };
 
@@ -3050,7 +3059,10 @@ fn paintHeldStep(
     const scratch = tape.positionScratch().?;
     switch (step.kind) {
         .own => {
-            _ = try paintOwn(scene, gpa, system, frame, tape, held, spatial.segment, false, segments, step.index, step.alpha);
+            _ = if (tape.columnScratch() != null)
+                try scene_fragments.paintOwn(scene, gpa, system, frame, tape, .{ .segment = held, .view = view, .spatial = spatial }, spatial.segment, segments, step.index, step.alpha)
+            else
+                try paintOwn(scene, gpa, system, frame, tape, held, spatial.segment, false, segments, step.index, step.alpha);
             forgetHeld(tape, step.index);
         },
         .open => {
@@ -3079,8 +3091,8 @@ fn paintHeldStep(
             closed.end_run = @intCast(spatial.runs.items.len);
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
-        .plane_open => try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
-        .plane_close => closePlane(tape, held, spatial, step.index),
+        .plane_open => if (tape.columnScratch() != null) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
+        .plane_close => if (tape.columnScratch() != null) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index),
         .top, .lift_open, .lift_close, .forward => unreachable,
     }
 }
@@ -6543,6 +6555,9 @@ pub const Plane = struct {
     is_collapsed: bool = false,
 
     pub const none = std.math.maxInt(u32);
+    /// Marks in `Tape.Transform.plane` the plane of the last fragment of an
+    /// element that has more than one, once they are painted.
+    pub const broken_mark: u32 = 1 << 31;
 
     /// The matrix that takes a point of the plane's records, with z = 0, to
     /// the coordinates of the plane around it, or for a plane with none
@@ -6661,6 +6676,9 @@ pub const Spatial = struct {
     /// whatever reads a record in the view's segment leaves it alone, and
     /// `looks.apply` finds it here.
     looks: std.ArrayList(HeldLook) = .empty,
+    /// For a tape with columns, what fragment each plane draws, by the index
+    /// of the plane.
+    fragments: std.ArrayList(PlaneFragment) = .empty,
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
     order: space.Order = .empty,
@@ -6676,9 +6694,36 @@ pub const Spatial = struct {
         spatial.half_planes.deinit(gpa);
         spatial.clip_runs.deinit(gpa);
         spatial.looks.deinit(gpa);
+        spatial.fragments.deinit(gpa);
         spatial.order.deinit(gpa);
         spatial.* = undefined;
     }
+};
+
+/// What a plane of a tape with columns draws of its element.
+pub const PlaneFragment = struct {
+    /// The plane of the element's fragment before this one, or `none`.
+    before: u32 = Plane.none,
+    /// The column that it draws, or null for all of them.
+    spot: ?css_fragments.Spot = null,
+
+    /// The planes of the element whose 3D record names `plane`, from that of
+    /// its last fragment back.
+    pub fn of(fragments: []const PlaneFragment, plane: u32) Iterator {
+        return .{ .fragments = fragments, .at = if (plane == Plane.none) Plane.none else plane & ~Plane.broken_mark };
+    }
+
+    pub const Iterator = struct {
+        fragments: []const PlaneFragment,
+        at: u32,
+
+        pub fn next(planes: *Iterator) ?u32 {
+            const at = planes.at;
+            if (at == Plane.none) return null;
+            planes.at = if (at < planes.fragments.len) planes.fragments[at].before else Plane.none;
+            return at;
+        }
+    };
 };
 
 /// The record of an element with a look inside a plane.
@@ -6755,7 +6800,7 @@ noinline fn paintSpatial(
     // declaration order, where a scroll moves this segment's runs by their
     // indices again.
     if (isUnmarkedBroken(tape)) try tape.markRoundClip(gpa);
-    const is_stacked = tape.declaredPositions().len != 0 or tape.hasRoundClip() or hasLifts(scene, tape);
+    const is_stacked = tape.declaredPositions().len != 0 or tape.hasRoundClip() or hasLifts(scene, tape) or tape.columnScratch() != null;
     if (is_stacked) {
         _ = try readyPositions(tape);
     } else {
@@ -6787,9 +6832,10 @@ noinline fn paintSpatial(
     spatial.planes.clearRetainingCapacity();
     spatial.runs.clearRetainingCapacity();
     spatial.contexts.clearRetainingCapacity();
+    spatial.fragments.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
     if (is_stacked) {
-        if (tape.columnScratch() != null) try paintBrokenPlanes(scene, gpa, system, frame, tape, index, segments) else try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
+        if (tape.columnScratch() != null) try paintBrokenPlanes(scene, gpa, system, frame, tape, index, segments, spatial) else try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
     } else {
         try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     }
@@ -6807,8 +6853,11 @@ noinline fn paintBrokenPlanes(
     tape: *Tape,
     index: u32,
     segments: []const u32,
+    spatial: *Spatial,
 ) @TypeOf(system.*).Error!void {
-    return paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
+    try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
+    tape.positionScratch().?.is_planned = true;
+    scene_fragments.endPlanes(tape, spatial);
 }
 
 /// Works out which elements of `tape` that declare something of CSS's 3D
@@ -7178,7 +7227,7 @@ fn forgetPlanes(gpa: Allocator, tape: *Tape, spatial: *Spatial) Allocator.Error!
 /// in the view's coordinates, from the rectangles layout gave the element
 /// and the elements around it, and its transform is the one `animations`
 /// says the element shows.
-fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
+pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
     const declared = &tape.declaredTransforms()[index];
     const rect = animation.referenceBox(tape, declared.*);
     const plane: u32 = @intCast(spatial.planes.items.len);
@@ -7219,7 +7268,7 @@ fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatia
 
 /// Closes the run of the plane of 3D record `index` of `tape`, and measures
 /// what the plane draws of its own.
-fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u32) void {
+pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u32) void {
     const declared = tape.declaredTransforms()[index];
     const plane = &spatial.planes.items[declared.plane];
     const run = &spatial.runs.items[plane.run];
@@ -7447,9 +7496,22 @@ pub fn movePlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) A
 pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) bool {
     if (index >= scene.spatial.items.len) return false;
     const spatial = &scene.spatial.items[index];
-    if (plane >= spatial.planes.items.len) return false;
+    if (plane >= spatial.planes.items.len) return setFragments(spatial, plane, transform);
     spatial.planes.items[plane].transform = transform;
     return true;
+}
+
+/// `setPlane` for an element that is broken, which has a plane for each of
+/// its fragments.
+noinline fn setFragments(spatial: *Spatial, plane: u32, transform: space.Mat4) bool {
+    @branchHint(.cold);
+    const planes = spatial.planes.items;
+    var fragments = PlaneFragment.of(spatial.fragments.items, plane);
+    while (fragments.next()) |at| {
+        if (at >= planes.len) return false;
+        planes[at].transform = transform;
+    }
+    return plane != Plane.none;
 }
 
 /// Sorts the contexts of the view whose segment is `index` again, after

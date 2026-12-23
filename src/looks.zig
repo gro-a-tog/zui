@@ -180,7 +180,8 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
     const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;
     const decor = resolveDecor(base, target, state);
-    const is_changed = scene.repaint(&core.scene.segments.items[held], record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
+    const segment = &core.scene.segments.items[held];
+    const is_changed = scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha) orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
     if (is_changed) scene.damageHeld(&core.scene, index, held);
     return is_changed;
 }

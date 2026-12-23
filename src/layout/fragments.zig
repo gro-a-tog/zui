@@ -190,8 +190,16 @@ pub const Cut = struct {
     /// The rows of boxes being placed, and their boxes.
     bands: std.ArrayList(Band) = .empty,
     items: std.ArrayList(Item) = .empty,
+    /// The column whose part of a transformed box paint draws, or null while
+    /// it draws every column.
+    shown: ?Spot = null,
+    /// What each step of paint that opens or closes a plane goes on to draw,
+    /// and how many of them it has taken.
+    turns: std.ArrayList(Turn) = .empty,
+    turned: usize = 0,
 
     pub fn deinit(cut: *Cut, gpa: Allocator) void {
+        cut.turns.deinit(gpa);
         cut.places.deinit(gpa);
         cut.pieces.deinit(gpa);
         cut.broken.deinit(gpa);
@@ -214,6 +222,45 @@ pub const Cut = struct {
         return cut.pieces.items[range[0]..range[1]];
     }
 };
+
+/// One column of a container.
+pub const Spot = struct {
+    flow: u32,
+    column: u32,
+
+    /// Whether column `column` of container `flow` is this one or stands in it.
+    pub fn holds(spot: Spot, columns: *const css_columns.Scratch, flow: u32, column: u32) bool {
+        return columnIn(columns, flow, column, spot.flow) == spot.column;
+    }
+};
+
+/// A step of paint that opens or closes a plane: the column that it draws from
+/// there on, and whether the plane is that of one fragment.
+pub const Turn = struct { spot: ?Spot, is_fragment: bool = false };
+
+/// The column of container `around` that column `column` of container `flow`
+/// stands in, or null where it stands in none.
+pub fn columnIn(columns: *const css_columns.Scratch, flow: u32, column: u32, around: u32) ?u32 {
+    const all = columns.all();
+    var at = flow;
+    var k = column;
+    while (at != none) {
+        if (at == around) return k;
+        k = all[at].rows.items[all[at].columns.items[k].row].outer;
+        at = columns.cut.places.items[all[at].node].flow;
+    }
+    return null;
+}
+
+/// Where the cut placed element `n`, or for one that it placed with the lines
+/// or the box around it, that.
+pub fn placeOf(tape: *const Tape, n: u32) Place {
+    const places = tape.layout_scratch.?.columns.?.cut.places.items;
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (!places[at].isSet() and !places[at].is_line) : (at = parents[at]) if (at == 0) return .{};
+    return places[at];
+}
 
 fn orderFragment(n: u32, fragment: Fragment) std.math.Order {
     return std.math.order(n, fragment.node);
@@ -2951,11 +2998,7 @@ fn staticHolder(tape: *const Tape, n: u32) u32 {
 
 /// The container whose flow element `n` is in, or `none`.
 fn flowAround(tape: *const Tape, n: u32) u32 {
-    const places = tape.layout_scratch.?.columns.?.cut.places.items;
-    const parents = tape.nodes.items(.parent);
-    var at = n;
-    while (!places[at].isSet() and !places[at].is_line) : (at = parents[at]) if (at == 0) return none;
-    return places[at].flow;
+    return placeOf(tape, n).flow;
 }
 
 /// The last column of the nearest box that clips element `n`, or `n` itself,
@@ -3286,23 +3329,47 @@ fn finishLines(tape: *Tape, n: u32, from: Point) void {
     }
 }
 
+/// Whether something of element `n` stands in column `spot`.
+pub fn isIn(tape: *const Tape, n: u32, spot: Spot) bool {
+    const place = placeOf(tape, n);
+    if (place.flow == none) return true;
+    for (place.first..place.last + 1) |k| if (spot.holds(tape.columnScratch().?, place.flow, @intCast(k))) return true;
+    return false;
+}
+
+/// The fragment of element `n` in column `spot`, or null where the element is
+/// not broken.
+pub fn fragmentIn(tape: *const Tape, n: u32, spot: Spot) ?Rect {
+    const columns = tape.columnScratch().?;
+    for (columns.cut.fragmentsOf(n)) |fragment| if (spot.holds(columns, fragment.flow, fragment.column)) return fragment.rect;
+    return null;
+}
+
 /// Whether `point`, in the coordinates of `tape`, is on element `n` in one of
-/// the columns it stands in, or on a line of one that is an inline box.
-pub noinline fn isOn(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
-    const cut = &tape.columnScratch().?.cut;
+/// the columns it stands in, or on a line of one that is an inline box. With
+/// `spot`, only what stands in that column is there.
+pub noinline fn isOn(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bool {
+    const columns = tape.columnScratch().?;
+    const cut = &columns.cut;
     const rects = tape.nodes.items(.rect);
     const broken = cut.fragmentsOf(n);
     if (broken.len != 0) {
-        for (broken) |fragment| if (holds(fragment.rect, point)) return true;
+        for (broken) |fragment| {
+            if (spot) |shown| if (!shown.holds(columns, fragment.flow, fragment.column)) continue;
+            if (holds(fragment.rect, point)) return true;
+        }
         return false;
     }
+    if (spot) |shown| if (!isIn(tape, n, shown)) return false;
     const paragraphs = tape.paragraphScratch() orelse return holds(rects[n], point);
     const lines = paragraphs.fragmentsOf(tape, n) orelse return holds(rects[n], point);
     const box = rects[lines.paragraph];
     const padding = tape.nodes.items(.layout)[lines.paragraph].padding;
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
-        const by: Point = if (pieceAround(tape, lines.paragraph, padding.top + (fragment.rect.y + fragment.rect.h / 2) / scale, scale)) |piece| piece.by else .{};
+        const piece = pieceAround(tape, lines.paragraph, padding.top + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
+        if (spot) |shown| if (piece) |held| if (!shown.holds(columns, placeOf(tape, n).flow, held.column)) continue;
+        const by: Point = if (piece) |held| held.by else .{};
         const corner: Point = .{ .x = box.x + padding.left + by.x, .y = box.y + padding.top + by.y };
         if (holds(@TypeOf(lines).rectOf(fragment, corner, lines.at, scale), point)) return true;
     }
