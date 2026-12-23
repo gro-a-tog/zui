@@ -376,11 +376,12 @@ test "a plain text is cut at the exact width of its block, and not at its whole 
         pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
             const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
             defer ui.close(outer);
-            ui.write("aaa bb", .{});
+            // A line that fits whole within a pixel is cut nowhere.
+            ui.write("aaa bb aaa bb", .{});
         }
     };
     const sheet = ".outer { font-size: 16px; white-space: normal; letter-spacing: 0.05px; width: ";
-    inline for (.{ .{ "48.4px }", 1 }, .{ "48.2px }", 2 } }) |case| {
+    inline for (.{ .{ "48.4px }", 2 }, .{ "48.2px }", 4 } }) |case| {
         var window: Window = try .init(testing.allocator, testing.io, Plain, .{}, .{ .sheet = sheet ++ case[0] });
         defer window.deinit();
         try window.frame();
