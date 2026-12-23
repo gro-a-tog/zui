@@ -522,22 +522,21 @@ pub fn run(
     }
 
     var size: geometry.Size = undefined;
-    if (scratch.outs.items.len == 0) {
+    if (scratch.is_cut) {
+        @branchHint(.unlikely);
+        size = try runCut(Error, scratch, tape, space, context, leafSize) orelse return .{};
+    } else if (scratch.outs.items.len == 0) {
         // Through a leaf type of its own, so that the passes keep the one caller
         // with `context` that LLVM inlines: a second costs the benchmark's text
         // scene about 2,000 instructions a frame, on tapes that position nothing.
         const Leaf = Whole(Error, @TypeOf(context), leafSize);
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
-        if (scratch.is_cut) if (try cutInFlow(tape, space.scale)) return size;
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
-        if (scratch.is_cut) if (try cutInFlow(tape, space.scale)) return size;
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        if (scratch.is_cut)
-            try placeCut(Error, scratch, tape, space, context, leafSize)
-        else for (scratch.outs.items) |n| try placeOut(.in_view, Error, scratch, tape, n, space, context, leafSize);
+        for (scratch.outs.items) |n| try placeOut(.in_view, Error, scratch, tape, n, space, context, leafSize);
         try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
@@ -551,29 +550,30 @@ pub fn run(
     return size;
 }
 
-/// Cuts what is in flow in the columns of `tape`, before what is out of flow
-/// takes its place from it. Returns whether the passes have to run again.
-noinline fn cutInFlow(tape: *Tape, scale: f32) Allocator.Error!bool {
-    try fragments.cutFlow(tape, scale, &.{});
-    const columns = tape.layout_scratch.?.columns.?;
-    return columns.is_changed and !columns.is_last;
-}
-
-/// Places each element that is out of flow in a tape with columns, and cuts
-/// it before the next, which may stand in it. Out of line, so that a tape
-/// with no columns asks for none at each element.
-noinline fn placeCut(
+/// Lays out a tape with columns: what is in flow, which is cut before what is
+/// out of flow takes its place from it, and then each element out of flow,
+/// cut before the next, which may stand in it. Returns the root's size with
+/// its margins, or null where the passes have to run again.
+noinline fn runCut(
     comptime Error: type,
     scratch: *Scratch,
     tape: *Tape,
     space: layout.Space,
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
-) Error!void {
+) Error!?geometry.Size {
+    try gather(scratch, tape, 0);
+    const size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
+    try fragments.cutFlow(tape, space.scale, &.{});
+    const columns = tape.layout_scratch.?.columns.?;
+    if (columns.is_changed and !columns.is_last) return null;
+    moveRelative(scratch, tape, 0, @intCast(tape.nodes.len), space);
     for (scratch.outs.items) |n| {
         try placeOut(.in_columns, Error, scratch, tape, n, space, context, leafSize);
         try cutOut(scratch, tape, n, space);
     }
+    try hideCutAway(scratch, tape);
+    return size;
 }
 
 /// Cuts element `n`, which is out of flow and placed, in the columns that

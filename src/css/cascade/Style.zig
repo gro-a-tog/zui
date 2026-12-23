@@ -2481,11 +2481,13 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 }
 
 /// What the rare layout record of an element of this style holds past its
-/// fields, with the insets of `placement`, or null for none.
-fn recordLengths(s: *const Style, placement: *const Placement) ?style.Lengths {
+/// fields, with the insets of `placement`, written into `arena`, or null for
+/// none. Out of line, so that an element with neither keeps no room for it.
+noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
     const inset = placement.offsets();
     if (s.lengths == null and std.meta.eql(inset, geometry.Edges{})) return null;
-    var result: style.Lengths = if (s.lengths) |found| found.* else .{};
+    const result = try arena.create(style.Lengths);
+    result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
     if (s.table) |table| if (table.columns) |columns| {
         result.columns = columns.declared(s.column_gap, s.row_gap);
@@ -2563,11 +2565,11 @@ pub fn nextRecords(
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
-    const lengths = s.recordLengths(placement);
+    const lengths = if (s.lengths == null and !s.hasRare(.placement)) null else try s.recordLengths(arena, placement);
     if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node })) {
         result.flexbox = flexbox;
         if (lengths) |found| {
-            result.lengths = try Records.copyOne(arena, found);
+            result.lengths = found;
             // A container of columns starts a formatting context, as `Tape` has it.
             if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
         }
