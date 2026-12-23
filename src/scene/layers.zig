@@ -206,8 +206,7 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     const image, const found = find(pictures, layer.image);
     if (found == .missing) return null;
     var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
-    if (layer.repeat_x == .round) tile.w = rounded(area.w, tile.w);
-    if (layer.repeat_y == .round) tile.h = rounded(area.h, tile.h);
+    if (layer.repeat_x == .round or layer.repeat_y == .round) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
     if (!(tile.w > 0 and tile.h > 0)) return null;
 
     const position: geometry.Point = .{
@@ -421,6 +420,19 @@ pub fn tileSize(size: style.paint.LayerSize, intrinsic: ?geometry.Size, area: ge
 /// tiles smaller than a pixel show no more than their colors.
 fn coarsened(length: f32, pixel: f32) f32 {
     return if (length < pixel) length * @ceil(pixel / length) else length;
+}
+
+/// The tile of `layer` with each side that `round` repeats scaled to fit
+/// `area`. An `auto` side beside one keeps the tile's ratio
+/// (css-backgrounds-3 §2.9).
+fn roundedTile(layer: Background, tile: geometry.Size, area: geometry.Size) geometry.Size {
+    var fitted = tile;
+    if (layer.repeat_x == .round) fitted.w = rounded(area.w, tile.w);
+    if (layer.repeat_y == .round) fitted.h = rounded(area.h, tile.h);
+    if (layer.size != .size or !(tile.w > 0 and tile.h > 0)) return fitted;
+    if (layer.repeat_y != .round and layer.size.size.height == .auto) fitted.h = tile.h * fitted.w / tile.w;
+    if (layer.repeat_x != .round and layer.size.size.width == .auto) fitted.w = tile.w * fitted.h / tile.h;
+    return fitted;
 }
 
 /// A tile's length made to fit a whole number of times into `area`, as
@@ -1347,6 +1359,17 @@ const Layered = struct {
         ui.close(ui.open(.{ .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .backgrounds = props.layers.* }));
     }
 };
+
+test roundedTile {
+    const area: geometry.Size = .{ .w = 100, .h = 100 };
+    const tile: geometry.Size = .{ .w = 24, .h = 60 };
+    try testing.expectEqual(geometry.Size{ .w = 25, .h = 62.5 }, roundedTile(.{ .image = .none, .repeat_x = .round }, tile, area));
+    try testing.expectEqual(geometry.Size{ .w = 20, .h = 50 }, roundedTile(.{ .image = .none, .repeat_y = .round }, tile, area));
+    try testing.expectEqual(geometry.Size{ .w = 25, .h = 50 }, roundedTile(.{ .image = .none, .repeat_x = .round, .repeat_y = .round }, tile, area));
+    // A side with a length keeps it.
+    const given: style.paint.LayerSize = .{ .size = .{ .height = .{ .length = .pixels(60) } } };
+    try testing.expectEqual(geometry.Size{ .w = 25, .h = 60 }, roundedTile(.{ .image = .none, .repeat_x = .round, .size = given }, tile, area));
+}
 
 test "a picture in a background layer wakes its view when it arrives" {
     const gpa = testing.allocator;
