@@ -2524,7 +2524,12 @@ const Walk = struct {
             walk.state.is_after_span = false;
             if (line[0] > (if (i == 0) all.top else all.of(i - 1, walk.scale)[1]) + tolerance and !walk.state.is_whole) {
                 // A float left the line no room higher up (CSS 2.2 §9.5).
-                const under = walk.underFloat(line[0], .{ .bottom = line[0] + by, .column = column });
+                var under = walk.underFloat(line[0], .{ .bottom = line[0] + by, .column = column });
+                while (under.bottom > walk.endOf(under.column) - tolerance) {
+                    walk.noteShortage(under.bottom + height - walk.endOf(under.column));
+                    under.column = try walk.next(under.column, under.bottom);
+                    walk.state.best = null;
+                }
                 if (under.column != column or under.bottom > line[0] + by + tolerance) {
                     if (i != first) try pieces.append(walk.gpaOf(), .{ .node = n, .first = first, .end = i, .flow = walk.state.flow, .column = column, .by = .{ .y = by }, .top = all.top });
                     column = under.column;
@@ -3739,6 +3744,8 @@ test "a float in a paragraph goes with the lines around it, and the lines that i
         .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 90 } }, .pieces = &.{ .{ 0, 1, 1 }, .{ 1, 3, 2 } }, .float = .{ 0, 1 } },
         // The widows take the third line over, and the float beside it.
         .{ .props = .{ .before = "aaaa bbbb cccc dddd eeee ", .after = "ffff gggg hhhh", .float = .{ 0, 10 } }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } }, .float = .{ 1, 1 } },
+        // The float ends where a column does, and the lines go to the next.
+        .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 120 } }, .pieces = &.{.{ 0, 3, 2 }}, .float = .{ 0, 1 } },
         // The two lines above the break have all of the width, since the
         // float that they went around has no room beside them.
         .{ .props = .{ .before = "aaaa bbbb ", .after = "cccc dddd eeee ffff gggg hhhh", .float = .{ 50, 50 }, .avoids = true }, .pieces = &.{ .{ 0, 3, 0 }, .{ 3, 5, 1 } }, .float = .{ 1, 1 } },
