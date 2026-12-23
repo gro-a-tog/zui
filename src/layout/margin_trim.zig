@@ -3,7 +3,6 @@
 //! them out of a copy of the tape before the passes of layout run on it.
 
 const std = @import("std");
-const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 
 /// Sets to zero each margin in the records of `tape` that `margin-trim`

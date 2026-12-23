@@ -99,11 +99,11 @@ fn valueOf(buffer: []u8, kind: Kind, value: []const u8) ?[]const u8 {
             const size = std.fmt.parseFloat(f32, number) catch return null;
             if (size == 0 and kind == .nonzero_dimension) return null;
             const unit = if (number.len < value.len and value[number.len] == '%') "%" else "px";
-            return std.fmt.bufPrint(buffer, "{d}{s}", .{ size, unit }) catch null;
+            return std.mem.print(buffer, "{d}{s}", .{ size, unit }) catch null;
         },
         .pixels => {
             const size = std.fmt.parseInt(u16, leadingNumber(value), 10) catch return null;
-            return std.fmt.bufPrint(buffer, "{d}px", .{size}) catch null;
+            return std.mem.print(buffer, "{d}px", .{size}) catch null;
         },
         .color => return if (value.len == 0 or value.len > buffer.len or std.mem.findAny(u8, value, ";{}") != null) null else value,
         .alignment => return oneOf(value, &.{ "left", "right", "center", "justify" }),
