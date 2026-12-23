@@ -5228,12 +5228,12 @@ fn Pass(
                         .baseline => offset = if (axis == .vertical)
                             line.ascent - before - (if (mirror) size - pass.whole.ascentOf(c) else pass.whole.ascentOf(c))
                         else
-                            crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
+                            pass.whole.edgeOffset(n, first, c, line_start + before, size, free, bounds, mirror),
                         .last_baseline => if (axis == .vertical) {
                             const descent = if (mirror) size - pass.whole.descentOf(c) else pass.whole.descentOf(c);
                             offset = line_size - line.last_descent - before - size + descent;
                         } else {
-                            offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free);
+                            offset = pass.whole.edgeOffset(n, first, c, line_start + before, size, free, bounds, mirror);
                         },
                         else => offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
                     }
@@ -5242,6 +5242,42 @@ fn Pass(
                 axis.extent(rect).* = size;
                 axis.position(rect).* = if (mirror) bounds.start + bounds.start + bounds.inner - at - size else at;
             }
+        }
+
+        /// How far item `c` of column `n`, `size` wide, goes across its line
+        /// from `start`, with `free` room beside it, for an alignment by
+        /// baseline. Across a column an item has its baseline at its left
+        /// edge (css-align-3 §9.1), so those of the line from `first` that
+        /// align as `c` does share one, as far from the edge they align to
+        /// as one of them has it (css-flexbox-1 §8.3). Moves the ones before
+        /// `c` when it is that one. Out of line, as few columns align so.
+        noinline fn edgeOffset(pass: *const Self, n: usize, first: Items, c: usize, start: f32, size: f32, free: f32, bounds: Bounds, mirror: bool) f32 {
+            const columns = pass.columns;
+            const alignment = columns.alignOf(n, c);
+            const own = crossOffset(.horizontal, alignment, columns.rareLayoutOf(n), columns.rareLayoutOf(c), free);
+            const x = if (mirror) bounds.start + bounds.start + bounds.inner - start - own - size else start + own;
+            var items = first;
+            const before = while (items.next()) |e| {
+                if (e == c) return own;
+                if (pass.sharesEdge(n, e, alignment)) break e;
+            } else return own;
+            const shared = columns.rect[before].x;
+            const edge = if ((alignment == .baseline) != mirror) @max(shared, x) else @min(shared, x);
+            if (edge != shared) {
+                columns.rect[before].x = edge;
+                while (items.next()) |e| {
+                    if (e == c) break;
+                    if (pass.sharesEdge(n, e, alignment)) columns.rect[e].x = edge;
+                }
+            }
+            return own + if (mirror) x - edge else edge - x;
+        }
+
+        /// Whether item `e` of column `n` aligns by `alignment`, which an auto
+        /// margin across keeps it from (css-flexbox-1 §8.1).
+        fn sharesEdge(pass: *const Self, n: usize, e: usize, alignment: style.AlignCross) bool {
+            const margin = pass.columns.rareLayoutOf(e).margin;
+            return pass.columns.alignOf(n, e) == alignment and margin.left != .auto and margin.right != .auto;
         }
 
         /// `value` within the limits of item `c` across a line, those that
@@ -9091,6 +9127,37 @@ test "a baseline across a column is flex-start, and a last one flex-end (css-fle
 
     try std.testing.expectEqual(90, tape.nodes.items(.rect)[@backingInt(first)].x);
     try std.testing.expectEqual(0, tape.nodes.items(.rect)[@backingInt(last)].x);
+}
+
+test "items that align by baseline across a column share their left edges (css-flexbox-1 §8.3, css-align-3 §9.1)" {
+    // The left margin and the width of each of three items, the second of
+    // which does not align so, and where the first and the last stand.
+    const cases = [_]struct { is_rtl: bool = false, wrap: style.FlexWrap = .nowrap, align_self: style.AlignSelf = .baseline, items: [3][2]f32, first: f32, last: f32 }{
+        .{ .items = .{ .{ 5, 10 }, .{ 20, 10 }, .{ 8, 40 } }, .first = 8, .last = 8 },
+        .{ .items = .{ .{ 8, 10 }, .{ 20, 10 }, .{ 5, 40 } }, .first = 8, .last = 8 },
+        .{ .is_rtl = true, .items = .{ .{ 0, 10 }, .{ 0, 90 }, .{ 0, 40 } }, .first = 60, .last = 60 },
+        .{ .is_rtl = true, .items = .{ .{ 0, 40 }, .{ 0, 90 }, .{ 0, 10 } }, .first = 60, .last = 60 },
+        .{ .wrap = .wrap_reverse, .items = .{ .{ 0, 10 }, .{ 0, 20 }, .{ 0, 40 } }, .first = 60, .last = 60 },
+        .{ .align_self = .last_baseline, .items = .{ .{ 0, 10 }, .{ 0, 90 }, .{ 0, 40 } }, .first = 60, .last = 60 },
+        .{ .is_rtl = true, .align_self = .last_baseline, .items = .{ .{ 5, 10 }, .{ 20, 10 }, .{ 8, 40 } }, .first = 8, .last = 8 },
+    };
+    for (cases) |case| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const box: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .wrap = case.wrap, .align_cross = .center };
+        const root = try append(&tape, .box, null, box);
+        if (tape.rare_layouts.items.len == 0) try tape.appendRareLayout(std.testing.allocator, .init(0, box), null);
+        tape.rare_layouts.items[0].is_rtl = case.is_rtl;
+        var items: [3]Tape.Node = undefined;
+        for (&items, case.items, 0..) |*item, declared, i| {
+            item.* = try append(&tape, .box, root, boxOf(declared[1], 10, .{ .margin = .{ .left = .{ .fixed = declared[0] } }, .align_self = if (i == 1) .auto else case.align_self }));
+        }
+
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+        try std.testing.expectEqual(case.first, tape.nodes.items(.rect)[@backingInt(items[0])].x);
+        try std.testing.expectEqual(case.last, tape.nodes.items(.rect)[@backingInt(items[2])].x);
+    }
 }
 
 /// Texts, one for each leaf in declaration order, that each wrap to as
