@@ -1228,6 +1228,7 @@ test {
     _ = Atlas;
     _ = LineCache;
     _ = bidi;
+    _ = @import("text/cursive.zig");
     _ = @import("text/element.zig");
     _ = @import("text/segment_break.zig");
     _ = @import("text/system.zig");

@@ -26,6 +26,7 @@ const line_break = @import("line_break.zig");
 const LineCache = @import("LineCache.zig");
 const autospace = @import("autospace.zig");
 const hanging = @import("hanging.zig");
+const cursive = @import("cursive.zig");
 const emphasis = @import("emphasis.zig");
 const spacing = @import("spacing.zig");
 const text_system = @import("system.zig");
@@ -1540,7 +1541,7 @@ fn buildParagraph(
         const run = if (unit.pseudo != .none) typographic.runOf(tape, declared, firsts.?, unit) else tape.texts.items[payloads[first + unit.element]];
         var end = u + 1;
         var item_end = unit.text_end;
-        while (end < shaped.units.items.len and canJoin(tape, shaped, edges.items, opportunities.items, first, end)) : (end += 1) {
+        while (end < shaped.units.items.len and canJoin(tape, shaped, edges.items, opportunities.items, byte_levels, first, end)) : (end += 1) {
             // Two parts of one run in two looks shape apart.
             if (shaped.units.items[end].pseudo != unit.pseudo and !try typographic.joinsLetter(system, gpa, tape, declared, firsts.?, shaped, end, scale)) break;
             item_end = shaped.units.items[end].text_end;
@@ -1552,11 +1553,17 @@ fn buildParagraph(
             // too, and with a second caller LLVM kept it out of line here,
             // which cost a paragraph shaped again about 90 instructions an
             // item.
-            const ref = if (run.spacing != .none or unit.pseudo != .none)
+            const joins: cursive.Joins = if (byte_levels.len != 0 and shaped.units.items.len > 1)
+                joinsOf(shaped, edges.items, byte_levels, unit.text_start, item_end)
+            else
+                .{};
+            const ref = if (!joins.isNone())
+                try shapeJoined(system, gpa, tape, paragraphs, declared, firsts, unit, run, bytes, scale, levels, joins)
+            else if (run.spacing != .none or unit.pseudo != .none)
                 try shapeSpaced(system, gpa, tape, declared, firsts, unit, run, bytes, scale, opportunities.items, levels)
             else
                 try @call(.always_inline, @TypeOf(system.*).item, .{ system, gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels });
-            const glyphs = system.lines.at(ref).glyphs;
+            const glyphs = if (!joins.isNone()) paragraphs.joined.items else system.lines.at(ref).glyphs;
             // The text of a bullet in the paragraph is an inside marker's,
             // which paint draws as a shape, and which takes the shape's
             // width, not its glyphs'.
@@ -2194,6 +2201,7 @@ fn canJoin(
     shaped: *const inline_layout.Shaped,
     edges: []const inline_layout.Edge,
     opportunities: []const line_break.Break,
+    levels: []const bidi.Level,
     first: u32,
     u: usize,
 ) bool {
@@ -2206,14 +2214,88 @@ fn canJoin(
     const b = tape.texts.items[payloads[first + unit.element]];
     if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
     if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity) != null) return false;
+    return meetsAt(shaped, edges, levels, unit.text_start);
+}
+
+/// Whether the text before byte `offset` of a paragraph meets the text after
+/// it: no edge there takes room or belongs to a box that stands off its
+/// parent's baseline (css-text-3 §7.3). `levels` has the level of each byte,
+/// or nothing when all read left to right.
+inline fn meetsAt(shaped: *const inline_layout.Shaped, edges: []const inline_layout.Edge, levels: []const bidi.Level, offset: u32) bool {
     for (edges) |edge| {
-        if (edge.offset != unit.text_start) continue;
+        if (edge.offset != offset) continue;
         const box = shaped.boxes.items[edge.box];
-        const is_left = edge.is_start == (box.direction == .left_to_right);
+        // The text, and not the box, says which edge stands between the two.
+        const is_right_to_left = offset < levels.len and levels[offset] & 1 == 1;
+        const is_left = edge.is_start != is_right_to_left;
         const room = if (is_left) box.margin_left + box.padding.left else box.padding.right + box.margin_right;
         if (room != 0 or box.vertical_align.kind != .baseline) return false;
     }
     return true;
+}
+
+/// The ends at which the text of a paragraph from byte `start` to `end`,
+/// which shapes by itself, joins with the runs beside it. `levels` has the
+/// level of each byte of the paragraph. Out of line, as few paragraphs read
+/// right to left.
+noinline fn joinsOf(shaped: *const inline_layout.Shaped, edges: []const inline_layout.Edge, levels: []const bidi.Level, start: u32, end: u32) cursive.Joins {
+    const bytes = shaped.text.items;
+    return .{
+        .before = cursive.joinsAt(bytes, levels, start) and meetsAt(shaped, edges, levels, start),
+        .after = cursive.joinsAt(bytes, levels, end) and meetsAt(shaped, edges, levels, end),
+    };
+}
+
+/// Shapes `bytes` as `shapeSpaced` does, with a zero-width joiner in place of
+/// each neighbor that `joins` names, and leaves the glyphs of `bytes` in
+/// `paragraphs.joined`.
+noinline fn shapeJoined(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *inline_layout.Scratch,
+    declared: Tape.Paragraph,
+    firsts: ?inline_layout.Firsts,
+    unit: inline_layout.Unit,
+    run: Tape.Text,
+    bytes: []const u8,
+    scale: f32,
+    levels: []const bidi.Level,
+    joins: cursive.Joins,
+) @TypeOf(system.*).Error!text.LineRef {
+    const own_gpa = paragraphs.gpa;
+    const before: u32 = if (joins.before) cursive.joiner.len else 0;
+    const after: u32 = if (joins.after) cursive.joiner.len else 0;
+    const joined = try std.mem.concat(own_gpa, u8, &.{ cursive.joiner[0..before], bytes, cursive.joiner[0..after] });
+    defer own_gpa.free(joined);
+    const joined_levels = try own_gpa.alloc(bidi.Level, joined.len);
+    defer own_gpa.free(joined_levels);
+    @memset(joined_levels[0..before], levels[0]);
+    @memcpy(joined_levels[before..][0..levels.len], levels);
+    @memset(joined_levels[before + levels.len ..], levels[levels.len - 1]);
+    var breaks: std.ArrayList(line_break.Break) = .empty;
+    defer breaks.deinit(own_gpa);
+    for (paragraphs.opportunities.items) |opportunity| {
+        if (!opportunity.mandatory or opportunity.offset <= unit.text_start or opportunity.offset > unit.text_start + bytes.len) continue;
+        try breaks.append(own_gpa, .{ .offset = opportunity.offset - unit.text_start + before, .mandatory = true });
+    }
+    var alone = unit;
+    alone.text_start = 0;
+    const ref = if (run.spacing != .none or unit.pseudo != .none)
+        try shapeSpaced(system, gpa, tape, declared, firsts, alone, run, joined, scale, breaks.items, joined_levels)
+    else
+        try system.item(gpa, joined, run.font, run.size * scale, breaks.items, 0, joined_levels);
+    paragraphs.joined.clearRetainingCapacity();
+    var skipped: f32 = 0;
+    for (system.lines.at(ref).glyphs) |glyph| {
+        if (glyph.cluster < before) skipped += glyph.advance;
+        if (glyph.cluster < before or glyph.cluster >= before + bytes.len) continue;
+        var moved = glyph;
+        moved.cluster -= before;
+        moved.x -= skipped;
+        try paragraphs.joined.append(own_gpa, moved);
+    }
+    return ref;
 }
 
 fn orderOpportunity(offset: u32, opportunity: line_break.Break) std.math.Order {

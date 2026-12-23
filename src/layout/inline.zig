@@ -3662,6 +3662,8 @@ pub const Scratch = struct {
     bidi: bidi.Scratch = .empty,
     controls: std.ArrayList(bidi.Control) = .empty,
     byte_levels: std.ArrayList(bidi.Level) = .empty,
+    /// The glyphs of a run whose letters join with the runs beside it.
+    joined: std.ArrayList(text.ShapedGlyph) = .empty,
     /// Layout's tape of the elements of one float inside a paragraph, and
     /// which element of the tape each of its elements is.
     float_part: Tape = .empty,
@@ -3764,6 +3766,7 @@ pub const Scratch = struct {
         scratch.bidi.deinit(gpa);
         scratch.controls.deinit(gpa);
         scratch.byte_levels.deinit(gpa);
+        scratch.joined.deinit(gpa);
         scratch.* = undefined;
     }
 

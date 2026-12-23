@@ -11,6 +11,7 @@ const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
 const Window = @import("../testing.zig").Window;
+const joiner = @import("cursive.zig").joiner;
 
 /// What a paragraph of `Page` holds, in order.
 const Item = union(enum) {
@@ -959,4 +960,31 @@ test "a paragraph that a clamp leaves no line has a first line that changes its 
     defer window.deinit();
     try window.frame();
     try testing.expectEqual(16, rectOf(&window, 1).h);
+}
+
+test "letters of a cursive script join across the edge of an inline box, and not across room between them (css-text-3 §7.3)" {
+    const ain = "\u{639}";
+    const dal = "\u{62f}";
+    // The last space collapses, and leaves a text of nothing.
+    const items: []const Item = &.{ .{ .text = ain }, .{ .open = "b" }, .{ .text = ain }, .close, .{ .text = dal ++ " " }, .{ .open = "c" }, .{ .text = " " }, .close };
+    inline for (.{
+        // The text that each of the three letters is shaped as.
+        .{ ".b { font-weight: 700 }", [_][]const u8{ ain ++ joiner, joiner ++ ain ++ joiner, joiner ++ dal ++ " " } },
+        .{ ".b { font-weight: 700; margin-left: 1px }", [_][]const u8{ ain ++ joiner, joiner ++ ain, dal ++ " " } },
+        // The side of the box that the letters stand on, whichever way it reads.
+        .{ ".b { font-weight: 700; margin-left: 1px; direction: ltr }", [_][]const u8{ ain ++ joiner, joiner ++ ain, dal ++ " " } },
+    }) |case| {
+        var window = try open(items, ".p { direction: rtl; white-space: normal }" ++ case[0]);
+        defer window.deinit();
+        for (case[1]) |shaped| {
+            for (window.text.lines.slots.items) |line| {
+                if (std.mem.eql(u8, line.text, shaped)) break;
+            } else return error.TestExpectedShapedText;
+        }
+        // A joiner takes no room and has no glyph of its own.
+        const glyphs = keptOf(&window).shaped.glyphs.items;
+        try testing.expectEqual(4, glyphs.len);
+        for (glyphs) |glyph| try testing.expectEqual(8, glyph.advance);
+        try testing.expectEqual(penOf(&window, 0).x - 8, penOf(&window, 2).x);
+    }
 }
