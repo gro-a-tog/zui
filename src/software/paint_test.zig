@@ -491,6 +491,30 @@ test "a group whose records did not change composites its kept texture" {
     try drawn.expect(10, 10, black);
 }
 
+test "a small corner of a shadow, an outline or a hole grows by less than its distance (css-borders-4 §corner-shaping)" {
+    // From a radius of 2, 16 out of a box of 28: a radius of 7.31, whose
+    // curve passes 2.1 from both edges on the diagonal and not 5.3.
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(26) };
+    const box = sized(28, 28, .{ .background = white, .radius = .all(2) });
+    const cases = [_]style.Box{
+        box.with(.{ .shadow = .{ .spread = 16, .color = black } }),
+        box.with(.{ .outline = @as(?*const style.Outline, &.{ .width = 4, .offset = 12, .style = .solid, .color = black }) }),
+    };
+    for (cases) |cast| {
+        var drawn = try draw(.{ .box = &cast, .under = &under }, .{ .w = 80, .h = 80 });
+        defer drawn.deinit();
+        try drawn.expect(10, 10, white);
+        try drawn.expect(13, 13, black);
+        try drawn.expect(66, 66, black);
+    }
+    // A hole of the same size and radius, out of a padding box.
+    const hole = sized(28, 28, .{ .background = white, .radius = .all(2), .shadow = .{ .offset = .{ .x = 26, .y = 26 }, .spread = -16, .color = black, .inset = true } });
+    var drawn = try draw(.{ .box = &hole, .under = &under }, .{ .w = 80, .h = 80 });
+    defer drawn.deinit();
+    try drawn.expect(34, 34, black);
+    try drawn.expect(39, 39, white);
+}
+
 test "an inset shadow fills its padding box outside a hole moved by its offset and shrunk by its spread" {
     // css-backgrounds-3 §shadow-shape: with no blur, the shadow is the
     // padding box less the hole, and nothing outside the padding box.

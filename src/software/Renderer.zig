@@ -45,6 +45,7 @@ const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
 const drawnRect = @import("../scene.zig").drawnRect;
+const grownRadius = @import("../scene.zig").grownRadius;
 const filter_reach = @import("../scene/filter_reach.zig");
 const fitCorners = @import("../scene.zig").fitCorners;
 const fitRadii = @import("../scene.zig").fitRadii;
@@ -2449,8 +2450,7 @@ const CutShadow = struct {
 /// An inset shadow, as `Record.insetShadow` holds one: the padding box outside
 /// the hole, blurred (css-backgrounds-3 §shadow-shape), drawn as one less the
 /// blurred hole, since a Gaussian's weights sum to one. A hole's corner takes
-/// the mean of the two radii there, shrunk by the spread, as WebKit's
-/// `RoundedRect::inflateWithRadii` does.
+/// the mean of the two radii there, moved in by the spread.
 const InsetShadow = struct {
     /// The border box, whose border surrounds the padding box.
     box: Quad,
@@ -2506,21 +2506,21 @@ fn holeOf(cast: Record.InsetShadow) struct { rect: Rect, radii: geometry.Corners
         .h = rect.h - w.top - w.bottom - 2 * spread,
     };
     const r = cast.corner_radii;
+    const edge = @min(rect.w - w.left - w.right, rect.h - w.top - w.bottom);
     return .{ .rect = hole, .radii = .{
-        .top_left = holeRadius(r.top_left, w.left, w.top, spread),
-        .top_right = holeRadius(r.top_right, w.right, w.top, spread),
-        .bottom_right = holeRadius(r.bottom_right, w.right, w.bottom, spread),
-        .bottom_left = holeRadius(r.bottom_left, w.left, w.bottom, spread),
+        .top_left = holeRadius(r.top_left, w.left, w.top, edge, spread),
+        .top_right = holeRadius(r.top_right, w.right, w.top, edge, spread),
+        .bottom_right = holeRadius(r.bottom_right, w.right, w.bottom, edge, spread),
+        .bottom_left = holeRadius(r.bottom_left, w.left, w.bottom, edge, spread),
     } };
 }
 
 /// The radius of a hole's corner whose border box has `radius` there, with
-/// borders `across` and `down` wide.
-fn holeRadius(radius: f32, across: f32, down: f32, spread: f32) f32 {
+/// borders `across` and `down` wide and a padding box whose shorter side is
+/// `edge`.
+fn holeRadius(radius: f32, across: f32, down: f32, edge: f32, spread: f32) f32 {
     if (!(radius > 0)) return 0;
-    const inner = @max(radius - (across + down) / 2, 0);
-    if (!(inner > 0)) return 0;
-    return @max(inner - spread, 0);
+    return grownRadius(radius - (across + down) / 2, edge, -spread);
 }
 
 /// An approximation of the error function, gpui's `erf7`, good to about

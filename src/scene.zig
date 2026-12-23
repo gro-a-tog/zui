@@ -248,7 +248,7 @@ pub const Record = extern struct {
     /// the border box of `rect` and `corner_radii` less `border_widths`, as
     /// a quad's border surrounds it. The hole is the padding box moved by
     /// `offset` and shrunk by `spread` on every side, each rounded corner
-    /// with it, as WebKit's `RoundedRect::inflateWithRadii` shrinks one.
+    /// with it, as `grownRadius` moves one.
     pub const InsetShadow = struct {
         rect: Rect,
         corner_radii: geometry.Corners = .{},
@@ -4089,12 +4089,7 @@ fn appendOutline(out: *std.ArrayList(Record), rect: Rect, radii: geometry.Corner
         .rect = outer,
         .border_color = outline.color,
         .border_widths = .all(outline.width),
-        .corner_radii = .{
-            .top_left = grownRadius(radii.top_left, grow),
-            .top_right = grownRadius(radii.top_right, grow),
-            .bottom_right = grownRadius(radii.bottom_right, grow),
-            .bottom_left = grownRadius(radii.bottom_left, grow),
-        },
+        .corner_radii = grownCorners(radii, rect, grow),
     }, .all(outline.style)));
     return outer;
 }
@@ -4771,12 +4766,7 @@ fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast:
     const blur = @max(cast.blur, 0);
     var record: Record = .shadow(.{
         .rect = shape,
-        .corner_radii = .{
-            .top_left = grownRadius(radii.top_left, spread),
-            .top_right = grownRadius(radii.top_right, spread),
-            .bottom_right = grownRadius(radii.bottom_right, spread),
-            .bottom_left = grownRadius(radii.bottom_left, spread),
-        },
+        .corner_radii = if (spread == 0) radii else grownCorners(radii, rect, spread),
         .blur = blur,
         .color = cast.color,
     });
@@ -5001,10 +4991,29 @@ pub fn borderWidthsOf(widths: geometry.Edges, styles: style.BorderStyles) geomet
     };
 }
 
-/// A rounded corner of a shadow grows with its spread, and a square one
-/// stays square.
-fn grownRadius(radius: f32, spread: f32) f32 {
-    return if (radius > 0) @max(radius + spread, 0) else 0;
+/// The radii `radii` of the box `rect` moved `distance` out of it, or into it
+/// below zero.
+noinline fn grownCorners(radii: geometry.Corners, rect: Rect, distance: f32) geometry.Corners {
+    const edge = @min(rect.w, rect.h);
+    return .{
+        .top_left = grownRadius(radii.top_left, edge, distance),
+        .top_right = grownRadius(radii.top_right, edge, distance),
+        .bottom_right = grownRadius(radii.bottom_right, edge, distance),
+        .bottom_left = grownRadius(radii.bottom_left, edge, distance),
+    };
+}
+
+/// The radius of a corner of `radius` moved `distance` out of a box whose
+/// shorter side is `edge`, or into it below zero. A small radius grows by less
+/// than the distance and a square corner stays square, the "outset-adjusted
+/// border radius" of css-borders-4 §corner-shaping.
+pub fn grownRadius(radius: f32, edge: f32, distance: f32) f32 {
+    if (radius <= 0) return 0;
+    if (distance <= 0) return @max(radius + distance, 0);
+    const coverage = 2 * radius / edge;
+    if (radius > distance or coverage > 1) return radius + distance;
+    const short = 1 - (radius / distance);
+    return radius + distance * (1 - (short * short * short * (1 - (coverage * coverage * coverage))));
 }
 
 /// Asks a renderer to draw each of the image records `records` by the
@@ -5883,23 +5892,12 @@ pub const ClipShape = struct {
         const radii = fitCorners(result.radii, .{ .w = rect.w, .h = rect.h });
         const edge = @min(rect.w, rect.h);
         result.radii = .{
-            .top_left = outset(radii.top_left, edge, @max(out.left, out.top)),
-            .top_right = outset(radii.top_right, edge, @max(out.right, out.top)),
-            .bottom_right = outset(radii.bottom_right, edge, @max(out.right, out.bottom)),
-            .bottom_left = outset(radii.bottom_left, edge, @max(out.left, out.bottom)),
+            .top_left = grownRadius(radii.top_left, edge, @max(out.left, out.top)),
+            .top_right = grownRadius(radii.top_right, edge, @max(out.right, out.top)),
+            .bottom_right = grownRadius(radii.bottom_right, edge, @max(out.right, out.bottom)),
+            .bottom_left = grownRadius(radii.bottom_left, edge, @max(out.left, out.bottom)),
         };
         return result;
-    }
-
-    /// The radius of a corner of `radius` moved `distance` out of a box whose
-    /// shorter side is `edge`. A sharp corner follows less, so that it stays
-    /// one, and a circle stays a circle (css-borders-4 §corner-shaping).
-    fn outset(radius: f32, edge: f32, distance: f32) f32 {
-        if (distance <= 0) return radius;
-        const coverage = 2 * radius / edge;
-        if (radius > distance or coverage > 1) return radius + distance;
-        const short = 1 - (radius / distance);
-        return radius + distance * (1 - (short * short * short * (1 - (coverage * coverage * coverage))));
     }
 
     /// Whether `point` is inside the curve, away from which the clip's
