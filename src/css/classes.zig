@@ -5315,6 +5315,10 @@ const Values = struct {
                 if (v.peek()) |token| if (token.tag == .percentage) {
                     v.index += 1;
                     return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
+                } else if (token.tag == .function) {
+                    v.index += 1;
+                    const turned = v.numericOf(.{ .dimension = .angle, .percentages = .dimension }, 360) orelse return null;
+                    return .pixels(@floatCast(turned.value));
                 };
                 return .pixels(v.angle() orelse return null);
             },
@@ -7638,6 +7642,7 @@ test "a gradient reads its color space and hue, corners, hints and stops of a ca
         \\.calc { background-image: linear-gradient(red calc(50% - 10px), blue calc(10px + 25%)) }
         \\.radial { background-image: radial-gradient(circle in lab, red, 20%, blue) }
         \\.conic { background-image: conic-gradient(in srgb-linear from 90deg, red, 25%, blue) }
+        \\.turned { background-image: conic-gradient(red calc(10deg + 25%), lime calc(1turn / 2) calc(infinity * 0%), blue) }
         \\.bad { background-image: linear-gradient(in oklab longer hue, red, blue) }
         \\.twohints { background-image: linear-gradient(red, 20%, 30%, blue) }
         \\.lasthint { background-image: linear-gradient(red, blue, 30%) }
@@ -7661,6 +7666,8 @@ test "a gradient reads its color space and hue, corners, hints and stops of a ca
     try std.testing.expectEqual(90, conic.from);
     try std.testing.expectEqual(style.paint.ColorSpace.srgb_linear, conic.interpolation.space);
     try std.testing.expect(conic.stops[1].is_hint);
+    const turned = app.class("turned").box.backgrounds.?[0].image.conic.stops;
+    for ([_]f32{ 100, 180, 0 }, turned[0..3]) |degrees, stop| try std.testing.expectEqual(style.Distance{ .px = degrees }, stop.at.?);
     // A hue method needs a polar space, a hint stands alone between two
     // color stops, and none comes last.
     try std.testing.expectEqual(3, app.unmapped.len);
