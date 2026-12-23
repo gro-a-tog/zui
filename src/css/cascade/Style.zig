@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
+const corners = @import("../corners.zig");
 const logical = @import("../logical.zig");
 const properties = @import("../properties.zig");
 const geometry = @import("../../geometry.zig");
@@ -986,24 +987,32 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
     return longhands.get(name) orelse &.{};
 }
 
-/// The properties that a flow-relative property sets, or a corner of the
-/// radius, as `propertiesOf` gives them: those of the physical property it
-/// names under `ltr` (`css.logical`), whose sides the cascade mirrors under
-/// `rtl`. Null for any other property.
+/// The properties that a flow-relative property sets, or one of `corners`,
+/// as `propertiesOf` gives them: those of the physical property it names
+/// under `ltr` (`css.logical`), whose sides the cascade mirrors under `rtl`.
+/// Null for any other property.
 fn logicalPropertiesOf(name: []const u8) ?[]const Property {
     if (logical.physicalOf(name)) |physical| return propertiesOf(physical);
     if (pair_properties.get(name)) |both| return both;
-    const corners = [_]struct { []const u8, []const Property }{
-        .{ "border-top-left-radius", &.{.radius_top_left} },
-        .{ "border-top-right-radius", &.{.radius_top_right} },
-        .{ "border-bottom-right-radius", &.{.radius_bottom_right} },
-        .{ "border-bottom-left-radius", &.{.radius_bottom_left} },
-    };
-    for (corners) |entry| {
-        if (std.mem.eql(u8, entry[0], name)) return entry[1];
-    }
-    return null;
+    return corner_properties.get(name);
 }
+
+/// The properties of each property of `corners`, radii before shapes.
+const corner_properties = std.StaticStringMap([]const Property).initComptime(list: {
+    @setEvalBranchQuota(100_000);
+    var entries: [corners.list.len]struct { []const u8, []const Property } = undefined;
+    for (corners.list, &entries) |property, *entry| {
+        const names = property[1];
+        var found: [if (names.has_shapes) 2 * names.corners.len else names.corners.len]Property = undefined;
+        for (names.corners, 0..) |corner, i| {
+            found[i] = @field(Property, "radius_" ++ @tagName(corner));
+            if (names.has_shapes) found[names.corners.len + i] = @field(Property, "corner_" ++ @tagName(corner) ++ "_shape");
+        }
+        const final = found;
+        entry.* = .{ property[0], &final };
+    }
+    break :list entries;
+});
 
 /// The properties of the start and then of the end of each flow-relative
 /// shorthand of both sides of an axis, such as `border-inline-width`.

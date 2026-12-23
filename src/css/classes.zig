@@ -13,6 +13,8 @@ const style = @import("../style.zig");
 const text = @import("../text.zig");
 const inline_layout = @import("../layout/inline.zig");
 const colors = @import("color.zig");
+const corners = @import("corners.zig");
+const Corner = corners.Corner;
 const logical = @import("logical.zig");
 const properties = @import("properties.zig");
 const query = @import("query.zig");
@@ -94,7 +96,7 @@ pub const Class = struct {
         result.box.margin = mergeParts(style.Margin, class.box.margin, over.box.margin, over.parts, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left });
         result.box.border.widths = mergeParts(geometry.Edges, class.box.border.widths, over.box.border.widths, over.parts, sides, .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
         result.box.flex = mergeParts(style.Flex, class.box.flex, over.box.flex, over.parts, .{ "grow", "shrink", "basis" }, .{ .flex_grow, .flex_shrink, .flex_basis });
-        result.box.radius = mergeParts(geometry.Corners, class.box.radius, over.box.radius, over.parts, corners, .{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left });
+        result.box.radius = mergeParts(geometry.Corners, class.box.radius, over.box.radius, over.parts, .{ "top_left", "top_right", "bottom_right", "bottom_left" }, .{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left });
         result.box.lengths = mergeLengths(class.box, over.box, over.parts);
         // Radii that `over` gives in the box stand over those `class` gives
         // in its images.
@@ -275,64 +277,38 @@ fn partsOf(property: []const u8) Class.Parts {
 }
 
 /// The parts that a flow-relative property sets, those of the physical
-/// property it names under `ltr`, and the corner that a corner's radius
-/// sets. Null for any other property.
+/// property it names under `ltr`, and the corners whose radii a property of
+/// `corners` sets. Null for any other property.
 fn logicalPartsOf(property: []const u8) ?Class.Parts {
     if (logical.physicalOf(property)) |physical| return partsOf(physical);
     if (logical.pairOf(property)) |pair| return partsOf(pair.start).unionWith(partsOf(pair.end));
-    const corner = cornerOf(property) orelse return null;
-    return .initOne(corner.part());
+    const set = corners.of(property) orelse return null;
+    var parts: Class.Parts = .empty;
+    for (set.corners) |corner| parts.insert(radiusPart(corner));
+    return parts;
 }
 
-/// A corner of a box, named as the field of `geometry.Corners` that holds
-/// its radius.
-const Corner = enum {
-    top_left,
-    top_right,
-    bottom_right,
-    bottom_left,
-
-    fn part(corner: Corner) Class.Part {
-        return switch (corner) {
-            inline else => |tag| @field(Class.Part, "radius_" ++ @tagName(tag)),
-        };
-    }
-
-    fn set(corner: Corner, radii: *geometry.Corners, radius: f32) void {
-        switch (corner) {
-            inline else => |tag| @field(radii, @tagName(tag)) = radius,
-        }
-    }
-
-    /// Gives the corner of `entry` the radius `radius`, which its box holds
-    /// where it is one length and `Longhands.corner_radii` elsewhere.
-    fn setRadius(corner: Corner, entry: *Entry, radius: style.paint.Contour.Radius) void {
-        const is_length = radius.x.percent == 0 and std.meta.eql(radius.x, radius.y);
-        var radii = entry.class.box.radius orelse geometry.Corners{};
-        corner.set(&radii, if (is_length) radius.x.px else 0);
-        entry.class.box.radius = radii;
-        const longhands = &entry.longhands;
-        if (is_length and longhands.corner_radii == null) return;
-        var held: [4]?style.paint.Contour.Radius = longhands.corner_radii orelse @splat(null);
-        held[@backingInt(corner)] = if (is_length) null else radius;
-        longhands.corner_radii = held;
-    }
-};
-
-/// The fields of `geometry.Corners`, in the order of `Corner`.
-const corners = .{ "top_left", "top_right", "bottom_right", "bottom_left" };
-
-/// The corner whose radius the physical property `property` sets, such as
-/// `border-top-left-radius`, or null for any other property.
-fn cornerOf(property: []const u8) ?Corner {
-    const names = [_]struct { []const u8, Corner }{
-        .{ "border-top-left-radius", .top_left },         .{ "border-top-right-radius", .top_right },
-        .{ "border-bottom-right-radius", .bottom_right }, .{ "border-bottom-left-radius", .bottom_left },
+/// The part that holds the radius of `corner`.
+fn radiusPart(corner: Corner) Class.Part {
+    return switch (corner) {
+        inline else => |tag| @field(Class.Part, "radius_" ++ @tagName(tag)),
     };
-    for (names) |entry| {
-        if (std.mem.eql(u8, property, entry[0])) return entry[1];
+}
+
+/// Gives `corner` of `entry` the radius `radius`, which its box holds where it
+/// is one length and `Longhands.corner_radii` elsewhere.
+fn setRadius(entry: *Entry, corner: Corner, radius: style.paint.Contour.Radius) void {
+    const is_length = radius.x.percent == 0 and std.meta.eql(radius.x, radius.y);
+    var radii = entry.class.box.radius orelse geometry.Corners{};
+    switch (corner) {
+        inline else => |tag| @field(radii, @tagName(tag)) = if (is_length) radius.x.px else 0,
     }
-    return null;
+    entry.class.box.radius = radii;
+    const longhands = &entry.longhands;
+    if (is_length and longhands.corner_radii == null) return;
+    var held: [4]?style.paint.Contour.Radius = longhands.corner_radii orelse @splat(null);
+    held[@backingInt(corner)] = if (is_length) null else radius;
+    longhands.corner_radii = held;
 }
 
 /// The parts of `parts`, top, right, bottom and left, that the sides
@@ -1812,9 +1788,9 @@ const Builder = struct {
             box.border.widths = zeroParts(box.border.widths orelse .{}, parts, .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
             return;
         }
-        // The corner a corner's radius names goes to 0, and the rest stay.
-        if (cornerOf(mapping.property)) |corner| {
-            corner.setRadius(entry, .{});
+        // The corners that the declaration names go to 0, and the rest stay.
+        if (corners.of(mapping.property)) |set| {
+            for (set.corners) |corner| setRadius(entry, corner, .{});
             return;
         }
         // zui keeps no field for the initial `currentcolor` of a border,
@@ -1890,7 +1866,11 @@ const Builder = struct {
             if (applyLook(box, lookOf(box, s), mapping.property, &values)) |reason| b.skip(index, reason);
             return;
         }
-        if (!b.applyDirected(class, mapping.property, &values) or !values.isEnd()) return b.skip(index, values.reason());
+        if (!b.applyDirected(class, mapping.property, &values) or !values.isEnd()) {
+            const reason = values.reason();
+            if (reason == .value) takeBack(&b.entries[class], values.declaration);
+            return b.skip(index, reason);
+        }
         const named = if (b.outcome.direction == .right_to_left) logical.otherSide(mapping.property) orelse mapping.property else mapping.property;
         b.entries[class].class.parts.setUnion(partsOf(named));
     }
@@ -2071,7 +2051,7 @@ const Builder = struct {
             box.border.widths = values.edges() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
             const radii = values.cornerRadii() orelse return false;
-            for (std.enums.values(Corner), radii) |corner, radius| corner.setRadius(entry, radius);
+            for (std.enums.values(Corner), radii) |corner, radius| setRadius(entry, corner, radius);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
             var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding };
             if (!values.paddingSides(&sides, property["padding-".len..])) return false;
@@ -2174,7 +2154,7 @@ const Builder = struct {
 
     /// Reads a flow-relative property as the physical property it names
     /// under `ltr`, which the run-time cascade mirrors under `rtl`
-    /// (`css.logical`), and the radius of one corner. Returns null when
+    /// (`css.logical`), and a property of `corners`. Returns null when
     /// `property` is none of them, and false when zui cannot read the value.
     fn applyLogical(b: *Builder, class: usize, property: []const u8, values: *Values) ?bool {
         if (logical.physicalOf(property)) |physical| return b.apply(class, physical, values);
@@ -2189,12 +2169,45 @@ const Builder = struct {
             }
             return applyPair(entry, pair, values);
         }
-        const corner = cornerOf(property) orelse return null;
-        // A second radius is the vertical one.
-        const across = values.padding() orelse return false;
-        const down = if (values.isEnd()) across else values.padding() orelse return false;
-        corner.setRadius(entry, .{ .x = across, .y = down });
+        const set = corners.of(property) orelse return null;
+        if (!set.has_shapes) {
+            const radii = values.radiiOf(set.corners.len) orelse return false;
+            for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, radius);
+            return true;
+        }
+        // The radii and the shapes come in either order, and one that is left
+        // out goes back to its initial value.
+        const at = values.declaration;
+        const names = longhandsOf(property);
+        const is_shape_first = values.isAtCornerShape();
+        if (is_shape_first and !applyCornerShapes(entry, names, values)) return false;
+        const has_radii = !values.isEnd();
+        const radii = if (has_radii) values.radiiOf(set.corners.len) orelse return false else @as([4]style.paint.Contour.Radius, @splat(.{}));
+        for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, radius);
+        if (is_shape_first) return true;
+        if (!values.isEnd()) return applyCornerShapes(entry, names, values);
+        for (names) |name| setCornerShape(entry, name, style.paint.Contour.round, at);
         return true;
+    }
+
+    /// Reads one to four shapes, at most one for each of `names`, spread over
+    /// them as `margin` spreads its sides. Returns false when zui cannot read
+    /// them.
+    fn applyCornerShapes(entry: *Entry, names: []const Longhands.Name, values: *Values) bool {
+        const at = values.declaration;
+        var shapes: [4]f32 = undefined;
+        var len: usize = 0;
+        while (len < names.len and values.isAtCornerShape()) : (len += 1) shapes[len] = values.cornerShape() orelse return false;
+        if (len == 0) return false;
+        for (names, 0..) |name, i| setCornerShape(entry, name, shapes[if (i < len) i else if (i == 3 and len > 1) 1 else 0], at);
+        return true;
+    }
+
+    fn setCornerShape(entry: *Entry, name: Longhands.Name, shape: f32, at: u32) void {
+        switch (name) {
+            inline .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => |tag| setLonghand(entry, tag, shape, at),
+            else => unreachable,
+        }
     }
 
     /// Reads a property of `style/paint.zig` and sets what it maps to or
@@ -3487,16 +3500,7 @@ const Builder = struct {
             } else if (eql(u8, property, "border-shape")) {
                 setLonghand(entry, .border_shape, values.borderShape() orelse return false, at);
             } else if (std.mem.startsWith(u8, property, "corner-")) {
-                const names = longhandsOf(property);
-                var shapes: [4]f32 = undefined;
-                var len: usize = 0;
-                while (len < names.len and !values.isEnd()) : (len += 1) shapes[len] = values.cornerShape() orelse return false;
-                if (len == 0) return false;
-                // One to four values, as `margin` takes them, or one or two.
-                for (names, 0..) |name, i| switch (name) {
-                    inline .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => |tag| setLonghand(entry, tag, shapes[if (i < len) i else if (i == 3 and len > 1) 1 else 0], at),
-                    else => unreachable,
-                };
+                if (!applyCornerShapes(entry, longhandsOf(property), values)) return false;
             } else return null;
         }
         return values.isEnd();
@@ -3868,6 +3872,15 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "isolation", &[_]Longhands.Name{.isolation} },
     .{ "corner-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
     .{ "border-shape", &[_]Longhands.Name{.border_shape} },
+    .{ "corner", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
+    .{ "corner-top", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape } },
+    .{ "corner-right", &[_]Longhands.Name{ .corner_top_right_shape, .corner_bottom_right_shape } },
+    .{ "corner-bottom", &[_]Longhands.Name{ .corner_bottom_left_shape, .corner_bottom_right_shape } },
+    .{ "corner-left", &[_]Longhands.Name{ .corner_top_left_shape, .corner_bottom_left_shape } },
+    .{ "corner-top-left", &[_]Longhands.Name{.corner_top_left_shape} },
+    .{ "corner-top-right", &[_]Longhands.Name{.corner_top_right_shape} },
+    .{ "corner-bottom-right", &[_]Longhands.Name{.corner_bottom_right_shape} },
+    .{ "corner-bottom-left", &[_]Longhands.Name{.corner_bottom_left_shape} },
     .{ "corner-top-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape } },
     .{ "corner-right-shape", &[_]Longhands.Name{ .corner_top_right_shape, .corner_bottom_right_shape } },
     .{ "corner-bottom-shape", &[_]Longhands.Name{ .corner_bottom_left_shape, .corner_bottom_right_shape } },
@@ -4025,6 +4038,13 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
 /// them under `rtl`.
 fn swapInline(entry: *Entry, property: []const u8) void {
     const l = &entry.longhands;
+    if (logical.physicalOf(property)) |physical| {
+        if (corners.of(physical)) |set| {
+            swapRadii(entry, set.corners);
+            if (!set.has_shapes) return;
+            return swapInline(entry, if (set.corners[0] == .top_left) "corner-block-start-shape" else "corner-block-end-shape");
+        }
+    }
     const names: [2]Longhands.Name = if (std.mem.eql(u8, property, "margin-inline"))
         .{ .margin_left, .margin_right }
     else if (std.mem.eql(u8, property, "inset-inline"))
@@ -4064,6 +4084,17 @@ fn swapInline(entry: *Entry, property: []const u8) void {
     }
 }
 
+/// Swaps the radii of the two corners `pair` of `entry`.
+fn swapRadii(entry: *Entry, pair: []const Corner) void {
+    const a = @backingInt(pair[0]);
+    const b = @backingInt(pair[1]);
+    if (entry.longhands.corner_radii) |*held| std.mem.swap(?style.paint.Contour.Radius, &held[a], &held[b]);
+    const radii = &(entry.class.box.radius orelse return);
+    var lengths = [4]f32{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left };
+    std.mem.swap(f32, &lengths[a], &lengths[b]);
+    radii.* = .{ .top_left = lengths[0], .top_right = lengths[1], .bottom_right = lengths[2], .bottom_left = lengths[3] };
+}
+
 fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
     const prefix = "border-";
     const start = sideOf(pair.start[prefix.len..std.mem.findScalarLast(u8, pair.start, '-').?]).?;
@@ -4098,6 +4129,14 @@ fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
 fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@FieldType(Longhands, @tagName(name))).optional.child, declaration: u32) void {
     @field(entry.longhands, @tagName(name)) = value;
     entry.sources[@backingInt(name)] = declaration;
+}
+
+/// Unsets the longhands that `declaration` set before the end of its value
+/// turned out not to read.
+fn takeBack(entry: *Entry, declaration: u32) void {
+    inline for (@typeInfo(Longhands).@"struct".field_names, 0..) |name, i| {
+        if (entry.sources[i] == declaration) @field(entry.longhands, name) = null;
+    }
 }
 
 /// Empties the lists of places across and down of a background, which
@@ -4653,17 +4692,29 @@ const Values = struct {
     /// the order of `Corner`: one to four across, and after a slash as many
     /// down.
     fn cornerRadii(v: *Values) ?[4]style.paint.Contour.Radius {
-        const across = v.cornerLengths() orelse return null;
-        const down = if (v.isDelim('/')) v.cornerLengths() orelse return null else across;
+        return v.radiiOf(4);
+    }
+
+    /// The radii of `count` corners, 1, 2 or 4, up to the end or a shape: the
+    /// two radii of one corner, or up to `count` horizontal ones and, after a
+    /// slash, as many vertical ones. Only the first `count` are set.
+    fn radiiOf(v: *Values, count: usize) ?[4]style.paint.Contour.Radius {
+        if (count == 1) {
+            const x = v.padding() orelse return null;
+            const y = if (v.isEnd() or v.isAtCornerShape()) x else v.padding() orelse return null;
+            return @splat(.{ .x = x, .y = y });
+        }
+        const across = v.cornerLengths(count) orelse return null;
+        const down = if (v.isDelim('/')) v.cornerLengths(count) orelse return null else across;
         var radii: [4]style.paint.Contour.Radius = undefined;
         for (&radii, across, down) |*radius, x, y| radius.* = .{ .x = x, .y = y };
         return radii;
     }
 
-    fn cornerLengths(v: *Values) ?[4]style.Distance {
+    fn cornerLengths(v: *Values, count: usize) ?[4]style.Distance {
         var found: [4]style.Distance = undefined;
         var len: usize = 0;
-        while (len < 4 and !v.isEnd() and !v.isAtDelim('/')) : (len += 1) found[len] = v.padding() orelse return null;
+        while (len < count and !v.isEnd() and !v.isAtDelim('/') and !v.isAtCornerShape()) : (len += 1) found[len] = v.padding() orelse return null;
         return switch (len) {
             0 => null,
             1 => @splat(found[0]),
@@ -4671,6 +4722,12 @@ const Values = struct {
             3 => .{ found[0], found[1], found[2], found[1] },
             else => found,
         };
+    }
+
+    /// Whether the next token starts a shape rather than a radius.
+    fn isAtCornerShape(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .ident or (token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), "superellipse("));
     }
 
     /// A `<corner-shape-value>` of css-borders-4 §corner-shape-value, as its
@@ -5308,10 +5365,9 @@ const Values = struct {
     }
 
     /// The functions of a `filter`, a `backdrop-filter` or the `filter()` of
-    /// an image, up to the end or a closing parenthesis, into `out`, in order, as filter-effects-1 §filter-functions reads them, each a
-    /// function or a `url()` of a filter element, or null for a function
-    /// zui does not read. A function with no argument takes its initial
-    /// amount.
+    /// an image, up to the end or a closing parenthesis, into `out`, in order
+    /// (filter-effects-1 §filter-functions), or null for a function zui does
+    /// not read. One with no argument takes its initial amount.
     fn filters(v: *Values, out: []style.Filter) ?[]style.Filter {
         var len: usize = 0;
         while (v.peek()) |token| {
