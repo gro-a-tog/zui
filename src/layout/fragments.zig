@@ -445,8 +445,11 @@ const Walk = struct {
     /// past it.
     fn cutOffOf(walk: *const Walk, k: u32) f32 {
         if (walk.state.is_whole) return inf;
-        const column = &walk.container().columns.items[k];
-        return column.start + @max(column.heightFor(walk.state.at, walk.ends) - walk.state.underAt(k), walk.state.overAt(k) + least_height);
+        const all = walk.container().columns.items;
+        const column = &all[k];
+        // One that an element which spans the columns ended may be empty.
+        const least: f32 = if (column.height == 0 and k + 1 < all.len and all[k + 1].row != column.row) 0 else least_height;
+        return column.start + @max(column.heightFor(walk.state.at, walk.ends) - walk.state.underAt(k), walk.state.overAt(k) + least);
     }
 
     /// Makes column `k` hold something that ends at `bottom` and cannot be
@@ -1727,18 +1730,8 @@ const Walk = struct {
                     is_top = top <= walk.startOf(column) + tolerance;
                 }
             }
-            // The room that alignment leaves over the first items can hold a
-            // break (css-break-3 §4.1).
-            const is_apart = !cursor.has_content and !walk.state.is_whole and band.top > cursor.natural + tolerance;
-            if (is_apart) {
-                const at = try walk.slide(.{ .bottom = top, .column = column });
-                top = at.bottom;
-                column = at.column;
-                is_top = top <= walk.startOf(column) + tolerance;
-                appeal = if (walk.state.is_avoiding) .violates_avoid else .perfect;
-            }
             const end = try walk.bandAt(b, range[0], top, column, is_top) orelse moved: {
-                if (!cursor.has_content and !is_apart) return null;
+                if (!cursor.has_content) return null;
                 try walk.takeBreak(appeal);
                 column = try walk.next(column, top);
                 walk.state.best = null;
@@ -1770,6 +1763,9 @@ const Walk = struct {
             }
             walk.state.is_avoiding = true;
         }
+        // The room that alignment leaves over an item can hold the break before
+        // it, with its line above (css-break-3 §4.1).
+        var has_room = false;
         var has_placed = false;
         for (band.first..band.first + band.count) |i| {
             const rect = walk.rects[cut.items.items[i].node];
@@ -1778,7 +1774,8 @@ const Walk = struct {
             const is_pinned = (is_top and at.column == k and at.bottom <= top + tolerance) or at.bottom <= walk.startOf(at.column) + tolerance;
             const end = try walk.box(cut.items.items[i].node, at.bottom, at.column, is_pinned);
             // Its row goes to the next column whole, where that holds more.
-            if (end == null and !is_top and at.column == k) {
+            if (end == null) has_room = has_room or at.column != k or walk.itemEdge(cut.items.items[i].node, .first) > band.top + tolerance;
+            if (end == null and !is_top and !has_room) {
                 cut.pieces.shrinkRetainingCapacity(mark[0]);
                 cut.floats.shrinkRetainingCapacity(mark[1]);
                 // A break inside the one box of a line is one of its line too.
@@ -1789,7 +1786,7 @@ const Walk = struct {
             has_placed = has_placed or end != null;
         }
         walk.state.best = was.best;
-        if (!has_placed and !is_top and band.count != 0) return null;
+        if (!has_placed and !has_room and !is_top and band.count != 0) return null;
         for (band.first..band.first + band.count) |i| {
             const item = &cut.items.items[i];
             if (item.end != null) continue;
@@ -3217,6 +3214,14 @@ test "a box under one that spans the columns stands in the first column though n
     }, .block(.{ .height = .{ .fixed = 20 } }, &two, &.{ .high(40), wide, whole }));
 }
 
+test "a box whose first child spans the columns has all of its height under it" {
+    const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{});
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 0 }, .{ 0, 10, 100, 20 }, .{ 100, 10, 100, 20 } },
+        &.{.{ 0, 0, 200, 10 }},
+    }, .block(.{}, &two, &.{.block(.{ .height = .{ .fixed = 40 } }, &.{}, &.{wide})}));
+}
+
 test "a box with a height of its own ends beside the content that a spanning box in it follows" {
     const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{});
     try expectCut(&.{
@@ -3398,9 +3403,10 @@ test "a line that holds columns is as high as they are and not as their content,
 test "the first item of a flex container can go to the next column without it, css-break-3 §4.1" {
     const item: Tree = .{ .box = .{ .display = .block, .scroll = .vertical, .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 } } };
     try expectCut(&.{
-        &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 10 } },
+        &.{.{ 0, 0, 100, 20 }},
+        &.{ .{ 0, 20, 100, 40 }, .{ 100, 0, 100, 10 } },
         &.{.{ 100, 0, 50, 20 }},
-    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .column, .align_main = .end, .align_cross = .start, .height = .{ .fixed = 70 } }, .of = &.{item} }}));
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .{ .box = .{ .display = .flex, .direction = .column, .align_main = .end, .align_cross = .start, .height = .{ .fixed = 50 } }, .of = &.{item} } }));
 }
 
 test "a table goes to the next column with the caption above it" {
