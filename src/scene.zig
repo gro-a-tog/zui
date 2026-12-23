@@ -6336,7 +6336,7 @@ fn paintPlanes(
                         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                     }
                 }
-                try paintContent(scene, gpa, system, frame, tape, out, segments, n, runs.alpha, is_held, &low, &high);
+                try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .decor => {
                 // A group opens where no plane holds it.
@@ -6459,6 +6459,7 @@ inline fn paintContent(
     system: anytype,
     frame: u32,
     tape: *Tape,
+    nodes: *const std.MultiArrayList(Tape.Element).Slice,
     out: *Segment,
     segments: []const u32,
     n: usize,
@@ -6467,10 +6468,9 @@ inline fn paintContent(
     low: *@Vector(2, f32),
     high: *@Vector(2, f32),
 ) @TypeOf(system.*).Error!void {
-    const nodes = tape.nodes.slice();
     switch (nodes.items(.kind)[n]) {
         .box => {},
-        .slot => try appendChild(gpa, &nodes, out, segments, n, nodes.items(.rect)[n], alpha),
+        .slot => try appendChild(gpa, nodes, out, segments, n, nodes.items(.rect)[n], alpha),
         .text => {
             const drawn = try paintLaidText(scene, gpa, system, frame, tape, out, @intCast(n));
             if (is_held) {
