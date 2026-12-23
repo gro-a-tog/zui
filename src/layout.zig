@@ -4935,7 +4935,7 @@ fn ParagraphLeaf(
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
-            const asked = if (width) |given| (if (leaf.copy.rare_layouts.items.len != 0 or leaf.copy.grids.items.len != 0) flowWidth(leaf.scratch, leaf.copy, at, @backingInt(node), given) else given) else null;
+            const asked = if (width) |given| flowWidth(leaf.scratch, leaf.copy, at, @backingInt(node), given) else null;
             const held = try leafSize(leaf.context, @fromBackingInt(at + 1), asked);
             if (held.h == 0 and leaf.scratch.paragraphs.?.isPhantom(at)) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
             return held;
@@ -4968,24 +4968,28 @@ fn ParagraphLeaf(
 /// The width to ask the paragraph at element `at` for, which is element `n`
 /// of `copy`, where layout asks for `width`. Tells it the width that block
 /// flow, or its own length, gave its content box, when `width` is that with
-/// its edges on device pixels. `copy` holds a rare layout or a grid, and a
-/// tape of plain rows and columns has no such width.
+/// its edges on device pixels.
 noinline fn flowWidth(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, n: u32, width: f32) f32 {
-    // An element of the copy that makes no box is missing from the entries.
-    const entries = scratch.block.entries.items;
-    const exact = if (scratch.has_parents) entries[if (entries.len == copy.nodes.len) n else scratch.block.before.items[n]].width else 0;
     const layout = &copy.nodes.items(.layout)[n];
     const padding = layout.padding.left + layout.padding.right;
     const paragraphs = scratch.paragraphs.?;
-    if (exact != 0) return paragraphs.holdFlowWidth(at, @max(exact - padding, 0), width);
+    // A tape of plain rows and columns leaves the scratch of the layout
+    // before it.
+    const is_plain = copy.rare_layouts.items.len == 0 and copy.grids.items.len == 0;
+    if (!is_plain and scratch.has_parents) {
+        // An element of the copy that makes no box is missing from the entries.
+        const entries = scratch.block.entries.items;
+        const exact = entries[if (entries.len == copy.nodes.len) n else scratch.block.before.items[n]].width;
+        if (exact != 0) return paragraphs.holdFlowWidth(at, @max(exact - padding, 0), width);
+    }
     // A box that block flow did not place, as an item of a flex container
     // and a box out of flow are, is as wide as the length it declares.
     const length = switch (layout.width) {
         .fixed => |length| length,
         else => return width,
     };
-    if (scratch.flexbox_index.items.len != copy.nodes.len) return width;
-    const index = scratch.flexbox_index.items[n];
+    if (!is_plain and scratch.flexbox_index.items.len != copy.nodes.len) return width;
+    const index = if (is_plain) Tape.RareLayout.none else scratch.flexbox_index.items[n];
     const record = if (index == Tape.RareLayout.none) &default_rare_layout else &copy.rare_layouts.items[index];
     return paragraphs.holdFlowWidth(at, @max(length + boxExtra(record, padding) - padding, 0), width);
 }

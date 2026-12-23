@@ -531,8 +531,32 @@ test "inline blocks whose widths add up to that of their box stand on one line" 
     }) |case| {
         var window = try open(two, ".p { " ++ case[0] ++ " } .i { display: inline-block; height: 4px; width: " ++ case[1] ++ " }");
         defer window.deinit();
-        if (case[2] != keptOf(&window).lines.lines.items.len) std.debug.print("{s} {s}: {d} limit {d} exact {d} snapped {d} widths {any}\n", .{ case[0], case[1], keptOf(&window).lines.lines.items.len, keptOf(&window).part_limit, keptOf(&window).flow_width.exact, keptOf(&window).flow_width.snapped, keptOf(&window).sizes.items });
         try testing.expectEqual(case[2], keptOf(&window).lines.lines.items.len);
+    }
+}
+
+test "a paragraph that is an item of a flex or a grid container cuts its lines at the width it declares" {
+    const Held = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")} });
+            defer ui.close(outer);
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")} }, .{});
+            defer ui.closeParagraph(p);
+            for (0..2) |_| ui.close(ui.open(.{ .classes = comptime &.{.fromName("i")} }));
+        }
+    };
+    const sheet = ".p { font-size: 16px; width: 115.2px } .i { display: inline-block; width: 57.6px; height: 4px } .outer { ";
+    inline for (.{
+        .{ "display: flex }", 1 },
+        .{ "display: flex } .i { width: 57.7px }", 2 },
+        .{ "display: grid }", 1 },
+    }) |case| {
+        var window: Window = try .init(testing.allocator, testing.io, Held, .{}, .{ .sheet = sheet ++ case[0] });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(case[1], keptOf(&window).lines.lines.items.len);
     }
 }
 
