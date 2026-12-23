@@ -1125,6 +1125,9 @@ const Builder = struct {
                 if (rule.kind != .keyframe) continue;
                 var frame: style.Keyframe = .{ .offset = 0 };
                 for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+                    // css-animations-1 §keyframes: an important one is
+                    // invalid here.
+                    if (d.important) continue;
                     try b.readKeyframeValue(&frame, @intCast(read.items.len), d, &text.writer, &targets);
                 }
                 try read.append(b.gpa, frame);
@@ -2131,6 +2134,15 @@ test "a linear() easing reads its points, on either side of their number, and ma
     try testing.expectEqual(Point{ .input = 0.75, .output = 0.5 }, b[2]);
     try testing.expectApproxEqAbs(@as(f32, 0.9), b[3].input, 1e-6);
     try testing.expectEqual(@as(f32, 1), b[4].input);
+}
+
+test "a keyframe leaves out its important declarations (css-animations-1 §keyframes)" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf("@keyframes x { to { opacity: 0.5; opacity: 1 !important; width: 1px !important } }", &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expectEqual(0.5, motions.keyframes[0].frames[0].opacity.?);
+    try testing.expectEqual(null, motions.keyframes[0].frames[0].width);
 }
 
 test "an important declaration holds its property against an animation (css-cascade-5 §cascade-sort)" {
