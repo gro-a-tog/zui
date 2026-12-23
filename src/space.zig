@@ -155,6 +155,16 @@ pub const Mat4 = extern struct {
         return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
     }
 
+    /// Whether the matrix lays space onto a plane, a line or a point, so that
+    /// it has no inverse.
+    pub fn isSingular(self: Mat4) bool {
+        // Most matrices move a plane within itself.
+        const V8 = @Vector(8, f32);
+        const depth: V8 = .{ self.r2.x, self.r2.y, self.r2.z, self.r2.w, self.r3.x, self.r3.y, self.r3.z, self.r3.w };
+        if (@reduce(.And, depth == V8{ 0, 0, 1, 0, 0, 0, 0, 1 })) return self.r0.x * self.r1.y == self.r1.x * self.r0.y;
+        return self.determinant() == 0;
+    }
+
     fn det3(r0: [3]f32, r1: [3]f32, r2: [3]f32) f32 {
         return r0[0] * (r1[1] * r2[2] - r1[2] * r2[1]) -
             r0[1] * (r1[0] * r2[2] - r1[2] * r2[0]) +
@@ -384,6 +394,15 @@ test "a turn by right angles is exact, and one about an axis is that axis's own"
     try std.testing.expectApproxEqAbs(@as(f32, 1), m.r1.x, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 1), m.r2.y, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 1), m.r0.z, 1e-6);
+}
+
+test "a matrix that lays space onto a plane is singular, and an edge-on turn is not" {
+    try std.testing.expect(!Mat4.identity.isSingular());
+    try std.testing.expect(!Mat4.rotation(.{ .x = 0, .y = 1, .z = 0 }, std.math.pi / 2.0).isSingular());
+    try std.testing.expect(Mat4.scaling(.{ .x = 0, .y = 1, .z = 1 }).isSingular());
+    try std.testing.expect(Mat4.scaling(.{ .x = 1, .y = 1, .z = 0 }).isSingular());
+    const sheared: Mat4 = .{ .r0 = .{ .x = 1, .y = 2, .z = 0, .w = 5 }, .r1 = .{ .x = 2, .y = 4, .z = 0, .w = 0 }, .r2 = Mat4.identity.r2, .r3 = Mat4.identity.r3 };
+    try std.testing.expect(sheared.isSingular());
 }
 
 test "a quarter turn about y takes x to minus z" {

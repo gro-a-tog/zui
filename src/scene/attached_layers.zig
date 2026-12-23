@@ -38,7 +38,7 @@ pub const Element = struct {
     /// takes none, where css-transforms-1 §transform-rendering has a `fixed`
     /// layer scroll.
     fn takesRuns(element: Element) bool {
-        if (!element.tape.hasRoundClip()) return false;
+        if (!element.tape.isStepped()) return false;
         for (element.target.spatial.items) |spatial| {
             if (spatial.segment == element.index) return false;
         }

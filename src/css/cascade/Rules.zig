@@ -115,7 +115,7 @@ starting_rules: std.bit_set.Dynamic = .{},
 /// that a value names, or any that waits for its element. Also set for a
 /// sheet that sets a contour, a blend mode, `isolation` or
 /// `background-attachment`, for which the restyle marks the view's tape by
-/// `Tape.markRoundClip`.
+/// `Tape.markStepped`.
 has_pictures: bool = false,
 /// Whether a declaration sets a side that follows `direction`, which
 /// `Application.flow` marks, so that the cascade tracks each element's

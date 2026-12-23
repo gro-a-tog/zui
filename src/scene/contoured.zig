@@ -329,7 +329,7 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     // A border shape may reach out of the border box.
     if (!std.meta.eql(corners.rect, element.rect)) boxes.border_clip = scene.hull(boxes.border_clip, corners.rect);
     const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
-    const pictures: layers.Pictures = .of(target, &system.atlas, effect.images);
+    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .images = effect.images };
     const backgrounds = effect.backgrounds;
     if (element.has_look or element.look.background.a != 0 or element.decor.gradient != null) {
         const clip: style.paint.BoxEdge = if (backgrounds.len != 0) attached_layers.colorBox(tape, @intCast(n), backgrounds[backgrounds.len - 1]) else .border_box;

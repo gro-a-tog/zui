@@ -1838,6 +1838,9 @@ pub const LayoutScratch = struct {
     /// which from then on paints and hit tests the tape in the order of its
     /// stacking contexts, as `markRoundClip` says.
     has_round_clip: bool = false,
+    /// Whether paint takes the tape through the steps of `position.plan`
+    /// whatever it positions, as `markStepped` says.
+    is_stepped: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -1999,19 +2002,32 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 
 /// Gives a tape one of whose clips rounds its padding edge a list of
 /// transforms, as `markTable` does, and sets `LayoutScratch.has_round_clip`,
-/// so that paint and the hit test take the tape out of the common walk. A
-/// tape with an element whose corners are a `style.paint.Contour` is marked
-/// too, since its paint cuts by curves as well, and one with an element
-/// that blends or isolates, whose stacking context draws into a texture.
-/// Out of line, as it runs once for a tape.
+/// so that paint and the hit test take the tape out of the common walk. Out
+/// of line, as it runs once for a tape.
 pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);
     tape.layout_scratch.?.has_round_clip = true;
 }
 
-/// Whether a clip of `tape` rounded its padding edge in a paint, or an
-/// element of it declares a contour, as `markRoundClip` says.
+/// `markRoundClip` for a tape that paints an element in the steps of
+/// `position.plan` whether or not it positions one: one with an element that
+/// has a `style.paint.Contour`, that lines cut or that has a layer attached
+/// to something else, which takes runs of its own, or with one that blends
+/// or isolates, whose stacking context draws into a texture.
+pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.markRoundClip(gpa);
+    tape.layout_scratch.?.is_stepped = true;
+}
+
+/// Whether `markStepped` marked the tape.
+pub fn isStepped(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.is_stepped;
+}
+
+/// Whether a clip of `tape` rounded its padding edge in a paint, or
+/// `markStepped` marked the tape.
 pub fn hasRoundClip(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return scratch.has_round_clip;
