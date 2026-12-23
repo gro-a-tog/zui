@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 10px; font-family: Inter; font-size: 16px }
+.line { width: 200px; line-height: 20px; white-space: pre-line; background: #f3f4f6; position: relative }
+.holds { display: flow-root }
+.near { float: left; width: 60px; height: 30px; background: #86efac }
+.wide { float: left; width: 130px; height: 14px; background: #93c5fd }
+.under { float: right; clear: both; width: 40px; height: 24px; background: #fca5a5 }
+.tall { line-height: 44px; background: #fde68a; padding: 0 3px }
+.edge { border-left: 4px solid #dc2626 }
+.out { display: block; position: absolute; width: 50px; height: 10px; background: #a78bfa }
+</style>
+<div class="column">
+<p class="line holds"><span class="near"></span>one<span class="wide"></span> two</p>
+<p class="line holds"><span class="near"></span><span class="under"></span>Lines go around both floats and then on across.</p>
+<p class="line">one<span class="tall">
+</span>two</p>
+<p class="line"><span class="edge"><span class="out"></span>one</span>
+two</p>
+</div>

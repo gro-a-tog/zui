@@ -170,9 +170,10 @@ pub const Ellipsis = struct {
 /// ellipsis in `cut`, each kept row wider than `limit` leaves out the glyphs
 /// that make no room for an ellipsis `ellipsis_width` wide and shows one in
 /// their place, where `cut.ellipsis` says. The last kept row ends in one when
-/// rows were dropped. A row leaves out whole clusters and the white space
-/// beside the ellipsis, and a row with no room for any glyph is the ellipsis
-/// alone. `bytes` and `glyphs` are the line's, as `place` left them.
+/// rows were dropped. A row leaves out whole clusters, and with them the white
+/// space beside the ellipsis unless it ends a row that is too wide, which
+/// css-overflow-4 §4.1 leaves as it is. A row with no room for any glyph is the
+/// ellipsis alone. `bytes` and `glyphs` are the line's, as `place` left them.
 pub fn truncate(
     bytes: []const u8,
     glyphs: []const text.ShapedGlyph,
@@ -190,7 +191,7 @@ pub fn truncate(
         const room = limit - ellipsis_width;
         const side: Ellipsis.Place = if (goes_on) .end else cut.ellipsis;
         row.* = switch (side) {
-            .none, .end => shorten(bytes, glyphs, row.*, room),
+            .none, .end => shorten(bytes, glyphs, row.*, room, !goes_on),
             .start => shortenStart(bytes, glyphs, row.*, room, row.first),
             .middle => shortenMiddle(bytes, glyphs, row.*, room),
         };
@@ -221,8 +222,8 @@ pub fn markHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, breaks: 
 pub const soft_hyphen = "\u{ad}";
 
 /// The start of `row` that ends within `room` of the row's start, with no
-/// white space at its end.
-fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: f32) Row {
+/// white space at its end unless it `keeps_space`.
+fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: f32, keeps_space: bool) Row {
     var result: Row = .{ .first = row.first, .end = row.first, .x = row.x, .width = 0 };
     var start = row.first;
     while (start < row.end) {
@@ -233,7 +234,7 @@ fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: 
             right = @max(right, glyphs[end].x + glyphs[end].advance);
         }
         if (right - row.x > room + tolerance) break;
-        if (!white_space.isHanging(bytes, cluster)) {
+        if (keeps_space or !white_space.isHanging(bytes, cluster)) {
             result.end = end;
             result.width = right - row.x;
         }
@@ -283,10 +284,10 @@ fn shortenStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, r
 /// clusters that fit half the room, the end those that fit what the start
 /// left, and the start then those that fit what the end left.
 fn shortenMiddle(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: f32) Row {
-    const half = shorten(bytes, glyphs, row, room / 2);
+    const half = shorten(bytes, glyphs, row, room / 2, false);
     const tail = shortenStart(bytes, glyphs, row, room - half.width, half.end);
     const before: Row = .{ .first = row.first, .end = row.end - tail.kept.after, .x = row.x, .width = 0 };
-    const head = shorten(bytes, glyphs, before, room - tail.width);
+    const head = shorten(bytes, glyphs, before, room - tail.width, false);
     return .{
         .first = row.first,
         .end = row.end,

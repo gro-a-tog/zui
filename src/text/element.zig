@@ -1469,7 +1469,7 @@ fn buildParagraph(
                     try kept.outs.append(own_gpa, n - first);
                     floated_end = ends[n];
                 }
-                made.direction = boxDirection(tape, n, tape.texts.items[declared.anchor].bidi.direction);
+                made.direction = if (tape.isRightToLeft(n)) .right_to_left else .left_to_right;
                 const index: u32 = @intCast(shaped.boxes.items.len);
                 try shaped.boxes.append(own_gpa, made);
                 try edges.append(own_gpa, .{ .offset = offset, .box = index, .is_start = true });
@@ -1498,6 +1498,7 @@ fn buildParagraph(
     try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
     if (firsts) |given| try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
     try resolveLevels(tape, paragraphs, p);
+    if (paragraphs.byte_levels.items.len == 0 and startsOnRight(shaped.boxes.items)) try paragraphs.byte_levels.appendNTimes(own_gpa, 0, shaped.text.items.len);
     const byte_levels = paragraphs.byte_levels.items;
 
     const opportunities = &paragraphs.opportunities;
@@ -1575,6 +1576,7 @@ fn buildParagraph(
     if (firsts) |given| try typographic.sizeBoxes(system, gpa, tape, paragraphs, p, given, scale);
     shaped.boxes.items[0].end = @intCast(shaped.glyphs.items.len);
     shaped.boxes.items[0].end_x = builder.pen;
+    if (shaped.boxes.items.len > 1 and std.mem.findScalar(u8, shaped.text.items, '\n') != null) try addBreaks(own_gpa, shaped);
     if (byte_levels.len != 0) {
         try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
@@ -1646,6 +1648,28 @@ noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, sh
         }
         at = end;
     }
+}
+
+/// Keeps in `shaped` each forced break in an inline box that no character
+/// of its run comes before on its line, so that the line has the height of
+/// the box, as one with a glyph of it has (CSS 2.2 §10.8). `gpa` holds
+/// `shaped`. Out of line, as few paragraphs with inline boxes break a line.
+noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped) Allocator.Error!void {
+    const bytes = shaped.text.items;
+    for (shaped.units.items) |unit| {
+        if (unit.is_atomic or unit.box == 0) continue;
+        var start: usize = unit.text_start;
+        while (std.mem.findScalarPos(u8, bytes[0..unit.text_end], start, '\n')) |at| : (start = at + 1) {
+            if (at > start) continue;
+            const breaks_before = at - std.mem.trimEnd(u8, bytes[0..at], "\n").len;
+            const glyph: u32 = @intCast(std.sort.partitionPoint(text.ShapedGlyph, shaped.glyphs.items, @as(u32, @intCast(at)), startsBefore));
+            try shaped.fallbacks.append(gpa, .{ .first = glyph, .end = glyph, .is_break = true, .breaks_before = @intCast(breaks_before), .box = unit.box, .bounds = unit.bounds() });
+        }
+    }
+}
+
+fn startsBefore(offset: u32, glyph: text.ShapedGlyph) bool {
+    return glyph.cluster < offset;
 }
 
 /// Shapes `bytes`, the text of unit `unit` of the paragraph `declared` and
@@ -2050,6 +2074,16 @@ fn edgeControls(paragraphs: *const inline_layout.Scratch, p: u32, edge: inline_l
     return if (edge.is_start) properties.inlineStart() else properties.inlineEnd();
 }
 
+/// Whether one of `boxes` has its start edge on the right and takes room at
+/// an edge, which only a line that is reordered places (CSS 2.2 §8.6).
+fn startsOnRight(boxes: []const inline_layout.Box) bool {
+    for (boxes[1..]) |box| {
+        if (box.direction != .right_to_left) continue;
+        if (box.margin_left != 0 or box.margin_right != 0 or box.padding.left != 0 or box.padding.right != 0) return true;
+    }
+    return false;
+}
+
 /// `resolveLevels` for a paragraph whose text holds a forced break, each of
 /// which ends a bidi paragraph with a level of its own under `unicode-bidi:
 /// plaintext`. An inline box open at the break closes its embedding before
@@ -2101,19 +2135,6 @@ noinline fn resolveSplitLevels(paragraphs: *inline_layout.Scratch, p: u32, prope
     }
 }
 
-/// The direction of the inline box at element `n`: that of the first text
-/// inside it, which takes the box's own, or `outer`, the paragraph's, for
-/// a box with no text.
-fn boxDirection(tape: *const Tape, n: u32, outer: bidi.Direction) bidi.Direction {
-    const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const payloads = nodes.items(.payload);
-    for (n + 1..nodes.items(.end)[n]) |c| {
-        if (kinds[c] == .text) return tape.texts.items[payloads[c]].bidi.direction;
-    }
-    return outer;
-}
-
 /// U+FFFC, which stands for an atomic inline in a paragraph's text, as
 /// css-text-3 §5.1 has line breaking treat one.
 const object_replacement = "\u{fffc}";
@@ -2162,7 +2183,8 @@ fn canJoin(
     for (edges) |edge| {
         if (edge.offset != unit.text_start) continue;
         const box = shaped.boxes.items[edge.box];
-        const room = if (edge.is_start) box.margin_left + box.padding.left else box.padding.right + box.margin_right;
+        const is_left = edge.is_start == (box.direction == .left_to_right);
+        const room = if (is_left) box.margin_left + box.padding.left else box.padding.right + box.margin_right;
         if (room != 0 or box.vertical_align.kind != .baseline) return false;
     }
     return true;
@@ -2313,11 +2335,11 @@ noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32)
     const has_letter = letter.isLetterFloating();
     try sizes.ensureTotalCapacity(gpa, kept.floats.items.len + @intFromBool(has_letter));
     for (kept.floats.items, 0..) |offset, i| {
-        if (has_letter and i == letter.letter_float) sizes.appendAssumeCapacity(letter.letter_extent);
-        const extent: geometry.Size = if (offset - 1 < kept.float_extents.items.len) kept.float_extents.items[offset - 1] else .{};
-        sizes.appendAssumeCapacity(.{ .w = extent.w * scale, .h = extent.h * scale });
+        if (has_letter and i == letter.letter_float) sizes.appendAssumeCapacity(.of(letter.letter_extent));
+        const extent: inline_layout.PartSize = if (offset - 1 < kept.float_extents.items.len) kept.float_extents.items[offset - 1] else .{};
+        sizes.appendAssumeCapacity(extent.scaled(scale));
     }
-    if (has_letter and letter.letter_float >= kept.floats.items.len) sizes.appendAssumeCapacity(letter.letter_extent);
+    if (has_letter and letter.letter_float >= kept.floats.items.len) sizes.appendAssumeCapacity(.of(letter.letter_extent));
     if (sizes.items.len == 0) kept.lines.own.clearRetainingCapacity();
 }
 
@@ -2513,6 +2535,49 @@ noinline fn appendMark(
     return true;
 }
 
+/// Appends to `out` the records of the marks that end lines of paragraph `p`
+/// of `tape` for what its block cuts off, with the corner of its content box at
+/// `origin`. They take the look of the block (css-overflow-4 §4.1, §4.2), so
+/// its anchor, element `n`, learns where they are.
+pub noinline fn paintMarks(
+    system: anytype,
+    gpa: Allocator,
+    tape: *Tape,
+    p: u32,
+    n: u32,
+    origin: geometry.Point,
+    target: *scene.Scene,
+    out: *std.ArrayList(scene.Record),
+) @TypeOf(system.*).Error!void {
+    const paragraphs = tape.paragraphScratch().?;
+    const kept = &paragraphs.kept.items[p];
+    if (!kept.is_shaped or std.math.isNan(kept.limit)) return;
+    const lines = kept.lines.lines.items;
+    const anchor = &tape.texts.items[tape.nodes.items(.payload)[n]];
+    const first_color, const color = typographic.colorsOf(tape, paragraphs, p);
+    // Scratch until the records of the runs are next made.
+    const made = &kept.spare_records;
+    try made.ensureTotalCapacity(paragraphs.gpa, lines.len * kept.marks.longest());
+    try out.ensureTotalCapacity(gpa, out.items.len + lines.len * kept.marks.longest());
+    var attempts: u2 = 0;
+    attempt: while (attempts < 2) : (attempts += 1) {
+        const generation = system.atlas.generation;
+        made.clearRetainingCapacity();
+        var in_first: usize = 0;
+        for (lines, 0..) |line, index| {
+            if (line.mark != .overflow and line.mark != .ellipsis) continue;
+            if (!try appendMark(system, gpa, kept, line, target.scale, target, made) or system.atlas.generation != generation) continue :attempt;
+            if (index == 0) in_first = made.items.len;
+        }
+        anchor.first_record = @intCast(out.items.len);
+        text_system.placeRecords(out.addManyAsSliceAssumeCapacity(in_first), made.items[0..in_first], origin, first_color);
+        text_system.placeRecords(out.addManyAsSliceAssumeCapacity(made.items.len - in_first), made.items[in_first..], origin, color);
+        anchor.end_record = @intCast(out.items.len);
+        return;
+    }
+    return error.AtlasFull;
+}
+
 /// Appends the records of the glyphs of `line` that its mark did not take the
 /// place of, as `makeParagraphRecords` does for a line that hides none, and
 /// returns whether the atlas had room for each. `on` is what the line holds.
@@ -2634,7 +2699,7 @@ fn makeParagraphRecords(
                     continue :attempt;
                 }
             }
-            if (line.mark != .none) {
+            if (line.mark == .hyphen) {
                 @branchHint(.unlikely);
                 if (!try appendMark(system, gpa, kept, line, scale, target, made) or system.atlas.generation != generation) {
                     can_keep = false;

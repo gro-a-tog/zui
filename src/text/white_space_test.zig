@@ -282,6 +282,35 @@ test "a line breaks after a space that a joiner follows" {
     try testing.expectEqual(2, keptOf(&window).lines.lines.items.len);
 }
 
+test "an inline box that reads right to left starts at its right edge in a paragraph that reads left to right (CSS 2.2 §8.6)" {
+    const box: []const Item = &.{ .{ .open = "b" }, .{ .text = "aa\nbb" }, .close };
+    const within: []const Item = &.{ .{ .open = "a" }, .{ .open = "b" }, .{ .text = "aa\nbb" }, .close, .close };
+    const sheet = ".p { white-space: pre-line } .b { direction: rtl; margin: 0 40px 0 20px; padding: 0 8px 0 4px }";
+    var window = try open(box, sheet);
+    defer window.deinit();
+    const fragments = keptOf(&window).lines.fragments.items;
+    try testing.expectEqual(2, fragments.len);
+    try testing.expectEqual([2]f32{ 0, 24 }, .{ fragments[0].rect.x, fragments[0].rect.w });
+    try testing.expectEqual([2]f32{ 20, 20 }, .{ fragments[1].rect.x, fragments[1].rect.w });
+    try testing.expectEqual(24, penOf(&window, 3).x);
+    // A box takes its own direction, and not that of the box its text is in.
+    var nested = try open(within, sheet ++ ".a { padding-left: 10px }");
+    defer nested.deinit();
+    try testing.expectEqual(10, penOf(&nested, 0).x);
+    try testing.expectEqual(24, penOf(&nested, 3).x);
+}
+
+test "what text-overflow hides at the end of a line leaves the line as high as it was (css-overflow-4 §4.1)" {
+    const words: []const Item = &.{ .{ .text = "aaaaaa" }, .{ .open = "b" }, .{ .text = "bbbb" }, .close };
+    var window = try open(words, ".p { width: 40px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .b { font-size: 32px; background-color: #ff0000 }");
+    defer window.deinit();
+    const lines = &keptOf(&window).lines;
+    try testing.expectEqual(32, lines.lines.items[0].height);
+    try testing.expectEqual(32, rectOf(&window, 1).h);
+    // The box has no fragment, since all of it is hidden.
+    try testing.expectEqual(0, lines.fragments.items.len);
+}
+
 test "white-space-trim takes the collapsible white space around a box, across the edges of other boxes and up to an atomic inline (css-text-4 §4.2)" {
     const sheet = ".p { white-space: normal } .b { white-space-trim: discard-before } .a { white-space-trim: discard-after }";
     try expectTrimmed(&.{ .{ .text = "a " }, .{ .open = "b" }, .{ .text = " b" }, .close, .{ .text = " c" } }, sheet, "a b c");
@@ -653,6 +682,48 @@ test "a float in a paragraph leaves the height of its line alone (CSS 2.2 §9.5)
     try testing.expectEqual(4, rectOf(&window, 1).h);
 }
 
+test "a float after text goes below the line where the floats before it left it no room (CSS 2.2 §9.5.1)" {
+    var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "a" }, .{ .open = "f" }, .close }, ".p { width: 60px } .f { float: left; width: 30px; height: 20px }");
+    defer window.deinit();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 30, .h = 20 }, rectOf(&window, 3));
+    try testing.expectEqual(30, penOf(&window, "\u{fffc}".len).x);
+    try testing.expectEqual(geometry.Rect{ .x = 30, .y = 16, .w = 30, .h = 20 }, rectOf(&window, 5));
+}
+
+test "a float among text goes below the floats it clears, and follows its `clear` and its side as they change (CSS 2.2 §9.5.2)" {
+    const Placed = struct {
+        pub const Props = struct { box: *const style.Box };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const outer = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+            defer ui.close(outer);
+            // The first layout sizes the floats again once it has the height
+            // that a share of it would be of.
+            const p = ui.openParagraph(.{ .display = .block, .height = .{ .fixed = 50 } }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 } }));
+            ui.close(ui.open(props.box.*));
+            ui.write("a", .{});
+        }
+    };
+    const size: style.Box = .{ .float = .left, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } };
+    var box = size;
+    var window: Window = try .init(testing.allocator, testing.io, Placed, .{ .box = &box }, .{});
+    defer window.deinit();
+    for ([_]style.Box{
+        size.with(.{ .clear = .left }),
+        size.with(.{ .clear = .right }),
+        size.with(.{ .clear = .both }),
+        size,
+        size.with(.{ .float = .right }),
+    }, [_][2]f32{ .{ 0, 20 }, .{ 30, 0 }, .{ 0, 20 }, .{ 30, 0 }, .{ 90, 0 } }) |next, at| {
+        box = next;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(geometry.Rect{ .x = at[0], .y = at[1], .w = 10, .h = 10 }, rectOf(&window, 4));
+    }
+}
+
 test "a line of a block that does not wrap stays beside a float it has no room beside, and any other goes below" {
     const items: []const Item = &.{ .{ .open = "f" }, .close, .{ .text = "aaa" } };
     inline for (.{ .{ "nowrap", 24, 0 }, .{ "normal", 0, 10 } }) |case| {
@@ -678,6 +749,52 @@ test "a line breaks around a float as it breaks with the float left out (css-tex
     var word = try open(&.{ .{ .text = "aaa" }, .{ .open = "f" }, .close, .{ .text = "bb" } }, ".p { width: 30px; white-space: normal; word-break: break-all }" ++ sheet);
     defer word.deinit();
     try expectLines(&word, &.{ "aaa" ++ float, "bb" });
+}
+
+test "a forced break in an inline box gives the line it ends the height of the box, and no other (CSS 2.2 §10.8)" {
+    const Case = struct { []const Item, []const f32 };
+    inline for ([_]Case{
+        .{ &.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .text = "b" } }, &.{ 40, 16 } },
+        .{ &.{ .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .open = "j" }, .{ .text = "\n" }, .close, .{ .text = "b" } }, &.{ 40, 60, 16 } },
+        .{ &.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\nb\n\nc" }, .close }, &.{ 40, 40, 40, 40 } },
+        .{ &.{ .{ .open = "i" }, .{ .open = "j" }, .{ .text = "\n" }, .close, .close }, &.{60} },
+        .{ &.{ .{ .text = "a\n" }, .{ .open = "i" }, .{ .text = "b" }, .close }, &.{ 16, 40 } },
+    }) |case| {
+        var window = try open(case[0], ".p { white-space: pre; line-height: 16px } .i { line-height: 40px } .j { line-height: 60px }");
+        defer window.deinit();
+        const lines = keptOf(&window).lines.lines.items;
+        try testing.expectEqual(case[1].len, lines.len);
+        for (case[1], lines) |height, line| try testing.expectEqual(height, line.height);
+    }
+}
+
+test "an inline box that holds a forced break alone stands on the line the break ends, and one with text after the break on the next" {
+    const sheet = ".p { white-space: pre } .i { padding: 0 2px 0 3px }";
+    var alone = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .text = "b" } }, sheet);
+    defer alone.deinit();
+    try testing.expectEqual(1, keptOf(&alone).lines.fragments.items.len);
+    try testing.expectEqual(geometry.Rect{ .x = 8, .y = 0, .w = 5, .h = 16 }, keptOf(&alone).lines.box_rects.items[1]);
+    var before = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\nb" }, .close }, sheet);
+    defer before.deinit();
+    try testing.expectEqual(1, keptOf(&before).lines.fragments.items.len);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 13, .h = 16 }, keptOf(&before).lines.box_rects.items[1]);
+}
+
+test "a block out of flow at the start of a line stands below it where the edge of an inline box comes before (CSS 2.2 §10.6.4)" {
+    const inside: []const Item = &.{ .{ .open = "i" }, .{ .open = "o" }, .close, .{ .text = "a" }, .close };
+    const after: []const Item = &.{ .{ .open = "i" }, .close, .{ .open = "o" }, .close, .{ .text = "a" } };
+    inline for (.{
+        .{ inside, "", 0 },
+        .{ inside, "padding-right: 3px", 0 },
+        .{ inside, "padding-left: 3px", 16 },
+        .{ inside, "padding-left: 3px; margin-left: -3px", 16 },
+        .{ after, "", 0 },
+        .{ after, "padding-right: 3px", 16 },
+    }) |case| {
+        var window = try open(case[0], ".o { display: block; position: absolute; width: 10px; height: 10px } .i { " ++ case[1] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(geometry.Rect{ .x = 0, .y = case[2], .w = 10, .h = 10 }, rectOf(&window, 4));
+    }
 }
 
 test "inline blocks whose widths add up to that of their box stand on one line" {

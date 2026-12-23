@@ -4594,17 +4594,36 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     return tape.paragraphScratch().?.holderOf(tape, p, n);
 }
 
-/// `paintInlineText` for anchor `n` of paragraph `p` in a tape where a
-/// paragraph gives its first line a look: what that look paints under the
-/// line, and the rectangle of both.
-noinline fn paintFirstLine(scene: *const Scene, gpa: Allocator, tape: *Tape, segment: *Segment, p: u32, n: usize) Allocator.Error!Rect {
+/// `paintInlineText` for anchor `n` of a paragraph that gives its first line a
+/// look or ends a line in a mark: what that look paints under the line, the
+/// marks, and the rectangle of them all.
+noinline fn paintAnchor(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *Segment,
+    p: u32,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
-    const line = try typographic.paintLine(gpa, tape, p, scene.scale, nodes.len + tape.decors.items.len, &segment.records);
+    const room = nodes.len + tape.decors.items.len;
+    const line = try typographic.paintLine(gpa, tape, p, scene.scale, room, &segment.records);
     const anchor = &tape.texts.items[nodes.items(.payload)[n]];
     anchor.first_record = @intCast(segment.records.items.len);
     anchor.end_record = anchor.first_record;
-    const rect = nodes.items(.rect)[n];
-    return if (line.w == 0) rect else hull(rect, line);
+    var rect = nodes.items(.rect)[n];
+    if (line.w != 0) rect = hull(rect, line);
+    const paragraphs = tape.paragraphScratch().?;
+    if (!paragraphs.kept.items[p].marks.cutsOff()) return rect;
+    const paragraph = paragraphs.declared.items[p].node;
+    const box = nodes.items(.rect)[paragraph];
+    const padding = nodes.items(.layout)[paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    try text_element.paintMarks(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    for (segment.records.items[anchor.first_record..anchor.end_record]) |record| rect = hull(rect, record.rect);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
+    return rect;
 }
 
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
@@ -4626,7 +4645,8 @@ noinline fn paintInlineText(
     const rect = nodes.items(.rect)[n];
     const paragraph = paragraphs.declared[p].node;
     if (n == paragraph + 1) {
-        if (tape.paragraphScratch().?.firsts.items.len != 0) return paintFirstLine(scene, gpa, tape, segment, p, n);
+        const scratch = tape.paragraphScratch().?;
+        if (scratch.firsts.items.len != 0 or scratch.kept.items[p].marks.cutsOff()) return paintAnchor(scene, gpa, system, tape, segment, p, n);
         const anchor = &tape.texts.items[nodes.items(.payload)[n]];
         anchor.first_record = @intCast(segment.records.items.len);
         anchor.end_record = anchor.first_record;
@@ -4644,8 +4664,8 @@ noinline fn paintInlineText(
 
 /// The quad of one fragment of an inline box that `look` paints, at `rect`,
 /// with the edges that `sliceOf` leaves it.
-fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Record {
-    const slice = sliceOf(look, is_first, is_last);
+fn fragmentQuad(look: Tape.Paint, rect: Rect, has_left: bool, has_right: bool) Record {
+    const slice = sliceOf(look, has_left, has_right);
     return .quad(.{
         .rect = rect,
         .background = slice.background,
@@ -4655,17 +4675,17 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Rec
     });
 }
 
-/// `look`, of an inline box, as one of its fragments has it: with the start
-/// edge's border and corners only on the first fragment and the end edge's
-/// only on the last, as css-break-3 §5.4 slices a box.
-inline fn sliceOf(look: Tape.Paint, is_first: bool, is_last: bool) Tape.Paint {
+/// `look`, of an inline box, as one of its fragments has it: with the borders
+/// and the corners of the left and of the right edge only where the fragment
+/// has that edge, as css-break-3 §5.4 slices a box.
+inline fn sliceOf(look: Tape.Paint, has_left: bool, has_right: bool) Tape.Paint {
     var slice = look;
-    if (!is_first) {
+    if (!has_left) {
         slice.border_widths.left = 0;
         slice.radius.top_left = 0;
         slice.radius.bottom_left = 0;
     }
-    if (!is_last) {
+    if (!has_right) {
         slice.border_widths.right = 0;
         slice.radius.top_right = 0;
         slice.radius.bottom_right = 0;
@@ -4735,10 +4755,11 @@ noinline fn paintBrokenDecorated(
         seen += 1;
         const is_last = seen == count;
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, fragments.at, scene.scale);
-        const look = sliceOf(nodes.items(.paint)[n], is_first, is_last);
+        const has_left, const has_right = inline_layout.sidesOf(fragments.direction, is_first, is_last);
+        const look = sliceOf(nodes.items(.paint)[n], has_left, has_right);
         var insets = nodes.items(.layout)[n].padding;
-        if (!is_first) insets.left = 0;
-        if (!is_last) insets.right = 0;
+        if (!has_left) insets.left = 0;
+        if (!has_right) insets.right = 0;
         const has_look = run.has_look and is_first;
         // Not `ensureUnusedCapacity`, for the reason `paintInlineText` gives.
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
@@ -4800,7 +4821,8 @@ noinline fn paintInlineBox(
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
+        const has_left, const has_right = inline_layout.sidesOf(boxes[b].direction, is_first, is_last);
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, has_left, has_right));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;
@@ -4847,7 +4869,7 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
     const firsts = kept.glyph_records.items;
     if (kept.fragment_records.items.len != fragments.len or kept.records_layouts != kept.layouts) return;
     const records = segment.records.items;
-    const start = tape.texts.items[payloads[paragraph + 1]].first_record;
+    const start = tape.texts.items[payloads[paragraph + 1]].end_record;
     // The records paint drew for the paragraph: its quads and its runs'.
     var end = start;
     var count: usize = 0;

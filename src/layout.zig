@@ -4642,8 +4642,9 @@ fn sizeFloats(
         if (counted.* >= list.len or list[counted.*] != offset) kept.is_shaped = false;
         counted.* += 1;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
-        if (!std.meta.eql(had, kept.float_extents.items[offset - 1])) kept.is_shaped = false;
-        if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
+        const extent = kept.float_extents.items[offset - 1];
+        if (!std.meta.eql(had, extent)) kept.is_shaped = false;
+        if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = extent.size();
     }
     if (current) |done| {
         if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
@@ -4686,7 +4687,7 @@ fn boundParts(
         for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
         for (kept.atomics.items) |offset| {
             try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
-            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
+            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
         }
     }
     return is_sized;
@@ -4761,6 +4762,7 @@ fn sizeFloat(
     part.grids.clearRetainingCapacity();
     try part.nodes.ensureTotalCapacity(gpa, end - n);
     var holds_paragraph = false;
+    var extent: inline_layout.PartSize = .{};
     for (n..end) |at| {
         var element = nodes.get(at);
         element.end -= n;
@@ -4778,6 +4780,8 @@ fn sizeFloat(
         // block start a block formatting context of their own (CSS 2.2
         // section 9.4.1), where their children stack as blocks.
         if (record.node == 0) {
+            extent.float = record.float;
+            extent.clear = record.clear;
             record.float = .none;
             record.display = switch (record.display) {
                 .@"inline", .inline_block, .block => .flow_root,
@@ -4804,7 +4808,9 @@ fn sizeFloat(
         try sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
     else
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
-    kept.float_extents.items[n - paragraph - 1] = size;
+    extent.w = size.w;
+    extent.h = size.h;
+    kept.float_extents.items[n - paragraph - 1] = extent;
     for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
 }
 
