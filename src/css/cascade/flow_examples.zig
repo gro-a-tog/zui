@@ -38,6 +38,40 @@ test "a negative margin of a block takes its view to the layers of CSS 2.2 Appen
     }
 }
 
+test "text taller than its lines takes its view to the layers of CSS 2.2 Appendix E" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a ", .{});
+            const span = ui.open(.{ .display = .@"inline", .classes = examples.classes(&.{"span"}) });
+            defer ui.close(span);
+            ui.write("b", .{});
+        }
+    };
+    const plain = ".root, .lines { display: block; font-size: 10px; line-height: 14px } ";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, bool }{
+        .{ "", false },
+        .{ ".lines { line-height: 6px }", true },
+        .{ ".span { padding: 0 4px }", false },
+        .{ ".span { padding: 4px 0 }", true },
+        .{ ".lines { height: 5px }", true },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        try testing.expectEqual(case[1], isLayered(&window));
+    }
+}
+
 test "a child inherits an inset of a static parent, on which it does nothing (CSS 2.2 §6.2.1, §9.3.2)" {
     const root = comptime box("root", &.{ box("parent", &.{box("child", &.{})}), box("share", &.{box("child", &.{})}) });
     var window = try examples.open(&root,
@@ -90,7 +124,7 @@ test "a percent height of a float and of an atomic inline is of the paragraph's 
             inline for (.{ "float", "atomic", "least", "most", "words" }) |name| {
                 const node = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{ "part", name }) });
                 defer ui.close(node);
-                if (comptime std.mem.eql(u8, name, "words")) ui.write("aa bb cc dd ee", .{});
+                if (comptime std.mem.eql(u8, name, "words")) ui.write("aa bb cc dd ee ff gg hh", .{});
             }
         }
     };
