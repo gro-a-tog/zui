@@ -3123,6 +3123,8 @@ css/CSS2/selectors/lang-selector-001.xht
 css/CSS2/selectors/lang-selector-002.xht
 css/CSS2/selectors/lang-selector-003.xht
 css/CSS2/selectors/lang-selector-004.xht
+css/CSS2/selectors/lang-selector-005.xht
+css/CSS2/selectors/lang-selector-006.xht
 css/CSS2/selectors/pseudo-001.xht
 css/CSS2/selectors/pseudo-002.xht
 css/CSS2/selectors/pseudo-006.xht
@@ -3243,6 +3245,7 @@ css/CSS2/syntax/character-encoding-036.xht
 css/CSS2/syntax/character-encoding-037.xht
 css/CSS2/syntax/character-encoding-041.xht
 css/CSS2/syntax/characters-0080-009F-001.xht
+css/CSS2/syntax/charset-attr-001.xht
 css/CSS2/syntax/colors-001.xht
 css/CSS2/syntax/colors-002.xht
 css/CSS2/syntax/colors-003.xht
@@ -3389,6 +3392,7 @@ css/CSS2/syntax/uri-010.xht
 css/CSS2/syntax/uri-011.xht
 css/CSS2/syntax/uri-012.xht
 css/CSS2/syntax/uri-014.xht
+css/CSS2/syntax/uri-015.xht
 css/CSS2/syntax/uri-017.xht
 css/CSS2/syntax/uri-018.xht
 css/CSS2/syntax/whitespace-001.xht
@@ -4361,6 +4365,7 @@ css/css-anchor-position/position-anchor-normal-pseudo-element-implicit-002.html
 css/css-anchor-position/position-area-no-default-anchor.html
 css/css-anchor-position/position-try-fallbacks-001.html
 css/css-anchor-position/position-try-tree-scoped-pseudo.html
+css/css-anchor-position/pseudo-element-with-slotted-anchor.html
 css/css-animations/animation-delay-012.html
 css/css-animations/animation-duration-infinite.html
 css/css-animations/animation-name-in-shadow-part-inner-match.html
@@ -5706,6 +5711,7 @@ css/css-display/display-contents-before-after-002.html
 css/css-display/display-contents-block-001.html
 css/css-display/display-contents-block-002.html
 css/css-display/display-contents-details-001.html
+css/css-display/display-contents-details.html
 css/css-display/display-contents-first-line-001.html
 css/css-display/display-contents-first-line-002.html
 css/css-display/display-contents-flex-001.html
@@ -9843,6 +9849,7 @@ css/css-values/q-unit-case-insensitivity-001.html
 css/css-values/q-unit-case-insensitivity-002.html
 css/css-values/resolution-with-percentage-without-context.html
 css/css-values/rlh-unit-001.html
+css/css-values/tree-counting/sibling-count-rule-cache.html
 css/css-values/urls/integrity/url-font-integrity-same-origin-negative.html
 css/css-values/urls/integrity/url-font-integrity-same-origin.html
 css/css-values/urls/integrity/url-image-integrity-same-origin-negative.html
@@ -10563,6 +10570,7 @@ css/selectors/nth-last-child-specificity-3.html
 css/selectors/nth-last-child-specificity-4.html
 css/selectors/nth-of-invalid.html
 css/selectors/nth-of-selector-before.html
+css/selectors/of-type-selectors.xhtml
 css/selectors/old-tests/css3-modsel-101.xml
 css/selectors/old-tests/css3-modsel-101b.xml
 css/selectors/old-tests/css3-modsel-102.xml
@@ -10586,6 +10594,7 @@ css/selectors/old-tests/css3-modsel-116.xml
 css/selectors/old-tests/css3-modsel-116b.xml
 css/selectors/old-tests/css3-modsel-117.xml
 css/selectors/old-tests/css3-modsel-117b.xml
+css/selectors/old-tests/css3-modsel-122.xml
 css/selectors/old-tests/css3-modsel-125.xml
 css/selectors/old-tests/css3-modsel-125b.xml
 css/selectors/old-tests/css3-modsel-126.xml
@@ -10656,6 +10665,8 @@ css/selectors/old-tests/css3-modsel-184c.xml
 css/selectors/old-tests/css3-modsel-184d.xml
 css/selectors/old-tests/css3-modsel-184e.xml
 css/selectors/old-tests/css3-modsel-184f.xml
+css/selectors/old-tests/css3-modsel-48.xml
+css/selectors/old-tests/css3-modsel-49.xml
 css/selectors/old-tests/css3-modsel-54.xml
 css/selectors/old-tests/css3-modsel-55.xml
 css/selectors/old-tests/css3-modsel-56.xml
