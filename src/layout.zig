@@ -1589,14 +1589,14 @@ fn Pass(
             const finished = stack.finish(joins.bottom, .empty, joins.through);
             var kept = finished.margins;
             if (joins.bottom and !kept.is_through) {
-                // WebKit drops the margins at the bottom when a minimum makes
-                // the box taller than its content.
+                // Browsers keep the margins at the bottom inside a box that a
+                // limit makes taller or shorter than its content.
                 const padded = finished.content + padding;
                 const extent = switch (layout.height) {
                     .fit => |fit| @max(@min(padded, fit.max), fit.min),
                     .grow, .fixed, .percent, .min_content, .max_content, .fit_content => padded,
                 };
-                if (joins.has_ratio or pass.ownExtent(.vertical, n, extent) > padded) kept.bottom = .empty;
+                if (joins.has_ratio or pass.ownExtent(.vertical, n, extent) != padded) kept.bottom = .empty;
             }
             pass.scratch.block.entries.items[n].margins = kept;
             return finished.content;
@@ -1636,7 +1636,10 @@ fn Pass(
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const padding = columns.layout[c].padding;
-            columns.rect[c].h = columns.clampLimits(.vertical, flexbox, boxExtra(flexbox, padding.top + padding.bottom), inner, columns.rect[c].h);
+            const height = columns.clampLimits(.vertical, flexbox, boxExtra(flexbox, padding.top + padding.bottom), inner, columns.rect[c].h);
+            if (height == columns.rect[c].h) return;
+            columns.rect[c].h = height;
+            pass.scratch.block.entries.items[c].margins.bottom = .empty;
         }
 
         /// The height of child `c`, whose height is a percent: of
@@ -2153,7 +2156,7 @@ fn Pass(
                 if (held) |inner| pass.holdHeight(c, inner);
                 const height = columns.rect[c].h;
                 const is_fitted = !is_percent and columns.layout[c].height != .fixed and
-                    height < content + padding.top + padding.bottom + css_float.tolerance;
+                    @abs(height - content - padding.top - padding.bottom) < css_float.tolerance;
                 floats.offsets.items[c] = walk.end(height, is_fitted, columns.marginOn(flexbox, .bottom, width, 0));
                 if (!walk.isOpen()) try settleWaiting(gpa, columns, floats, walk, pass.scale);
             }

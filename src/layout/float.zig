@@ -715,6 +715,31 @@ test "the margin of an empty block that clears collapses with no bottom margin o
     try testing.expectEqual(80, rects[5].y);
 }
 
+/// A block cut to 15 high around a float and a child 20 high over a margin
+/// of 50, a block after it, and the same with a maximum that cuts nothing.
+fn declareCut(ui: *Ui) void {
+    for ([_]f32{ 15, 40 }) |most| {
+        {
+            const around = ui.open(.{ .display = .block, .max_height = .{ .fixed = most } });
+            defer ui.close(around);
+            ui.close(ui.open(box(20, 5, .{ .float = .left })));
+            ui.close(ui.open(box(100, 20, .{ .display = .block, .margin = vertical(0, 50) })));
+        }
+        ui.close(ui.open(box(100, 10, .{ .display = .block })));
+    }
+}
+
+test "a maximum that cuts a block beside a float keeps its last child's margin inside (CSS 2.2 8.3.1, 10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareCut), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(15, rects[1].h);
+    try testing.expectEqual(15, rects[4].y);
+    try testing.expectEqual(20, rects[5].h);
+    try testing.expectEqual(25 + 20 + 50, rects[8].y);
+}
+
 fn declareContained(ui: *Ui) void {
     {
         const own = ui.open(.{ .display = .flow_root, .padding = .all(5) });

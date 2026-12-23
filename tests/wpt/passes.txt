@@ -1426,7 +1426,6 @@ css/CSS2/margin-padding-clear/margin-collapse-025.xht
 css/CSS2/margin-padding-clear/margin-collapse-026.xht
 css/CSS2/margin-padding-clear/margin-collapse-028.xht
 css/CSS2/margin-padding-clear/margin-collapse-037.xht
-css/CSS2/margin-padding-clear/margin-collapse-038.xht
 css/CSS2/margin-padding-clear/margin-collapse-039.xht
 css/CSS2/margin-padding-clear/margin-collapse-040.xht
 css/CSS2/margin-padding-clear/margin-collapse-041.xht

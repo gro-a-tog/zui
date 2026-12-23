@@ -198,3 +198,6 @@ css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
 css/css-values/calc-width-table-auto-1.html
 css/css-values/calc-width-table-fixed-1.html
+
+# Contradicts css/CSS2/normal-flow/max-height-separates-margin.html, which WebKitGTK, Chrome and Firefox pass: it wants the margin of a last child to pass the bottom of a block that `max-height` cuts (CSS 2.2 §8.3.1 and §10.7). No development build of a browser on wpt.fyi passes it, and WebKit did until 2.55.1.
+css/CSS2/margin-padding-clear/margin-collapse-038.xht

@@ -751,6 +751,37 @@ test "a minimum that makes a block taller than its content drops its last child'
     try built.expectRect(c, 0, 120, 100, 10);
 }
 
+test "a maximum that cuts a block keeps its last child's bottom margin inside (CSS 2.2 8.3.1, 10.7)" {
+    // Each block holds a child 20 high over a margin of 50, and has a margin
+    // of 4 of its own above the block after it.
+    for ([_]Built.style.Box{
+        .{ .max_height = .{ .fixed = 15 } },
+        .{ .max_height = .{ .percent = 0.15 } },
+        .{ .height = .{ .fit = .{ .max = 15 } } },
+        .{ .height = .min_content, .max_height = .{ .fixed = 15 } },
+        .{ .max_height = .{ .fixed = 20 } },
+        .{ .max_height = .{ .percent = 0.2 } },
+    }, [_]f32{ 19, 19, 19, 19, 70, 70 }) |declared, top| {
+        // The height of the block around them is a length, and then the share
+        // that its item of a row takes once the row is placed.
+        for ([_]Built.style.Sizing{ .{ .fixed = 100 }, .fill }) |height| {
+            var built: Built = .{};
+            defer built.deinit();
+            const row = try built.box(null, .{ .direction = .row, .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 } });
+            const around = try built.box(row, .{ .display = .block, .width = .fill, .height = height });
+            var held = declared;
+            held.display = .block;
+            held.margin = Built.margins(0, 4);
+            const cut = try built.box(around, held);
+            _ = try built.box(cut, Built.high(20, .{ .margin = Built.margins(0, 50) }));
+            const after = try built.box(around, Built.high(10, .{}));
+            _ = try built.layOut(1000);
+            try built.expectRect(cut, 0, 0, 100, @min(top - 4, 20));
+            try built.expectRect(after, 0, top, 100, 10);
+        }
+    }
+}
+
 test "a block in a flex column is a flex item as wide as its widest child" {
     var built: Built = .{};
     defer built.deinit();

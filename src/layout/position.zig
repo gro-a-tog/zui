@@ -11,6 +11,7 @@ const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Strut = @import("block.zig").Strut;
+const css_float = @import("float.zig");
 const inline_layout = @import("inline.zig");
 const LineCache = @import("../text/LineCache.zig");
 const layout = @import("../layout.zig");
@@ -1435,13 +1436,22 @@ fn passBlocks(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32, 
         const is_open = flexbox.isInContext(own.scroll) and own.height != .fixed and own.height != .percent;
         const inner: Passed = if (is_open and own.padding.bottom == 0) passBlocks(scratch, tape, c + 1, ends[c], inside(rect, own.padding).w) else .{};
         var margins: Strut = .of(resolveLength(flexbox.margin.bottom, offsets.bottom, width) orelse 0);
-        margins.join(inner.margins);
+        if (!isHeldFrom(&flexbox, own, rect.y + rect.h, inner.bottom orelse rect.y)) margins.join(inner.margins);
         if (rect.h == 0 and inner.bottom == null and flexbox.display.isPlainBlock()) {
             margins.add(resolveLength(flexbox.margin.top, offsets.top, width) orelse 0);
             passed.margins.join(margins);
         } else passed = .{ .bottom = rect.y + rect.h, .margins = margins };
     }
     return passed;
+}
+
+/// Whether a limit of a box puts its bottom edge, at `bottom`, elsewhere than
+/// at `content`, the bottom of what is inside it, and so keeps the margins at
+/// its end inside.
+fn isHeldFrom(flexbox: *const Tape.RareLayout, own: *const Tape.Layout, bottom: f32, content: f32) bool {
+    const is_limited = flexbox.min_height != .auto or flexbox.max_height != .auto or
+        !std.meta.eql(own.height, style.Sizing.auto);
+    return is_limited and !std.math.approxEqAbs(f32, bottom, content, css_float.tolerance);
 }
 
 /// Where a line at `y` before element `n` of block container `parent`
@@ -3385,6 +3395,50 @@ test "a static position is under the margins that collapse before it, past no fl
         .{ red, .{ .x = 80, .y = 30, .w = 10, .h = 10 } },
         .{ red, .{ .x = 120, .w = 10, .h = 10 } },
         .{ green, .{ .x = 135, .w = 10, .h = 10 } },
+    });
+}
+
+/// Block containers side by side, each with a block that holds a child 10
+/// high over a margin of 20, and a red absolute box after it with auto
+/// insets: a block cut to 6 high, one cut by a share of its container's
+/// height, one that a minimum raises, and one with a maximum it fits.
+const StaticAfterLimit = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *StaticAfterLimit, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        for ([_]style.Box{
+            .{ .display = .block, .max_height = fixed(6) },
+            .{ .display = .block, .max_height = .{ .percent = 0.08 } },
+            .{ .display = .block, .min_height = fixed(15) },
+            .{ .display = .block, .max_height = fixed(50) },
+        }) |held| {
+            const blocks = ui.open(.{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 100 } });
+            defer ui.close(blocks);
+            {
+                const holder = ui.open(held);
+                defer ui.close(holder);
+                declare(ui, sized(40, 10, blue, .{ .display = .block, .margin = .{ .bottom = fixed(20) } }));
+            }
+            declare(ui, sized(10, 10, red, .{ .position = .absolute }));
+        }
+    }
+};
+
+test "a static position is under no margin that a limit keeps inside the box before it (CSS 2.2 8.3.1, 10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, StaticAfterLimit, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ blue, .{ .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 40, .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 80, .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 120, .w = 40, .h = 10 } },
+        .{ red, .{ .y = 6, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 40, .y = 8, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 80, .y = 15, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 120, .y = 30, .w = 10, .h = 10 } },
     });
 }
 
