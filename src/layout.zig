@@ -3338,7 +3338,8 @@ fn Pass(
             return switch (sizing) {
                 .fixed => |length| @min(least, @max(length, 0) + extra),
                 .percent => |fraction| @min(least, @max(fraction * inner + axis.offset(columns.lengthsOf(flexbox)), 0) + extra),
-                .fit, .grow => least,
+                .fit => |fit| atLeast(least, fit.min),
+                .grow => least,
                 .min_content, .max_content, .fit_content => @min(least, measured),
             };
         }
@@ -8458,6 +8459,24 @@ test "a text that shrinks stops at its longest word (flexbox 4.5)" {
             .{ .x = width, .y = 0, .w = 50, .h = 10 },
         }, tape);
     }
+}
+
+test "an item that shrinks keeps the least width its own size declares" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 100 } });
+    _ = try append(&tape, .text, root, .{ .width = .{ .fit = .{ .min = 60 } } });
+    // A margin gives the box a record, and so sends the row through flexbox.
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 70 }, .height = .{ .fixed = 10 }, .margin = .{ .left = .{ .fixed = 5 } } });
+
+    // The text is 100 wide and its longest word 40.
+    _ = try runWords(&tape, &.{ 40, 20, 20 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+        .{ .x = 0, .y = 0, .w = 60, .h = 20 },
+        .{ .x = 65, .y = 0, .w = 70, .h = 10 },
+    }, tape);
 }
 
 test "an item that holds a paragraph, or is a text of a set width, shrinks no further than its longest word (css-flexbox-1 §4.5)" {
