@@ -192,6 +192,7 @@ pub const Transforms = struct {
     rotate: ?style.Rotate = null,
     scale: ?style.Scale = null,
     transform_box: style.TransformBox = .view_box,
+    will_change: style.WillChange = .none,
     /// The motion path and where along it, which `style.Offset` and
     /// `style.Individual.distance` hold: null for `none`, `auto` and
     /// `normal`.
@@ -528,6 +529,7 @@ pub const Property = enum(u8) {
     rotate,
     scale,
     transform_box,
+    will_change,
     offset_path,
     offset_distance,
     offset_rotate,
@@ -1115,6 +1117,7 @@ pub const Value = union(enum) {
     rotate: ?style.Rotate,
     scale: ?style.Scale,
     transform_box: style.TransformBox,
+    will_change: style.WillChange,
     offset_path: ?*const style.Offset.Path,
     offset_rotate: style.Offset.Rotation,
     offset_anchor: ?style.paint.Position,
@@ -1238,16 +1241,16 @@ pub const Value = union(enum) {
             .{ ?text_wrap.Justify, .text_justify },                  .{ ?text_wrap.Overflow, .text_overflow },
             .{ ?text_wrap.Clamp, .line_clamp },                      .{ ?style.Rotate, .rotate },
             .{ ?style.Scale, .scale },                               .{ style.TransformBox, .transform_box },
-            .{ ?*const style.Offset.Path, .offset_path },            .{ style.Offset.Rotation, .offset_rotate },
-            .{ ?style.paint.Position, .offset_anchor },              .{ ?style.Visibility, .visibility },
-            .{ style.Mixed(style.Length), .mixed },                  .{ style.Mixed(style.Basis), .mixed_basis },
-            .{ Padding, .padding },                                  .{ Ratio, .ratio },
-            .{ scrollbar.Width, .scrollbar_width },                  .{ ?scrollbar.Colors, .scrollbar_colors },
-            .{ scrollbar.Gutter, .scrollbar_gutter },                .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },
-            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },   .{ scroll.Behavior, .scroll_behavior },
-            .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
-            .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
-            .{ ?text.LanguageSystem, .font_language_override },
+            .{ style.WillChange, .will_change },                     .{ ?*const style.Offset.Path, .offset_path },
+            .{ style.Offset.Rotation, .offset_rotate },              .{ ?style.paint.Position, .offset_anchor },
+            .{ ?style.Visibility, .visibility },                     .{ style.Mixed(style.Length), .mixed },
+            .{ style.Mixed(style.Basis), .mixed_basis },             .{ Padding, .padding },
+            .{ Ratio, .ratio },                                      .{ scrollbar.Width, .scrollbar_width },
+            .{ ?scrollbar.Colors, .scrollbar_colors },               .{ scrollbar.Gutter, .scrollbar_gutter },
+            .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },   .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
+            .{ scroll.Behavior, .scroll_behavior },                  .{ scroll.Overscroll, .overscroll },
+            .{ scroll.SnapType, .snap_type },                        .{ scroll.SnapAlign, .snap_align },
+            .{ scroll.snap.Stop, .snap_stop },                       .{ ?text.LanguageSystem, .font_language_override },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1905,6 +1908,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .rotate = transform.individual.rotate,
             .scale = transform.individual.scale,
             .transform_box = transform.individual.box,
+            .will_change = transform.individual.will_change,
             .offset_path = if (transform.individual.offset) |offset| &offset.path else null,
             .offset_distance = transform.individual.distance,
             .offset_rotate = if (transform.individual.offset) |offset| offset.rotate else .{},
@@ -2570,6 +2574,7 @@ pub fn nextRecords(
             .rotate = transforms.rotate,
             .scale = transforms.scale,
             .box = transforms.transform_box,
+            .will_change = transforms.will_change,
             .offset = try offsetOf(arena, transforms),
             .distance = transforms.offset_distance,
         },
@@ -2585,7 +2590,7 @@ pub fn nextRecords(
     // A style that sets no property of the group has zui's defaults, which
     // transform nothing, so most elements stop at the first test.
     const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
-        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.offset_path != null or
+        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.offset_path != null or
         !std.meta.eql(transforms.transform_origin, style.Origin{}) or !std.meta.eql(transforms.perspective_origin, style.Origin{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 

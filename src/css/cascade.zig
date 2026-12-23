@@ -28,6 +28,7 @@ test {
     _ = @import("cascade/if_examples.zig");
     _ = @import("cascade/generated_examples.zig");
     _ = @import("cascade/border_examples.zig");
+    _ = @import("cascade/will_change_examples.zig");
     _ = @import("cascade/logical_examples.zig");
     _ = @import("cascade/scheme_examples.zig");
     _ = @import("cascade/selector_examples.zig");

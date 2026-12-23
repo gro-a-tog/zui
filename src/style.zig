@@ -1160,6 +1160,8 @@ pub const Individual = struct {
     /// How far along the path: CSS's `offset-distance`, a share of the
     /// path's length, which a motion moves.
     distance: paint.Distance = .{},
+    /// What `will-change` makes the element, which transforms nothing.
+    will_change: WillChange = .none,
 
     pub const none: Individual = .{};
 
@@ -1178,6 +1180,69 @@ pub const Individual = struct {
         if (individual.scale) |scale| result = result.times(.scaling(.{ .x = scale.x, .y = scale.y, .z = scale.z }));
         return result;
     }
+};
+
+/// What the properties that CSS's `will-change` names make an element before
+/// any of them changes: each what a value of the property other than its
+/// initial one would (css-will-change-1 §will-change).
+pub const WillChange = bitpack struct(u8) {
+    /// A stacking context.
+    makes_context: bool = false,
+    /// A stacking context where the element's box takes a transform.
+    transforms: bool = false,
+    /// A stacking context where `z-index` applies to the element.
+    levels: bool = false,
+    /// The containing block of the `absolute` elements inside it.
+    contains_absolute: bool = false,
+    /// The containing block of the `absolute` and `fixed` elements inside it.
+    contains_fixed: bool = false,
+    _: u3 = 0,
+
+    pub const none: WillChange = .{};
+
+    /// What naming `property`, a name in any case, makes an element.
+    pub fn of(property: []const u8) WillChange {
+        return names.get(property) orelse .none;
+    }
+
+    const effect: WillChange = .{ .makes_context = true };
+    const filter: WillChange = .{ .makes_context = true, .contains_fixed = true };
+    const transform: WillChange = .{ .transforms = true };
+
+    const names = std.StaticStringMapWithEql(WillChange, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+        .{ "opacity", effect },
+        .{ "mix-blend-mode", effect },
+        .{ "isolation", effect },
+        .{ "clip-path", effect },
+        .{ "mask", effect },
+        .{ "mask-image", effect },
+        .{ "mask-border", effect },
+        .{ "mask-border-source", effect },
+        .{ "view-transition-name", effect },
+        .{ "-webkit-mask", effect },
+        .{ "-webkit-mask-image", effect },
+        .{ "-webkit-mask-box-image", effect },
+        .{ "-webkit-mask-box-image-source", effect },
+        .{ "filter", filter },
+        .{ "-webkit-filter", filter },
+        .{ "backdrop-filter", filter },
+        .{ "-webkit-backdrop-filter", filter },
+        .{ "contain", transform },
+        .{ "content-visibility", transform },
+        .{ "transform", transform },
+        .{ "-webkit-transform", transform },
+        .{ "transform-style", transform },
+        .{ "-webkit-transform-style", transform },
+        .{ "perspective", transform },
+        .{ "-webkit-perspective", transform },
+        .{ "translate", transform },
+        .{ "rotate", transform },
+        .{ "scale", transform },
+        .{ "offset", transform },
+        .{ "offset-path", transform },
+        .{ "position", WillChange{ .makes_context = true, .contains_absolute = true } },
+        .{ "z-index", WillChange{ .levels = true } },
+    });
 };
 
 /// A path that an element follows, as css-motion-1's `offset-path`,

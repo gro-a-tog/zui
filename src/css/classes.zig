@@ -622,6 +622,7 @@ pub const Longhands = struct {
     rotate: ??style.Rotate = null,
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
+    will_change: ?style.WillChange = null,
     offset_path: ??*const style.Offset.Path = null,
     offset_distance: ?style.Distance = null,
     offset_rotate: ?style.Offset.Rotation = null,
@@ -680,7 +681,7 @@ pub const Longhands = struct {
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .will_change, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
     pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
@@ -2328,8 +2329,9 @@ const Builder = struct {
     }
 
     /// Reads an individual transform of css-transforms-2
-    /// §individual-transforms, `translate`, `rotate` or `scale`, or
-    /// css-transforms-1's `transform-box`, into the longhands. Returns null
+    /// §individual-transforms, `translate`, `rotate` or `scale`,
+    /// css-transforms-1's `transform-box`, a property of css-motion-1 or
+    /// `will-change`, into the longhands. Returns null
     /// when `property` is none of them, and false when zui cannot read the
     /// value.
     fn applyMotion(entry: *Entry, property: []const u8, values: *Values) ?bool {
@@ -2346,6 +2348,8 @@ const Builder = struct {
                 .{ "content-box", .content_box }, .{ "border-box", .border_box }, .{ "fill-box", .fill_box },
                 .{ "stroke-box", .stroke_box },   .{ "view-box", .view_box },
             }) orelse return false, at);
+        } else if (eql(u8, property, "will-change")) {
+            setLonghand(entry, .will_change, values.willChange() orelse return false, at);
         } else if (eql(u8, property, "offset-path")) {
             setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
         } else if (eql(u8, property, "offset-distance")) {
@@ -3706,6 +3710,7 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
     .{ "rotate", &[_]Longhands.Name{.rotate} },
     .{ "scale", &[_]Longhands.Name{.scale} },
     .{ "transform-box", &[_]Longhands.Name{.transform_box} },
+    .{ "will-change", &[_]Longhands.Name{.will_change} },
     .{ "offset-path", &[_]Longhands.Name{.offset_path} },
     .{ "offset-distance", &[_]Longhands.Name{.offset_distance} },
     .{ "offset-rotate", &[_]Longhands.Name{.offset_rotate} },
@@ -7045,6 +7050,26 @@ const Values = struct {
         if (v.isEnd()) return result;
         result.z = v.signedLength() orelse return null;
         return result;
+    }
+
+    /// A value of `will-change`: `auto`, or a list of properties with
+    /// `scroll-position` and `contents` among them, all that they make an
+    /// element (css-will-change-1 §will-change).
+    fn willChange(v: *Values) ?style.WillChange {
+        if (v.isKeyword("auto")) return .none;
+        var result: u8 = 0;
+        while (true) {
+            const token = v.next() orelse return null;
+            if (token.tag != .ident) return null;
+            const raw = v.textOf(token);
+            for ([_][]const u8{ "auto", "none", "all", "will-change", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
+                if (tokenizer.eqlKeyword(raw, reserved)) return null;
+            }
+            result |= @bitCast(style.WillChange.of(raw));
+            if (v.isEnd()) return @bitCast(result);
+            const comma = v.next() orelse return null;
+            if (comma.tag != .comma) return null;
+        }
     }
 
     /// A value of `rotate` but `none`: an angle about z, or an axis, as `x`,

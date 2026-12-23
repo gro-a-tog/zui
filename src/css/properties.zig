@@ -461,6 +461,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "visibility", .target = .box, .fields = &.{} },
     .{ .property = "white-space", .target = .box, .fields = &.{} },
     .{ .property = "white-space-collapse", .target = .box, .fields = &.{} },
+    .{ .property = "will-change", .target = .box, .fields = &.{} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
     .{ .property = "word-break", .target = .box, .fields = &.{} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },

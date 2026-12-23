@@ -401,7 +401,7 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
     if (n == 0) return null;
     var at = parents[n];
     while (true) : (at = parents[at]) {
-        if (position == .absolute and scratch.positionOf(at) != .static) return at;
+        if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
         if (isTransformContainer(tape, at)) return at;
         if (at == 0) return null;
     }
@@ -411,14 +411,38 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
 /// and `fixed` elements inside it by what it declares of CSS's 3D space: a
 /// transform other than `none` (css-transforms-1 section 2), an individual
 /// transform (css-transforms-2 section 5), a perspective,
-/// or `preserve-3d` (css-transforms-2 sections 8 and 9). A transition or an
-/// animation of its transform, with none declared, makes it no containing
-/// block, as `transform: none` makes none.
+/// or `preserve-3d` (css-transforms-2 sections 8 and 9), or a `will-change`
+/// that names one of them or a filter (css-will-change-1 section 3). A
+/// transition or an animation of its transform, with none declared, makes it
+/// no containing block, as `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
     const declared = tape.declaredTransforms()[found];
     if (declared.individual.isSet()) return true;
-    return declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
+    if (declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d) return true;
+    const will = declared.individual.will_change;
+    return will.contains_fixed or (will.transforms and isTransformable(tape, n));
+}
+
+/// What `will-change` makes element `n`.
+fn willChangeOf(tape: *const Tape, n: u32) style.WillChange {
+    const found = tape.transformOf(n) orelse return .none;
+    return tape.declaredTransforms()[found].individual.will_change;
+}
+
+/// Whether the box of element `n` takes a transform, which every box does
+/// but an inline box (css-transforms-1 section 1).
+fn isTransformable(tape: *const Tape, n: u32) bool {
+    return rareLayoutOf(tape, n).display != .@"inline" or n == 0 or isItem(tape, n) or inline_layout.floatOf(tape, n) != .none;
+}
+
+/// Whether the `will-change` of element `n`, whose position is `position`,
+/// makes it a stacking context (css-will-change-1 section 3).
+fn willMakeContext(tape: *const Tape, n: u32, position: style.Position) bool {
+    const will = willChangeOf(tape, n);
+    if (will == style.WillChange.none) return false;
+    return will.makes_context or (will.transforms and isTransformable(tape, n)) or
+        (will.levels and (position != .static or isItem(tape, n)));
 }
 
 /// The nearest positioned element around `n`, or null when none is.
@@ -1693,7 +1717,8 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // under one, and filter-effects-1, css-masking-1 and compositing-1:
         // so do a filter, a clip path, a mask and a blend mode.
         const is_leveled = z_index != null and (position != .static or isItem(tape, n));
-        const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed;
+        const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed or
+            (transform_node == n and willMakeContext(tape, n, position));
         if (position == .static and !is_context) continue;
         scratch.member.items[n] = @intCast(scratch.stacked.items.len);
         scratch.stacked.appendAssumeCapacity(.{
