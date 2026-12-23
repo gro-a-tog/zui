@@ -1,6 +1,6 @@
 //! The program behind `zig build wpt`, in three modes:
 //!
-//!     wpt run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file>] [--jobs <n>]
+//!     wpt run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
 //!     wpt worker <root> <test>...
 //!     wpt draw <root> <page> <out.png> [<root of the page>]
 //!
@@ -9,7 +9,8 @@
 //! and `summary.md` to `<out>`, and fails on each test `<record>` lists
 //! that did not pass and on each crash. `--quick` runs only the recorded
 //! tests and those `<crashes>` lists. `--gains` writes to `<file>` the
-//! record with each new pass added, leaving out the tests `<flaky>` lists.
+//! record with each new pass added, leaving out the tests `<flaky>` lists,
+//! and to the second `<file>` the list `<waiting>` without what passes.
 //!
 //! A worker prints one line per test as it finishes, so the driver knows
 //! which test crashed or hung and starts a worker for the rest. `draw`
@@ -25,6 +26,7 @@ const html = @import("html.zig");
 const xhtml = @import("xhtml.zig");
 const manifest = @import("manifest.zig");
 const run_test = @import("run.zig");
+const waiting = @import("waiting.zig");
 
 /// The software renderer and the native text stack, as the reference
 /// harness of `tests/reftest/` draws with.
@@ -67,9 +69,9 @@ pub fn main(init: std.process.Init) !void {
         while (i < args.len) : (i += 1) {
             if (std.mem.eql(u8, args[i], "--quick")) {
                 options.is_quick = true;
-            } else if (std.mem.eql(u8, args[i], "--gains") and i + 1 < args.len) {
-                i += 1;
-                options.gains_path = args[i];
+            } else if (std.mem.eql(u8, args[i], "--gains") and i + 3 < args.len) {
+                options.gains = .{ .record_path = args[i + 1], .waiting_path = args[i + 2], .still_waiting_path = args[i + 3] };
+                i += 3;
             } else if (std.mem.eql(u8, args[i], "--jobs") and i + 1 < args.len) {
                 i += 1;
                 options.jobs = std.fmt.parseInt(u32, args[i], 10) catch usage(args[0]);
@@ -83,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn usage(name: []const u8) noreturn {
     std.process.fatal(
-        \\usage: {s} run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file>] [--jobs <n>]
+        \\usage: {s} run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
         \\       {s} worker <root> <test>...
         \\       {s} draw <root> <page> <out.png> [<root of the page>]
     , .{ name, name, name });
@@ -169,10 +171,18 @@ const Options = struct {
     record_path: []const u8,
     flaky_path: []const u8,
     crashes_path: []const u8,
-    gains_path: ?[]const u8 = null,
+    gains: ?Gains = null,
     is_quick: bool = false,
     jobs: u32 = 0,
     self_path: []const u8 = "",
+
+    /// Where the next record goes, the list of tests that wait, and where
+    /// that list goes without the tests that pass.
+    const Gains = struct {
+        record_path: []const u8,
+        waiting_path: []const u8,
+        still_waiting_path: []const u8,
+    };
 };
 
 /// What became of one test, as its worker printed it.
@@ -309,7 +319,7 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     });
     try out.print("results in {s}/results.tsv and {s}/summary.md\n", .{ options.out_path, options.out_path });
 
-    if (options.gains_path) |gains_path| {
+    if (options.gains) |gains| {
         var next: std.ArrayList([]const u8) = .empty;
         for (record) |path| if (!contains(flaky, path)) try next.append(arena, path);
         for (tests.items, results) |path, result| {
@@ -320,7 +330,10 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
         defer written.deinit();
         try written.writer.writeAll(record_header);
         for (next.items) |path| try written.writer.print("{s}\n", .{path});
-        try cwd.writeFile(io, .{ .sub_path = gains_path, .data = written.written() });
+        try cwd.writeFile(io, .{ .sub_path = gains.record_path, .data = written.written() });
+        written.clearRetainingCapacity();
+        try waiting.write(try cwd.readFileAlloc(io, gains.waiting_path, arena, .limited(1 << 20)), next.items, &written.writer);
+        try cwd.writeFile(io, .{ .sub_path = gains.still_waiting_path, .data = written.written() });
         try out.print("recorded {d} passes, {d} of them new\n", .{ next.items.len, next.items.len - (record.len -| countIn(record, flaky)) });
         try out.flush();
         return;
