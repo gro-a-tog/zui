@@ -18,6 +18,8 @@ const Record = @import("../scene.zig").Record;
 pub const Item = union(enum) {
     block: []const u8,
     paragraph: []const u8,
+    /// A paragraph that declares no `display`.
+    bare: []const u8,
     inside: []const u8,
     text: []const u8,
     close,
@@ -38,6 +40,10 @@ pub fn Page(comptime items: []const Item) type {
                 },
                 .paragraph => |class| {
                     opened[depth] = .{ .paragraph = ui.openParagraph(.{ .classes = comptime &.{.fromName(class)}, .display = .block }, .{}) };
+                    depth += 1;
+                },
+                .bare => |class| {
+                    opened[depth] = .{ .paragraph = ui.openParagraph(.{ .classes = comptime &.{.fromName(class)} }, .{}) };
                     depth += 1;
                 },
                 .text => |bytes| ui.write(bytes, .{}),
@@ -330,4 +336,16 @@ test "a frame that starts the transition of a height still hides what follows a 
     try testing.expect(window.hasFrameTimers());
     try testing.expectEqual(16, rectOf(&window, 1).h);
     try testing.expectEqual(0, rectOf(&window, 5).h);
+}
+
+test "an auto clamp counts the lines of a paragraph whatever its display" {
+    var inside = try open(&.{ .{ .block = "c" }, .{ .bare = "p" }, .{ .text = "aa" }, .close, .{ .bare = "p" }, .{ .text = "bb\ncc\ndd" }, .close, .close }, ".c { line-clamp: auto; max-height: 56px }");
+    defer inside.deinit();
+    try testing.expectEqual(48, rectOf(&inside, 0).h);
+    try expectLines(&inside, 1, &.{ "bb", "cc" }, .ellipsis);
+
+    var alone = try open(&.{ .{ .bare = "c" }, .{ .text = "aa\nbb\ncc\ndd" }, .close }, ".c { line-clamp: auto; max-height: 40px }");
+    defer alone.deinit();
+    try testing.expectEqual(32, rectOf(&alone, 0).h);
+    try expectLines(&alone, 0, &.{ "aa", "bb" }, .ellipsis);
 }

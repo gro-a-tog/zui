@@ -110,7 +110,7 @@ pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u
     var is_changed = false;
     var has_auto = false;
     for (tape.rare_layouts.items) |record| {
-        if (!record.clamp.is_set or !position.isBlockContainer(tape, record.node)) continue;
+        if (!record.clamp.is_set or !holdsFlow(tape, record.node)) continue;
         var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, record.clamp, scale, frame);
         has_auto = has_auto or record.clamp.is_auto;
         const point = try walk.find() orelse continue;
@@ -135,7 +135,7 @@ noinline fn lower(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, fram
     const scratch = layout_scratch.clamp.?;
     var is_changed = false;
     for (tape.rare_layouts.items) |record| {
-        if (!record.clamp.is_auto or !position.isBlockContainer(tape, record.node)) continue;
+        if (!record.clamp.is_auto or !holdsFlow(tape, record.node)) continue;
         const at = std.sort.lowerBound(Point, scratch.points.items, record.node, Scratch.orderPoint);
         const is_known = at < scratch.points.items.len and scratch.points.items[at].owner == record.node;
         var clamp = record.clamp;
@@ -179,7 +179,7 @@ pub fn floorOf(tape: *const Tape, n: u32) ?f32 {
     const parents = nodes.items(.parent);
     var around = parents[n];
     while (around != 0 and !position.hasOwnLines(tape, around)) around = parents[around];
-    if (!position.rareLayoutOf(tape, around).clamp.is_container or !position.isBlockContainer(tape, around)) return null;
+    if (!position.rareLayoutOf(tape, around).clamp.is_container or !holdsFlow(tape, around)) return null;
     const rect = nodes.items(.rect)[around];
     return rect.y + rect.h - nodes.items(.layout)[around].padding.bottom;
 }
@@ -388,7 +388,7 @@ fn Walk(comptime System: type) type {
             const width = w.widthAround(n);
             const top = marginOf(w.tape, record, .top, width);
             const padding = w.nodes.items(.layout)[n].padding;
-            const is_inside = !position.hasOwnLines(w.tape, n) and position.isBlockContainer(w.tape, n);
+            const is_inside = !position.hasOwnLines(w.tape, n) and holdsFlow(w.tape, n);
             const joins = is_inside and padding.top == 0;
             var inner: Flow = .{ .y = rect.y + padding.top, .is_empty = false };
             if (joins) {
@@ -398,11 +398,11 @@ fn Walk(comptime System: type) type {
             if (is_inside) {
                 const start = inner;
                 // The lines of a paragraph stand below the margins before it.
-                if (w.isParagraph(n)) inner = .{ .y = rect.y + padding.top, .is_empty = false };
+                if (isParagraph(w.tape, n)) inner = .{ .y = rect.y + padding.top, .is_empty = false };
                 w.is_after_line = w.is_after_line and joins;
                 try w.visitContent(n, &inner);
                 if (w.found != null) return;
-                if (w.isParagraph(n) and !w.is_after_line) inner = start;
+                if (isParagraph(w.tape, n) and !w.is_after_line) inner = start;
             }
             if (inner.is_empty and rect.h == 0) {
                 flow.strut = inner.strut;
@@ -451,7 +451,7 @@ fn Walk(comptime System: type) type {
             const layout = &w.nodes.items(.layout)[n];
             const margin: Strut = .of(marginOf(w.tape, record, .bottom, w.widthAround(n)));
             if (w.isDefinite(n)) return .{ .y = rect.y + rect.h, .strut = margin, .is_empty = false };
-            const is_inside = !position.hasOwnLines(w.tape, n) and position.isBlockContainer(w.tape, n);
+            const is_inside = !position.hasOwnLines(w.tape, n) and holdsFlow(w.tape, n);
             if (!is_inside) return .{ .y = rect.y + rect.h, .strut = margin, .is_empty = false };
             const joins = layout.padding.bottom == 0;
             const natural = @max(inner.y + (if (joins) 0 else inner.strut.collapsed() + layout.padding.bottom) - rect.y, 0);
@@ -503,12 +503,19 @@ fn Walk(comptime System: type) type {
             const padding = w.nodes.items(.layout)[around].padding;
             return w.nodes.items(.rect)[around].w - padding.left - padding.right;
         }
-
-        fn isParagraph(w: *const Self, n: u32) bool {
-            const paragraphs = w.tape.paragraphScratch() orelse return false;
-            return paragraphs.paragraphOfNode(n) != null;
-        }
     };
+}
+
+/// Whether element `n` of `tape` breaks its content into blocks or lines: a
+/// block container, or a paragraph, whose content is lines whatever its
+/// `display`.
+fn holdsFlow(tape: *const Tape, n: u32) bool {
+    return position.isBlockContainer(tape, n) or isParagraph(tape, n);
+}
+
+fn isParagraph(tape: *const Tape, n: u32) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    return paragraphs.paragraphOfNode(n) != null;
 }
 
 /// A place in block flow: the bottom of the last border edge or line above it,
