@@ -103,6 +103,35 @@ test "a block that starts with a paragraph hands its first line to that paragrap
     try testing.expectEqual(0, firstsOf(&flex).len);
 }
 
+/// A block that holds a box which the sheet hides, a box which it floats or
+/// not, and then a paragraph.
+const Preceded = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Preceded, ui: *Ui, _: Props) !void {
+        const block = ui.open(.{ .classes = outer });
+        defer ui.close(block);
+        ui.close(ui.open(.{ .display = .none }));
+        ui.close(ui.open(.{ .classes = lead, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } }));
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.write("A paragraph inside a block.", .{});
+    }
+};
+
+test "a block hands its first line past a hidden box and a float, and past no box in its flow" {
+    const sheets = [2][]const u8{
+        ".outer { display: block } .lead { float: left } .outer::first-line { color: #ff0000 }",
+        ".outer { display: block } .outer::first-line { color: #ff0000 }",
+    };
+    for (sheets, [2]usize{ 1, 0 }) |sheet, expected| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Preceded, .{}, .{ .sheet = sheet, .size = .{ .w = 400, .h = 300 } });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(expected, firstsOf(&window).len);
+    }
+}
+
 test "a hover on a block's first line restyles it with no body, and a sheet without the pseudo-elements leaves none" {
     var window = try open(
         \\.lead::first-line { color: #ff0000 }

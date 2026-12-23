@@ -202,16 +202,29 @@ fn over(outer: ?inline_layout.FirstLine, inner: inline_layout.FirstLine) inline_
 
 /// Whether the first formatted line of block `block` of `tape` is that of
 /// paragraph `paragraph` inside it: each element from the block down to
-/// the paragraph is the first child of the one around it, and each between
-/// them is a block container.
+/// the paragraph is the first child in the flow of the one around it, and
+/// each between them is a block container (css-pseudo-4 §2.1.1).
 fn reachesFirst(tape: *const Tape, block: u32, paragraph: u32) bool {
     const parents = tape.nodes.items(.parent);
     var at = paragraph;
     while (at != block) {
         const parent = parents[at];
-        if (parent == at or at != parent + 1) return false;
+        if (parent == at or !isFirstInFlow(tape, parent, at)) return false;
         if (parent != block and !isBlockContainer(tape, parent)) return false;
         at = parent;
+    }
+    return true;
+}
+
+/// Whether every child of `parent` before `child` makes no box or is out of
+/// its flow.
+fn isFirstInFlow(tape: *const Tape, parent: u32, child: u32) bool {
+    const ends = tape.nodes.items(.end);
+    var at = parent + 1;
+    while (at < child) : (at = ends[at]) {
+        const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout);
+        const is_passed = if (found) |i| tape.rare_layouts.items[i].display == .none or tape.rare_layouts.items[i].float != .none else false;
+        if (!is_passed and !inline_layout.isOutOfFlow(tape, at)) return false;
     }
     return true;
 }
