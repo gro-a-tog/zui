@@ -89,7 +89,7 @@ pub fn take(
         try keys.ensureTotalCapacity(gpa, @intCast(declared.elements.items.len));
         for (declared.elements.items, 0..) |element, i| keys.putAssumeCapacity(element.key, @intCast(i));
         const tape = &core.views.items(.tape)[row];
-        try hashChildren(gpa, tape, &declared.hashes);
+        try hashChildren(gpa, tape, sets, &declared.hashes);
         const nodes = tape.nodes.slice();
         for (0..nodes.len) |n| {
             const node: u32 = @intCast(n);
@@ -108,7 +108,7 @@ pub fn take(
             try declared.addChanged(gpa, tape, sets, element, was, out);
         }
     }
-    try declared.keep(gpa, core, row);
+    try declared.keep(gpa, core, row, sets);
 }
 
 /// Appends the features that `element`, which was `was`, gained or lost.
@@ -169,12 +169,12 @@ fn stampOf(core: *const Core, row: u32) Stamp {
     return .{ .renders = core.views.items(.renders)[row], .key = core.views.items(.key)[row] };
 }
 
-/// Keeps what the elements of view `row` declare now.
-fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32) Allocator.Error!void {
+/// Keeps what the elements of view `row` declare now that `sets` reads.
+fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32, sets: *const Sets) Allocator.Error!void {
     declared.forget();
     declared.stamp = stampOf(core, row);
     const tape = &core.views.items(.tape)[row];
-    try hashChildren(gpa, tape, &declared.hashes);
+    try hashChildren(gpa, tape, sets, &declared.hashes);
     const nodes = tape.nodes.slice();
     for (0..nodes.len) |n| {
         const node: u32 = @intCast(n);
@@ -216,9 +216,10 @@ fn record(core: *const Core, element: tree.Element, hashes: []const u64) Element
 }
 
 /// Puts in `hashes`, for each element of `tape`, a hash of the keys of its
-/// children in their order, texts aside. Each element is a child of one
-/// parent, so this reads each once.
-fn hashChildren(gpa: Allocator, tape: *const Tape, hashes: *std.ArrayList(u64)) Allocator.Error!void {
+/// children in their order, texts aside but for whether one has bytes, where
+/// `sets` reads it. Each element is a child of one parent, so this reads
+/// each once.
+fn hashChildren(gpa: Allocator, tape: *const Tape, sets: *const Sets, hashes: *std.ArrayList(u64)) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     try hashes.resize(gpa, nodes.len);
     const ends = nodes.items(.end);
@@ -231,5 +232,17 @@ fn hashChildren(gpa: Allocator, tape: *const Tape, hashes: *std.ArrayList(u64)) 
             if (kinds[at] != .text) hasher.update(std.mem.asBytes(&keys[at]));
         }
         hash.* = hasher.final();
+    }
+    if (sets.reads_empty) markTexts(tape, hashes.items);
+}
+
+/// Sets the lowest bit of the hash of each element that has a text of one
+/// byte or more, and clears that of every other. Out of line, as few sheets
+/// name `:empty`.
+noinline fn markTexts(tape: *const Tape, hashes: []u64) void {
+    for (hashes) |*hash| hash.* &= ~@as(u64, 1);
+    const nodes = tape.nodes.slice();
+    for (nodes.items(.kind), nodes.items(.parent), nodes.items(.payload)) |kind, up, payload| {
+        if (kind == .text and tape.texts.items[payload].len != 0) hashes[up] |= 1;
     }
 }

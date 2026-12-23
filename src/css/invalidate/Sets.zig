@@ -26,6 +26,9 @@ anchors: std.EnumArray(Input.State, Targets),
 /// The user action pseudo-classes that have a set: those some selector
 /// reads outside the subject compounds that leave them to the cascade.
 read_states: Input.States,
+/// Whether a selector reads `:empty`, which a text that an element gains or
+/// loses changes.
+reads_empty: bool,
 
 /// Something an element can change that a selector reads.
 pub const Feature = struct {
@@ -229,6 +232,7 @@ const Builder = struct {
     index: *const Index,
     found: std.array_hash_map.Auto(Feature, Gathered) = .empty,
     anchors: [Input.States.len]Gathered.Keys = @splat(.{}),
+    reads_empty: bool = false,
 
     /// What a feature's set has gathered.
     const Gathered = struct {
@@ -372,6 +376,7 @@ const Builder = struct {
                 try b.add(.declaredState(.invalid), reach, target);
             },
             .target_within => try b.add(.declaredState(.target), .everywhere, target),
+            .empty => b.reads_empty = true,
             else => {},
         }
     }
@@ -443,7 +448,7 @@ const Builder = struct {
             anchors.set(state, try settle(gpa, &keys, &b.anchors[@backingInt(state)]));
             read_states.setPresent(state, features.contains(.userState(state)));
         }
-        return .{ .features = features, .keys = try keys.toOwnedSlice(gpa), .anchors = anchors, .read_states = read_states };
+        return .{ .features = features, .keys = try keys.toOwnedSlice(gpa), .anchors = anchors, .read_states = read_states, .reads_empty = b.reads_empty };
     }
 
     /// Moves the keys `gathered` holds into `keys`, sorted and each once.
