@@ -671,7 +671,7 @@ noinline fn findStyled(
         const is_nowrap = value.wrapping.mode == .nowrap and (is_anchor or !run.wrap.isWrapping());
         if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped or system.lines.at(run.line).is_nowrap != is_nowrap) {
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
-            var device: spacing.Device = .of(value, scale);
+            var device: spacing.Device = .of(value, run.size, scale);
             device.breaks.is_nowrap = is_nowrap;
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
@@ -1563,7 +1563,7 @@ noinline fn gatherTabs(system: anytype, gpa: Allocator, tape: *const Tape, parag
     const declared = paragraphs.declared.items[p];
     const shaped = &paragraphs.kept.items[p].shaped;
     const anchor = tape.texts.items[declared.anchor];
-    const own: spacing.Device = if (anchor.spacing == .none) .{} else .of(tape.spacings.?.get(anchor.spacing), scale);
+    const own: spacing.Device = if (anchor.spacing == .none) .{} else .of(tape.spacings.?.get(anchor.spacing), anchor.size, scale);
     const px = anchor.size * scale;
     const space = try advanceOf(system, gpa, " ", anchor.font, px);
     const zero = try advanceOf(system, gpa, "0", anchor.font, px);
@@ -1632,7 +1632,7 @@ noinline fn shapeSpaced(
     levels: []const bidi.Level,
 ) @TypeOf(system.*).Error!text.LineRef {
     const value = if (unit.pseudo != .none) typographic.spacingOf(tape, declared, firsts.?, unit) else tape.spacings.?.get(run.spacing);
-    const device: spacing.Device = .of(value, scale);
+    const device: spacing.Device = .of(value, run.size, scale);
     // A run whose wrapping keeps its tabs advances them to the stops of
     // its tab size, which only a spaced item does.
     if (device.isNone() and value.wrapping.isNone()) return system.item(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels);

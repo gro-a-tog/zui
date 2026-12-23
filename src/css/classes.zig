@@ -568,7 +568,7 @@ pub const Longhands = struct {
     /// (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1). No field of
     /// the box holds them, and `style.TextSpacing` holds them whole, so the
     /// cascade composes them, as it composes a decoration.
-    letter_spacing: ?f32 = null,
+    letter_spacing: ?style.Distance = null,
     word_spacing: ?style.Distance = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
@@ -2522,9 +2522,9 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "letter-spacing")) {
-            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) 0 else values.signedLength() orelse return false, at);
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
         } else if (eql(u8, property, "word-spacing")) {
-            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {

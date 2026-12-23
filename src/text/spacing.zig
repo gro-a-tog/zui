@@ -17,10 +17,8 @@ const utf8 = @import("../edit/utf8.zig");
 pub const Device = struct {
     /// Added after each typographic character unit.
     letter: f32 = 0,
-    /// Added to each word separator, and the share of the separator's own
-    /// advance added to it.
+    /// Added to each word separator.
     word: f32 = 0,
-    word_share: f32 = 0,
     /// How far apart the tab stops are: in device pixels, or, when
     /// `tab_spaces` is set, in spaces.
     tab: f32 = 8,
@@ -48,14 +46,13 @@ pub const Device = struct {
     /// The emphasis marks that make the rows taller, or null for none.
     emphasis: ?*const style.Emphasis = null,
 
-    /// What `spacing` gives a text at `scale` device pixels to the logical
-    /// pixel.
-    pub fn of(spacing: style.TextSpacing, scale: f32) Device {
+    /// What `spacing` gives a text of `size` logical pixels at `scale`
+    /// device pixels to the logical pixel.
+    pub fn of(spacing: style.TextSpacing, size: f32, scale: f32) Device {
         const tab = spacing.tab_size;
         return .{
-            .letter = spacing.letter_spacing * scale,
-            .word = spacing.word_spacing.px * scale,
-            .word_share = spacing.word_spacing.percent,
+            .letter = spacing.letterSpacing().resolve(size) * scale,
+            .word = spacing.word_spacing.resolve(size) * scale,
             .tab = if (tab.is_length) tab.amount * scale else tab.amount,
             .tab_spaces = !tab.is_length,
             .variant = spacing.variant,
@@ -85,7 +82,7 @@ pub const Device = struct {
     /// A hash of it, which the line cache keys a spaced line by beside its
     /// bytes.
     pub fn hash(device: Device) u64 {
-        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u16, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 24) | (@as(u32, @intFromBool(device.hyphen)) << 26), device.own };
+        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u16, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 24) | (@as(u32, @intFromBool(device.hyphen)) << 26), device.own };
         var hasher: std.hash.Wyhash = .init(2);
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
@@ -103,13 +100,13 @@ pub const Device = struct {
     /// counts the spaces of a tab.
     pub fn tabInterval(device: Device, space: f32) f32 {
         if (!device.tab_spaces) return device.tab;
-        return device.tab * (space + device.letter + device.word + device.word_share * space);
+        return device.tab * (space + device.letter + device.word);
     }
 };
 
-/// A space of the font a segment is shaped in: its width, which a word
-/// spacing's share and a tab size in spaces read, and its glyph, which a tab
-/// shows, since a font may draw a box for a tab.
+/// A space of the font a segment is shaped in: its width, which a tab size
+/// in spaces reads, and its glyph, which a tab shows, since a font may draw a
+/// box for a tab.
 pub const Space = struct {
     advance: f32 = 0,
     glyph: u32 = 0,
@@ -117,10 +114,9 @@ pub const Space = struct {
 };
 
 /// Whether `content` holds a character whose advance `apply` reads from a
-/// space: a tab, or a word separator when `device` takes a share of one.
-pub fn needsSpace(content: []const u8, device: Device) bool {
-    if (std.mem.findScalar(u8, content, '\t') != null) return true;
-    return device.word_share != 0;
+/// space, which is a tab.
+pub fn needsSpace(content: []const u8) bool {
+    return std.mem.findScalar(u8, content, '\t') != null;
 }
 
 /// Moves apart the glyphs of one segment, `content`, as the stack shaped them,
@@ -160,7 +156,7 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, sp
         } else {
             if (device.letter != 0) extra += device.letter * @as(f32, @floatFromInt(unitsIn(unit)));
             const separators = separatorsIn(unit);
-            if (separators != 0) extra += @as(f32, @floatFromInt(separators)) * (device.word + device.word_share * space);
+            if (separators != 0) extra += @as(f32, @floatFromInt(separators)) * device.word;
         }
         last.advance += extra;
         shift += extra;
@@ -182,13 +178,13 @@ fn unitEnd(content: []const u8, cluster: u32, after: []const text.ShapedGlyph) u
 
 /// How many typographic character units `unit` holds: its grapheme
 /// clusters, of which a ligature stands for several, without the ones that
-/// are a format character alone, which letter spacing ignores (css-text-3
-/// §8.2).
+/// are a format character alone, which letter spacing ignores (css-text-4
+/// §8.2), and those of a cursive script, whose letters stay joined (§8.2.1).
 fn unitsIn(unit: []const u8) u32 {
     var count: u32 = 0;
     var clusters = grapheme.iterator(unit);
     while (clusters.next()) |cluster| {
-        if (cluster[0] >= 0x80 and isFormat(cluster)) continue;
+        if (cluster[0] >= 0x80 and (isFormat(cluster) or isCursive(cluster))) continue;
         count += 1;
     }
     return count;
@@ -199,6 +195,23 @@ fn unitsIn(unit: []const u8) u32 {
 fn isFormat(cluster: []const u8) bool {
     const first = utf8.decodeFirst(cluster);
     return first.len == cluster.len and uucode.get(.general_category, first.value) == .other_format;
+}
+
+/// Whether `cluster` is of one of the cursive scripts of css-text-4
+/// Appendix D, by the blocks that hold their letters.
+fn isCursive(cluster: []const u8) bool {
+    return switch (utf8.decodeFirst(cluster).value) {
+        // Arabic, Syriac and Arabic Supplement, then N'Ko, Mandaic, and the
+        // Syriac Supplement with Arabic Extended-B and -A.
+        0x600...0x77f, 0x7c0...0x7ff, 0x840...0x85f, 0x860...0x8ff => true,
+        // Mongolian and its supplement, and Phags-pa.
+        0x1800...0x18af, 0x11660...0x1167f, 0xa840...0xa87f => true,
+        // The presentation forms of Arabic, and its extended blocks.
+        0xfb50...0xfdff, 0xfe70...0xfefe, 0x10e60...0x10e7f, 0x10ec0...0x10eff, 0x1ee00...0x1eeff => true,
+        // Hanifi Rohingya.
+        0x10d00...0x10d3f => true,
+        else => false,
+    };
 }
 
 /// How many word separators `unit` holds, as css-text-3 §8.1 lists them:
@@ -245,11 +258,19 @@ test apply {
     try testing.expectEqual(41, glyphs[3].x);
 }
 
-test "a word spacing's share is of the space's own advance" {
-    var glyphs = testGlyphs("a b", 10);
-    apply("a b", &glyphs, .{ .word_share = 0.5 }, .{ .advance = 10 });
-    try testing.expectEqual(15, glyphs[1].advance);
-    try testing.expectEqual(25, glyphs[2].x);
+test "a share of a letter or a word spacing is of the font size" {
+    const device: Device = .of(.{ .letter_spacing = 1, .letter_share = 0.1, .word_spacing = .share(0.5) }, 20, 2);
+    try testing.expectEqual(6, device.letter);
+    try testing.expectEqual(20, device.word);
+}
+
+test "a letter of a cursive script takes no letter spacing" {
+    // Two Arabic letters, two bytes each, a space and a Latin letter.
+    const content = "\u{62a}\u{641} a";
+    var glyphs = testGlyphs("abcd", 10);
+    for (glyphs[1..], [_]u32{ 2, 4, 5 }) |*glyph, cluster| glyph.cluster = cluster;
+    apply(content, &glyphs, .{ .letter = 3 }, .{ .advance = 10 });
+    for (glyphs, [_]f32{ 10, 10, 13, 13 }) |glyph, advance| try testing.expectEqual(advance, glyph.advance);
 }
 
 test "a ligature takes the letter spacing of each unit it stands for" {

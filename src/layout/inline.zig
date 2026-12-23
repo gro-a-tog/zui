@@ -167,7 +167,7 @@ pub const FirstLook = struct {
     family: ?text.Family = null,
     /// The spacing and the case of the text, in logical pixels, as
     /// `style.TextSpacing` holds them.
-    letter_spacing: ?f32 = null,
+    letter_spacing: ?style.Distance = null,
     word_spacing: ?style.Distance = null,
     text_transform: ?style.text_spacing.Transform = null,
 
@@ -207,7 +207,7 @@ pub const FirstLook = struct {
     /// `spacing` with the spacing and the case of the look put over it.
     pub fn spacingOver(look: FirstLook, spacing: style.TextSpacing) style.TextSpacing {
         var made = spacing;
-        if (look.letter_spacing) |letter| made.letter_spacing = letter;
+        if (look.letter_spacing) |letter| made = made.withLetterSpacing(letter);
         if (look.word_spacing) |word| made.word_spacing = word;
         if (look.text_transform) |transform| made.text_transform = transform;
         return made;

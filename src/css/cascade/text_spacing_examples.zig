@@ -47,7 +47,7 @@ test "the spacing and the case inherit, each property on its own" {
     const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
         .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
     } };
-    var window = try examples.open(&root, ".outer { letter-spacing: 2px; text-transform: uppercase; tab-size: 4 } .inner { letter-spacing: normal; word-spacing: 10% }");
+    var window = try examples.open(&root, ".outer { letter-spacing: 2px; text-transform: uppercase; tab-size: 4 } .inner { letter-spacing: normal; word-spacing: calc(3px + 10%) }");
     defer window.deinit();
     try testing.expectEqual(style.TextSpacing{
         .letter_spacing = 2,
@@ -55,7 +55,7 @@ test "the spacing and the case inherit, each property on its own" {
         .text_transform = .{ .case = .uppercase },
     }, spacing(&window, .named("outer")));
     try testing.expectEqual(style.TextSpacing{
-        .word_spacing = .share(0.1),
+        .word_spacing = .{ .px = 3, .percent = 0.1 },
         .tab_size = .{ .amount = 4 },
         .text_transform = .{ .case = .uppercase },
     }, spacing(&window, .named("inner")));
@@ -68,6 +68,15 @@ test "a letter spacing in em computes to pixels of its element's font size, whic
     var window = try examples.open(&root, ".outer { font-size: 10px; letter-spacing: 0.5em } .large { font-size: 30px }");
     defer window.deinit();
     try testing.expectEqual(5, spacing(&window, .named("large")).letter_spacing);
+}
+
+test "a letter spacing keeps its percentage, which each text takes of its own font size (css-text-4 §8.2)" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("large"), .classes = classes(&.{"large"}) }, .text = "b" },
+    } };
+    var window = try examples.open(&root, ".outer { font-size: 10px; letter-spacing: calc(0.1em + 5%) } .large { font-size: 30px }");
+    defer window.deinit();
+    try testing.expectEqual(style.TextSpacing{ .letter_spacing = 1, .letter_share = 0.05 }, spacing(&window, .named("large")));
 }
 
 test "an indent takes its keywords in either order, and a tab size a length" {

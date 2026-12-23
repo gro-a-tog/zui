@@ -232,7 +232,7 @@ pub fn System(comptime Stack: type) type {
 
             const face = try system.matchVariant(gpa, font, &device.variant);
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
-            const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
+            const space: spacing.Space = if (spacing.needsSpace(bytes)) try system.spaceOf(gpa, face, shaped_px) else .{};
             system.opportunities.clearRetainingCapacity();
             const has_after_solidus = try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
             const language = device.hyphenation.language;
@@ -434,7 +434,7 @@ pub fn System(comptime Stack: type) type {
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const spaced: ?Spaced = if (device) |found| .{
                 .device = found,
-                .space = if (spacing.needsSpace(bytes, found)) try system.spaceOf(gpa, face, shaped_px) else .{},
+                .space = if (spacing.needsSpace(bytes)) try system.spaceOf(gpa, face, shaped_px) else .{},
             } else null;
             system.opportunities.clearRetainingCapacity();
             const end = start + @as(u32, @intCast(bytes.len));

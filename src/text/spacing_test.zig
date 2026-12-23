@@ -56,13 +56,16 @@ test "a text with letter spacing wraps where the spaced text reaches the edge" {
     try testing.expectEqual(32, textRect(&spaced).h);
 }
 
-test "word spacing goes on each space, in pixels and as a share of the space" {
+test "word and letter spacing go on in pixels and as a share of the font size" {
     var pixels = try open(Spaced(200, "a b c", .{ .word_spacing = .pixels(5) }, false));
     defer pixels.deinit();
     try testing.expectEqual(5 * 8 + 2 * 5, textRect(&pixels).w);
     var share = try open(Spaced(200, "a b", .{ .word_spacing = .share(0.5) }, false));
     defer share.deinit();
-    try testing.expectEqual(3 * 8 + 4, textRect(&share).w);
+    try testing.expectEqual(3 * 8 + 8, textRect(&share).w);
+    var letters = try open(Spaced(200, "abc", .{ .letter_spacing = 1, .letter_share = 0.25 }, false));
+    defer letters.deinit();
+    try testing.expectEqual(3 * (8 + 1 + 4), textRect(&letters).w);
 }
 
 test "a tab advances to the next stop of its tab size" {

@@ -13,6 +13,7 @@ const decoration_inset = @import("decoration_inset.zig");
 const inline_layout = @import("../layout/inline.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
+const style = @import("../style.zig");
 const text = @import("../text.zig");
 const caret = @import("../text/caret.zig");
 const emphasis = @import("../text/emphasis.zig");
@@ -68,11 +69,11 @@ const Painter = struct {
 
     /// Shapes the mark of `marks` for the texts that show as `run` does, and
     /// returns whether it shows anything.
-    fn begin(painter: *Painter, system: anytype, run: Tape.Text, marks: Emphasis, letter_spacing: f32) @TypeOf(system.*).Error!bool {
+    fn begin(painter: *Painter, system: anytype, run: Tape.Text, marks: Emphasis, letter_spacing: style.Distance) @TypeOf(system.*).Error!bool {
         const px = run.size * painter.target.scale;
         painter.marks = marks;
         painter.color = marks.color orelse run.color;
-        painter.letter = letter_spacing * painter.target.scale;
+        painter.letter = letter_spacing.resolve(run.size) * painter.target.scale;
         painter.shaped = try system.shapeEmphasis(painter.gpa, &marks.mark, run.font, px);
         const metrics = try system.fontMetrics(painter.gpa, run.font, px);
         painter.rise = switch (marks.position.side) {
@@ -117,7 +118,7 @@ const Painter = struct {
             if (unit.is_atomic) continue;
             const shown = if (unit.pseudo != .none) typographic.runOf(tape, declared, scratch.firstsOf(declared.node).?, unit) else run.*;
             const marks = emphasis.of(tape, shown) orelse continue;
-            if (!try painter.begin(system, shown, marks, tape.spacings.?.get(shown.spacing).letter_spacing)) continue;
+            if (!try painter.begin(system, shown, marks, tape.spacings.?.get(shown.spacing).letterSpacing())) continue;
             for (kept.lines.lines.items) |line| {
                 const first, const last = decoration_inset.spanOn(kept, unit, line) orelse continue;
                 rows.glyphs.clearRetainingCapacity();
@@ -141,7 +142,7 @@ const Painter = struct {
     fn paintRows(painter: *Painter, system: anytype, tape: *Tape, marks: Emphasis, n: u32) @TypeOf(system.*).Error!void {
         const nodes = tape.nodes.slice();
         const run = &tape.texts.items[nodes.items(.payload)[n]];
-        if (run.line.index == text.LineRef.none.index or !try painter.begin(system, run.*, marks, tape.spacings.?.get(run.spacing).letter_spacing)) return;
+        if (run.line.index == text.LineRef.none.index or !try painter.begin(system, run.*, marks, tape.spacings.?.get(run.spacing).letterSpacing())) return;
         const scale = painter.target.scale;
         const rect = nodes.items(.rect)[n];
         const at = tape.cornerOf(n).offset();

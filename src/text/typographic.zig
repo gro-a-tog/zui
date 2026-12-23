@@ -104,7 +104,7 @@ pub fn lineRun(look: inline_layout.FirstLook, anchor: Tape.Text, paragraph: u32,
 fn lineSpacing(look: inline_layout.FirstLook, anchor: style.TextSpacing, run: style.TextSpacing) style.TextSpacing {
     var made = run;
     if (look.letter_spacing) |letter| {
-        if (run.letter_spacing == anchor.letter_spacing) made.letter_spacing = letter;
+        if (std.meta.eql(run.letterSpacing(), anchor.letterSpacing())) made = made.withLetterSpacing(letter);
     }
     if (look.word_spacing) |word| {
         if (std.meta.eql(run.word_spacing, anchor.word_spacing)) made.word_spacing = word;
@@ -374,7 +374,7 @@ fn floatLetter(
     const run = runOf(tape, declared, firsts, unit.*);
     const px = run.size * scale;
     const bytes = kept.shaped.text.items[unit.text_start..unit.text_end];
-    const device: text_spacing.Device = .of(spacingOf(tape, declared, firsts, unit.*), scale);
+    const device: text_spacing.Device = .of(spacingOf(tape, declared, firsts, unit.*), run.size, scale);
     // Inlined here, so that `buildParagraph` stays the one caller of
     // `System.item` that LLVM sees, and inlines it there as before.
     const ref = if (!device.isNone())
@@ -582,11 +582,14 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
 /// glyphs too.
 fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
     const no_size = std.math.nan(f32);
-    const word: style.Distance = look.word_spacing orelse .{ .px = no_size, .percent = no_size };
+    const none: style.Distance = .{ .px = no_size, .percent = no_size };
+    const letter = look.letter_spacing orelse none;
+    const word = look.word_spacing orelse none;
     const transform_of: style.text_spacing.Transform = look.text_transform orelse .{};
-    sinkValue(sink, [7]u32{
+    sinkValue(sink, [8]u32{
         if (look.family) |family| @backingInt(family) else std.math.maxInt(u32),
-        @bitCast(look.letter_spacing orelse no_size),
+        @bitCast(letter.px),
+        @bitCast(letter.percent),
         @bitCast(word.px),
         @bitCast(word.percent),
         @intFromBool(look.text_transform != null),

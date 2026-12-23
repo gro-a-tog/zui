@@ -20,11 +20,13 @@ pub const TextSpacing = struct {
     /// The room added after each typographic character unit, in logical
     /// pixels, which may be negative: CSS's `letter-spacing`, with 0 for
     /// `normal`. A text that sets it shapes with no optional ligatures, as
-    /// css-text-3 §8.2 asks.
+    /// css-text-4 §8.2 asks.
     letter_spacing: f32 = 0,
+    /// The share of the font size that the letter spacing adds to that,
+    /// CSS's percentage.
+    letter_share: f32 = 0,
     /// The room added to each word separator, in logical pixels and as a
-    /// share of the separator's own advance: CSS's `word-spacing`, which
-    /// css-text-4 lets take a percentage.
+    /// share of the font size: CSS's `word-spacing` (css-text-4 §8.1).
     word_spacing: Distance = .{},
     /// How far the first line of a paragraph starts in from its start edge,
     /// as `Indent` says.
@@ -82,11 +84,24 @@ pub const TextSpacing = struct {
         return result;
     }
 
+    /// The letter spacing as one distance, whose share is of the font size.
+    pub fn letterSpacing(spacing: TextSpacing) Distance {
+        return .{ .px = spacing.letter_spacing, .percent = spacing.letter_share };
+    }
+
+    /// `spacing` with the letter spacing `letter`.
+    pub fn withLetterSpacing(spacing: TextSpacing, letter: Distance) TextSpacing {
+        var result = spacing;
+        result.letter_spacing = letter.px;
+        result.letter_share = letter.percent;
+        return result;
+    }
+
     /// Whether it moves a glyph from where shaping put it: whether its
     /// letter spacing, its word spacing or its tab size is not the initial
     /// one. A transform changes the text itself, and an indent the line.
     pub fn movesGlyphs(spacing: TextSpacing) bool {
-        return spacing.letter_spacing != 0 or spacing.word_spacing.px != 0 or spacing.word_spacing.percent != 0 or
+        return spacing.letter_spacing != 0 or spacing.letter_share != 0 or !std.meta.eql(spacing.word_spacing, Distance{}) or
             !std.meta.eql(spacing.tab_size, TabSize{});
     }
 };
@@ -312,6 +327,7 @@ const Key = extern struct {
     wrapping: u64,
     hyphenation: Hyphenation,
     letter_spacing: u32,
+    letter_share: u32,
     word_px: u32,
     word_percent: u32,
     indent_px: u32,
@@ -342,6 +358,7 @@ const Key = extern struct {
             .wrapping = @bitCast(spacing.wrapping),
             .hyphenation = spacing.hyphenation,
             .letter_spacing = bits(spacing.letter_spacing),
+            .letter_share = bits(spacing.letter_share),
             .word_px = bits(spacing.word_spacing.px),
             .word_percent = bits(spacing.word_spacing.percent),
             .indent_px = bits(indent.length.px),
@@ -365,6 +382,7 @@ const Key = extern struct {
     fn value(key: Key) TextSpacing {
         return .{
             .letter_spacing = @bitCast(key.letter_spacing),
+            .letter_share = @bitCast(key.letter_share),
             .word_spacing = .{ .px = @bitCast(key.word_px), .percent = @bitCast(key.word_percent) },
             .text_indent = .{
                 .length = .{ .px = @bitCast(key.indent_px), .percent = @bitCast(key.indent_percent) },
