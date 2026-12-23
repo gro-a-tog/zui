@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+.page { display: flex; flex-direction: column; align-items: flex-start; width: 400px; padding: 10px; gap: 12px; }
+.column { display: flex; flex-direction: column; align-items: stretch; }
+.wrap { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding: 6px; background: #e2e8f0; }
+.wrap div { width: 130px; height: 20px; background: #1d4ed8; }
+.list { width: 220px; height: 130px; padding: 10px; gap: 6px; overflow: hidden; background: #fef3c7; }
+.item { display: flex; flex-direction: column; align-items: flex-start; height: 30px; background: #fdba74; }
+.item div { height: 14px; background: #7c2d12; }
+</style>
+<div class="page">
+  <!-- A stretched item is as wide as its column, so its line wraps
+       (css-flexbox-1 section 9.4, step 11). -->
+  <div class="column" style="width: 300px"><div class="wrap"><div></div><div></div><div></div></div></div>
+  <!-- What stands out of a stretched item scrolls into view, and what a
+       clip inside it cuts does not (css-overflow-3 section 2.2). -->
+  <div class="column list">
+    <div class="item"><div style="width: 120px"></div></div>
+    <div class="item"><div style="width: 340px"></div></div>
+    <div class="item"><div style="width: 150px; overflow: hidden"><div style="width: 900px; background: #15803d"></div></div></div>
+  </div>
+</div>
+<script>
+document.querySelector(".list").scrollLeft = 1000;
+</script>
