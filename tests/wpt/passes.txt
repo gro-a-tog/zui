@@ -4623,6 +4623,7 @@ css/css-backgrounds/background-image-no-repeat-does-not-wrap.html
 css/css-backgrounds/background-image-table-cells-straddling-no-repeat.html
 css/css-backgrounds/background-image-table-cells-zoomed.html
 css/css-backgrounds/background-image-with-border-radius-fidelity.html
+css/css-backgrounds/background-multiple-layers-table-cell.html
 css/css-backgrounds/background-none-none-and-color.html
 css/css-backgrounds/background-origin-002.html
 css/css-backgrounds/background-origin-003.html

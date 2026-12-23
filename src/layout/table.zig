@@ -4590,8 +4590,9 @@ test "a column is as narrow as the inline blocks of its cells go, and they take 
     try testing.expectEqual(first.h * 2, block.h * 3);
 }
 
-/// Two tables of a row that ends in the text "f", after a cell whose block
-/// holds two letters, which stand in an inline block in the second table.
+/// Three tables of a row that ends in the text "f", after a cell whose block
+/// holds two letters, which stand in an inline block in the second table. The
+/// borders of the last collapse.
 const InlineBlockAlone = struct {
     pub const Props = struct {};
 
@@ -4599,8 +4600,8 @@ const InlineBlockAlone = struct {
         const root = ui.open(.{ .display = .block });
         defer ui.close(root);
         ui.styleText(.{ .size = 15.5 });
-        for ([_]bool{ false, true }) |has_inline_block| {
-            const table = ui.open(.{ .display = .table });
+        for ([_]bool{ false, true, false }, 0..) |has_inline_block, i| {
+            const table = ui.open(.{ .display = .table, .border_collapse = if (i == 2) .collapse else null });
             defer ui.close(table);
             const row = ui.open(.{ .display = .table_row });
             defer ui.close(row);
@@ -4620,14 +4621,16 @@ const InlineBlockAlone = struct {
     }
 };
 
-test "a cell that holds an inline block alone is as wide as the text in it (CSS 2.2 §10.3.9, §17.5.2.2)" {
+test "a cell is as wide as its text, between device pixels, also in an inline block or between borders that collapse (CSS 2.2 §10.3.9, §17.5.2.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(InlineBlockAlone, .{}, .{ .size = .{ .w = 300, .h = 100 } });
     const glyphs = try paintedOf(driver, .glyph);
     defer testing.allocator.free(glyphs);
-    try testing.expectEqual(6, glyphs.len);
-    try testing.expectEqual(glyphs[2].x, glyphs[5].x);
+    try testing.expectEqual(9, glyphs.len);
+    try testing.expectEqual(15, glyphs[2].x);
+    try testing.expectEqual(15, glyphs[5].x);
+    try testing.expectEqual(15, glyphs[8].x);
 }
 
 test "the lines of a cell go inside its half of the borders that collapse, of which a hidden one takes nothing (CSS 2.2 §17.6.2)" {

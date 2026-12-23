@@ -3854,9 +3854,9 @@ fn Pass(
                 const content = try pass.contentOf(.horizontal, c);
                 // The texts still have the lines that the pass going up asked
                 // for, and measuring the least width takes them.
-                if (is_first) cell.overrun = if (table.options.is_collapsed) 0 else content - try pass.exactWidth(.largest, c, content);
+                if (is_first) cell.overrun = content - try pass.exactWidth(.largest, c, content);
                 const word = try pass.minContent(c);
-                const exact_word = if (table.options.is_collapsed) word else try pass.exactWidth(.least, c, word);
+                const exact_word = try pass.exactWidth(.least, c, word);
                 // A `calc()` whose length is negative takes nothing from
                 // the content where its percentage counts as none.
                 const insets = pass.columns.layout[c].padding;
@@ -3911,12 +3911,11 @@ fn Pass(
             return std.meta.eql(columns.layout[c].width, .{ .fit = .{} }) and flexbox.min_width == .auto and flexbox.max_width == .auto and flexbox.float == .none and !pass.isTableBox(c);
         }
 
-        /// Gives each text in the cells of tables that keep their borders apart
-        /// the width it was placed with, which the pass across rounded to
-        /// device pixels: in a pixel less, its widest line would wrap.
+        /// Gives each text in the cells of tables the width it was placed
+        /// with, which the pass across rounded to device pixels: in a pixel
+        /// less, its widest line would wrap.
         noinline fn keepTextWidths(pass: Self) void {
             for (pass.tables.?.tables.items[0..pass.tables.?.count]) |*table| {
-                if (table.options.is_collapsed) continue;
                 for (table.cells.items, 0..) |cell, i| {
                     pass.keepTextWidth(cell.node, table.cellWidth(i) - pass.insetsAcross(cell.node));
                 }
