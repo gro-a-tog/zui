@@ -159,6 +159,3 @@ css/CSS2/visudet/content-height-004.html
 
 # Waits for someone to look: the test page draws as it says, the left box taller, and the reference page draws both boxes alike with Gentium Plus loaded.
 css/css-overflow/line-clamp/block-ellipsis-010.html
-
-# Waits for an element whose transform is inside a transformed element to draw through both: zui draws this table, inside a transformed div, with no transform at all. The owner parked it on 2026-12-16, when the paint of a paragraph in a view with a plane landed: until then the table's text sat a pixel below its line, which made the picture differ from the untransformed table of the mismatch reference, and that alone passed the test.
-css/css-transforms/transform-table-003.html
