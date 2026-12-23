@@ -3,7 +3,6 @@
 
 const std = @import("std");
 const testing = std.testing;
-const geometry = @import("../../geometry.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
