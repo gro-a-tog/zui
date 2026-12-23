@@ -50,7 +50,10 @@ pub const Break = struct {
 /// breaks of only a text that holds one. Asserts that `text.len` fits a `u32`.
 pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!bool {
     const first = out.items.len;
-    if (try appendByRules(gpa, text, out)) try southeast.add(gpa, text, out, first);
+    if (try appendByRules(gpa, text, out)) {
+        @branchHint(.unlikely);
+        try southeast.add(gpa, text, out, first);
+    }
     // The solidus is the one character of class SY, and its byte stands in no
     // other character's UTF-8, so a text without it pays one search: a test of
     // each place in the loop cost a paragraph of 1,000 words 0.3% more.
@@ -518,6 +521,9 @@ const Units = struct {
         const bytes = units.text[units.index..];
         if (bytes.len == 0) {
             units.upcoming_len = 0;
+        } else if (bytes[0] < 0x80) {
+            units.upcoming_len = 1;
+            units.upcoming = lookup(bytes[0]);
         } else if (decodeFirst(bytes)) |decoded| {
             const code_point, units.upcoming_len = decoded;
             units.upcoming = lookup(code_point);
