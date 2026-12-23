@@ -3700,6 +3700,15 @@ test "a formatting context holds the floats inside it in the column where they e
         &.{.{ 0, 20, 100, 10 }},
         &.{.{ 100, 0, 20, 50 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .{ .box = .{ .display = .flow_root }, .of = &.{inner} } }));
+    // A float that a box in it makes higher than the layout did.
+    const broken: Tree = .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 20 } }, .of = &.{ .kept(30), .kept(30) } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 20 }},
+        &.{ .{ 0, 20, 100, 40 }, .{ 100, 0, 100, 30 } },
+        &.{ .{ 0, 20, 20, 40 }, .{ 100, 0, 20, 30 } },
+        &.{.{ 0, 20, 20, 30 }},
+        &.{.{ 100, 0, 20, 30 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .{ .box = .{ .display = .flow_root }, .of = &.{broken} } }));
 }
 
 test "columns in a flex item stretched to a line with a height of its own are no higher, css-flexbox-1 §9.8" {
