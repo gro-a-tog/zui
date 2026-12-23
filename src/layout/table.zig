@@ -1238,7 +1238,7 @@ pub const Table = struct {
     /// the bottom of the room their content leaves.
     pub fn cellShift(table: *const Table, i: usize) f32 {
         const cell = table.cells.items[i];
-        const room = table.cellHeight(i) - @max(cell.content, cell.height orelse 0);
+        const room = table.cellHeight(i) - cell.content;
         return switch (cell.vertical_align) {
             .top => 0,
             .middle => @max(room, 0) / 2,
@@ -2409,6 +2409,20 @@ test "fixed layout reads the column elements and the first row, and shares the r
     try testing.expectEqual(120, columns[2].size);
     try testing.expectEqual(120, columns[3].size);
     try testing.expectEqual(400, table.gridWidth());
+}
+
+test "a cell aligns its content in the height that it declares (§17.5.3)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    const middle = try table.addCell(gpa, .{ .content = 10, .height = 50, .vertical_align = .middle });
+    const bottom = try table.addCell(gpa, .{ .content = 10, .height = 50, .vertical_align = .bottom });
+    try table.finish(gpa);
+    table.sizeRows();
+    try testing.expectEqual(20, table.cellShift(middle));
+    try testing.expectEqual(40, table.cellShift(bottom));
 }
 
 test "rows are as tall as their cells, a span adds to its last row, and baselines line up (§17.5.3)" {

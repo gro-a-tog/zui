@@ -1128,6 +1128,12 @@ const Walk = struct {
     fn liftOf(walk: *const Walk, n: u32, top: f32, k: u32) f32 {
         const record = walk.recordOf(n) orelse return 0;
         if (record.display != .table_cell or record.vertical_align != .baseline or top + walk.rects[n].h <= walk.endOf(k) + tolerance) return 0;
+        return walk.fallOf(n);
+    }
+
+    /// How far cell `n` puts its content below the top of its content box.
+    fn fallOf(walk: *const Walk, n: u32) f32 {
+        if (walk.displayOf(n) != .table_cell) return 0;
         const first = walk.edgeChild(n, .first) orelse return 0;
         return @max(walk.rects[first].y - walk.topMargin(first) - walk.contentTop(n), 0);
     }
@@ -2309,6 +2315,8 @@ const Walk = struct {
         const padding = walk.layouts[n].padding;
         if (!is_pinned and walk.cutsBorder(n, top, k)) return null;
         const around = walk.state;
+        const fall = walk.fallOf(n);
+        const lift = walk.liftOf(n, top, k);
         var height = walk.rects[n].h - padding.top - padding.bottom;
         if (c.declared.box_decoration_break == .clone and !around.is_whole) {
             walk.state.over += padding.top;
@@ -2328,7 +2336,7 @@ const Walk = struct {
             cut.pieces.shrinkRetainingCapacity(mark[0]);
             cut.floats.shrinkRetainingCapacity(mark[1]);
             walk.state = .{ .flow = m, .is_whole = false, .outer = &outer, .orphans = original.orphans, .widows = original.widows, .is_pinned = is_pinned };
-            if (walk.fill(n, top + padding.top, k)) |bottom| break bottom else |err| {
+            if (walk.fill(n, top + padding.top - lift, fall, k)) |bottom| break bottom else |err| {
                 if (err != error.Again or walk.again != m) return err;
                 if (walk.has_no_room) {
                     walk.has_no_room = false;
@@ -2354,6 +2362,8 @@ const Walk = struct {
         const inner = top + padding.top;
         if (walk.hasOwnHeight(n)) {
             end = .{ .bottom = inner + height, .column = k };
+            // A cell aligns its content in the height it has.
+            if (walk.displayOf(n) == .table_cell) c.held = held;
         } else {
             c.held = held;
             end.bottom = @max(end.bottom, inner + walk.leastHeight(n));
@@ -2372,12 +2382,12 @@ const Walk = struct {
 
     const max_rounds = 200;
 
-    /// Walks the content of the container of `walk.state` once, from `top`
-    /// in column `k` around, and returns its bottom.
-    fn fill(walk: *Walk, n: u32, top: f32, k: u32) Error!f32 {
-        try walk.openRow(top, k);
+    /// Walks the content of the container of `walk.state` once, which starts
+    /// `fall` below `top` in column `k` around, and returns its bottom.
+    fn fill(walk: *Walk, n: u32, top: f32, fall: f32, k: u32) Error!f32 {
+        try walk.openRow(top + fall, k);
         const content: Content = if (walk.paragraphOf(n)) |p| .{ .paragraph = p } else .children;
-        const cursor = (try walk.flowOf(n, content, 0, 0, true)).?;
+        const cursor = (try walk.flowOf(n, content, -fall, 0, true)).?;
         const natural = @max(cursor.natural, walk.contentTop(n));
         // The margin under the last box is inside, but the end of a column
         // cuts it off.
@@ -2520,7 +2530,8 @@ const Walk = struct {
             .trims = walk.trimsOf(n, p),
             .floats = kept.floats.items,
         };
-        const cursor = try walk.lines(n, all, shift, k, is_pinned) orelse return null;
+        const fall = walk.fallOf(n);
+        const cursor = try walk.lines(n, all, shift + fall, k, is_pinned) orelse return null;
         // What is on the lines goes with them.
         const is_cut = for (walk.cutOf().pieces.items[first_piece..]) |piece| {
             if (piece.node == n) break true;
@@ -2537,24 +2548,25 @@ const Walk = struct {
                 walk.put(i, rect.y + shift, rect.y + rect.h + shift, k, k);
                 continue;
             }
-            const first = walk.pieceAt(n, first_piece, all, rect.y);
-            const last = walk.pieceAt(n, first_piece, all, @max(rect.y + rect.h - 2 * tolerance, rect.y));
+            const y = rect.y - fall;
+            const first = walk.pieceAt(n, first_piece, all, y);
+            const last = walk.pieceAt(n, first_piece, all, @max(y + rect.h - 2 * tolerance, y));
             places[i] = .{
                 .flow = walk.state.flow,
                 .first = first.column,
                 .last = last.column,
-                .over = rect.y + first.by.y,
-                .bottom = rect.y + rect.h + last.by.y,
+                .over = y + first.by.y,
+                .bottom = y + rect.h + last.by.y,
                 .is_line = true,
             };
         }
         for (kept.outs.items) |offset| {
-            const piece = walk.pieceAt(n, first_piece, all, walk.rects[n + offset].y);
-            walk.putOut(n + offset, if (is_cut) piece.column else k, if (is_cut) piece.by.y - shift else 0);
+            const piece = walk.pieceAt(n, first_piece, all, walk.rects[n + offset].y - fall);
+            walk.putOut(n + offset, if (is_cut) piece.column else k, if (is_cut) piece.by.y - fall - shift else 0);
         }
         for (kept.atomics.items) |offset| {
-            const piece = walk.pieceAt(n, first_piece, all, walk.rects[n + offset].y);
-            try walk.putWhole(n + offset, if (is_cut) piece.by.y else shift, if (is_cut) piece.column else k);
+            const piece = walk.pieceAt(n, first_piece, all, walk.rects[n + offset].y - fall);
+            try walk.putWhole(n + offset, if (is_cut) piece.by.y - fall else shift, if (is_cut) piece.column else k);
         }
         return cursor;
     }
@@ -2771,6 +2783,12 @@ fn noteHeights(walk: *const Walk, out: u32) void {
         // The walk moves what is under a container in a column, but the line
         // or the row that holds one takes its height from layout.
         if (container.outer != none and walk.scratch.all()[container.outer].out == out and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
+        // The row gives a cell its height, and the cell aligns its content in
+        // it (CSS 2.2 §17.5.3).
+        if (walk.displayOf(n) == .table_cell) {
+            if (@abs(held - container.given) > tolerance) walk.scratch.is_changed = true;
+            continue;
+        }
         const padding = walk.layouts[n].padding;
         const now = walk.rects[n].h - padding.top - padding.bottom;
         if (!walk.hasOwnHeight(n) and @abs(@max(held, walk.leastHeight(n)) - now) > tolerance) walk.scratch.is_changed = true;
@@ -2889,7 +2907,7 @@ fn baselinesIn(walk: *const Walk, container: *const Container) ?[2]f32 {
                 k = piece.column;
                 y += piece.by.y;
                 break;
-            } else y += places[n].top - walk.rects[n].y;
+            } else y += places[n].top - walk.rects[n].y + walk.fallOf(n);
             // Out of the columns that hold the line to those around these.
             while (flow != around and flow != none) {
                 const row = all[flow].rows.items[all[flow].columns.items[k].row];
@@ -3986,12 +4004,12 @@ const FourLines = struct {
 
 /// A cell 120 wide of three words, each 40 wide, in three columns.
 const TextCell = struct {
-    pub const Props = struct {};
+    pub const Props = struct { height: f32 = 20 };
 
-    pub fn render(_: *TextCell, ui: *Ui, _: Props) !void {
+    pub fn render(_: *TextCell, ui: *Ui, props: Props) !void {
         const table = ui.open(.{ .display = .table });
         defer ui.close(table);
-        const cell = ui.openParagraph(.{ .display = .table_cell, .width = .{ .fixed = 120 }, .lengths = &.{ .columns = .{ .column_count = 3, .orphans = 1, .widows = 1 } } }, .{});
+        const cell = ui.openParagraph(.{ .display = .table_cell, .vertical_align = .middle, .width = .{ .fixed = 120 }, .height = .{ .fixed = props.height }, .lengths = &.{ .columns = .{ .column_count = 3, .orphans = 1, .widows = 1 } } }, .{});
         defer ui.closeParagraph(cell);
         ui.write("aaaa bbbb cccc", .{ .size = 20, .line_height = 20, .wrap = .words });
     }
@@ -4010,6 +4028,25 @@ test "a cell that holds only text shares its width out to its columns once, css-
         try testing.expectEqual(k, piece.column);
         try testing.expectEqual(40 * @as(f32, @floatFromInt(k)), piece.by.x);
     }
+}
+
+test "a cell aligns its columns by the height that they have, CSS 2.2 §17.5.3" {
+    const cell: Tree = .{ .box = .{ .display = .table_cell, .vertical_align = .middle, .height = .{ .fixed = 120 }, .lengths = &two }, .of = &.{.high(100)} };
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 120 }},
+        &.{.{ 0, 0, 200, 120 }},
+        &.{.{ 0, 0, 200, 120 }},
+        &.{ .{ 0, 35, 100, 50 }, .{ 100, 35, 100, 50 } },
+    }, .block(.{}, &.{}, &.{.{ .box = .{ .display = .table, .width = .{ .fixed = 200 } }, .of = &.{.{ .box = .{ .display = .table_row }, .of = &.{cell} }} }}));
+
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextCell, .{ .height = 60 }, .{ .size = .{ .w = 300, .h = 200 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const pieces = tape.columnScratch().?.cut.piecesOf(tape.paragraphScratch().?.declared.items[0].node);
+    try testing.expectEqual(3, pieces.len);
+    // Each piece is a line, which stood 20 below the one before it.
+    for (pieces, 0..) |piece, i| try testing.expectEqual(20 - 20 * @as(f32, @floatFromInt(i)), piece.by.y);
 }
 
 test "a break leaves as many lines before it as orphans asks and after it as widows asks, css-break-3 §3.3" {
