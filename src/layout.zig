@@ -1366,7 +1366,7 @@ fn Pass(
         noinline fn hasContentFloor(pass: Self, comptime axis: Axis, i: usize) bool {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(i);
-            return axis.minimum(flexbox) == .auto and columns.layout[i].scroll == .none and !flexbox.is_scroll_container;
+            return axis.minimum(flexbox) == .auto and columns.layout[i].scroll == .none and flexbox.context != .scroll_container;
         }
 
         /// The extent that the aspect ratio of element `i` gives it along
@@ -2166,7 +2166,7 @@ fn Pass(
         /// the block formatting context around it.
         fn hasFlowingLines(pass: Self, c: usize) bool {
             const record = pass.columns.rareLayoutOf(c);
-            return pass.columns.layout[c].scroll == .none and !record.is_scroll_container and record.display != .flow_root;
+            return pass.columns.layout[c].scroll == .none and record.context == .around and record.display != .flow_root;
         }
 
         /// Lays out the lines of text `c`, the innermost box of `walk`,
@@ -3209,7 +3209,7 @@ fn Pass(
             const layout = &columns.layout[c];
             const sizing = axis.sizing(layout);
             if (sizing == .grow and flexbox.flex.basis == .auto) return measured;
-            if (layout.scroll != .none or flexbox.is_scroll_container) return 0;
+            if (layout.scroll != .none or flexbox.context == .scroll_container) return 0;
             if (pass.shrinkOf(axis, c) == 0 and base >= measured) return 0;
             // An item whose sizes are both lengths has met no ratio on the
             // way here, and `prepareRatios` has its minimum to raise.

@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A box that starts a formatting context stands clear of the floats beside
+   its whole height. */
+.page { display: flex; flex-direction: row; gap: 10px; padding: 10px; width: 400px }
+.column { display: flow-root; width: 120px; background-color: #f1f5f9 }
+.left { float: left; width: 40px; height: 40px; background-color: #3b82f6 }
+.right { float: right; width: 30px; height: 60px; background-color: #f59e0b }
+.low { float: left; clear: left; width: 60px; height: 40px; background-color: #6366f1 }
+.root { display: flow-root; background-color: #fca5a5 }
+.inset { display: flow-root; width: 40px; height: 10px; margin-left: 20px; background-color: #10b981 }
+.away { display: flow-root; width: 30px; height: 10px; margin-left: 55px; background-color: #0ea5e9 }
+.wide { display: flow-root; width: 95px; height: 14px; margin-top: 6px; background-color: #a78bfa }
+.bar { display: block; height: 14px; background-color: #7f1d1d }
+.word { float: left; width: 26px; height: 20px; background-color: #7f1d1d }
+.hidden { display: block; overflow: hidden; margin-top: 8px; background-color: #fde68a }
+.fit { float: left; clear: both; margin-top: 6px; background-color: #e2e8f0 }
+.held { display: flow-root; width: 35px; height: 12px; margin-left: 10px; background-color: #ec4899 }
+.small { float: left; width: 20px; height: 20px; background-color: #14b8a6 }
+</style>
+<div class="page">
+  <div class="column">
+    <div class="left"></div>
+    <div class="right"></div>
+    <div class="root">
+      <div class="bar"></div>
+    </div>
+    <div class="inset"></div>
+    <div class="away"></div>
+    <div class="wide"></div>
+    <div class="hidden">
+      <div class="small"></div>
+      <div class="small"></div>
+    </div>
+  </div>
+  <div class="column">
+    <div class="left"></div>
+    <div class="low"></div>
+    <div class="root">
+      <div class="word"></div>
+      <div class="word"></div>
+      <div class="word"></div>
+      <div class="word"></div>
+    </div>
+    <div class="fit">
+      <div class="small"></div>
+      <div class="held"></div>
+    </div>
+  </div>
+  <div class="column">
+    <div class="right"></div>
+    <div class="wide"></div>
+    <div class="fit">
+      <div class="left"></div>
+      <div class="small"></div>
+      <div class="held"></div>
+      <div class="bar"></div>
+    </div>
+  </div>
+</div>

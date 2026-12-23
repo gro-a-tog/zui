@@ -422,6 +422,14 @@ pub inline fn rare(s: *const Style, comptime name: Rare) *const Group(name) {
     return @field(holder, @tagName(name)) orelse &@as(Group(name), .{});
 }
 
+/// Whether its `line-clamp` gives it a clamp, which starts a formatting
+/// context (css-overflow-4 §4.1).
+fn isClamped(s: *const Style) bool {
+    if (!s.hasRare(.text_wrap)) return false;
+    const clamp = s.rare(.text_wrap).line_clamp orelse return false;
+    return clamp.lines != 0 and clamp.has_ellipsis;
+}
+
 /// Whether this style holds the rare group `name`, which it leaves out
 /// while every value of the group is zui's default.
 pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
@@ -2467,7 +2475,7 @@ pub fn nextRecords(
         .float = s.float,
         .clear = s.clear,
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
-        .is_scroll_container = s.overflow_x.isScrolling() or s.overflow_y.isScrolling(),
+        .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .own else .around,
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,

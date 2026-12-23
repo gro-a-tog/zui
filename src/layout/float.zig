@@ -666,25 +666,25 @@ test "a block that clears goes below the floats it names, and its margin then co
     try testing.expectEqual(165, rects[0].h);
 }
 
-/// A float 50 high, an empty block with a bottom margin of 30 that clears it,
-/// and a block after it.
+/// A float 50 high, an empty block with margins that clears it, and a block
+/// after it.
 fn declareEmptyCleared(ui: *Ui) void {
     ui.close(ui.open(box(20, 50, .{ .float = .left })));
-    ui.close(ui.open(.{ .display = .block, .clear = .left, .margin = vertical(0, 30) }));
+    ui.close(ui.open(.{ .display = .block, .clear = .left, .margin = vertical(10, 30) }));
     ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(5, 0) })));
 }
 
-test "an empty block that clears starts its bottom margin at its border edge, and the next block's margin collapses with it (CSS 2.2 8.3.1, 9.5.2)" {
+test "an empty block that clears keeps its top margin above its border edge, and the next block's margin collapses with it (CSS 2.2 8.3.1, 9.5.2)" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareEmptyCleared), .{}, .{});
     defer window.deinit();
     try window.frame();
     const rects = rectsOf(&window);
-    // Its top margin of 0 leaves the empty block beside the float, so
-    // clearance puts it at the float's bottom. Its bottom margin of 30 and
-    // the next block's of 5 collapse from there.
+    // Its top margin of 10 leaves the empty block beside the float, so
+    // clearance of 40 puts it at the float's bottom. The margins of 10, 30
+    // and 5 collapse into one that starts below the clearance.
     try testing.expectEqual(50, rects[2].y);
-    try testing.expectEqual(Rect{ .y = 80, .w = 100, .h = 10 }, rects[3]);
-    try testing.expectEqual(90, rects[0].h);
+    try testing.expectEqual(Rect{ .y = 70, .w = 100, .h = 10 }, rects[3]);
+    try testing.expectEqual(80, rects[0].h);
 }
 
 /// A block whose bottom margin is 40, around a block 10 high, a float 30
@@ -977,4 +977,26 @@ test "a float wider than its containing block stands clear of a float on the oth
     const rects = rectsOf(&window);
     try testing.expectEqual(Rect{ .w = 85, .h = 10 }, rects[3]);
     try testing.expectEqual(Rect{ .y = 40, .w = 95, .h = 10 }, rects[4]);
+}
+
+/// A block of each class around a float 30 high.
+fn declareContexts(ui: *Ui) void {
+    inline for (.{ "hidden", "clip", "clamp", "plain" }) |name| {
+        const holder = ui.open(.{ .classes = comptime &.{.named(name)} });
+        defer ui.close(holder);
+        ui.close(ui.open(.{ .classes = comptime &.{.named("float")} }));
+    }
+}
+
+test "from a sheet, hidden overflow and a line clamp start a block formatting context, and clipped overflow does not (css-overflow-3 3.1, css-overflow-4 4.1)" {
+    const sheet =
+        \\.hidden, .clip, .clamp, .plain { display: block }
+        \\.hidden { overflow: hidden } .clip { overflow: clip } .clamp { line-clamp: 2 }
+        \\.float { float: left; width: 20px; height: 30px }
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareContexts), .{}, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual([4]f32{ 30, 0, 30, 0 }, .{ rects[1].h, rects[3].h, rects[5].h, rects[7].h });
 }

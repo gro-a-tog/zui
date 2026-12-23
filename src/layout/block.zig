@@ -651,6 +651,24 @@ test "margins collapse through an empty block, and through a block of no height 
     try built.expectRect(d, 0, 106, 100, 10);
 }
 
+test "margins collapse through a block whose height is a percent of an auto one, and through none of a definite one (CSS 2.2 8.3.1, 10.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+    for ([_]Built.style.Sizing{ .{ .fit = .{} }, .{ .fixed = 40 } }) |height| {
+        const around = try built.box(root, .{ .display = .flow_root, .height = height });
+        const share = try built.box(around, .{ .display = .block, .height = .{ .percent = 0.25 }, .margin = Built.margins(20, 5) });
+        const after = try built.box(around, Built.high(10, .{ .margin = Built.margins(8, 0) }));
+        _ = try built.layOut(1000);
+        const rects = built.tape.nodes.items(.rect);
+        const top = rects[@backingInt(around)].y;
+        const is_definite = height == .fixed;
+        try testing.expectEqual(@as(f32, if (is_definite) 10 else 0), rects[@backingInt(share)].h);
+        try testing.expectEqual(top + 20, rects[@backingInt(share)].y);
+        try testing.expectEqual(top + @as(f32, if (is_definite) 38 else 20), rects[@backingInt(after)].y);
+    }
+}
+
 test "a flow_root, a scroll container and a flex container keep their children's margins inside (CSS 2.2 8.3.1)" {
     var built: Built = .{};
     defer built.deinit();

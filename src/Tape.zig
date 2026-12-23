@@ -277,11 +277,9 @@ pub const RareLayout = struct {
     /// Whether its padding has a share of its containing block's width in
     /// its lengths, which layout asks of every record.
     has_padding_share: bool = false,
-    /// Whether it is a scroll container (css-overflow-3 §3.1), which starts a
-    /// formatting context of its own and has no automatic minimum
-    /// (css-flexbox-1 §4.5). A body's `clip` stands for `hidden`, so a box
-    /// that sets it is one.
-    is_scroll_container: bool = false,
+    /// The formatting context its children lay out in by what it declares
+    /// beside its `display` and its `scroll`.
+    context: Context = .around,
     /// Written by layout: what the shares of its padding added to the padding in
     /// its `Layout`, which layout and the cascade take away to read what the body
     /// declared. It lives in the record since a copy of a tape shares its
@@ -306,6 +304,17 @@ pub const RareLayout = struct {
     /// `lengths` of a record that holds none.
     pub const none = std.math.maxInt(u32);
 
+    pub const Context = enum(u2) {
+        /// The one around it.
+        around,
+        /// One of its own.
+        own,
+        /// One of its own, as a scroll container has (css-overflow-3 §3.1),
+        /// which has no automatic minimum either (css-flexbox-1 §4.5). A
+        /// body's `clip` stands for `hidden`, so a box that sets it is one.
+        scroll_container,
+    };
+
     /// Size containment, of css-contain-3 §containment-size and
     /// §containment-inline-size: along a contained axis, the element is
     /// sized as if it had no content.
@@ -320,7 +329,7 @@ pub const RareLayout = struct {
     /// scrolls as `scroll` says, lay out in the block formatting context
     /// around it and not in one of their own (CSS 2.2 §9.4.1).
     pub inline fn isInContext(record: *const RareLayout, scroll: style.Scroll) bool {
-        return record.display.isPlainBlock() and scroll == .none and !record.is_scroll_container;
+        return record.display.isPlainBlock() and scroll == .none and record.context == .around;
     }
 
     /// What `box` declares for the element at `node`, past its lengths,
@@ -347,7 +356,7 @@ pub const RareLayout = struct {
             .float = box.float,
             .clear = box.clear,
             .has_padding_share = if (box.lengths) |lengths| lengths.hasPaddingShare() else false,
-            .is_scroll_container = box.clip,
+            .context = if (box.clip) .scroll_container else .around,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,
             .table_layout = box.table_layout,
