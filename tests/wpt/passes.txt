@@ -79,6 +79,8 @@ css/CSS2/backgrounds/background-root-014b.xht
 css/CSS2/backgrounds/background-root-017.xht
 css/CSS2/backgrounds/background-root-020.xht
 css/CSS2/backgrounds/background-root-023.xht
+css/CSS2/bidi-text/bidi-box-model-001.xht
+css/CSS2/bidi-text/bidi-box-model-002.xht
 css/CSS2/bidi-text/bidi-box-model-003.xht
 css/CSS2/bidi-text/bidi-box-model-004.xht
 css/CSS2/bidi-text/bidi-box-model-005.xht
@@ -102,10 +104,19 @@ css/CSS2/bidi-text/unicode-bidi-001.xht
 css/CSS2/bidi-text/unicode-bidi-002.xht
 css/CSS2/bidi-text/unicode-bidi-003.xht
 css/CSS2/bidi-text/unicode-bidi-004.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-001.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-002.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-003.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-004.xht
 css/CSS2/bidi-text/unicode-bidi-applies-to-005.xht
 css/CSS2/bidi-text/unicode-bidi-applies-to-006.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-007.xht
 css/CSS2/bidi-text/unicode-bidi-applies-to-008.xht
 css/CSS2/bidi-text/unicode-bidi-applies-to-009.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-012.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-013.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-014.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-015.xht
 css/CSS2/border-seams-001.xht
 css/CSS2/borders/border-001.xht
 css/CSS2/borders/border-003.xht
@@ -525,6 +536,9 @@ css/CSS2/box-display/nested-spans-with-block-in-inline-margin.html
 css/CSS2/box-display/three-block-in-inlines-cascading-margins.html
 css/CSS2/box-display/two-block-in-inlines-with-text-between.html
 css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
+css/CSS2/box/negative-margin-inline-001.html
+css/CSS2/box/negative-margin-inline-003.html
+css/CSS2/box/negative-margin-inline-005.html
 css/CSS2/box/negative-margin-inline-006.html
 css/CSS2/box/negative-margin-inline-007.html
 css/CSS2/box/rtl-linebreak.xht
@@ -674,6 +688,7 @@ css/CSS2/floats-clear/clear-on-parent.html
 css/CSS2/floats-clear/clear-with-top-margin-after-cleared-empty-block.html
 css/CSS2/floats-clear/clearance-006.xht
 css/CSS2/floats-clear/float-006.xht
+css/CSS2/floats-clear/float-applies-to-008.xht
 css/CSS2/floats-clear/float-non-replaced-width-007.xht
 css/CSS2/floats-clear/float-non-replaced-width-008.xht
 css/CSS2/floats-clear/float-non-replaced-width-009.xht
@@ -706,6 +721,7 @@ css/CSS2/floats-clear/floats-135.xht
 css/CSS2/floats-clear/floats-136.xht
 css/CSS2/floats-clear/floats-138.xht
 css/CSS2/floats-clear/floats-139.xht
+css/CSS2/floats-clear/floats-141.xht
 css/CSS2/floats-clear/floats-142.xht
 css/CSS2/floats-clear/floats-144.xht
 css/CSS2/floats-clear/floats-146.xht
@@ -987,6 +1003,8 @@ css/CSS2/generated-content/before-after-positioned-002.html
 css/CSS2/generated-content/before-after-positioned-003.html
 css/CSS2/generated-content/before-after-positioned-004.html
 css/CSS2/generated-content/before-content-display-001.xht
+css/CSS2/generated-content/before-content-display-005.xht
+css/CSS2/generated-content/before-content-display-007.xht
 css/CSS2/generated-content/before-content-display-018.xht
 css/CSS2/generated-content/before-inheritable-002.xht
 css/CSS2/generated-content/before-location-001.xht
@@ -1073,6 +1091,7 @@ css/CSS2/generated-content/content-144.xht
 css/CSS2/generated-content/content-145.xht
 css/CSS2/generated-content/content-146.xht
 css/CSS2/generated-content/content-147.xht
+css/CSS2/generated-content/content-149.xht
 css/CSS2/generated-content/content-150.xht
 css/CSS2/generated-content/content-152.xht
 css/CSS2/generated-content/content-153.xht
@@ -2088,6 +2107,8 @@ css/CSS2/normal-flow/inline-block-height-001.xht
 css/CSS2/normal-flow/inline-block-height-002.xht
 css/CSS2/normal-flow/inline-block-non-replaced-width-003.xht
 css/CSS2/normal-flow/inline-block-non-replaced-width-004.xht
+css/CSS2/normal-flow/inline-block-valign-001.xht
+css/CSS2/normal-flow/inline-block-valign-002.xht
 css/CSS2/normal-flow/inline-block-width-001a.xht
 css/CSS2/normal-flow/inline-block-width-001b.xht
 css/CSS2/normal-flow/inline-block-width-002a.xht
@@ -3002,6 +3023,7 @@ css/CSS2/selectors/first-letter-punctuation-394.xht
 css/CSS2/selectors/first-letter-quote-001.xht
 css/CSS2/selectors/first-letter-quote-003.xht
 css/CSS2/selectors/first-letter-quote-006.xht
+css/CSS2/selectors/first-letter-selector-000.xht
 css/CSS2/selectors/first-letter-selector-001.xht
 css/CSS2/selectors/first-letter-selector-003.xht
 css/CSS2/selectors/first-letter-selector-005.xht
@@ -3370,6 +3392,7 @@ css/CSS2/tables/table-visual-layout-026c.xht
 css/CSS2/tables/table-visual-layout-026d.xht
 css/CSS2/text/bidi-span-001.html
 css/CSS2/text/bidi-span-002.html
+css/CSS2/text/bidi-span-003.html
 css/CSS2/text/letter-spacing-004.xht
 css/CSS2/text/letter-spacing-005.xht
 css/CSS2/text/letter-spacing-006.xht
@@ -4153,6 +4176,7 @@ css/compositing/root-element-opacity.html
 css/css-align/abspos/align-items-static-position-001.tentative.html
 css/css-align/abspos/align-items-static-position-002.tentative.html
 css/css-align/abspos/align-items-static-position.html
+css/css-align/abspos/align-out-of-flow-only-content.html
 css/css-align/abspos/align-self-stretch-auto-margins-aspect-ratio.html
 css/css-align/abspos/align-self-stretch-auto-margins.html
 css/css-align/abspos/align-self-stretch-auto-size.tentative.html
@@ -4166,8 +4190,11 @@ css/css-align/baseline-rules/inline-table-inline-block-baseline-vert-rl.html
 css/css-align/baseline-rules/inline-table-inline-block-baseline.html
 css/css-align/baseline-rules/overflow-hidden-block-in-inline-baseline.html
 css/css-align/baseline-rules/synthesized-baseline-table-cell-001.html
+css/css-align/blocks/align-content-block-001.html
+css/css-align/blocks/align-content-block-and-update-baselines.html
 css/css-align/blocks/align-content-block-break-content-010.html
 css/css-align/blocks/align-content-block-break-content-020.html
+css/css-align/blocks/align-content-block-in-inline-001.html
 css/css-align/blocks/justify-items-anonymous.html
 css/css-align/blocks/justify-self-auto-margins-1.html
 css/css-align/blocks/justify-self-block-in-inline-002.html
@@ -4181,8 +4208,10 @@ css/css-align/gaps/gap-normal-used-002.html
 css/css-align/self-alignment/self-align-normal-flex.html
 css/css-align/self-alignment/self-align-safe-unsafe-flex-001.html
 css/css-align/self-alignment/self-align-safe-unsafe-flex-002.html
+css/css-align/self-alignment/self-align-safe-unsafe-flex-003.html
 css/css-align/self-alignment/self-align-safe-unsafe-grid-001.html
 css/css-align/self-alignment/self-align-safe-unsafe-grid-002.html
+css/css-align/self-alignment/self-align-safe-unsafe-grid-003.html
 css/css-align/self-alignment/self-align-start-end-flex-001.html
 css/css-anchor-position/anchor-center-no-default.html
 css/css-anchor-position/anchor-center-overflow-001.html
@@ -4279,6 +4308,7 @@ css/css-backgrounds/background-image-large-with-auto.html
 css/css-backgrounds/background-image-no-repeat-does-not-wrap.html
 css/css-backgrounds/background-image-table-cells-straddling-no-repeat.html
 css/css-backgrounds/background-image-with-border-radius-fidelity.html
+css/css-backgrounds/background-multiple-layers-table-cell.html
 css/css-backgrounds/background-none-none-and-color.html
 css/css-backgrounds/background-origin-002.html
 css/css-backgrounds/background-origin-003.html
@@ -5044,6 +5074,7 @@ css/css-contain/contain-body-w-m-004.html
 css/css-contain/contain-content-001.html
 css/css-contain/contain-content-002.html
 css/css-contain/contain-content-003.html
+css/css-contain/contain-content-004.html
 css/css-contain/contain-content-011.html
 css/css-contain/contain-html-bg-001.html
 css/css-contain/contain-html-bg-002.html
@@ -5092,7 +5123,10 @@ css/css-contain/contain-layout-016.html
 css/css-contain/contain-layout-017.html
 css/css-contain/contain-layout-018.html
 css/css-contain/contain-layout-baseline-001.html
+css/css-contain/contain-layout-baseline-006.html
 css/css-contain/contain-layout-breaks-001.html
+css/css-contain/contain-layout-cell-001.html
+css/css-contain/contain-layout-cell-002.html
 css/css-contain/contain-layout-containing-block-absolute-001.html
 css/css-contain/contain-layout-containing-block-fixed-001.html
 css/css-contain/contain-layout-flexbox-001.html
@@ -5331,6 +5365,7 @@ css/css-counter-styles/devanagari/css3-counter-styles-120.html
 css/css-counter-styles/devanagari/css3-counter-styles-121.html
 css/css-counter-styles/ethiopic-numeric/counter-ethiopic-numeric-extends-non-positive.html
 css/css-counter-styles/ethiopic-numeric/counter-ethiopic-numeric-range.html
+css/css-counter-styles/ethiopic-numeric/counter-ethiopic-numeric.html
 css/css-counter-styles/georgian/counter-georgian-range.html
 css/css-counter-styles/georgian/css3-counter-styles-010.html
 css/css-counter-styles/georgian/css3-counter-styles-011.html
@@ -5604,6 +5639,7 @@ css/css-flexbox/align-self-013.html
 css/css-flexbox/align-self-015.html
 css/css-flexbox/alignment/flex-align-baseline-column-rtl-direction.html
 css/css-flexbox/anonymous-block.html
+css/css-flexbox/anonymous-flex-item-002.html
 css/css-flexbox/anonymous-flex-item-004.html
 css/css-flexbox/aspect-ratio-intrinsic-size-003.html
 css/css-flexbox/aspect-ratio-intrinsic-size-008.html
@@ -5652,9 +5688,11 @@ css/css-flexbox/flex-basis-008.html
 css/css-flexbox/flex-basis-010.html
 css/css-flexbox/flex-basis-011.html
 css/css-flexbox/flex-basis-012.html
+css/css-flexbox/flex-basis-item-margins-001.html
 css/css-flexbox/flex-box-wrap.html
 css/css-flexbox/flex-child-percent-basis-resize-1.html
 css/css-flexbox/flex-column-reverse-multiline-item-position.html
+css/css-flexbox/flex-container-margin.html
 css/css-flexbox/flex-direction-column-reverse.html
 css/css-flexbox/flex-direction-column.html
 css/css-flexbox/flex-direction-row-reverse.html
@@ -5700,7 +5738,9 @@ css/css-flexbox/flex-item-transferred-sizes-padding-border-sizing.html
 css/css-flexbox/flex-item-transferred-sizes-padding-content-sizing.html
 css/css-flexbox/flex-item-vertical-align.html
 css/css-flexbox/flex-item-z-ordering-002.html
+css/css-flexbox/flex-lines/multi-line-wrap-reverse-column-reverse.html
 css/css-flexbox/flex-lines/multi-line-wrap-reverse-row-reverse.html
+css/css-flexbox/flex-lines/multi-line-wrap-with-column-reverse.html
 css/css-flexbox/flex-lines/multi-line-wrap-with-row-reverse.html
 css/css-flexbox/flex-margin-no-collapse.html
 css/css-flexbox/flex-minimum-height-flex-items-001.xht
@@ -5752,9 +5792,17 @@ css/css-flexbox/flexbox-align-self-horiz-004.xhtml
 css/css-flexbox/flexbox-align-self-horiz-005.xhtml
 css/css-flexbox/flexbox-align-self-stretch-vert-001.html
 css/css-flexbox/flexbox-align-self-stretch-vert-002.html
+css/css-flexbox/flexbox-align-self-vert-001.xhtml
+css/css-flexbox/flexbox-align-self-vert-002.xhtml
+css/css-flexbox/flexbox-align-self-vert-003.xhtml
+css/css-flexbox/flexbox-align-self-vert-004.xhtml
+css/css-flexbox/flexbox-anonymous-items-001.html
+css/css-flexbox/flexbox-baseline-align-self-baseline-horiz-001.html
 css/css-flexbox/flexbox-baseline-align-self-baseline-vert-001.html
 css/css-flexbox/flexbox-baseline-empty-001a.html
 css/css-flexbox/flexbox-baseline-empty-001b.html
+css/css-flexbox/flexbox-baseline-multi-item-horiz-001a.html
+css/css-flexbox/flexbox-baseline-multi-item-horiz-001b.html
 css/css-flexbox/flexbox-baseline-multi-item-vert-001a.html
 css/css-flexbox/flexbox-baseline-multi-item-vert-001b.html
 css/css-flexbox/flexbox-baseline-multi-line-horiz-001.html
@@ -5810,6 +5858,8 @@ css/css-flexbox/flexbox-justify-content-horiz-006.xhtml
 css/css-flexbox/flexbox-justify-content-vert-001a.xhtml
 css/css-flexbox/flexbox-justify-content-vert-001b.xhtml
 css/css-flexbox/flexbox-justify-content-vert-002.xhtml
+css/css-flexbox/flexbox-justify-content-vert-003.xhtml
+css/css-flexbox/flexbox-justify-content-vert-004.xhtml
 css/css-flexbox/flexbox-justify-content-vert-005.xhtml
 css/css-flexbox/flexbox-justify-content-vert-006.xhtml
 css/css-flexbox/flexbox-margin-auto-horiz-002.xhtml
@@ -5827,6 +5877,7 @@ css/css-flexbox/flexbox-min-height-auto-001.html
 css/css-flexbox/flexbox-min-width-auto-001.html
 css/css-flexbox/flexbox-min-width-auto-003.html
 css/css-flexbox/flexbox-min-width-auto-004.html
+css/css-flexbox/flexbox-overflow-horiz-001.html
 css/css-flexbox/flexbox-overflow-horiz-002.html
 css/css-flexbox/flexbox-overflow-horiz-003.html
 css/css-flexbox/flexbox-overflow-horiz-004.html
@@ -5857,6 +5908,9 @@ css/css-flexbox/flexbox-sizing-vert-001.xhtml
 css/css-flexbox/flexbox-sizing-vert-002.xhtml
 css/css-flexbox/flexbox-table-fixup-001.xhtml
 css/css-flexbox/flexbox-whitespace-handling-002.xhtml
+css/css-flexbox/flexbox-with-pseudo-elements-001.html
+css/css-flexbox/flexbox-with-pseudo-elements-002.html
+css/css-flexbox/flexbox-with-pseudo-elements-003.html
 css/css-flexbox/flexbox-writing-mode-001.html
 css/css-flexbox/flexbox-writing-mode-004.html
 css/css-flexbox/flexbox-writing-mode-007.html
@@ -5886,18 +5940,26 @@ css/css-flexbox/flexbox_align-self-flexend.html
 css/css-flexbox/flexbox_align-self-flexstart.html
 css/css-flexbox/flexbox_align-self-stretch.html
 css/css-flexbox/flexbox_block.html
+css/css-flexbox/flexbox_box-clear.html
 css/css-flexbox/flexbox_columns-flexitems-2.html
 css/css-flexbox/flexbox_columns-flexitems.html
 css/css-flexbox/flexbox_direction-column-reverse.html
 css/css-flexbox/flexbox_direction-column.html
 css/css-flexbox/flexbox_direction-row-reverse.html
 css/css-flexbox/flexbox_display.html
+css/css-flexbox/flexbox_fbfc.html
 css/css-flexbox/flexbox_fbfc2.html
+css/css-flexbox/flexbox_first-line.html
+css/css-flexbox/flexbox_flex-0-0-0-unitless.html
+css/css-flexbox/flexbox_flex-0-0-0.html
 css/css-flexbox/flexbox_flex-0-0-1-unitless-basis.html
 css/css-flexbox/flexbox_flex-0-0-N-unitless-basis.html
 css/css-flexbox/flexbox_flex-0-0-N.html
 css/css-flexbox/flexbox_flex-0-0-Npercent.html
 css/css-flexbox/flexbox_flex-0-0-auto.html
+css/css-flexbox/flexbox_flex-0-0.html
+css/css-flexbox/flexbox_flex-0-1-0-unitless.html
+css/css-flexbox/flexbox_flex-0-1-0.html
 css/css-flexbox/flexbox_flex-0-1-1-unitless-basis.html
 css/css-flexbox/flexbox_flex-0-1-N-shrink.html
 css/css-flexbox/flexbox_flex-0-1-N-unitless-basis.html
@@ -5906,12 +5968,16 @@ css/css-flexbox/flexbox_flex-0-1-Npercent-shrink.html
 css/css-flexbox/flexbox_flex-0-1-Npercent.html
 css/css-flexbox/flexbox_flex-0-1-auto-shrink.html
 css/css-flexbox/flexbox_flex-0-1-auto.html
+css/css-flexbox/flexbox_flex-0-1.html
+css/css-flexbox/flexbox_flex-0-N-0-unitless.html
+css/css-flexbox/flexbox_flex-0-N-0.html
 css/css-flexbox/flexbox_flex-0-N-N-shrink.html
 css/css-flexbox/flexbox_flex-0-N-N.html
 css/css-flexbox/flexbox_flex-0-N-Npercent-shrink.html
 css/css-flexbox/flexbox_flex-0-N-Npercent.html
 css/css-flexbox/flexbox_flex-0-N-auto-shrink.html
 css/css-flexbox/flexbox_flex-0-N-auto.html
+css/css-flexbox/flexbox_flex-0-N.html
 css/css-flexbox/flexbox_flex-0-auto.html
 css/css-flexbox/flexbox_flex-1-0-0-unitless.html
 css/css-flexbox/flexbox_flex-1-0-0.html
@@ -6009,6 +6075,7 @@ css/css-flexbox/flexbox_justifycontent-start.html
 css/css-flexbox/flexbox_justifycontent-stretch.html
 css/css-flexbox/flexbox_margin-auto-overflow.html
 css/css-flexbox/flexbox_margin-auto.html
+css/css-flexbox/flexbox_margin-left-ex.html
 css/css-flexbox/flexbox_margin.html
 css/css-flexbox/flexbox_nested-flex.html
 css/css-flexbox/flexbox_order-abspos-space-around.html
@@ -6126,6 +6193,7 @@ css/css-flexbox/multiline-column-max-height.html
 css/css-flexbox/multiline-last-baseline-item-count.html
 css/css-flexbox/multiline-reverse-wrap-baseline.html
 css/css-flexbox/multiline-shrink-to-fit.html
+css/css-flexbox/negative-margins-001.html
 css/css-flexbox/order-painting.html
 css/css-flexbox/order/order-abs-children-painting-order-different-container.html
 css/css-flexbox/order/order-abs-children-painting-order.html
@@ -6159,7 +6227,9 @@ css/css-flexbox/percentage-widths-001.html
 css/css-flexbox/position-fixed-001.html
 css/css-flexbox/position-relative-percentage-top-002.html
 css/css-flexbox/position-relative-percentage-top-003.html
+css/css-flexbox/stretch-obeys-min-max-001.html
 css/css-flexbox/stretch-obeys-min-max-002.html
+css/css-flexbox/stretch-obeys-min-max-003.html
 css/css-flexbox/stretch-requires-computed-auto-size.html
 css/css-flexbox/stretched-child-in-nested-flexbox-001.html
 css/css-flexbox/stretched-child-in-nested-flexbox-002.html
@@ -6397,7 +6467,9 @@ css/css-gaps/grid/grid-gap-decorations-collapsed-trailing-spanner.html
 css/css-gaps/grid/grid-gap-decorations-visited-alpha-clamp.html
 css/css-gaps/grid/subgrid/subgrid-gap-decorations-001.html
 css/css-grid/abspos/descendant-static-position-001.html
+css/css-grid/abspos/descendant-static-position-002.html
 css/css-grid/abspos/descendant-static-position-003.html
+css/css-grid/abspos/descendant-static-position-004.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center-large-border-padding.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-end-large-border-padding.html
@@ -7044,6 +7116,7 @@ css/css-grid/subgrid/grid-gap-larger-001.html
 css/css-grid/subgrid/grid-gap-larger-002.html
 css/css-grid/subgrid/grid-gap-normal-001.html
 css/css-grid/subgrid/grid-gap-smaller-001.html
+css/css-grid/subgrid/independent-formatting-context.html
 css/css-grid/subgrid/independent-tracks-from-parent-grid.html
 css/css-grid/subgrid/line-names-002.html
 css/css-grid/subgrid/line-names-003.html
@@ -7192,6 +7265,7 @@ css/css-inline/br-font-size.html
 css/css-inline/br-line-height-shrink.html
 css/css-inline/br-line-height-zero.html
 css/css-inline/br-line-height.html
+css/css-inline/firefox-bug-2073465.html
 css/css-inline/inline-block-baseline-with-block-in-inline.html
 css/css-inline/inline-block-last-baseline-skips-non-contributing-block-in-inline.html
 css/css-inline/text-box-trim/border-padding-001.html
@@ -7226,6 +7300,7 @@ css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-002.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-004.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-006.html
 css/css-inline/text-box-trim/text-box-trim-height-001.html
+css/css-inline/text-box-trim/text-box-trim-height-002.html
 css/css-inline/text-box-trim/text-box-trim-initial-letter-end-001.html
 css/css-inline/text-box-trim/text-box-trim-line-clamp-001.html
 css/css-inline/text-box-trim/text-box-trim-line-clamp-003.html
@@ -7353,9 +7428,11 @@ css/css-lists/outside-marker-after-empty-writing-mode-root.html
 css/css-lists/outside-marker-alignment-with-block-content.html
 css/css-lists/outside-marker-covered-by-relpos-block-link.html
 css/css-lists/outside-marker-in-multicol-relpos-content.html
+css/css-lists/outside-marker-nested-align-content.html
 css/css-lists/outside-marker-nested-line-root-padding.html
 css/css-lists/outside-marker-on-line-in-other-direction.html
 css/css-lists/outside-marker-position-with-cached-line-content.html
+css/css-lists/outside-marker-with-align-content.html
 css/css-lists/outside-marker-with-block-in-nested-inline.html
 css/css-lists/outside-marker-with-float-in-content.html
 css/css-lists/outside-marker-with-hr-content.html
@@ -7548,6 +7625,7 @@ css/css-overflow/line-clamp/line-clamp-011.html
 css/css-overflow/line-clamp/line-clamp-012.html
 css/css-overflow/line-clamp/line-clamp-013.html
 css/css-overflow/line-clamp/line-clamp-014.html
+css/css-overflow/line-clamp/line-clamp-015.html
 css/css-overflow/line-clamp/line-clamp-016.html
 css/css-overflow/line-clamp/line-clamp-017.html
 css/css-overflow/line-clamp/line-clamp-018.html
@@ -7823,6 +7901,8 @@ css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
 css/css-properties-values-api/registered-property-computation-color-004.html
+css/css-pseudo/before-as-flex-container.html
+css/css-pseudo/first-letter-002.html
 css/css-pseudo/first-letter-003.html
 css/css-pseudo/first-letter-004.html
 css/css-pseudo/first-letter-005.html
@@ -7842,6 +7922,7 @@ css/css-pseudo/first-line-opacity-001-ref.html
 css/css-pseudo/first-line-replaced-001.html
 css/css-pseudo/first-line-single-character-font-size.html
 css/css-pseudo/first-line-with-before-after.html
+css/css-pseudo/first-line-with-inline-block-before.html
 css/css-pseudo/first-line-with-inline-block.html
 css/css-pseudo/first-line-with-quote.html
 css/css-pseudo/marker-color.html
@@ -8436,9 +8517,14 @@ css/css-text/hyphens/hyphenate-character-004.html
 css/css-text/hyphens/hyphenate-limit-chars-001.html
 css/css-text/hyphens/hyphens-auto-001.html
 css/css-text/hyphens/hyphens-auto-002.html
+css/css-text/hyphens/hyphens-auto-004.html
+css/css-text/hyphens/hyphens-auto-005.html
+css/css-text/hyphens/hyphens-auto-010.html
 css/css-text/hyphens/hyphens-auto-control.html
 css/css-text/hyphens/hyphens-auto-min-content.html
 css/css-text/hyphens/hyphens-manual-010.html
+css/css-text/hyphens/hyphens-manual-011.html
+css/css-text/hyphens/hyphens-manual-012.html
 css/css-text/hyphens/hyphens-manual-013.html
 css/css-text/hyphens/hyphens-manual-inline-010.html
 css/css-text/hyphens/hyphens-none-011.html
@@ -8909,6 +8995,8 @@ css/css-text/text-align/text-align-last-011.html
 css/css-text/text-align/text-align-last-center.html
 css/css-text/text-align/text-align-last-end.html
 css/css-text/text-align/text-align-last-justify-block-in-inline.html
+css/css-text/text-align/text-align-last-justify-rtl.html
+css/css-text/text-align/text-align-last-justify.html
 css/css-text/text-align/text-align-last-simple.html
 css/css-text/text-align/text-align-last-start.html
 css/css-text/text-align/text-align-last-wins-001.html
@@ -8960,6 +9048,8 @@ css/css-text/text-indent/text-indent-percentage-004.html
 css/css-text/text-indent/text-indent-text-align-end.html
 css/css-text/text-justify/text-justify-001.html
 css/css-text/text-justify/text-justify-and-trailing-spaces-002.html
+css/css-text/text-justify/text-justify-and-trailing-spaces-005.html
+css/css-text/text-justify/text-justify-and-trailing-spaces-006.html
 css/css-text/text-justify/text-justify-distribute-001.html
 css/css-text/text-justify/text-justify-inter-character-001.html
 css/css-text/text-justify/text-justify-inter-word-001.html
@@ -9139,6 +9229,7 @@ css/css-text/white-space/control-chars-08A.html
 css/css-text/white-space/control-chars-08B.html
 css/css-text/white-space/control-chars-08C.html
 css/css-text/white-space/control-chars-08D.html
+css/css-text/white-space/eol-spaces-bidi-002.html
 css/css-text/white-space/eol-spaces-bidi-004.html
 css/css-text/white-space/full-width-leading-spaces-001.html
 css/css-text/white-space/full-width-leading-spaces-002.html
@@ -9282,6 +9373,7 @@ css/css-text/white-space/white-space-nowrap-011.html
 css/css-text/white-space/white-space-pre-011.html
 css/css-text/white-space/white-space-pre-031.html
 css/css-text/white-space/white-space-pre-032.html
+css/css-text/white-space/white-space-pre-034.html
 css/css-text/white-space/white-space-pre-035.html
 css/css-text/white-space/white-space-pre-051.html
 css/css-text/white-space/white-space-pre-052.html
@@ -9289,6 +9381,7 @@ css/css-text/white-space/white-space-pre-wrap-justify-001.html
 css/css-text/white-space/white-space-pre-wrap-justify-002.html
 css/css-text/white-space/white-space-pre-wrap-justify-003.html
 css/css-text/white-space/white-space-pre-wrap-justify-005.html
+css/css-text/white-space/white-space-pre-wrap-trailing-spaces-001.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-002.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-003.html
 css/css-text/white-space/white-space-pre-wrap-trailing-spaces-004.html
@@ -9339,6 +9432,7 @@ css/css-text/word-break/word-break-break-all-027.html
 css/css-text/word-break/word-break-break-all-028.html
 css/css-text/word-break/word-break-break-all-029.html
 css/css-text/word-break/word-break-break-all-030.html
+css/css-text/word-break/word-break-break-all-062.html
 css/css-text/word-break/word-break-break-all-ethiopic.html
 css/css-text/word-break/word-break-break-all-inline-001.html
 css/css-text/word-break/word-break-break-all-inline-002.html
@@ -9354,6 +9448,7 @@ css/css-text/word-break/word-break-keep-all-006.html
 css/css-text/word-break/word-break-keep-all-007.html
 css/css-text/word-break/word-break-keep-all-008.html
 css/css-text/word-break/word-break-keep-all-011.html
+css/css-text/word-break/word-break-keep-all-063.html
 css/css-text/word-break/word-break-keep-all-u002d.html
 css/css-text/word-break/word-break-manual-001.html
 css/css-text/word-break/word-break-min-content-001.html
@@ -9758,13 +9853,16 @@ css/css-values/calc-offsets-absolute-bottom-1.html
 css/css-values/calc-offsets-absolute-left-1.html
 css/css-values/calc-offsets-absolute-right-1.html
 css/css-values/calc-offsets-absolute-top-1.html
+css/css-values/calc-offsets-relative-bottom-1.html
 css/css-values/calc-offsets-relative-left-1.html
 css/css-values/calc-offsets-relative-right-1.html
+css/css-values/calc-offsets-relative-top-1.html
 css/css-values/calc-padding-block-1.html
 css/css-values/calc-parenthesis-stack.html
 css/css-values/calc-positive-fraction-001.html
 css/css-values/calc-rounding-001.html
 css/css-values/calc-rounding-002.html
+css/css-values/calc-rounding-003.html
 css/css-values/calc-size/calc-size-flex-007.html
 css/css-values/calc-size/calc-size-grid-repeat.html
 css/css-values/calc-size/calc-size-no-body-height-quirk-001.html
@@ -10068,6 +10166,8 @@ css/css-writing-modes/contiguous-floated-table-vlr-009.xht
 css/css-writing-modes/contiguous-floated-table-vrl-006.xht
 css/css-writing-modes/contiguous-floated-table-vrl-008.xht
 css/css-writing-modes/direction-vlr-005.xht
+css/css-writing-modes/float-rgt-orthog-vlr-in-htb-003.xht
+css/css-writing-modes/float-rgt-orthog-vrl-in-htb-003.xht
 css/css-writing-modes/float-shrink-to-fit-vlr-003.xht
 css/css-writing-modes/float-shrink-to-fit-vlr-005.xht
 css/css-writing-modes/float-shrink-to-fit-vlr-007.xht
