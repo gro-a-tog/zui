@@ -1801,6 +1801,7 @@ pub const Substitution = struct {
             const replaced = switch (function) {
                 .@"var" => s.replaceVar(arguments),
                 .@"if" => s.replaceIf(arguments),
+                .attr => error.Context,
             };
             const range = replaced catch |err| {
                 // The guaranteed-invalid value wins over a value unknown here.
@@ -1999,8 +2000,9 @@ pub const Test = struct {
 };
 
 /// The arbitrary substitution functions of css-values-5 §substitution
-/// that `Substitution` replaces.
-const SubstitutionFunction = enum { @"var", @"if" };
+/// that a value may hold. `Substitution` replaces all but `attr()`, which
+/// the cascade has replaced where it knows the element.
+const SubstitutionFunction = enum { @"var", @"if", attr };
 
 /// Whether a function token `raw`, its name and `(`, opens a `var()`.
 pub fn isVar(raw: []const u8) bool {
@@ -2014,6 +2016,7 @@ fn substitutionOf(raw: []const u8) ?SubstitutionFunction {
     if (std.mem.findScalar(u8, name, '\\') == null) return substitution_functions.get(name);
     if (tokenizer.eqlKeyword(name, "var")) return .@"var";
     if (tokenizer.eqlKeyword(name, "if")) return .@"if";
+    if (tokenizer.eqlKeyword(name, "attr")) return .attr;
     return null;
 }
 
@@ -2103,7 +2106,7 @@ const Condition = struct {
 
 /// The index of the first `tag` in `tokens` outside every function and
 /// block, or null.
-fn atTop(tokens: []const Token, tag: Token.Tag) ?usize {
+pub fn atTop(tokens: []const Token, tag: Token.Tag) ?usize {
     var depth: usize = 0;
     for (tokens, 0..) |token, i| switch (token.tag) {
         .function, .l_paren, .l_bracket, .l_brace => depth += 1,
@@ -2126,7 +2129,7 @@ fn eqlTokens(source: []const u8, a: []const Token, b: []const Token) bool {
 
 /// The index of the token that closes the function or block that opens at
 /// `open`.
-fn closing(tokens: []const Token, open: usize) usize {
+pub fn closing(tokens: []const Token, open: usize) usize {
     var depth: usize = 0;
     var i = open;
     while (i < tokens.len) : (i += 1) switch (tokens[i].tag) {
@@ -2140,7 +2143,8 @@ fn closing(tokens: []const Token, open: usize) usize {
     return tokens.len - 1;
 }
 
-fn trimmed(tokens: []const Token) []const Token {
+/// `tokens` without the whitespace around them.
+pub fn trimmed(tokens: []const Token) []const Token {
     var start: usize = 0;
     var end = tokens.len;
     while (start < end and tokens[start].tag == .whitespace) start += 1;
@@ -2173,9 +2177,9 @@ pub fn eqlCustomName(a: []const u8, b: []const u8) bool {
     }
 }
 
-/// Whether a value's tokens hold a `var()` or an `if()`, an arbitrary
-/// substitution function, which makes its grammar valid at parse time
-/// whatever it is (css-values-5 §resolve-property).
+/// Whether a value's tokens hold a `var()`, an `if()` or an `attr()`, an
+/// arbitrary substitution function, which makes its grammar valid at parse
+/// time whatever it is (css-values-5 §resolve-property).
 pub fn hasVar(tokens: []const Token, source: []const u8) bool {
     for (tokens) |token| {
         if (token.tag == .function and substitutionOf(token.loc.slice(source)) != null) return true;

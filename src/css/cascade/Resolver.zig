@@ -16,6 +16,8 @@ const fonts = @import("../fonts.zig");
 const geometry = @import("../../geometry.zig");
 const Weight = @import("../../text.zig").Font.Weight;
 const registered = @import("../registered.zig");
+const Tape = @import("../../Tape.zig");
+const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
@@ -47,6 +49,9 @@ templates: std.ArrayList(Template) = .empty,
 /// Room for the lists of the values built from holes, which hold until the
 /// next `trim`.
 scratch: ?std.heap.ArenaAllocator = null,
+/// What the element whose value `resolve` computes declares, where the value
+/// holds an `attr()`.
+declared: Tape.Declared = .{},
 /// How many values were built from holes.
 filled: u64 = 0,
 /// The lists of families and of features that substituted values name,
@@ -205,11 +210,17 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
     var needs = contextual.needs;
     // The tokens of the custom properties may point past the sheet's source,
     // into the text the customs keep, which begins with it.
-    const source = customs.sourceOf(sheet.source);
+    var source = customs.sourceOf(sheet.source);
     if (needs.contains(.customs) and customs.hasLive()) {
         if (try resolver.fill(gpa, rules, customs, index, context)) |value| return .{ .value = value };
     }
     if (needs.contains(.customs)) {
+        if (needs.contains(.attributes)) {
+            if (resolver.scratch == null) resolver.scratch = .init(gpa);
+            const run = try attributes.substitute(gpa, resolver.scratch.?.allocator(), customs, sheet, resolver.declared, tokens) orelse return .unset;
+            tokens = customs.tokensOf(run);
+            source = customs.sourceOf(sheet.source);
+        }
         switch (try customs.substitute(gpa, sheet.source, context.customs, tokens)) {
             .tokens => |substituted| tokens = substituted,
             .invalid, .context => return .unset,

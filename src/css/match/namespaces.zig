@@ -6,6 +6,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Sheet = @import("../Sheet.zig");
+const Token = @import("../tokenizer.zig").Token;
 const selector = @import("../selector.zig");
 const Index = @import("Index.zig");
 const Tape = @import("../../Tape.zig");
@@ -242,6 +243,21 @@ const Resolver = struct {
         try r.tests.append(r.gpa, asked);
     }
 };
+
+/// The namespace that the byte `at` of the text of `sheet` knows as
+/// `prefix`, decoded, or null where no rule declares it. A byte past the
+/// text reads the rules of the window's own sheet.
+pub fn find(arena: Allocator, sheet: *const Sheet, at: usize, prefix: []const u8) Allocator.Error!?[]const u8 {
+    if (prefix.len == 0) return "";
+    var resolver: Resolver = .{ .gpa = arena, .arena = arena, .sheet = sheet, .prepared = &.{}, .complexes = &.{}, .compounds = &.{} };
+    try resolver.findScopes();
+    const token = std.sort.lowerBound(Token, sheet.tokens, at, orderToken);
+    return resolver.scopeAt(@intCast(token)).prefixes.get(prefix);
+}
+
+fn orderToken(at: usize, token: Token) std.math.Order {
+    return std.math.order(at, token.loc.start);
+}
 
 /// Writes the `@namespace` rules of the sheet around the token `token` of
 /// `sheet`, which a selector read apart from it needs before it.

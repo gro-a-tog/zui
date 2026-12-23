@@ -39,6 +39,7 @@ const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const classes = @import("../classes.zig");
+const attributes = @import("attributes.zig");
 const color_scheme = @import("../color_scheme.zig");
 const hyphenation = @import("../hyphenation.zig");
 const system_colors = @import("../system_colors.zig");
@@ -2116,7 +2117,7 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default));
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries))));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
@@ -3309,16 +3310,20 @@ pub const Parent = struct {
     /// has it. `rem` in the root's `font-size` is the initial font size.
     /// `currentcolor` in `color` is the parent's color.
     fn contextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
-        if (styles.rules.has_font_metrics or value.needs.contains(.scheme)) return parent.rareContextOf(styles, value);
+        if (styles.rules.has_font_metrics or value.needs.intersectWith(rare_needs).count() != 0) return parent.rareContextOf(styles, value);
         const proportions = parent.core.font_proportions;
         return parent.contextWith(styles, value.property, proportions, proportions, .light, null);
     }
 
+    /// What `rareContextOf` finds.
+    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes });
+
     /// `contextOf` for a value that needs the element's color scheme and
-    /// the accent, or in a sheet that measures fonts with `cap` or `lh`,
+    /// the accent, or its attributes, or in a sheet that measures fonts with `cap` or `lh`,
     /// whose metrics are then of the element's own font and of the root's.
     noinline fn rareContextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
         const property = value.property;
+        if (value.needs.contains(.attributes)) styles.resolver.declared = parent.attributed();
         var own = parent.core.font_proportions;
         var root = own;
         if (styles.rules.has_font_metrics) {
@@ -3364,6 +3369,12 @@ pub const Parent = struct {
             .scheme = scheme,
             .accent = accent,
         };
+    }
+
+    /// What the element declares, or for a generated box, the element that
+    /// it is generated for (css-values-5 §attr-notation).
+    fn attributed(parent: *const Parent) Tape.Declared {
+        return tree.declaredBy(parent.core, tree.originating(parent.core, parent.element));
     }
 
     /// The element's used color scheme: what its `color-scheme`, which
@@ -3636,9 +3647,26 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
             _ = styles.own_ranks.swapRemove(i);
         }
     }
+    if (rules.features.contains(.attributes)) try styles.readAttributes(core, element);
     const target = try styles.customs.step(gpa, sheet.source, outer, styles.own_customs.items);
     if (!styles.moves_customs) return target;
     return styles.followCustomMotions(core, element, entries, outer, target);
+}
+
+/// Puts what the attributes of `element` give each `attr()` in the place of
+/// it in the custom properties the element declares (css-values-5
+/// §attr-notation).
+noinline fn readAttributes(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!void {
+    const sheet = &styles.rules.sheet;
+    const declared = tree.declaredBy(core, tree.originating(core, element));
+    for (styles.own_customs.items) |*own| {
+        const value = own.value orelse continue;
+        if (!attributes.holdsAttr(value, styles.customs.sourceOf(sheet.source))) continue;
+        const before = styles.customs.tokens.items;
+        const run = try attributes.substitute(core.gpa, styles.rare.allocator(), &styles.customs, sheet, declared, value);
+        rebase(styles.own_customs.items, before, styles.customs.tokens.items);
+        own.value = if (run) |found| styles.customs.tokensOf(found) else null;
+    }
 }
 
 /// The custom properties `element` shows, whose declarations make

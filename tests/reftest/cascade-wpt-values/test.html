@@ -25,6 +25,9 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .query { background-color: #ef4444 }
 @media (width > calc(20rem - 1px)) and (max-aspect-ratio: 1/0) { .query { background-color: #22c55e } }
 @media (min-width: calc(1px * 100000)) { .narrow { background-color: #ef4444 } }
+.typed { background-color: attr(data-color type(<color>), #ef4444) }
+.numbered { width: attr(data-width px, 20px) }
+.mistyped { width: attr(data-width px, 20px); --tone: attr(data-color type(<length>)); background-color: var(--tone, #22c55e) }
 </style>
 <div class="page">
   <div class="tile empty-fallback"></div>
@@ -39,4 +42,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
   <div class="tile empty-value"></div>
   <div class="tile query"></div>
   <div class="tile narrow"></div>
+  <div class="tile typed" data-color="#22c55e"></div>
+  <div class="tile numbered" data-width="40"></div>
+  <div class="tile mistyped" data-width="wide" data-color="red"></div>
 </div>

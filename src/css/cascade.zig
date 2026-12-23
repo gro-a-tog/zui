@@ -20,6 +20,7 @@ test {
     _ = Style;
     _ = Styles;
     _ = @import("cascade/attached.zig");
+    _ = @import("cascade/attribute_examples.zig");
     _ = @import("cascade/color_examples.zig");
     _ = @import("cascade/counter_examples.zig");
     _ = @import("cascade/examples.zig");

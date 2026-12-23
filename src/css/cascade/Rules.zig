@@ -21,6 +21,7 @@ const query = @import("../query.zig");
 const selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const attributes = @import("attributes.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
@@ -504,14 +505,17 @@ pub const Need = enum {
     color,
     /// The element's custom properties.
     customs,
+    /// The attributes the element declares, for `attr()`, which goes with
+    /// `customs`.
+    attributes,
 };
 
 pub const Needs = std.EnumSet(Need);
 
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
-/// resolves, a system color, `light-dark()`, `var()` and `if()`, and the
-/// window that a `media()` test of `if()` reads.
+/// resolves, a system color, `light-dark()`, `var()`, `if()` and `attr()`,
+/// and the window that a `media()` test of `if()` reads.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     var needs: Needs = .empty;
     for (tokens) |token| {
@@ -542,6 +546,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
             },
             .function => switch (functionOf(raw) orelse continue) {
                 .substitution => needs.insert(.customs),
+                .attribute => needs.setUnion(.initMany(&.{ .customs, .attributes })),
                 .scheme => needs.insert(.scheme),
                 // A `media()` test of `if()` reads the window's size and
                 // the user's preferences.
@@ -565,10 +570,10 @@ pub fn systemColorOf(property: Style.Property, raw: []const u8) ?css_color.Syste
 }
 
 /// What a function that `needsOf` knows needs of the element.
-const Function = enum { substitution, scheme, window };
+const Function = enum { substitution, attribute, scheme, window };
 
 const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{ "var", .substitution }, .{ "if", .substitution }, .{ "light-dark", .scheme }, .{ "media", .window },
+    .{ "var", .substitution }, .{ "if", .substitution }, .{ "attr", .attribute }, .{ "light-dark", .scheme }, .{ "media", .window },
 });
 
 /// What the function token `raw`, its name and `(`, needs, or null for a
@@ -946,6 +951,9 @@ pub const Feature = enum {
     /// or `hyphenate-character`, which each element puts into the spacing of
     /// its texts with the language of its `lang`.
     hyphenation,
+    /// A value holds an `attr()`, which two elements of the same rules may
+    /// read otherwise.
+    attributes,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -967,6 +975,11 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
         .hyphenation => hyphenation.isUsedBy(rules),
+        .attributes => for (rules.contextual) |contextual| {
+            if (contextual.needs.contains(.attributes)) break true;
+        } else for (rules.custom_applications) |custom| {
+            if (attributes.holdsAttr(rules.sheet.tokens[custom.value.start..custom.value.end], rules.sheet.source)) break true;
+        } else false,
     });
     return features;
 }
@@ -1416,6 +1429,16 @@ pub fn hasScaled(rules: *const Rules, entry: u32) bool {
 /// `contextual_value` set.
 pub fn contextualOf(rules: *const Rules, value: u32) Contextual {
     return rules.contextual[value & ~contextual_value];
+}
+
+/// Whether one of `entries` has a value that reads an attribute of the
+/// element.
+pub fn readsAttributes(rules: *const Rules, entries: []const u32) bool {
+    for (entries) |entry| for (rules.applicationsOf(entry)) |application| {
+        if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
+        if (rules.contextualOf(application.value).needs.contains(.attributes)) return true;
+    };
+    return false;
 }
 
 /// Whether entry `entry` has a contextual application whose value may
