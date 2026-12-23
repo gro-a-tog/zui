@@ -431,8 +431,8 @@ float tracedCoverage(vec4 box, vec4 head, vec2 from_center) {
 }
 
 // How much of the pixel centered on `p`, in device pixels of the target,
-// the curves of the rounded clips that cut a flat record let through: the
-// `cuts.y` curves from `cuts.x` in `planes`, three vectors each, the
+// the curves of the rounded clips that cut a record let through: the
+// `curves.y` curves from `curves.x` in `planes`, three vectors each, the
 // center and the half size of a padding box, then the radii of its corners
 // across and down, in the order of `radii`, or for a traced edge what
 // `tracedCoverage` reads. Near a corner a curve lets
@@ -440,10 +440,10 @@ float tracedCoverage(vec4 box, vec4 head, vec2 from_center) {
 // distance `coverageNear` measures, and elsewhere all of the pixel, since
 // the scissor cuts its straight edges. `ClipCurve` in
 // `software/Renderer.zig` measures the same.
-float clipCoverage(vec2 p) {
+float clipCoverage(uvec2 curves, vec2 p) {
     float share = 1.0;
-    for (uint i = 0u; i < cuts.y; i++) {
-        uint at = cuts.x + 3u * i;
+    for (uint i = 0u; i < curves.y; i++) {
+        uint at = curves.x + 3u * i;
         vec4 box = planes[at];
         vec4 rx = planes[at + 1u];
         vec4 ry = planes[at + 2u];
@@ -869,7 +869,7 @@ void main() {
         // A group's composite and its backdrop's picture are cut by the
         // curves around the group, which the renderer moved to where the
         // pass draws.
-        if (cuts.y != 0u) pixel *= clipCoverage(gl_FragCoord.xy);
+        if (cuts.y != 0u) pixel *= clipCoverage(cuts, gl_FragCoord.xy);
         return;
     }
     vec2 dx = vec2(0.0);
@@ -1052,6 +1052,9 @@ void main() {
         }
     }
     // A rounded clip cuts what it holds by its curves, css-backgrounds-3
-    // §corner-clipping. A run of a plane keeps its half-planes in `cuts`.
-    if (!is_projective && cuts.y != 0u) pixel *= clipCoverage(gl_FragCoord.xy);
+    // §corner-clipping. A piece of a plane keeps its half-planes in `cuts`,
+    // and its map before them says where its curves are.
+    uvec2 curves = cuts;
+    if (is_projective) curves = uvec2(planes[cuts.x - 3u].w, planes[cuts.x - 2u].w);
+    if (curves.y != 0u) pixel *= clipCoverage(curves, gl_FragCoord.xy);
 }

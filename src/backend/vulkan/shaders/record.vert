@@ -56,10 +56,12 @@ layout(push_constant) uniform Frame {
 } frame;
 
 // The maps and the half-planes of the pieces a frame draws through planes,
-// each a vector of three numbers and a fourth that is not read. A piece's
-// map is three rows, which take a point of its records, in logical pixels,
-// to the x, the y and the w of a point on screen in device pixels, once x
-// and y are divided by w. Each half-plane after them keeps the points of
+// each a vector of three numbers. A piece's map is three rows, which take a
+// point of its records, in logical pixels, to the x, the y and the w of a
+// point on screen in device pixels, once x and y are divided by w. The
+// fourth number of the first row is where the curves of the rounded clips
+// that cut the piece start here, and that of the second how many there
+// are. Each half-plane after them keeps the points of
 // the plane where `a * x + b * y + c` is not negative, for a point in the
 // plane's device pixels, its logical pixels times the scale: `a` and `b` as
 // the records' logical pixels have them, and `c` times the scale. No

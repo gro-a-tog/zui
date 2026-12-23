@@ -305,7 +305,8 @@ const PushConstants = extern struct {
     /// Multiplies the alpha of every record.
     opacity: f32,
     /// For a run of a 3D context, where its map starts in the frame's
-    /// buffer of planes, and how many half-planes follow. For a flat draw,
+    /// buffer of planes, and how many half-planes follow. The map names the
+    /// curves of the rounded clips that cut the run. For a flat draw,
     /// where the curves of the rounded clips that cut it start there, and
     /// how many there are, which are zero where none cuts.
     plane: u32 = 0,
@@ -1356,10 +1357,23 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.placement_curves.items) |curve| {
         snapshot.placement_cuts.appendAssumeCapacity(if (curve == scene.Curve.none) .{} else chains.items[curve]);
     }
+    for (snapshot.contexts.items) |context| {
+        const cuts = snapshot.cutsOf(drawn.items.items[context.item].placement);
+        if (cuts.len != 0) nameCurves(vectors.items, snapshot.runs.items[context.first_run..context.end_run], cuts);
+    }
     if (frame.plan.draws.items.len != 0) try renderer.placeGroupCurves(frame, drawn);
     const bytes = std.mem.sliceAsBytes(vectors.items);
     try renderer.ensureCapacity(&frame.planes, bytes.len, .storage);
     @memcpy(frame.planes.bytes[0..bytes.len], bytes);
+}
+
+/// Writes into the map of each of `runs` in `vectors` where the curves that
+/// cut the run start and how many there are, as `shaders/record.vert` says.
+fn nameCurves(vectors: [][4]f32, runs: []const Snapshot.PlaneDraw, cuts: Snapshot.Cuts) void {
+    for (runs) |run| {
+        vectors[run.plane][3] = @floatFromInt(cuts.first);
+        vectors[run.plane + 1][3] = @floatFromInt(cuts.len);
+    }
 }
 
 /// Appends to `vectors` what the traced edge of `curve` cuts out of each
@@ -1414,7 +1428,8 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
     // chain.
     var last: struct { owner: u32 = Effects.none, curve: u32 = scene.Curve.none, cuts: Snapshot.Cuts = .{} } = .{};
     for (plan.runs.items) |run| {
-        if (run.part != .records and run.part != .mask) {
+        const is_context = run.part == .context or run.part == .mask_context;
+        if (run.part != .records and run.part != .mask and !is_context) {
             snapshot.run_cuts.appendAssumeCapacity(.{});
             continue;
         }
@@ -1424,6 +1439,7 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
             last = .{ .owner = run.owner, .curve = curve, .cuts = try renderer.appendCurveChain(drawn, curve, drawn.curveOf(items[group.open_item].placement), group) };
         }
         snapshot.run_cuts.appendAssumeCapacity(last.cuts);
+        if (is_context and last.cuts.len != 0) nameCurves(renderer.plane_vectors.items, snapshot.runs.items[run.first..run.end], last.cuts);
     }
 }
 
