@@ -1,4 +1,4 @@
-//! `cap`, `ch` and `lh` measure each element's own font (css-values-4
+//! `ex`, `cap`, `ch` and `lh` measure each element's own font (css-values-4
 //! §font-relative-lengths): the cascade notes a font it has not measured, and
 //! the window measures it before layout and restyles with no body. The
 //! testing stack gives every font the same proportions, so these tests read
@@ -53,6 +53,23 @@ test "an element's ch measures the 0 of its own font, and rch the root's" {
     try testing.expectEqual(text.Font{ .family = .mono }, styles.fonts.list.items[0].font);
     try testing.expect(styles.fonts.list.items[0].is_measured);
     try testing.expectEqual(window.core.font_proportions.?.zero_advance, styles.fonts.list.items[0].proportions.?.zero_advance);
+}
+
+test "an element's ex measures its own font, and rex the root's" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = classes(&.{"mono"}) } },
+        .{ .box = .{ .classes = classes(&.{"root"}) } },
+    } };
+    var window = try open(&root,
+        \\.mono { font-family: monospace; border-left: 2ex solid }
+        \\.root { font-family: monospace; width: 2rex }
+    );
+    defer window.deinit();
+    const styles = window.core.styles.?;
+    try testing.expect(styles.rules.has_font_metrics);
+    try testing.expectEqual(1, styles.fonts.list.items.len);
+    try testing.expectEqual(text.Font{ .family = .mono }, styles.fonts.list.items[0].font);
+    try testing.expectEqual(0.5, styles.fonts.list.items[0].proportions.?.x_height);
 }
 
 test "a sheet that measures no font with cap or lh resolves no font early" {
