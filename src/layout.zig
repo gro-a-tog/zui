@@ -5122,8 +5122,7 @@ fn ParagraphLeaf(
             // A box is a leaf of the copy only when it is a paragraph.
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
-            if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
-            const asked = if (width) |given| if (isAskedExactly(leaf.copy, @backingInt(node))) given else flowWidth(leaf.scratch, leaf.copy, at, @backingInt(node), given) else null;
+            const asked = if (isAskedExactly(leaf.scratch, leaf.copy, @backingInt(node), width)) width else try askInFlow(leaf.scratch, leaf.copy, at, @backingInt(node), width);
             const held = try leafSize(leaf.context, @fromBackingInt(at + 1), asked);
             if (held.h == 0 and leaf.scratch.paragraphs.?.isPhantom(at)) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
             return held;
@@ -5153,19 +5152,32 @@ fn ParagraphLeaf(
     };
 }
 
-/// Whether layout asks element `n` of `copy` for the very width that its rows
-/// and columns gave it: one that declares no length, in a tape of plain rows
-/// and columns. Asked on the path of every paragraph, so that few call
-/// `flowWidth`.
-inline fn isAskedExactly(copy: *const Tape, n: u32) bool {
-    return copy.rare_layouts.items.len == 0 and copy.grids.items.len == 0 and copy.nodes.items(.layout)[n].width != .fixed;
+/// Whether no float is beside element `n` of `copy`, and `width`, which layout
+/// asks it for, is the very width that its rows and columns gave it. Asked on
+/// the path of every paragraph, so that few call `askInFlow`.
+inline fn isAskedExactly(scratch: *const Tape.LayoutScratch, copy: *const Tape, n: u32, width: ?f32) bool {
+    if (scratch.floats != null or copy.rare_layouts.items.len != 0 or copy.grids.items.len != 0 or scratch.paragraphs.?.has_flow_widths) return false;
+    const asked = width orelse return true;
+    const layout = &copy.nodes.items(.layout)[n];
+    return switch (layout.width) {
+        .fixed => |length| length - (layout.padding.left + layout.padding.right) == asked,
+        else => true,
+    };
+}
+
+/// The width to ask the paragraph at element `at` for, which is element `n`
+/// of `copy`, where layout asks for `width`, once the paragraph has the floats
+/// beside it and the fraction of its width.
+noinline fn askInFlow(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, n: u32, width: ?f32) Allocator.Error!?f32 {
+    if (scratch.floats) |floats| try aroundFloats(scratch.paragraphs.?, floats, at);
+    return if (width) |asked| flowWidth(scratch, copy, at, n, asked) else null;
 }
 
 /// The width to ask the paragraph at element `at` for, which is element `n`
 /// of `copy`, where layout asks for `width`. Tells it the width of its
 /// content box with its fraction, when `width` is that with its edges on
 /// device pixels.
-noinline fn flowWidth(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, n: u32, width: f32) f32 {
+fn flowWidth(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, n: u32, width: f32) f32 {
     // A tape of plain rows and columns leaves the scratch of the layout
     // before it.
     const is_plain = copy.rare_layouts.items.len == 0 and copy.grids.items.len == 0;
@@ -5174,7 +5186,8 @@ noinline fn flowWidth(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, 
         const parent = copy.nodes.items(.parent)[n];
         // An item that a flex container stretches across is as wide as the
         // content box of the container (css-flexbox-1 §9.4).
-        if (n == 0 or is_plain or (layouts[n].width != .grow and layouts[n].width != .fit) or layouts[parent].direction != .column) return width;
+        if (is_plain) break :stretched width;
+        if (n == 0 or (layouts[n].width != .grow and layouts[n].width != .fit) or layouts[parent].direction != .column) return width;
         const around = contentWidth(scratch, copy, parent, false) orelse return width;
         break :stretched around - layouts[n].padding.left - layouts[n].padding.right;
     };
