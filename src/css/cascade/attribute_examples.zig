@@ -3,9 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
-const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
-const Tape = @import("../../Tape.zig");
 const namespaces = @import("../match/namespaces.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
