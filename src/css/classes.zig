@@ -6065,7 +6065,7 @@ const Values = struct {
     }
 
     fn shapeBox(v: *Values) ?style.paint.BorderShape.Box {
-        return v.keyword(style.paint.BorderShape.Box, &.{
+        return v.maybeKeyword(style.paint.BorderShape.Box, &.{
             .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box }, .{ "half-border-box", .half_border_box },
         });
     }
@@ -8203,6 +8203,33 @@ test "corner-shape reads its keywords and superellipse(), for all corners, a sid
     try std.testing.expectEqual([4]f32{ Contour.round, 0.5, Contour.round, Contour.notch }, shapesOf(app.class("one")));
     try std.testing.expectEqual([4]f32{ Contour.bevel, Contour.scoop, Contour.round, Contour.round }, shapesOf(app.class("start")));
     try std.testing.expectEqual([4]f32{ Contour.scoop, Contour.bevel, Contour.round, Contour.round }, shapesOf(comptime app.classIn("start", .right_to_left)));
+}
+
+test "border-shape reads one shape, or two ovals around one center (css-borders-4 §border-shape-prop)" {
+    const app = comptime sheet(
+        \\.stroke { border-shape: inset(4px round 10px) }
+        \\.ring { border-shape: circle(50%) circle(closest-side) }
+        \\.boxes { border-shape: ellipse(50% 40%) padding-box ellipse(40% 30%) content-box }
+        \\.none { border-shape: none }
+        \\.bad { border-shape: polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) inset(4px); border-shape: circle(at 0 0) circle(at 1px 0); border-shape: circle(50%) circle(40%) circle(30%) }
+    );
+    try expectReasons(app, &.{ .value, .value, .value, .value });
+    const shapeOf = struct {
+        fn shapeOf(class: Class) style.paint.BorderShape {
+            return class.box.images.?.?.contour.?.border_shape.?.*;
+        }
+    }.shapeOf;
+    const stroke = shapeOf(app.class("stroke"));
+    try std.testing.expectEqual(.half_border_box, stroke.outer.box);
+    try std.testing.expectEqual(10, stroke.outer.shape.inset.radius.top_left);
+    try std.testing.expectEqual(null, stroke.inner);
+    const ring = shapeOf(app.class("ring"));
+    try std.testing.expectEqual(.border_box, ring.outer.box);
+    try std.testing.expectEqual(.padding_box, ring.inner.?.box);
+    const boxes = shapeOf(app.class("boxes"));
+    try std.testing.expectEqual(.padding_box, boxes.outer.box);
+    try std.testing.expectEqual(.content_box, boxes.inner.?.box);
+    try std.testing.expectEqual(null, app.class("none").box.images);
 }
 
 test "padding and margins in percent and in sums keep both parts, on each side (CSS 2.2 §8.3 and §8.4)" {

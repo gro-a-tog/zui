@@ -605,3 +605,24 @@ test "a small corner grows by less than its outset (css-borders-4 §corner-shapi
     try testing.expect(grown[0] > 5 and grown[0] < 25);
     try testing.expectEqual(Vec2{ 10, 10 }, outsetRadius(size, .{ 20, 20 }, .{ -10, -10 }));
 }
+
+test "a border shape alone is stroked by the border, and two hold it between them (css-borders-4 §border-shape-prop)" {
+    const BorderShape = style.paint.BorderShape;
+    const rect: Rect = .{ .w = 100, .h = 60 };
+    const border: geometry.Edges = .all(10);
+    const circle: style.ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(20) } } };
+    const alone: BorderShape = .{ .outer = .{ .shape = circle, .box = .half_border_box } };
+    const stroked: Edge = .init(rect, .{ .border_shape = &alone }, .all(4), border, border);
+    try testing.expectEqual(Rect{ .x = 25, .y = 5, .w = 50, .h = 50 }, stroked.corners.rect);
+    try testing.expectEqual(@as([4]Vec2, @splat(.{ 25, 25 })), stroked.corners.radii);
+    try testing.expectEqual(border, stroked.widths);
+    const small: style.ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(12) } } };
+    const two: BorderShape = .{ .outer = .{ .shape = circle, .box = .border_box }, .inner = .{ .shape = small, .box = .padding_box } };
+    const between: Edge = .init(rect, .{ .border_shape = &two }, .{}, border, border);
+    try testing.expectEqual(Rect{ .x = 30, .y = 10, .w = 40, .h = 40 }, between.corners.rect);
+    try testing.expectEqual(geometry.Edges.all(8), between.widths);
+    // A shape with sharp corners keeps them under the stroke.
+    const sharp: BorderShape = .{ .outer = .{ .shape = .{ .inset = .{} }, .box = .half_border_box } };
+    const square: Edge = .init(rect, .{ .border_shape = &sharp }, .all(4), border, border);
+    try testing.expectEqual(geometry.Corners{}, square.plainOf(rect, border).?);
+}
