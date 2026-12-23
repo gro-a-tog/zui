@@ -1135,6 +1135,8 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     if (!styles.rules.gates.has_media) return declared;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
     if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
+    // No element has the rules of its first line among its own.
+    if (flipped & styles.rules.typographic_reach != 0) styles.is_reordered = true;
     if (styles.motions.gated.len != 0 and flipped != 0 and styles.motions.followMedia(core.gpa, &styles.rules, styles.media_open)) styles.is_reordered = true;
     return flipped | declared;
 }
@@ -1149,6 +1151,11 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
         styles.pass +%= 1;
         styles.customs.flushLive();
         styles.restyleReached(core) catch core.invalidate(Core.root);
+        // A field reads the rules of its placeholder and its selection as
+        // it paints.
+        if (styles.rules.typographic_reach != 0) {
+            for (core.text_fields.states.values()) |*state| inherit.markPaint(core, state.view) catch core.invalidate(state.view);
+        }
     }
     // A container query unit with no container measures the window, which
     // needs no layout to know, and so does a viewport length, and a color
@@ -1321,6 +1328,9 @@ const Opened = struct {
     /// Whether an open one has a contextual value that may need the size
     /// of the window, the color scheme the user prefers or the accent.
     needs_environment: bool = false,
+    /// A hash of the open entries of its first line and its first letter,
+    /// or 0 where no gate is around one.
+    firsts: u64 = 0,
 
     /// Whether a change of a container's size, of the window's, or of the
     /// preferences may change what they give the element.
@@ -1332,7 +1342,7 @@ const Opened = struct {
 /// What `requery` compares to tell that the open entries of `element`, or
 /// what their container query units resolve to, changed.
 fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
-    var hash = hashOf(opened.entries);
+    var hash = hashOf(opened.entries) ^ opened.firsts;
     if (opened.needs_environment) hash = environmentHash(hash, core, opened.entries);
     if (!opened.has_units) return hash;
     return std.hash.Wyhash.hash(hash, std.mem.asBytes(&unitsOf(core, element).sizes));
@@ -1383,7 +1393,30 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
         needs_environment = needs_environment or styles.rules.needsEnvironment(entry);
         styles.open.appendAssumeCapacity(entry);
     }
-    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_environment = needs_environment };
+    var opened: Opened = .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_environment = needs_environment };
+    if (styles.rules.typographic_reach != 0) {
+        const open = try firsts_cascade.openOf(styles, core, element);
+        opened.firsts = hashOf(open.entries);
+        opened.is_queried = opened.is_queried or open.is_queried;
+    }
+    return opened;
+}
+
+/// Takes out of `entries`, which style a pseudo-element of `element`, those
+/// behind a gate that is shut for it. Returns whether one asked for a query
+/// container.
+pub fn keepOpen(styles: *const Styles, core: *const Core, element: tree.Element, entries: *std.ArrayList(u32)) bool {
+    if (styles.rules.typographic_reach == 0) return false;
+    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var kept: usize = 0;
+    for (entries.items) |entry| {
+        const gate = styles.rules.gateOf(entry);
+        if (gate != query.Gates.none and !styles.rules.gates.isOpen(gate, styles.media_open, &finder)) continue;
+        entries.items[kept] = entry;
+        kept += 1;
+    }
+    entries.shrinkRetainingCapacity(kept);
+    return finder.has_asked;
 }
 
 /// Whether one of `entries` has a contextual value that may need the size

@@ -171,6 +171,9 @@ wide: Wide = .{},
 /// The layers and every rule that names one, which `placeLayers` places
 /// them again from.
 layer_order: LayerOrder = .{},
+/// The bits of the gates around the rules that style a pseudo-element of
+/// `match.Typographic`, which no element has among its entries.
+typographic_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
@@ -751,6 +754,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.gates = try builder.gates.finish(builder.of_rule);
     builder.of_rule = &.{};
     errdefer rules.gates.deinit(gpa);
+    for (rules.index.typographic.filings) |filing| rules.typographic_reach |= rules.gates.chainOf(rules.index.entries[filing.entry].rule);
     rules.one_class = builder.one_class;
     rules.ranks = builder.ranks;
     rules.layers = builder.layers;

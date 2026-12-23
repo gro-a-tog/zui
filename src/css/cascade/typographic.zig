@@ -172,6 +172,19 @@ pub fn isReached(styles: *Styles, core: *const Core, tape: *const Tape, element:
     return false;
 }
 
+/// The entries that style the first line and the first letter of `element`
+/// and whose gates are open, which hold until the next cascade of either,
+/// and whether a gate around one asked for a query container.
+pub fn openOf(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!struct { entries: []const u32, is_queried: bool } {
+    const scratch = &styles.firsts;
+    scratch.entries.clearRetainingCapacity();
+    for ([_]Typographic.Which{ .first_line, .first_letter }) |which| {
+        try styles.matched.matchPseudo(core.gpa, core, &styles.rules.index, element, which, &scratch.entries);
+    }
+    const is_queried = styles.keepOpen(core, element, &scratch.entries);
+    return .{ .entries = scratch.entries.items, .is_queried = is_queried };
+}
+
 /// The first line of a block, `handed`, as it reaches a paragraph inside
 /// the block: a value the paragraph hands down itself, where the block's
 /// `block` differs from the paragraph's `paragraph`, stands over it.
@@ -235,6 +248,7 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     const index = &styles.rules.index;
     scratch.entries.clearRetainingCapacity();
     try styles.matched.matchPseudo(core.gpa, core, index, element, .first_line, &scratch.entries);
+    _ = styles.keepOpen(core, element, &scratch.entries);
     var line_around = around;
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, around, customs, &styled.follows);
@@ -244,6 +258,7 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     }
     scratch.entries.clearRetainingCapacity();
     try styles.matched.matchPseudo(core.gpa, core, index, element, .first_letter, &scratch.entries);
+    _ = styles.keepOpen(core, element, &scratch.entries);
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, line_around, customs, &styled.follows);
         styled.letter = .{
@@ -354,6 +369,7 @@ pub fn fieldLookOf(styles: *Styles, core: *const Core, element: tree.Element, wh
     const scratch = &styles.firsts;
     scratch.entries.clearRetainingCapacity();
     try styles.matched.matchPseudo(core.gpa, core, index, element, which, &scratch.entries);
+    _ = styles.keepOpen(core, element, &scratch.entries);
     if (scratch.entries.items.len == 0) return .{};
     var sets_color = false;
     var sets_background = false;
