@@ -218,12 +218,10 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
     var clippers: Clippers = .{ .tape = tape, .at = n };
     while (clippers.next()) |around| {
         const clip = &tape.clips.items[tape.clipOf(around).?];
-        const place = columns.cut.places.items[around];
-        const rect = tape.nodes.items(.rect)[around];
-        const whole: Fragment = .{ .node = around, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = rect.h, .is_first = true, .is_last = true };
+        const whole = wholeOf(tape, columns, around);
         var fragments: []const Fragment = columns.cut.fragmentsOf(around);
         if (fragments.len == 0) {
-            if (clip.edge == Tape.Clip.Edge{} or place.flow == css_columns.none) continue;
+            if (clip.edge == Tape.Clip.Edge{} or whole.flow == css_columns.none) continue;
             fragments = (&whole)[0..1];
         }
         while (flow != fragments[0].flow and flow != css_columns.none) {
@@ -238,12 +236,23 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
     return band;
 }
 
+/// The one fragment of element `n`, which no column breaks.
+fn wholeOf(tape: *const Tape, columns: *const css_columns.Scratch, n: u32) Fragment {
+    const place = columns.cut.places.items[n];
+    const rect = tape.nodes.items(.rect)[n];
+    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = rect.h, .is_first = true, .is_last = true };
+}
+
 /// A rectangle around what `clip` lets show in each column where its element
-/// is broken, or null where that is whole.
+/// is broken or lets go what is past its bottom, or null where that is whole.
 pub fn hullOfClip(tape: *const Tape, clip: *const Tape.Clip) ?Rect {
     const columns = tape.columnScratch() orelse return null;
-    const fragments = columns.cut.fragmentsOf(clip.node);
-    if (fragments.len == 0) return null;
+    var fragments: []const Fragment = columns.cut.fragmentsOf(clip.node);
+    const whole = wholeOf(tape, columns, clip.node);
+    if (fragments.len == 0) {
+        if (!clip.edge.is_open_down or whole.flow == css_columns.none) return null;
+        fragments = (&whole)[0..1];
+    }
     const container = &columns.all()[fragments[0].flow];
     // What an edge that is open lets out goes on in the columns after it.
     const last: usize = if (clip.edge.is_open_down) container.columns.items.len - 1 else fragments[fragments.len - 1].column;
@@ -908,6 +917,38 @@ const Overflowing = struct {
         for (0..2) |_| ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 50 } }));
     }
 };
+
+/// A box of no height that clips, with what is out of flow in it 90 high, in
+/// columns 60 high.
+const OutOfClip = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutOfClip, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 210 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto, .gap = .{ .px = 10 } } } });
+        defer ui.close(page);
+        const cut = ui.open(.{ .classes = comptime &.{.fromName("cut")}, .display = .block, .position = .relative });
+        defer ui.close(cut);
+        ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 120 }, .height = .{ .fixed = 90 } }));
+    }
+};
+
+test "a clip across leaves the columns after its box open, and one down hides them, css-overflow-3 §3.1" {
+    for ([_]struct { []const u8, bool, Rect }{
+        .{ ".cut { overflow-x: clip }", false, .{ .y = -far, .w = 210, .h = 2 * far } },
+        .{ ".cut { overflow: clip }", true, .{ .w = 100 } },
+    }) |case| {
+        const sheet, const is_hidden, const shown = case;
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(OutOfClip, .{}, .{ .size = .{ .w = 300, .h = 200 }, .sheet = sheet });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const columns = tape.columnScratch().?.all()[0].columns.items;
+        try testing.expectEqual(2, columns.len);
+        try testing.expectEqual(is_hidden, columns[1].is_hidden);
+        try testing.expectEqual(shown, tape.clips.items[0].rect);
+    }
+}
 
 test "a clip shows in each column what stands in the part of its box there, and what goes past an edge that it leaves open, css-break-3 §5 and css-overflow-3 §3.1" {
     const wide = 2 * far;

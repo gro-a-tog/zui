@@ -1151,7 +1151,7 @@ const Walk = struct {
     /// Whether box `n` hides what goes past it, `overflow: clip` for one that
     /// a break goes through.
     fn isClip(walk: *const Walk, n: u32) bool {
-        return !walk.state.is_whole and walk.state.flow != none and walk.tape.clips.items.len != 0 and walk.tape.clipOf(n) != null;
+        return !walk.state.is_whole and walk.state.flow != none and walk.tape.clips.items.len != 0 and clipsDown(walk.tape, n);
     }
 
     /// How many columns there are up to the last one that shows something.
@@ -3413,15 +3413,20 @@ fn flowAround(tape: *const Tape, n: u32) u32 {
     return placeOf(tape, n).flow;
 }
 
-/// The last column of the nearest box that clips element `n`, or `n` itself,
-/// in the columns of container `flow`. Null where none does.
+/// Whether element `n` hides what goes past its bottom edge.
+fn clipsDown(tape: *const Tape, n: u32) bool {
+    return if (tape.clipOf(n)) |i| !tape.clips.items[i].edge.is_open_down else false;
+}
+
+/// The last column of the nearest box that clips element `n` down, or `n`
+/// itself, in the columns of container `flow`. Null where none does.
 fn clipAround(tape: *const Tape, n: u32, flow: u32) ?u32 {
     const scratch = tape.layout_scratch.?.columns.?;
     const parents = tape.nodes.items(.parent);
     var at = n;
     while (at != scratch.all()[flow].node) : (at = parents[at]) {
         const place = scratch.cut.places.items[at];
-        if (tape.clipOf(at) != null and place.isSet() and place.flow == flow) return place.last;
+        if (place.isSet() and place.flow == flow and clipsDown(tape, at)) return place.last;
         if (at == 0) return null;
     }
     return null;
