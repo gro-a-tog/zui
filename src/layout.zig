@@ -686,7 +686,7 @@ const Columns = struct {
         return switch (@field(flexbox, @tagName(which))) {
             .auto, .min_content, .max_content, .fit_content => otherwise,
             .fixed => |value| @max(value, 0) + extra,
-            .percent => |fraction| if (basis) |known| columns.shareOf(axis, which, flexbox, fraction, known, extra) else otherwise,
+            .percent => |fraction| if (basis) |known| sumOf(axis, which, flexbox, columns.lengthsOf(flexbox), fraction, known, extra) else otherwise,
         };
     }
 
@@ -1686,27 +1686,41 @@ fn Pass(
         fn holdHeight(pass: Self, c: usize, inner: f32) void {
             if (!pass.hasSharedLimit(c)) return;
             const columns = pass.columns;
-            var joined: Tape.RareLayout = undefined;
-            const flexbox = pass.joiningStretch(c, &joined) orelse columns.rareLayoutOf(c);
+            const flexbox = columns.rareLayoutOf(c);
+            if (pass.stretchesDown(c)) {
+                columns.rect[c].h = pass.stretchedDown(c, inner, columns.rect[c].h);
+                return;
+            }
             const padding = columns.layout[c].padding;
             columns.rect[c].h = columns.clampLimits(.vertical, flexbox, boxExtra(flexbox, padding.top + padding.bottom), inner, columns.rect[c].h);
         }
 
-        /// The record of child `c` of a block container, kept in `joined`,
-        /// with no margin where a `stretch` down it counts none, or null when
-        /// each counts. One that could collapse with the margin of its
-        /// containing block, were that `auto` high, is zero (css-sizing-4
-        /// §6.1), and the root of a formatting context has none.
-        noinline fn joiningStretch(pass: Self, c: usize, joined: *Tape.RareLayout) ?*const Tape.RareLayout {
+        /// Whether the height of box `c`, or a limit of it, is `stretch`.
+        inline fn stretchesDown(pass: Self, c: usize) bool {
+            const flexbox = pass.columns.rareLayoutOf(c);
+            if (flexbox.lengths == Tape.RareLayout.none) return false;
+            const calculations = &pass.columns.lengths[flexbox.lengths].calculations;
+            return isStretch(calculations.height) or isStretch(calculations.min_height) or isStretch(calculations.max_height);
+        }
+
+        /// The height of child `c` of a block container, of which
+        /// `stretchesDown` says that it stretches, in a content box `inner`
+        /// high: `height` where its height is no percent, between its limits.
+        /// A margin that could collapse with that of its containing block,
+        /// were that `auto` high, counts as zero (css-sizing-4 §6.1), and the
+        /// root of a formatting context has none.
+        noinline fn stretchedDown(pass: Self, c: usize, inner: f32, height: f32) f32 {
             const columns = pass.columns;
-            const flexbox = columns.rareLayoutOf(c);
-            const calculations = &columns.lengthsOf(flexbox).calculations;
+            const layout = &columns.layout[c];
             const n = pass.scratch.parents[c];
-            if (!(isStretch(calculations.height) or isStretch(calculations.min_height) or isStretch(calculations.max_height)) or !pass.continuesContext(n)) return null;
-            joined.* = flexbox.*;
-            if (columns.layout[n].padding.top == 0) joined.margin.top = .auto;
-            if (columns.layout[n].padding.bottom == 0) joined.margin.bottom = .auto;
-            return joined;
+            var flexbox = columns.rareLayoutOf(c).*;
+            if (pass.continuesContext(n)) {
+                if (columns.layout[n].padding.top == 0) flexbox.margin.top = .auto;
+                if (columns.layout[n].padding.bottom == 0) flexbox.margin.bottom = .auto;
+            }
+            const extra = boxExtra(&flexbox, layout.padding.top + layout.padding.bottom);
+            const own = if (layout.height == .percent) columns.shareOf(.vertical, .height, &flexbox, layout.height.percent, inner, extra) else height;
+            return columns.clampLimits(.vertical, &flexbox, extra, inner, own);
         }
 
         /// The height of child `c`, whose height is a percent: of
@@ -1716,14 +1730,13 @@ fn Pass(
         fn percentHeight(pass: Self, c: usize, definite: ?f32) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[c];
-            var joined: Tape.RareLayout = undefined;
-            const flexbox = pass.joiningStretch(c, &joined) orelse columns.rareLayoutOf(c);
+            const flexbox = columns.rareLayoutOf(c);
             const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
             pass.scratch.block.entries.items[c].has_definite_height = definite != null;
-            const height = if (definite) |known|
-                columns.shareOf(.vertical, .height, flexbox, layout.height.percent, known, extra)
-            else
-                try pass.automaticHeight(c);
+            const height = if (definite) |known| height: {
+                if (pass.stretchesDown(c)) return pass.stretchedDown(c, known, 0);
+                break :height columns.shareOf(.vertical, .height, flexbox, layout.height.percent, known, extra);
+            } else try pass.automaticHeight(c);
             return columns.clampLimits(.vertical, flexbox, extra, definite, height);
         }
 
@@ -2317,10 +2330,10 @@ fn Pass(
         }
 
         /// Whether the width of box `c`, or a limit of it, is `stretch`.
-        fn stretchesAcross(pass: Self, c: usize) bool {
+        inline fn stretchesAcross(pass: Self, c: usize) bool {
             const flexbox = pass.columns.rareLayoutOf(c);
-            if (pass.columns.layout[c].width != .percent and flexbox.min_width != .percent and flexbox.max_width != .percent) return false;
-            const calculations = &pass.columns.lengthsOf(flexbox).calculations;
+            if (flexbox.lengths == Tape.RareLayout.none) return false;
+            const calculations = &pass.columns.lengths[flexbox.lengths].calculations;
             return isStretch(calculations.width) or isStretch(calculations.min_width) or isStretch(calculations.max_width);
         }
 
@@ -2713,7 +2726,7 @@ fn Pass(
             const layout = &columns.layout[0];
             if (!flexible or columns.flexbox[0] == Tape.RareLayout.none) {
                 axis.position(root).* = 0;
-                axis.extent(root).* = rootExtent(axis.sizing(layout), 0, available, axis.extent(root).*, content);
+                axis.extent(root).* = rootExtent(axis.sizing(layout), available, axis.extent(root).*, content);
                 return;
             }
             const flexbox = columns.rareLayoutOf(0);
@@ -2724,7 +2737,9 @@ fn Pass(
                 .percent => available,
                 .fit, .grow, .fixed, .min_content, .max_content, .fit_content => available - before - after,
             };
-            var extent = rootExtent(axis.sizing(layout), addedTo(axis, axis.names().size, flexbox, columns.lengthsOf(flexbox), room, 0), room, axis.extent(root).*, content);
+            var extent = rootExtent(axis.sizing(layout), room, axis.extent(root).*, content);
+            if (flexbox.lengths != Tape.RareLayout.none and axis.sizing(layout) == .percent and std.math.isFinite(room))
+                extent = sumOf(axis, axis.names().size, flexbox, &columns.lengths[flexbox.lengths], axis.sizing(layout).percent, room, 0);
             if (axis == .vertical and std.math.isFinite(room)) extent = flexDown(layout, flexbox, pass.columns.lengthsOf(flexbox), extent, room);
             // The space a root lays out in is its containing block, which
             // `fit-content` shrinks to (css-sizing-3 §3.2).
@@ -3248,6 +3263,16 @@ fn Pass(
             if (sizing == .grow and flexbox.flex.basis == .auto) return measured;
             if (layout.scroll != .none or flexbox.is_clipping) return 0;
             if (pass.shrinkOf(axis, c) == 0 and base >= measured and !std.math.signbit(flexbox.aspect_ratio)) return 0;
+            return pass.contentMinimum(axis, c, inner, measured);
+        }
+
+        /// The content-based minimum of `automaticMinimum`. Out of line, so
+        /// that what `flexMain` inlines for each child stays small.
+        noinline fn contentMinimum(pass: Self, comptime axis: Axis, c: usize, inner: f32, measured: f32) Error!f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            const layout = &columns.layout[c];
+            const sizing = axis.sizing(layout);
             // An item whose sizes are both lengths has met no ratio on the
             // way here, and `prepareRatios` has its minimum to raise.
             if (flexbox.aspect_ratio > 0) pass.scratch.has_ratio = true;
@@ -3402,12 +3427,7 @@ fn Pass(
         /// in its extent, or its width already where the limit is a length
         /// alone.
         fn fitContentWidth(pass: Self, c: usize, limit: style.Distance, inner: ?f32, room: f32) Error!f32 {
-            if (pass.columns.rareLayoutOf(c).aspect_ratio < 0) {
-                // What the pass going up left is the calculation's already.
-                const content = try pass.contentOf(.horizontal, c);
-                const width = if (isFixedLimit(limit)) limit.px + pass.extraAcross(c) else if (std.math.isInf(limit.px)) room else if (inner) |known| limit.resolve(known) + pass.extraAcross(c) else content;
-                return pass.calculated(.horizontal, .width, c, inner, @min(content, @max(try pass.minContent(c), width)));
-            }
+            if (std.math.signbit(pass.columns.rareLayoutOf(c).aspect_ratio)) return pass.calculatedFit(c, limit, inner, room);
             const most = pass.columns.rect[c].w;
             if (isFixedLimit(limit)) return most;
             const bound = if (std.math.isInf(limit.px))
@@ -3417,6 +3437,15 @@ fn Pass(
             else
                 return most;
             return @min(most, @max(try pass.minContent(c), bound));
+        }
+
+        /// `fitContentWidth` of an element whose width is a `calc-size()` over
+        /// `fit-content`.
+        noinline fn calculatedFit(pass: Self, c: usize, limit: style.Distance, inner: ?f32, room: f32) Error!f32 {
+            // What the pass going up left is the calculation's already.
+            const content = try pass.contentOf(.horizontal, c);
+            const width = if (isFixedLimit(limit)) limit.px + pass.extraAcross(c) else if (std.math.isInf(limit.px)) room else if (inner) |known| limit.resolve(known) + pass.extraAcross(c) else content;
+            return pass.calculated(.horizontal, .width, c, inner, @min(content, @max(try pass.minContent(c), width)));
         }
 
         /// The flex base size along `axis` of child `c`, whose basis is a
@@ -5736,13 +5765,12 @@ inline fn atMost(x: f32, most: f32) f32 {
 }
 
 /// The root has no parent, so `available` stands in for a parent's content
-/// box. `offset` is what a percent adds. Only the arms that read the bound
-/// test it.
-fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, content: f32) f32 {
+/// box. Only the arms that read the bound test it.
+fn rootExtent(sizing: style.Sizing, available: f32, measured: f32, content: f32) f32 {
     return switch (sizing) {
         .fit, .fixed, .min_content, .max_content, .fit_content => measured,
         .grow => if (std.math.isFinite(available)) @max(available, 0) else content,
-        .percent => |fraction| if (std.math.isFinite(available)) @max(fraction * available + offset, 0) else content,
+        .percent => |fraction| if (std.math.isFinite(available)) @max(fraction * available, 0) else content,
     };
 }
 
