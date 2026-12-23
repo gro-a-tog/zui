@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Items that align by baseline across a column, whose left edges they share
+   (css-align-3 §9.1), a subgrid whose items and gap are percents (css-grid-2
+   §9), a float after a forced break (CSS 2.2 §9.5.1), and the old names of
+   the flexbox properties (Compatibility Standard §3.4). */
+.page { flex-direction: row; flex-wrap: wrap; gap: 12px 16px; padding: 16px; width: 400px }
+.column { width: 76px; height: 70px; align-items: baseline; gap: 4px; background: #cbd5e1 }
+.last { align-items: last baseline }
+.rtl { direction: rtl }
+.mixed { align-items: center }
+.short { width: 16px; height: 12px; background: #0f766e }
+.middle { width: 30px; height: 12px; margin: 0 6px 0 14px; background: #3b82f6 }
+.long { width: 44px; height: 12px; margin: 0 4px; background: #a855f7 }
+.lined { align-self: baseline }
+.grid { display: grid; grid-template-rows: 50px 50px; grid-template-columns: 60px 60px; gap: 20px; background: #cbd5e1 }
+.rows { display: grid; align-items: start; grid-row: span 2; grid-template-rows: subgrid; row-gap: 10px; padding: 5px 0 10px; background: #bae6fd }
+.wide { display: grid; align-self: start; justify-items: stretch; align-items: start; grid-column: span 2; grid-template-columns: subgrid; column-gap: 25%; background: #bae6fd }
+.tall { grid-column: span 1; grid-template-rows: 50px 50px }
+.full { width: 20px; height: 100%; background: #0f766e }
+.half { width: 20px; height: 50%; background: #3b82f6 }
+.bar { width: 100%; height: 14px; background: #0f766e }
+.lines { width: 90px; white-space: pre; background: #cbd5e1 }
+.float { float: left; width: 18px; height: 14px; background: #f59e0b }
+.old { display: -webkit-flex; -webkit-flex-direction: row-reverse; -webkit-align-items: flex-end; -webkit-justify-content: space-between; width: 100px; height: 30px; background: #cbd5e1 }
+.pack { display: -webkit-box; flex-direction: row; -webkit-box-pack: end; -webkit-box-align: center; width: 100px; height: 30px; background: #cbd5e1 }
+.flexed { -webkit-box-flex: 1; height: 12px; margin-left: 40px; background: #a855f7 }
+.moved { -webkit-order: 1 }
+</style>
+<div class="page">
+  <div class="column">
+    <div class="short"></div>
+    <div class="middle"></div>
+    <div class="long"></div>
+  </div>
+  <div class="column rtl">
+    <div class="short"></div>
+    <div class="middle"></div>
+    <div class="long"></div>
+  </div>
+  <div class="column last">
+    <div class="short"></div>
+    <div class="middle"></div>
+    <div class="long"></div>
+  </div>
+  <div class="column mixed">
+    <div class="short lined"></div>
+    <div class="middle"></div>
+    <div class="long lined"></div>
+  </div>
+  <div class="grid">
+    <div class="rows">
+      <div class="full"></div>
+      <div class="half"></div>
+    </div>
+    <div class="rows">
+      <div class="half"></div>
+      <div class="full"></div>
+    </div>
+  </div>
+  <div class="grid tall">
+    <div class="wide">
+      <div class="bar"></div>
+      <div class="bar"></div>
+    </div>
+  </div>
+  <p class="lines">one&#10;<span class="float"></span>two&#10;three&#10;<span class="float"></span></p>
+  <div class="old">
+    <div class="short"></div>
+    <div class="short moved"></div>
+    <div class="long"></div>
+  </div>
+  <div class="pack">
+    <div class="short"></div>
+    <div class="flexed"></div>
+  </div>
+</div>
