@@ -15,6 +15,7 @@ test {
     _ = @import("Document.zig");
     _ = @import("entities.zig");
     _ = @import("fuzzy.zig");
+    _ = @import("hints.zig");
     _ = @import("html.zig");
     _ = @import("manifest.zig");
 }

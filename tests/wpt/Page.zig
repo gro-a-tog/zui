@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const zui = @import("zui");
 const Document = @import("Document.zig");
+const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
 const Page = @This();
 
@@ -161,6 +162,7 @@ const Loader = struct {
                 .html => {
                     try loader.loadElement(node);
                     try loader.appendNumbering(&hints, node);
+                    try table_hints.append(loader.arena, &hints, document, node);
                 },
             }
             if (document.attribute(node, "style")) |declarations| {
