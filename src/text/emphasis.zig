@@ -75,7 +75,7 @@ pub const Mark = extern struct {
     }
 };
 
-pub const Side = enum(u8) {
+pub const Side = enum(u2) {
     over,
     under,
     /// Under Chinese, and over any other language.
@@ -92,19 +92,21 @@ pub const Side = enum(u8) {
 };
 
 /// Where the marks stand: CSS's `text-emphasis-position`.
-pub const Position = struct {
+pub const Position = bitpack struct(u8) {
     /// Beside a horizontal line.
     side: Side = .over,
     /// Beside a vertical one.
-    vertical: enum(u8) { right, left } = .right,
+    vertical: enum(u1) { right, left } = .right,
+    _: u5 = 0,
 };
 
 /// Which characters take no mark: CSS's `text-emphasis-skip`.
-pub const Skip = struct {
+pub const Skip = bitpack struct(u8) {
     spaces: bool = true,
     punctuation: bool = true,
     symbols: bool = false,
     narrow: bool = false,
+    _: u4 = 0,
 
     /// Whether `cluster`, a grapheme cluster, takes no mark. Control
     /// characters and characters Unicode assigns to nothing never do.

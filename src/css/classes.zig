@@ -4806,7 +4806,7 @@ const Values = struct {
     /// A value of `text-emphasis-skip`: one or more of its keywords, each once
     /// (§3.5).
     fn emphasisSkip(v: *Values) ?text.emphasis.Skip {
-        const Field = std.meta.FieldEnum(text.emphasis.Skip);
+        const Field = enum { spaces, punctuation, symbols, narrow };
         var skip: text.emphasis.Skip = .{ .spaces = false, .punctuation = false };
         while (!v.isEnd()) {
             const field = v.maybeKeyword(Field, &.{

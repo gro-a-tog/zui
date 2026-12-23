@@ -592,6 +592,9 @@ pub fn place(
     var x = pen;
     var content_end = pen;
     var next: usize = 0;
+    // Kept apart from the list, which the loop then reads once for each
+    // opportunity and not once for each glyph.
+    var next_offset = offsetAt(segment.opportunities, next);
     var last_cluster = segment.start;
     var is_in_text_order = true;
     for (glyphs, first_glyph..) |*glyph, index| {
@@ -600,9 +603,10 @@ pub fn place(
         if (glyph.cluster < last_cluster) is_in_text_order = false;
         last_cluster = glyph.cluster;
 
-        while (next < segment.opportunities.len and segment.opportunities[next].offset <= glyph.cluster) : (next += 1) {
-            if (segment.opportunities[next].offset != glyph.cluster) continue;
-            breaks.appendAssumeCapacity(.{ .glyph = @intCast(index), .x = x, .content_end = content_end, .mandatory = false });
+        while (next_offset <= glyph.cluster) {
+            if (next_offset == glyph.cluster) breaks.appendAssumeCapacity(.{ .glyph = @intCast(index), .x = x, .content_end = content_end, .mandatory = false });
+            next += 1;
+            next_offset = offsetAt(segment.opportunities, next);
         }
         x += glyph.advance;
         const is_blank = white_space.isHanging(bytes, glyph.cluster);
@@ -616,6 +620,12 @@ pub fn place(
         .mandatory = true,
     });
     return x;
+}
+
+/// The offset of opportunity `index`, or one past every cluster where there
+/// is none.
+fn offsetAt(opportunities: []const line_break.Break, index: usize) u32 {
+    return if (index < opportunities.len) opportunities[index].offset else std.math.maxInt(u32);
 }
 
 /// Marks each break in `breaks`, made from `opportunities` in text order,
