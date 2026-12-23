@@ -85,6 +85,8 @@ pub const Row = struct {
     /// Whether it holds content, all of which ends above the element that
     /// spans the columns under it.
     is_apart: bool = false,
+    /// Whether an element that spans the columns stands above it.
+    is_under_span: bool = false,
 };
 
 /// What the walks so far found of a row of columns.
@@ -1077,7 +1079,7 @@ const Walk = struct {
         }
         const is_root = walk.isContextRoot(n);
         const base = walk.cutOf().floats.items.len;
-        const rows = walk.rowCount();
+        const row_before = walk.rowUnderSpan();
         // The top padding can be cut anywhere.
         const inner = if (is_clone) End{ .bottom = top + padding.top, .column = k } else try walk.slide(.{ .bottom = top + padding.top, .column = k });
         const shift = inner.bottom - rect.y - padding.top;
@@ -1093,7 +1095,7 @@ const Walk = struct {
         var end: End = .{ .bottom = inner.bottom + height, .column = inner.column };
         const content_end = walk.contentEnd(n, found, shift, reach);
         if (walk.hasOwnHeight(n)) {
-            walk.state.lowest = @max(walk.state.lowest, content_end.bottom);
+            walk.state.lowest = @max(walk.state.lowest, content_end.bottom, if (found.has_content) found.natural + found.shift else -inf);
         } else {
             end = content_end;
             const natural = rect.y + rect.h - padding.bottom;
@@ -1113,8 +1115,8 @@ const Walk = struct {
         // (css-break-3 §5.2).
         const margin = if (content == .children and found.has_content and !walk.hasOwnHeight(n)) @max(walk.bottomMargin(n), 0) else 0;
         const is_margin = margin > tolerance and @abs(found.natural + found.shift + margin - end.bottom) <= tolerance;
-        const stop = if (walk.hasOwnHeight(n) and walk.rowCount() != rows) end.bottom + padding.bottom else inf;
-        end = walk.pastSpan(if (is_margin) try walk.slideWithMargin(end.bottom - margin, end.bottom, end.column) else try walk.slide(end), rows);
+        const stop = if (walk.hasOwnHeight(n) and walk.rowUnderSpan() != row_before) end.bottom + padding.bottom else inf;
+        end = walk.pastSpan(if (is_margin) try walk.slideWithMargin(end.bottom - margin, end.bottom, end.column) else try walk.slide(end), row_before);
         walk.state.over, walk.state.under, walk.state.until = outer;
         end.bottom += padding.bottom;
         end = try walk.slide(end);
@@ -1176,17 +1178,25 @@ const Walk = struct {
         return true;
     }
 
-    fn rowCount(walk: *const Walk) usize {
-        return if (walk.state.is_whole) 0 else walk.container().rows.items.len;
+    /// The last row under an element that spans the columns, or null.
+    fn rowUnderSpan(walk: *const Walk) ?usize {
+        if (walk.state.is_whole) return null;
+        const rows = walk.container().rows.items;
+        var i = rows.len;
+        while (i > 0) {
+            i -= 1;
+            if (rows[i].is_under_span) return i;
+        }
+        return null;
     }
 
-    /// `end`, or the start of the last row where that is later and there were
-    /// only `rows` of them before: what follows an element that spans the
-    /// columns stands under it, however low the box around it is.
-    fn pastSpan(walk: *const Walk, end: End, rows: usize) End {
-        if (walk.rowCount() == rows) return end;
-        const c = walk.container();
-        const first = c.rows.items[c.rows.items.len - 1].first;
+    /// `end`, or the start of the last row under an element that spans the
+    /// columns where that is later and was not `known`: what follows such an
+    /// element stands under it, however low the box around it is.
+    fn pastSpan(walk: *const Walk, end: End, known: ?usize) End {
+        const row = walk.rowUnderSpan();
+        if (row == known) return end;
+        const first = walk.container().rows.items[row.?].first;
         if (end.column >= first) return end;
         return .{ .bottom = walk.startOf(first), .column = first };
     }
@@ -2303,6 +2313,7 @@ const Walk = struct {
         walk.state.spent += margin + gap + walk.rects[c].h + walk.state.margin - above;
         walk.state.is_after_span = true;
         try walk.openRow(end.bottom + walk.state.margin + rowGap(m), end.column);
+        m.rows.items[m.rows.items.len - 1].is_under_span = true;
         const first: u32 = @intCast(m.columns.items.len - 1);
         return .{ .bottom = walk.startOf(first), .column = first };
     }
@@ -3936,6 +3947,18 @@ test "a table goes to the next column with the caption above it" {
         &.{.{ 100, 20, 100, 30 }},
         &.{.{ 100, 20, 100, 30 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(45), .{ .box = .{ .display = .table, .width = .{ .fixed = 100 } }, .of = &.{ caption, row } } }));
+}
+
+test "what overflows a box into a new row of nested columns leaves the box after it where it stood, css-break-3 §5.1" {
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 5 } },
+        &.{.{ 0, 0, 50, 10 }},
+        &.{ .{ 0, 0, 50, 60 }, .{ 50, 0, 50, 60 }, .{ 100, 0, 50, 5 }, .{ 150, 0, 50, 5 } },
+        &.{.{ 0, 10, 50, 40 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.block(.{}, &two, &.{
+        .{ .box = .{ .display = .block, .height = .{ .fixed = 10 } }, .of = &.{.high(130)} },
+        .high(40),
+    })}));
 }
 
 test "a cell with no table around it goes on in the next column" {
