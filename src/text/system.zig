@@ -668,8 +668,6 @@ pub fn System(comptime Stack: type) type {
             placeRecords(try out.addManyAsSlice(gpa, records.len), records, options.origin, options.color);
         }
 
-        /// What `makeRecords` reads for a line whose font has no ellipsis
-        /// yet, and whose rows then have none.
         /// A line height in device pixels as a line's key holds it, at the
         /// text scale.
         fn rowDistance(system: *const Self, line_height: ?f32) u32 {
