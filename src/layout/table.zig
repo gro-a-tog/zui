@@ -66,7 +66,15 @@ pub const Options = struct {
     is_right_to_left: bool = false,
     /// Whether a column of a percent makes the largest width of the table
     /// what that percent takes.
-    is_widened: bool = true,
+    widening: Widening = .full,
+};
+
+pub const Widening = enum {
+    none,
+    /// Only where that width has an end, which the columns that share what
+    /// percents of the whole table leave have not.
+    finite,
+    full,
 };
 
 pub const ColumnGroup = struct {
@@ -702,7 +710,7 @@ pub const Table = struct {
             min += column.min;
             max += column.max;
         }
-        if (table.options.is_widened) max = @max(max, table.percentMax());
+        if (table.options.widening != .none) max = @max(max, table.percentMax());
         const spacing = table.gapsAcross();
         table.min = min + spacing;
         table.max = max + spacing;
@@ -711,20 +719,25 @@ pub const Table = struct {
     /// The width in which each percent column has its largest width in its
     /// fraction, and the other columns theirs in what is left, up to a
     /// width no container has (css-tables-3 §computing-the-table-width), as
-    /// WebKit's `AutoTableLayout::computeIntrinsicLogicalWidths` finds it.
+    /// WebKit's `AutoTableLayout::computeIntrinsicLogicalWidths` finds it, or
+    /// nothing where there is no such width and the table takes none.
     fn percentMax(table: *const Table) f32 {
         const least = 1.0 / 12800.0;
         var left: f32 = 1;
         var width: f32 = 0;
         var others: f32 = 0;
+        var is_endless = false;
         for (table.columns.items) |column| switch (column.declared) {
             .percent => |fraction| {
                 const part = @min(fraction, left);
+                is_endless = is_endless or (part < least and column.max > 0);
                 width = @max(width, column.max / @max(part, least));
                 left -= part;
             },
             .auto, .fixed => others += column.max,
         };
+        is_endless = is_endless or (left < least and others > 0);
+        if (is_endless and table.options.widening == .finite) return 0;
         return @min(@max(width, others / @max(left, least)), 1e6);
     }
 
@@ -1261,6 +1274,21 @@ pub const Table = struct {
         }
         table.height = top;
         if (table.collapsed_rows != 0) table.placeRows();
+    }
+
+    /// How far below the top of the grid its baseline is: that of its first
+    /// row, or the bottom of the content of the row's cells where none of
+    /// them aligns its baseline (CSS 2.2 §17.5.3), or null with no cell.
+    /// `sizeRows` has run.
+    pub fn baseline(table: *const Table) ?f32 {
+        if (table.rows.items.len == 0) return null;
+        const row = &table.rows.items[0];
+        if (row.baseline > 0) return row.offset + row.baseline;
+        var bottom: ?f32 = null;
+        for (table.cells.items) |cell| {
+            if (cell.row == 0) bottom = @max(bottom orelse 0, cell.content - cell.used.bottom);
+        }
+        return row.offset + (bottom orelse return null);
     }
 
     /// Writes where each row starts and the height of the grid from the
@@ -2497,7 +2525,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: u32, i
     // A table CSS makes inherits from the element around it.
     const heir = if (n != none) n else source.tape.?.nodes.items(.parent)[inside.at];
     if (source.tape) |tape| options.is_right_to_left = tape.isRightToLeft(heir);
-    options.is_widened = isWidened(source, n);
+    options.widening = wideningOf(source, n);
     options.is_collapsed = scratch.handed.items[heir].border_collapse == .collapse;
     options.spacing = scratch.handed.items[heir].border_spacing;
     table.reset(options);
@@ -2595,23 +2623,25 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: u32, i
     if (table.options.is_collapsed) try table.collapse(gpa);
 }
 
-/// Whether the percents of the columns of table `n` make it wider: not in a
-/// cell, a flex container or a grid, whose sizes would take the infinite
-/// width of a column of the whole table from it, as Blink's
+/// How the percents of the columns of table `n` make it wider: not at all in
+/// a cell, whose own table shares out the room, and to no infinite width in a
+/// flex container or a grid, which would grow with it, as Blink's
 /// `TableNode::AllowColumnPercentages` has it.
-fn isWidened(source: Source, n: u32) bool {
-    const tape = source.tape orelse return true;
-    if (n == none) return true;
+fn wideningOf(source: Source, n: u32) Widening {
+    const tape = source.tape orelse return .full;
+    if (n == none) return .full;
     const parents = tape.nodes.items(.parent);
+    var widening: Widening = .full;
     var at = n;
     while (at != 0) {
         at = parents[at];
         switch (source.displayOf(at)) {
-            .table_cell, .flex, .inline_flex => return false,
+            .table_cell => return .none,
+            .flex, .inline_flex => widening = .finite,
             else => {},
         }
     }
-    return true;
+    return widening;
 }
 
 /// The width that column or group of columns `n` declares, within the limits
@@ -3729,6 +3759,35 @@ test "a percent column makes a table as wide as it needs, but no table in a cell
     }), .{}, .{ .size = .{ .w = 300, .h = 100 } });
     try expectRect(driver, .named("wide"), .{ .w = 80, .h = 5 });
     try expectRect(driver, .named("around"), .{ .y = 5, .w = 20, .h = 5 });
+}
+
+test "in a flex container a percent column widens a table to no infinite width" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const rest: Node = comptime .{ .box = cell_box, .inside = &.{blockOf("rest", 30, 5)} };
+    const quarter: Node = comptime .{ .box = .{ .display = .table_cell, .width = .{ .percent = 0.25 } }, .inside = &.{blockOf("quarter", 20, 5)} };
+    const whole: Node = comptime .{ .box = .{ .display = .table_cell, .width = .{ .percent = 1 } }, .inside = &.{blockOf("whole", 20, 5)} };
+    const driver = try harness.openWindow(Boxes(&.{.{ .box = .{ .display = .flex, .direction = .column, .align_cross = .start }, .inside = &.{
+        rowOf(.{ .id = .named("finite"), .display = .table }, &.{ quarter, rest }),
+        rowOf(.{ .id = .named("infinite"), .display = .table }, &.{ whole, rest }),
+    } }}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("finite"), .{ .w = 80, .h = 5 });
+    try expectRect(driver, .named("infinite"), .{ .y = 5, .w = 50, .h = 5 });
+}
+
+test "a table in a cell has the baseline of its first row (CSS 2.2 §17.5.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const inner: Node = comptime rowOf(.{ .display = .table, .border_spacing = .all(4) }, &.{
+        .{ .box = .{ .display = .table_cell }, .inside = &.{blockOf("low", 10, 10)} },
+        .{ .box = .{ .display = .table_cell }, .inside = &.{blockOf("high", 10, 20)} },
+    });
+    const driver = try harness.openWindow(Boxes(&.{rowOf(.{ .display = .table }, &.{
+        .{ .box = .{ .display = .table_cell }, .inside = &.{inner} },
+        .{ .box = .{ .display = .table_cell }, .inside = &.{blockOf("beside", 10, 15)} },
+    })}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    // The row's baseline is 4 + 20 down, and that of the cell beside it 15.
+    try expectRect(driver, .named("beside"), .{ .x = 32, .y = 9, .w = 10, .h = 15 });
 }
 
 test "a table in a flex container is no smaller than its content, and a height it declares is its grid's (css-tables-3 §computing-the-table-width)" {

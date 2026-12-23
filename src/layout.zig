@@ -2612,6 +2612,7 @@ fn Pass(
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
                 if (pass.hasNoBaseline(e)) return offset + columns.rect[e].h;
+                if (flexible and pass.isTableBox(e)) return offset + pass.tableAscent(e);
                 if (flexible and columns.isBlock(e)) return offset + (pass.blockBaseline(e, .first) orelse columns.rect[e].h);
                 const layout = &columns.layout[e];
                 const first = e + 1;
@@ -2658,6 +2659,7 @@ fn Pass(
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
                 if (pass.hasNoBaseline(e)) return offset;
+                if (flexible and pass.isTableBox(e)) return offset + @max(columns.rect[e].h - pass.tableAscent(e), 0);
                 if (flexible and columns.isBlock(e)) {
                     const found = pass.blockBaseline(e, .last) orelse return offset;
                     return offset + @max(columns.rect[e].h - found, 0);
@@ -3987,6 +3989,19 @@ fn Pass(
             if (pass.hasNoBaseline(c)) return none;
             if (!columns.isBlock(c)) return pass.ascentOf(c);
             return pass.blockBaseline(c, .first) orelse none;
+        }
+
+        /// How far below the top edge of the wrapper box of table `n` its
+        /// baseline lies, which is its first row's (css-align-3 §9.1), or its
+        /// bottom edge where it has no cell.
+        noinline fn tableAscent(pass: Self, n: usize) f32 {
+            const table = pass.tables.?.tableOf(n);
+            const found = table.baseline() orelse return pass.columns.rect[n].h;
+            var above: f32 = 0;
+            for (table.captions.items) |caption| {
+                if (caption.side == .top) above += pass.columns.rect[caption.node].h + pass.margins(.vertical, caption.node, null);
+            }
+            return above + pass.columns.layout[n].padding.top + found;
         }
 
         /// The height the captions of `table` take, with their margins.
