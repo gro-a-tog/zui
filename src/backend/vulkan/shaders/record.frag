@@ -788,7 +788,7 @@ void main() {
         // The map bends between the two, so where a plane is seen nearly
         // edge on, an edge's smoothing strays a few steps of 255 from what
         // the Jacobian at the center gives. The inverse map would give that
-        // and costs the GPU more, as `docs/research/css-3d.md` says.
+        // and costs the GPU more.
         vec2 point = plane;
         dx = dFdx(plane);
         dy = dFdy(plane);

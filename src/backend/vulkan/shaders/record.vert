@@ -18,10 +18,9 @@
 // corner. The point is affine in the plane, so the rasterizer's
 // interpolation with perspective gives it exactly at the center of each
 // pixel, where the fragment stage measures each distance and turns it into
-// device pixels by the point's screen derivatives, as
-// `docs/research/css-3d.md` says. The flat path and the projective path
-// are one shader, and `is_projective` picks one when a pipeline is made,
-// so the flat pipeline holds nothing of the other.
+// device pixels by the point's screen derivatives. The flat path and the
+// projective path are one shader, and `is_projective` picks one when a
+// pipeline is made, so the flat pipeline holds nothing of the other.
 
 // Whether the records are a piece of a plane, drawn through the map that
 // `frame.plane` names and cut by its half-planes, or are drawn flat.

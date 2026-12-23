@@ -5,7 +5,7 @@
 //! Run r is regular, bold, red, italic, or bold and blue, by r % 5, at 14
 //! pixels, in the family the grid's `text` variant uses. Each word is two to
 //! nine letters that a generator seeded with the frame's number picks, as
-//! zui's side and `.audit/probes/layout-inline` pick them.
+//! zui's side picks them.
 //!
 //! - cold: new words in every frame, which no cache holds.
 //! - warm: the same words, and a width that goes from one of two to the

@@ -2,8 +2,8 @@
 //! in a container whose width changes at each frame, as zui's side lays
 //! them out in a window whose width changes.
 //!
-//! gpui lays out block flow through Taffy, which `Styled::block` asks for,
-//! as `.audit/probes/layout-block/taffy/` drives Taffy alone. The container
+//! gpui lays out block flow through Taffy, which `Styled::block` asks for.
+//! The container
 //! is a block 800 wide in an even frame and 801 in an odd one, and holds
 //! blocks 20 high with a top margin of 10 and a bottom margin of 6, which
 //! collapse between siblings, every third half as wide and centered by
