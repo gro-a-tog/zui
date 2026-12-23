@@ -53,6 +53,11 @@ const build_config =
     \\        "is_emoji_vs_base",
     \\        "is_emoji_presentation",
     \\    },
+    \\}, .{
+    \\    .stages = .three,
+    \\    .fields = &.{
+    \\        "east_asian_width",
+    \\    },
     \\} };
     \\
 ;

@@ -703,7 +703,7 @@ noinline fn findStyled(
 /// the next call.
 fn shownBytes(system: anytype, gpa: Allocator, bytes: []const u8, value: style_text_spacing.TextSpacing) Allocator.Error![]const u8 {
     const shown = value.text_transform;
-    if (value.wrapping.changesText()) return collapsedBytes(system, gpa, bytes, value.wrapping.collapse, shown);
+    if (value.wrapping.changesText()) return collapsedBytes(system, gpa, bytes, value.wrapping.collapse, shown, value.variant.language);
     if (shown.isNone()) return bytes;
     system.transformed.clearRetainingCapacity();
     try transform.append(gpa, &system.transformed, bytes, shown);
@@ -714,9 +714,9 @@ fn shownBytes(system: anytype, gpa: Allocator, bytes: []const u8, value: style_t
 /// are spaces. A collapsible space at its start and at its end goes, as
 /// it does at a line's (css-text-3 §4.1.2). Out of line, as few texts
 /// collapse.
-noinline fn collapsedBytes(system: anytype, gpa: Allocator, bytes: []const u8, collapse: text_wrap.Collapse, shown: style_text_spacing.Transform) Allocator.Error![]const u8 {
+noinline fn collapsedBytes(system: anytype, gpa: Allocator, bytes: []const u8, collapse: text_wrap.Collapse, shown: style_text_spacing.Transform, language: text.Language) Allocator.Error![]const u8 {
     system.transformed.clearRetainingCapacity();
-    var state: white_space.State = .{};
+    var state: white_space.State = .{ .language = language };
     try white_space.append(gpa, &system.transformed, bytes, collapse, &state);
     white_space.trimEnd(&system.transformed, 0, collapse);
     if (shown.isNone()) return system.transformed.items;
@@ -1729,7 +1729,11 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
         const before = shaped.text.items[0..flowingEnd(shaped)];
         // One that starts a line leaves no place for that line to end.
         const follows_space = std.mem.endsWith(u8, before, " ");
-        var state: white_space.State = .{ .is_after_space = before.len == 0 or follows_space or before[before.len - 1] == '\n' };
+        var state: white_space.State = .{
+            .is_after_space = before.len == 0 or follows_space or before[before.len - 1] == '\n',
+            .before = before,
+            .language = value.variant.language,
+        };
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, bytes, value.wrapping.collapse, &state);
         } else {
