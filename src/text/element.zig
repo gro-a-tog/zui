@@ -2522,9 +2522,7 @@ pub fn paintRun(
     if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation or
         !kept.records_corner.eql(kept.corner))
     {
-        // Out of line: it runs only after a layout, and inlined it left the
-        // copy below too few registers.
-        try @call(.never_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target });
+        try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
     }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
     const element = n - paragraphs.declared.items[p].node;
