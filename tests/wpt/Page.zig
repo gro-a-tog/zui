@@ -364,9 +364,13 @@ const Loader = struct {
         var tokens: zui.css.tokenizer.Tokenizer = .init(source);
         var copied: usize = 0;
         var pending_function = false;
-        // How many parentheses are open since the one of an `image-set()`,
-        // whose own strings are urls (css-images-4 §image-set-notation).
+        // How many parentheses are open since the one of an `image-set()`, an
+        // `image()` or a `filter()`, whose own strings are urls (css-images-4
+        // §image-set-notation, filter-effects-1 §FilterCSSImageValue), and
+        // whether an `image()` opened it, which has a color for a picture that
+        // does not load.
         var set_depth: usize = 0;
+        var has_fallback = false;
         while (true) {
             const token = tokens.next();
             if (token.tag == .eof) break;
@@ -385,7 +389,8 @@ const Loader = struct {
                 .function => {
                     const name = token.loc.slice(source);
                     pending_function = std.ascii.eqlIgnoreCase(name, "url(") or std.ascii.eqlIgnoreCase(name, "src(");
-                    if (set_depth != 0 or std.ascii.endsWithIgnoreCase(name, "image-set(")) set_depth += 1;
+                    if (set_depth == 0) has_fallback = std.ascii.eqlIgnoreCase(name, "image(");
+                    if (set_depth != 0 or has_fallback or std.ascii.eqlIgnoreCase(name, "filter(") or std.ascii.endsWithIgnoreCase(name, "image-set(")) set_depth += 1;
                 },
                 .l_paren => set_depth += @intFromBool(set_depth != 0),
                 .r_paren => set_depth -|= 1,
@@ -405,7 +410,7 @@ const Loader = struct {
                 // A font that does not load leaves the text in a fallback
                 // font, as a browser does (css-fonts-4 §src-desc), so the
                 // test runs with that fallback.
-                .missing => |what| if (isFont(what)) {
+                .missing => |what| if (isFont(what) or (has_fallback and set_depth != 0)) {
                     try out.appendSlice(arena, found.loc.slice(source));
                 } else {
                     loader.block(.resource, what);

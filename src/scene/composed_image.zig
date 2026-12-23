@@ -1,0 +1,193 @@
+//! Images made of other images: `filter()` (filter-effects-1
+//! §FilterCSSImageValue), `cross-fade()` (css-images-4 §cross-fade-function)
+//! and an `image()` with a color to fall back to (css-images-4
+//! §image-notation). The first two draw what they are made of in effect
+//! groups, tile for tile where the layer or the border image places them.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const scene = @import("../scene.zig");
+const style = @import("../style.zig");
+const filter_reach = @import("filter_reach.zig");
+const layers = @import("layers.zig");
+const Image = style.paint.Image;
+const Pictures = layers.Pictures;
+const Rect = geometry.Rect;
+const Record = scene.Record;
+
+/// The most tiles of an image that are filtered apart from each other. The
+/// tiles of an image with more are filtered as one picture.
+const max_filtered = 256;
+
+/// Where the tiles of an image are, and what cuts them.
+pub const Placement = struct {
+    /// Where the first tile draws the whole image.
+    first: Rect,
+    /// From one tile to the next, across and down.
+    step: geometry.Size = .{},
+    columns: u32 = 1,
+    rows: u32 = 1,
+    /// The size that a gradient is drawn at before it is stretched to a tile.
+    own: geometry.Size,
+    /// The box that cuts every tile, whose corners have `radii`.
+    painted: Rect,
+    radii: geometry.Corners = .{},
+    /// The part of the first tile that shows, where that is not all of it.
+    slice: ?Rect = null,
+
+    /// Appends the records of `image`, found as `found`, to `records`, those
+    /// of the segment that `pictures` names, and returns a rectangle that
+    /// holds what they draw, or null when they draw nothing.
+    pub fn append(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: layers.Found) Allocator.Error!?Rect {
+        if (found == .composed) return placement.appendComposed(gpa, records, pictures, image);
+        var prepared: layers.Prepared = undefined;
+        const tile: geometry.Size = .{ .w = placement.first.w, .h = placement.first.h };
+        if (!try prepared.init(gpa, records, pictures, image, found, tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
+        var drawn: ?Rect = null;
+        for (0..placement.rows) |row| {
+            for (0..placement.columns) |column| {
+                const cut = placement.cutAt(column, row) orelse continue;
+                if (try prepared.appendTile(gpa, records, placement.moved(placement.first, column, row), cut, placement.radii)) |shown| drawn = joined(drawn, shown);
+            }
+        }
+        return drawn;
+    }
+
+    fn appendComposed(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image) Allocator.Error!?Rect {
+        switch (image) {
+            .filter => |filtered| {
+                const inner, const found = layers.find(pictures, filtered.image);
+                if (found == .missing) return null;
+                const elements = pictures.target.filters;
+                if (!style.Filter.resolves(filtered.filter, elements)) return placement.append(gpa, records, pictures, inner, found);
+                const reach = style.Filter.reachOf(filtered.filter, elements);
+                if (reach > 0 and @as(u64, placement.columns) * placement.rows <= max_filtered) return placement.appendSpread(gpa, records, pictures, inner, found, filtered.filter, reach);
+                const group: Group = try .open(gpa, records, pictures, .{ .box = placement.painted, .radii = .{}, .filter = filtered.filter });
+                const drawn = try placement.append(gpa, records, pictures, inner, found);
+                try group.close(gpa, records, drawn);
+                return drawn;
+            },
+            .cross_fade => |images| {
+                const all: Group = try .open(gpa, records, pictures, .{ .box = placement.painted, .radii = .{} });
+                var drawn: ?Rect = null;
+                for (images) |*faded| {
+                    const inner, const found = layers.find(pictures, faded.image);
+                    if (found == .missing or !(faded.share() > 0)) continue;
+                    const one: Group = try .open(gpa, records, pictures, .{ .box = placement.painted, .radii = .{}, .filter = if (faded.share() < 1) &faded.fade else &.{}, .blend = .plus_lighter });
+                    const shown = try placement.append(gpa, records, pictures, inner, found);
+                    try one.close(gpa, records, shown);
+                    if (shown) |rect| drawn = joined(drawn, rect);
+                }
+                try all.close(gpa, records, drawn);
+                return drawn;
+            },
+            .none, .linear, .radial, .conic, .picture, .url, .set, .fallback => unreachable,
+        }
+    }
+
+    /// Appends each tile in a group of its own, filtered whole and then cut
+    /// to what shows of it, since a filter that reaches past what it reads
+    /// draws nothing past the image it is part of.
+    fn appendSpread(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: layers.Found, filter: []const style.Filter, reach: f32) Allocator.Error!?Rect {
+        const segment = &pictures.target.segments.items[pictures.segment];
+        const takes_runs = pictures.takesRuns();
+        var drawn: ?Rect = null;
+        for (0..placement.rows) |row| {
+            for (0..placement.columns) |column| {
+                const rect = placement.moved(placement.first, column, row);
+                const cut = placement.cutAt(column, row) orelse continue;
+                const shown = layers.intersect(rect, cut) orelse continue;
+                const group: Group = try .open(gpa, records, pictures, .{ .box = shown, .radii = .{}, .filter = filter, .has_mask = true, .reach = reach, .source = filter_reach.grown(rect, reach) });
+                const run: ?u32 = if (takes_runs) try filter_reach.open(pictures.target, gpa, segment, rect, reach) else null;
+                const whole: Placement = .{ .first = rect, .own = placement.own, .painted = rect };
+                _ = try whole.append(gpa, records, pictures, image, found);
+                if (run) |opened| filter_reach.close(segment, opened);
+                // The group draws nothing outside `shown`, so where the box has
+                // round corners the mask is the box.
+                const is_round = !std.meta.eql(placement.radii, .{});
+                try records.append(gpa, .maskLayer(group.index, shown, .{}));
+                try records.append(gpa, .quad(.{ .rect = if (is_round) cut else shown, .background = .rgb(0), .corner_radii = placement.radii }));
+                try group.close(gpa, records, shown);
+                drawn = joined(drawn, shown);
+            }
+        }
+        return drawn;
+    }
+
+    fn moved(placement: *const Placement, rect: Rect, column: usize, row: usize) Rect {
+        return .{
+            .x = rect.x + @as(f32, @floatFromInt(column)) * placement.step.w,
+            .y = rect.y + @as(f32, @floatFromInt(row)) * placement.step.h,
+            .w = rect.w,
+            .h = rect.h,
+        };
+    }
+
+    /// The box that cuts one tile, or null when none of the tile shows.
+    fn cutAt(placement: *const Placement, column: usize, row: usize) ?Rect {
+        const slice = placement.slice orelse return placement.painted;
+        return layers.intersect(placement.moved(slice, column, row), placement.painted);
+    }
+};
+
+/// `layers.find` for an image made of others. Of a `cross-fade()`, the size
+/// is the mean of those its images have, each weighted by its share
+/// (css-images-4 §cross-fade-function).
+pub fn find(pictures: Pictures, image: Image) struct { Image, layers.Found } {
+    switch (image) {
+        .filter => |filtered| {
+            const found = layers.find(pictures, filtered.image)[1];
+            return .{ image, if (found == .missing) .missing else .{ .composed = found.size() } };
+        },
+        .cross_fade => |images| {
+            var size: geometry.Size = .{};
+            var total: f32 = 0;
+            var has_any = false;
+            for (images) |*faded| {
+                const found = layers.find(pictures, faded.image)[1];
+                if (found == .missing) continue;
+                has_any = true;
+                const own = found.size() orelse continue;
+                size.w += own.w * faded.share();
+                size.h += own.h * faded.share();
+                total += faded.share();
+            }
+            if (!has_any) return .{ image, .missing };
+            return .{ image, .{ .composed = if (total > 0) .{ .w = size.w / total, .h = size.h / total } else null } };
+        },
+        .fallback => |backed| {
+            const inner, const found = layers.find(pictures, backed.image);
+            if (found != .missing) return .{ inner, found };
+            return .{ .{ .linear = .{ .stops = &backed.color } }, .gradient };
+        },
+        .none, .linear, .radial, .conic, .picture, .url, .set => unreachable,
+    }
+}
+
+/// An effect group open among the records of a segment.
+const Group = struct {
+    index: u32,
+    record: usize,
+
+    fn open(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, group: scene.Group) Allocator.Error!Group {
+        const target = pictures.target;
+        if (target.effects.items.len <= pictures.segment) try scene.growEffects(target, gpa, pictures.segment);
+        const groups = &target.effects.items[pictures.segment].groups;
+        try groups.append(gpa, group);
+        const index: u32 = @intCast(groups.items.len - 1);
+        try records.append(gpa, .group(index, group.box, .open));
+        return .{ .index = index, .record = records.items.len - 1 };
+    }
+
+    /// Ends the group, whose records draw inside `drawn`.
+    fn close(group: Group, gpa: Allocator, records: *std.ArrayList(Record), drawn: ?Rect) Allocator.Error!void {
+        const opened = &records.items[group.record];
+        if (drawn) |rect| opened.rect = rect;
+        try records.append(gpa, .group(group.index, opened.rect, .close));
+    }
+};
+
+fn joined(drawn: ?Rect, shown: Rect) Rect {
+    return if (drawn) |inside| scene.hull(inside, shown) else shown;
+}

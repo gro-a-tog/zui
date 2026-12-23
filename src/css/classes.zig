@@ -2340,9 +2340,10 @@ const Builder = struct {
         if (eql(u8, property, "filter") or eql(u8, property, "backdrop-filter")) {
             var read: [16]style.Filter = undefined;
             const functions: []const style.Filter = if (values.isKeyword("none"))
-                (if (values.isEnd()) &.{} else return false)
+                &.{}
             else
                 b.keep(style.Filter, values.filters(&read) orelse return false) orelse return false;
+            if (!values.isEnd()) return false;
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
@@ -5306,14 +5307,16 @@ const Values = struct {
         return url[1..];
     }
 
-    /// The functions of a `filter` or a `backdrop-filter`, into `out`, in
-    /// order, as filter-effects-1 §filter-functions reads them, each a
+    /// The functions of a `filter`, a `backdrop-filter` or the `filter()` of
+    /// an image, up to the end or a closing parenthesis, into `out`, in order, as filter-effects-1 §filter-functions reads them, each a
     /// function or a `url()` of a filter element, or null for a function
     /// zui does not read. A function with no argument takes its initial
     /// amount.
     fn filters(v: *Values, out: []style.Filter) ?[]style.Filter {
         var len: usize = 0;
-        while (v.next()) |token| {
+        while (v.peek()) |token| {
+            if (token.tag == .r_paren) break;
+            v.index += 1;
             if ((token.tag != .function and token.tag != .url) or len == out.len) return null;
             const name = v.textOf(token);
             if (tokenizer.eqlKeyword(name, "drop-shadow(")) {
@@ -5549,7 +5552,7 @@ const Values = struct {
     }
 
     fn isImageFunction(name: []const u8) bool {
-        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(", "image-set(", "-webkit-image-set(", "image(", "light-dark(" }) |function| {
+        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(", "image-set(", "-webkit-image-set(", "image(", "light-dark(", "filter(", "cross-fade(" }) |function| {
             if (tokenizer.eqlKeyword(name, function)) return true;
         }
         return false;
@@ -5580,9 +5583,9 @@ const Values = struct {
     }
 
     /// One gradient function and its arguments, a picture that `url()` names,
-    /// an `image-set()`, or the color of an `image()`, which is a gradient of
-    /// one stop (css-images-4 §image-notation). The images of a `light-dark()`
-    /// wait for the element's color scheme (css-color-5 §light-dark).
+    /// or an `image-set()`, an `image()`, a `filter()` or a `cross-fade()`. The
+    /// images of a `light-dark()` wait for the element's color scheme
+    /// (css-color-5 §light-dark).
     fn image(v: *Values) ?style.paint.Image {
         const token = v.next() orelse return null;
         if (token.tag == .url) return .{ .url = v.urlOf(token) orelse return null };
@@ -5595,11 +5598,9 @@ const Values = struct {
             return .{ .url = unquoted(v.textOf(string)) orelse return null };
         }
         if (tokenizer.eqlKeyword(name, "image-set(") or tokenizer.eqlKeyword(name, "-webkit-image-set(")) return v.imageSet();
-        if (tokenizer.eqlKeyword(name, "image(")) {
-            const fill = v.color() orelse return null;
-            if (!v.isClose()) return null;
-            return .{ .linear = .{ .stops = v.builder.keep(style.Stop, &.{.{ .color = fill }}) orelse return null } };
-        }
+        if (tokenizer.eqlKeyword(name, "image(")) return v.plainImage();
+        if (tokenizer.eqlKeyword(name, "filter(")) return v.filteredImage();
+        if (tokenizer.eqlKeyword(name, "cross-fade(")) return v.crossFade();
         if (tokenizer.eqlKeyword(name, "light-dark(")) {
             v.context = true;
             return null;
@@ -5690,6 +5691,92 @@ const Values = struct {
         }
     }
 
+    /// An image, or the string of a `url()`.
+    fn imageOrString(v: *Values) ?style.paint.Image {
+        const token = v.peek() orelse return null;
+        if (token.tag != .string) return v.image();
+        v.index += 1;
+        return .{ .url = unquoted(v.textOf(token)) orelse return null };
+    }
+
+    /// The image of the one color `fill`: a gradient of one stop.
+    fn solid(v: *Values, fill: Color) ?style.paint.Image {
+        return .{ .linear = .{ .stops = v.builder.keep(style.Stop, &.{.{ .color = fill }}) orelse return null } };
+    }
+
+    /// What an `image()` holds, up to its closing parenthesis: a picture by its
+    /// URL, a color, or both (css-images-4 §image-notation).
+    fn plainImage(v: *Values) ?style.paint.Image {
+        const token = v.peek() orelse return null;
+        const is_picture = token.tag == .string or token.tag == .url or (token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), "url("));
+        const picture: ?style.paint.Image = if (is_picture) v.imageOrString() orelse return null else null;
+        if (picture) |named| {
+            if (v.isClose()) return named;
+            if (!v.isDelim(',')) return null;
+        }
+        const fill = v.color() orelse return null;
+        if (!v.isClose()) return null;
+        const named = picture orelse return v.solid(fill);
+        return .{ .fallback = v.builder.keepOne(style.paint.FallbackImage, .{ .image = named, .color = .{.{ .color = fill }} }) orelse return null };
+    }
+
+    /// The image and the filters of a `filter()`, up to its closing
+    /// parenthesis (filter-effects-1 §FilterCSSImageValue).
+    fn filteredImage(v: *Values) ?style.paint.Image {
+        const filtered = v.imageOrString() orelse return null;
+        if (!v.isDelim(',')) return null;
+        var read: [16]style.Filter = undefined;
+        const functions = v.filters(&read) orelse return null;
+        if (functions.len == 0 or !v.isClose()) return null;
+        const filter = v.builder.keep(style.Filter, functions) orelse return null;
+        return .{ .filter = v.builder.keepOne(style.paint.FilteredImage, .{ .image = filtered, .filter = filter }) orelse return null };
+    }
+
+    /// The images and the colors of a `cross-fade()`, up to its closing
+    /// parenthesis, each with its share of the whole before or after it.
+    /// Those that give none take equal parts of what the others leave, and
+    /// shares of more than the whole shrink to it (css-images-4
+    /// §cross-fade-function).
+    fn crossFade(v: *Values) ?style.paint.Image {
+        var read: [16]style.paint.FadedImage = undefined;
+        var is_given: [16]bool = undefined;
+        var len: usize = 0;
+        var given: f32 = 0;
+        var missing: f32 = 0;
+        while (true) {
+            if (len == read.len) return null;
+            var share: ?f32 = null;
+            if (v.isAtShare()) share = v.fadeShare() orelse return null;
+            const token = v.peek() orelse return null;
+            const is_image = token.tag == .url or (token.tag == .function and isImageFunction(v.textOf(token)));
+            const one = if (is_image) v.image() orelse return null else v.solid(v.color() orelse return null) orelse return null;
+            if (share == null and v.isAtShare()) share = v.fadeShare() orelse return null;
+            is_given[len] = share != null;
+            read[len] = .of(one, share orelse 0);
+            if (share) |of| given += of else missing += 1;
+            len += 1;
+            if (v.isClose()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        for (read[0..len], is_given[0..len]) |*faded, has_share| {
+            const share = if (has_share) faded.share() / @max(given, 1) else @max(1 - given, 0) / missing;
+            faded.* = .of(faded.image, share);
+        }
+        return .{ .cross_fade = v.builder.keep(style.paint.FadedImage, read[0..len]) orelse return null };
+    }
+
+    fn isAtShare(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .percentage or (token.tag == .function and css_values.isMathFunction(&v.readerAt(v.index), token));
+    }
+
+    /// The percentage that `isAtShare` found, from 0 to 100, as a share of 1.
+    fn fadeShare(v: *Values) ?f32 {
+        v.index += 1;
+        const share = v.numericOf(.{ .percentages = .raw, .min = 0, .max = 100 }, null) orelse return null;
+        return @floatCast(share.value / 100);
+    }
+
     /// The options of `image-set()` up to its closing parenthesis, kept: each
     /// an image or the string of a `url()`, with a resolution and a `type()`
     /// after it in either order (css-images-4 §image-set-notation). An option
@@ -5699,11 +5786,7 @@ const Values = struct {
         var read: [16]style.paint.SetOption = undefined;
         var len: usize = 0;
         while (true) {
-            const token = v.peek() orelse return null;
-            var option: style.paint.SetOption = .{ .image = if (token.tag == .string) named: {
-                v.index += 1;
-                break :named .{ .url = unquoted(v.textOf(token)) orelse return null };
-            } else v.image() orelse return null };
+            var option: style.paint.SetOption = .{ .image = v.imageOrString() orelse return null };
             if (option.image == .set) return null;
             var is_decoded = true;
             var has_resolution = false;

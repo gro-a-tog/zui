@@ -358,6 +358,14 @@ pub const Image = union(enum) {
     /// The images of an `image-set()`, of which `resolved` takes one. None of
     /// them is a set. A set of none draws nothing.
     set: []const SetOption,
+    /// What `filter()` makes of an image.
+    filter: *const FilteredImage,
+    /// The images of a `cross-fade()`, all drawn at one size and added up,
+    /// each by its share.
+    cross_fade: []const FadedImage,
+    /// An `image()` that names a picture, and the color it fills its size
+    /// with while the picture is not ready.
+    fallback: *const FallbackImage,
 
     /// The image that a window of `scale` device pixels to a logical one
     /// draws, never a set, and how many of its pixels lie in a logical one:
@@ -381,16 +389,67 @@ pub const Image = union(enum) {
 
     pub const Resolved = struct { image: Image, resolution: f32 };
 
-    /// Whether it names a picture by `url()`, or an image of its set does.
+    /// Whether it names a picture by `url()`, or an image that it is made of
+    /// does.
     pub fn namesPicture(image: Image) bool {
         return switch (image) {
             .url => true,
             .set => |options| for (options) |option| {
-                if (option.image == .url) break true;
+                if (option.image.namesPicture()) break true;
             } else false,
-            else => false,
+            .filter => |filtered| filtered.image.namesPicture(),
+            .cross_fade => |all| for (all) |faded| {
+                if (faded.image.namesPicture()) break true;
+            } else false,
+            .fallback => |backed| backed.image.namesPicture(),
+            .none, .linear, .radial, .conic, .picture => false,
         };
     }
+
+    /// Whether a filter in it may draw past the image that it filters.
+    pub fn spreads(image: Image) bool {
+        return switch (image) {
+            .set => |options| for (options) |option| {
+                if (option.image.spreads()) break true;
+            } else false,
+            .filter => |filtered| Filter.spreads(filtered.filter) or filtered.image.spreads(),
+            .cross_fade => |all| for (all) |faded| {
+                if (faded.image.spreads()) break true;
+            } else false,
+            .fallback => |backed| backed.image.spreads(),
+            .none, .linear, .radial, .conic, .picture, .url => false,
+        };
+    }
+};
+
+/// An image and what filters it, as `filter()` of filter-effects-1
+/// §FilterCSSImageValue holds them. The result is as large as the image and
+/// cut to it.
+pub const FilteredImage = struct {
+    image: Image,
+    filter: []const Filter,
+};
+
+/// One image of a `cross-fade()` (css-images-4 §cross-fade-function).
+pub const FadedImage = struct {
+    image: Image,
+    /// The filter that leaves the image's share of what shows.
+    fade: [1]Filter,
+
+    /// `image` with `at`, from 0 to 1, as its share.
+    pub fn of(image: Image, at: f32) FadedImage {
+        return .{ .image = image, .fade = .{.{ .opacity = at }} };
+    }
+
+    pub fn share(faded: FadedImage) f32 {
+        return faded.fade[0].opacity;
+    }
+};
+
+/// A picture, and the one color stop of the image that stands in for it.
+pub const FallbackImage = struct {
+    image: Image,
+    color: [1]Stop,
 };
 
 /// One image of an `image-set()`, and how many of its pixels lie in a logical

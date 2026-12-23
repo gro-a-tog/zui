@@ -1749,7 +1749,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
     core.scene.images.wants.is_rescaled = false;
     const tape = core.tapeOf(index);
     for (tape.decors.items) |decor| {
-        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, decor.effect, core.views.items(.key)[index]);
+        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, &core.views.items(.tape)[index], decor.effect, core.views.items(.key)[index]);
     }
     const segments = core.views.items(.segment);
     if (core.scene.has_damage) core.keepDrawn(segments[index]);

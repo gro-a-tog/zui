@@ -457,7 +457,7 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
         boxes = boxes.shrunk(bleed);
     }
     const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
-    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .images = effect.images };
+    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .tape = tape, .segment = index, .images = effect.images };
     const declared = scene.borderWidthsOf(element.look.border_widths, effect.border_styles);
     const is_empty = shapeOf(effect) != null and contour.Edge.isCollapsed(element.rect, effect.images.?.contour.?, declared, element.insets);
     const backgrounds: []const style.paint.Background = if (is_empty) &.{} else effect.backgrounds;

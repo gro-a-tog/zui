@@ -34,17 +34,6 @@ pub const Element = struct {
     pictures: layers.Pictures,
     boxes: layers.Boxes,
 
-    /// Whether the segment takes a run here. The segment of a view's planes
-    /// takes none, where css-transforms-1 §transform-rendering has a `fixed`
-    /// layer scroll.
-    fn takesRuns(element: Element) bool {
-        if (!element.tape.isStepped()) return false;
-        for (element.target.spatial.items) |spatial| {
-            if (spatial.segment == element.index) return false;
-        }
-        return true;
-    }
-
     /// Opens a run that `rect` and `curve` cut, whose origin is `origin`
     /// and which the scroll of the clip `source` moves.
     fn open(element: Element, gpa: Allocator, rect: Rect, curve: Record, origin: geometry.Point, source: u32) Allocator.Error!usize {
@@ -128,7 +117,7 @@ fn appendLocal(gpa: Allocator, element: Element, layer: Background) Allocator.Er
         .bottom_right = inner.bottom_right + under,
         .bottom_left = inner.bottom_left + under,
     };
-    if (clip.scroll == .none or !element.takesRuns()) {
+    if (clip.scroll == .none or !element.pictures.takesRuns()) {
         const at: Rect = .{ .x = origin.x - placed.x, .y = origin.y - placed.y, .w = origin.w, .h = origin.h };
         return layers.appendPlaced(gpa, records, element.pictures, layer, at, cut, radii);
     }
@@ -157,7 +146,7 @@ fn appendFixed(gpa: Allocator, element: Element, layer: Background) Allocator.Er
     const cut = boxes.clipOf(layer.clip);
     const radii = boxes.radiiOf(layer.clip);
     const window: Rect = .{ .w = target.viewport.w, .h = target.viewport.h };
-    if (!element.takesRuns()) return layers.appendLayer(gpa, records, element.pictures, boxes, layer);
+    if (!element.pictures.takesRuns()) return layers.appendLayer(gpa, records, element.pictures, boxes, layer);
     const positions = element.tape.positionScratch().?;
     positions.has_fixed_layer = true;
     // Outside every run of the root view, the element stands in the window's

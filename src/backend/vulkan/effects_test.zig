@@ -383,6 +383,64 @@ test "masks of several layers and a border image match the software renderer's p
     }
 }
 
+/// Images made of other images: a `cross-fade()`, tiles whose filter reaches
+/// past them, one of them half outside a clip, a mask, a border image and a
+/// turned box. The last is a border whose sides show beside transparent ones.
+const Composed = struct {
+    pub const Props = struct {};
+
+    const sheet =
+        \\.tile { width: 56px; height: 56px; }
+        \\.faded { background-image: cross-fade(25% linear-gradient(90deg, #dc2626 50%, transparent 50%), linear-gradient(#f59e0b, #111827), #2563eb 30%); }
+        \\.spread { background: filter(linear-gradient(90deg, transparent 50%, #111827 50%), drop-shadow(-6px 3px 2px #dc2626)) 0 0 / 28px 28px #ffffff; }
+        \\.round { border-radius: 12px; }
+        \\.masked { background-color: #f59e0b; mask-image: filter(linear-gradient(#000000 50%, transparent 50%), blur(4px)); }
+        \\.bordered { border: 8px solid #000000; border-image: filter(linear-gradient(45deg, #dc2626, #2563eb), hue-rotate(90deg)) 8; }
+        \\.turned { transform: rotate(20deg); }
+        \\.clip { overflow: hidden; width: 56px; height: 40px; }
+        \\.corner { border: solid transparent; border-width: 14px 22px 34px 10px; border-bottom-color: #dc2626; border-left-color: #11182780; }
+    ;
+
+    pub fn render(_: *Composed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        defer ui.close(root);
+        {
+            const row = ui.open(.{ .direction = .row, .gap = 16 });
+            defer ui.close(row);
+            inline for (.{ "faded", "spread", "masked", "bordered" }) |name| ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named(name), .named("round") } }));
+        }
+        const row = ui.open(.{ .direction = .row, .gap = 16 });
+        defer ui.close(row);
+        const clip = ui.open(.{ .classes = &.{.named("clip")} });
+        ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named("spread") } }));
+        ui.close(clip);
+        ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named("spread"), .named("turned") } }));
+        ui.close(ui.open(.{ .classes = &.{.named("corner")} }));
+    }
+};
+
+test "images made of other images match the software renderer's pictures to within three steps" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Composed, .{}, .{ .size = .{ .w = 320, .h = 180 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Composed.sheet });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        // The fade and its three images, four tiles in each of three boxes, the
+        // mask and its image, and the eight parts of the border image.
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "composed-scale-{d}", .{scale}), 4 + 12 + 2 + 8, &report.writer);
+        // A blurred shadow and its mask take six passes, whose steps add up
+        // to one more than a filter alone may stray.
+        failed = failed or difference.largest > tolerance + 1;
+    }
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
 const wide = [_]style.Filter{ .{ .blur = 30 }, .{ .saturate = 1.25 } };
 const inverted = [_]style.Filter{.{ .invert = 1 }};
 const tilt: zui.space.Mat4 = zui.space.Mat4.perspective(120).times(.rotationY(0.6));

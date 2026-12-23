@@ -1,8 +1,7 @@
 //! The records of a border image (css-backgrounds-3 §border-images) and a mask
 //! border (css-masking-1 §the-mask-border): the image cut into nine slices,
 //! scaled and tiled into the area's corners, sides and middle. Each tile draws
-//! the whole image through `layers.Prepared`, cut so its slice lands on the
-//! tile. The image ignores the border's corner radii (§border-image).
+//! the whole image, cut so its slice lands on the tile. The image ignores the border's corner radii (§border-image).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -10,6 +9,7 @@ const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const layers = @import("layers.zig");
+const composed_image = @import("composed_image.zig");
 const Rect = geometry.Rect;
 const Record = scene.Record;
 const BorderImage = style.BorderImage;
@@ -32,7 +32,7 @@ pub fn isReady(pictures: layers.Pictures, border: BorderImage) bool {
     return switch (layers.find(pictures, border.source)[1]) {
         .missing => false,
         .gradient => border.source != .none,
-        .picture => true,
+        .picture, .composed => true,
     };
 }
 
@@ -94,27 +94,17 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
             if (across.count == 0 or down.count == 0) continue;
             // The whole image as each tile places it.
             const placed: geometry.Size = .{ .w = image.w * across.size / slice.w, .h = image.h * down.size / slice.h };
-            var prepared: layers.Prepared = undefined;
-            if (!try prepared.init(gpa, records, pictures, source, found, placed, image, @as(usize, across.count) * down.count)) return drawn;
-            for (0..down.count) |tile_row| {
-                for (0..across.count) |tile_column| {
-                    const tile: Rect = .{
-                        .x = across.first + @as(f32, @floatFromInt(tile_column)) * across.step,
-                        .y = down.first + @as(f32, @floatFromInt(tile_row)) * down.step,
-                        .w = across.size,
-                        .h = down.size,
-                    };
-                    const painted = intersect(tile, region) orelse continue;
-                    const rect: Rect = .{
-                        .x = tile.x - slice.x * across.size / slice.w,
-                        .y = tile.y - slice.y * down.size / slice.h,
-                        .w = placed.w,
-                        .h = placed.h,
-                    };
-                    if (try prepared.appendTile(gpa, records, rect, painted, .{})) |shown| {
-                        drawn = if (drawn) |inside| hull(inside, shown) else shown;
-                    }
-                }
+            const placement: composed_image.Placement = .{
+                .first = .{ .x = across.first - slice.x * across.size / slice.w, .y = down.first - slice.y * down.size / slice.h, .w = placed.w, .h = placed.h },
+                .step = .{ .w = across.step, .h = down.step },
+                .columns = across.count,
+                .rows = down.count,
+                .own = image,
+                .painted = region,
+                .slice = .{ .x = across.first, .y = down.first, .w = across.size, .h = down.size },
+            };
+            if (try placement.append(gpa, records, pictures, source, found)) |shown| {
+                drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
             }
         }
     }
@@ -203,21 +193,6 @@ fn tilesAlong(repeat: style.paint.ImageRepeat, start: f32, length: f32, tile: f3
     }
 }
 
-fn intersect(a: Rect, b: Rect) ?Rect {
-    const x = @max(a.x, b.x);
-    const y = @max(a.y, b.y);
-    const right = @min(a.x + a.w, b.x + b.w);
-    const bottom = @min(a.y + a.h, b.y + b.h);
-    if (!(right > x and bottom > y)) return null;
-    return .{ .x = x, .y = y, .w = right - x, .h = bottom - y };
-}
-
-fn hull(a: Rect, b: Rect) Rect {
-    const x = @min(a.x, b.x);
-    const y = @min(a.y, b.y);
-    return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
-}
-
 test "a side repeats from a tile centered on it, and rounds to whole tiles that fill it" {
     const centered = tilesAlong(.repeat, 0, 100, 30);
     try std.testing.expectEqual(5, centered.count);
@@ -250,7 +225,7 @@ test "a conic gradient in a slice turns with it, by how much more the slice stre
     const stops = [_]style.Stop{ .{ .color = .rgb(0xff0000) }, .{ .color = .rgb(0x0000ff) } };
     const image: BorderImage = .{ .source = .{ .conic = .{ .stops = &stops } }, .slice = @splat(.pixels(20)), .fill = true };
     const boxes: layers.Boxes = .of(.{ .x = 0, .y = 0, .w = 120, .h = 80 }, .{}, .all(10), .all(10));
-    _ = try append(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, image);
+    _ = try append(gpa, &records, .{ .target = &target, .atlas = undefined, .tape = undefined, .segment = 0 }, boxes, image);
 
     // The first of each region's ramps, row by row.
     var stretches: [9]f32 = undefined;

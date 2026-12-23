@@ -1272,14 +1272,15 @@ fn noteFlow(rules: *Rules) bool {
     return has_any;
 }
 
-/// Whether `values` name a picture by `url()`, or one of `contextual` sets
-/// a layer's image, whose value only its element can say.
+/// Whether `values` name a picture by `url()` or hold an image whose filter
+/// spreads, or one of `contextual` sets a layer's image, whose value only
+/// its element can say.
 fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool {
     for (values) |value| switch (value) {
         .images => |images| for (images) |image| {
-            if (image.namesPicture()) return true;
+            if (image.namesPicture() or image.spreads()) return true;
         },
-        .image => |image| if (image.namesPicture()) return true,
+        .image => |image| if (image.namesPicture() or image.spreads()) return true,
         else => {},
     };
     for (contextual) |value| switch (value.property) {
