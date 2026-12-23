@@ -1229,6 +1229,7 @@ test {
     _ = LineCache;
     _ = bidi;
     _ = @import("text/element.zig");
+    _ = @import("text/segment_break.zig");
     _ = @import("text/system.zig");
     _ = @import("text/test.zig");
     _ = @import("text/spacing_test.zig");

@@ -249,6 +249,13 @@ test "a clamp balances the lines before the point that it finds in lines not bal
     var auto = try open(items, wraps ++ "line-clamp: auto no-ellipsis; max-height: 40px }");
     defer auto.deinit();
     try expectLines(&auto, 0, &.{ "aa bb cc dd", "ee ff gg hh" }, .none);
+    // The first two lines fit in 50 pixels as they are. Balanced with the third,
+    // the second big word goes to the second line, and one line fits alone.
+    const big = [_]Item{ .{ .inside = "big" }, .{ .text = "BB" }, .close };
+    const tall = [_]Item{.{ .paragraph = "c" }} ++ big ++ [_]Item{.{ .text = " a " }} ++ big ++ [_]Item{ .{ .text = " cccc cccccc d" }, .close };
+    var kept = try open(&tall, wraps ++ "line-clamp: auto no-ellipsis; max-height: 50px } .big { font-size: 32px }");
+    defer kept.deinit();
+    try expectLines(&kept, 0, &.{ "BB a BB", "cccc cccccc" }, .none);
 }
 
 test "an auto clamp moves up where balancing left its last line no room (css-overflow-4 §5.3)" {

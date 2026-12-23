@@ -56,7 +56,7 @@ pub noinline fn add(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)
             while (next < out.items.len and out.items[next].offset < at) : (next += 1) try made.append(gpa, out.items[next]);
             try made.append(gpa, .{ .offset = @intCast(at), .mandatory = false });
         }
-        is_open = is_letter and !joinsAfter(letter) and !joinsAfter(utf8.decodeLast(text[at..end]).value);
+        is_open = is_letter and !joinsAfter(utf8.decodeLast(text[at..end]).value);
         at = end;
     }
     try out.replaceRange(gpa, first, next - first, made.items);

@@ -518,22 +518,14 @@ pub const Tab = struct {
     /// The least room it takes: a stop closer than this is passed over.
     least: f32,
 
+    const rounding = 1.0 / 64.0;
+
     /// The advance of the tab where its pen stands `pen` from the edge. A pen
     /// that rounding left just short of a stop stands on it.
     fn advanceFrom(tab: Tab, pen: f32) f32 {
         if (tab.interval <= 0) return 0;
         const stop = (@floor((pen + rounding) / tab.interval) + 1) * tab.interval;
         return if (stop - pen < tab.least) stop + tab.interval - pen else stop - pen;
-    }
-
-    const rounding = 1.0 / 64.0;
-
-    test advanceFrom {
-        const tab: Tab = .{ .glyph = 0, .interval = 6.4, .least = 8 };
-        try std.testing.expectApproxEqAbs(12.8, tab.advanceFrom(0), 0.001);
-        try std.testing.expectApproxEqAbs(12.8, tab.advanceFrom(12.8), 0.001);
-        try std.testing.expectApproxEqAbs(12.8, tab.advanceFrom(12.7999), 0.001);
-        try std.testing.expectApproxEqAbs(12.4, tab.advanceFrom(6.8), 0.001);
     }
 };
 
@@ -5308,6 +5300,14 @@ fn declareEmptyEnd(ui: *Ui, _: TestProps) void {
     ui.write("\n", .{});
     ui.close(inner);
     ui.close(around);
+}
+
+test "a tab that starts at a stop goes to the next one, though rounding left it just short" {
+    const tab: Tab = .{ .glyph = 0, .interval = 6.4, .least = 8 };
+    try std.testing.expectApproxEqAbs(12.8, tab.advanceFrom(0), 0.001);
+    try std.testing.expectApproxEqAbs(12.8, tab.advanceFrom(12.8), 0.001);
+    try std.testing.expectApproxEqAbs(12.8, tab.advanceFrom(12.7999), 0.001);
+    try std.testing.expectApproxEqAbs(12.4, tab.advanceFrom(6.8), 0.001);
 }
 
 test "an inline box that ends in a forced break stands on the line the break ends" {
