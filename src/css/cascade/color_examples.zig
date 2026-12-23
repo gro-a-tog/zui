@@ -37,6 +37,18 @@ const page: Element = .{ .children = &list: {
     break :list final;
 } };
 
+test "a comment keeps the numbers of a color apart, as white space does (css-syntax-3 §4.3.2)" {
+    var window = try open(&page,
+        \\.a { background-color: hsla(120/* */75%/* */50%/1.0) }
+        \\.b { --g: 255; background-color: rgb(0/**/var(--g)/**/0) }
+        \\.c { background-color: rgb(0/**/255/**/0) }
+    );
+    defer window.deinit();
+    try expectColor(.rgb(0x20df20), computed(&window, .named("a")).background);
+    try expectColor(.rgb(0x00ff00), computed(&window, .named("b")).background);
+    try expectColor(.rgb(0x00ff00), computed(&window, .named("c")).background);
+}
+
 test "a color keyword, rgb() in numbers and percentages, and color(sRGB) give lime alike (css-color-4 example 7)" {
     const sheet =
         \\.a { background-color: lime }

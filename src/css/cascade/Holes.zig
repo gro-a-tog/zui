@@ -306,6 +306,7 @@ const Prober = struct {
         var i: usize = 0;
         while (i < tokens.len) : (i += 1) {
             const token = tokens[i];
+            if (i != 0 and tokens[i - 1].loc.end != token.loc.start) try writer.writeAll("/**/");
             if (isVar(token, sheet.source)) {
                 const name = nameOf(tokens, i, sheet.source).?;
                 const at = for (prober.holes, 0..) |hole, h| {
