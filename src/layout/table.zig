@@ -2629,7 +2629,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: u32, i
     if (n != none) if (source.rareLayoutOf(n)) |own| {
         // Fixed layout needs a width to share, and a table with none lays
         // out automatically (§17.5.2.1).
-        if (own.table_layout == .fixed and source.layouts[n].width != .fit) options.layout = .fixed;
+        if (own.table.layout == .fixed and source.layouts[n].width != .fit) options.layout = .fixed;
     };
     // A table CSS makes inherits from the element around it.
     const heir = if (n != none) n else source.tape.?.nodes.items(.parent)[inside.at];

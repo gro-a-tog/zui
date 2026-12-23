@@ -1936,12 +1936,13 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             try result.setLengths(arena, lengths);
             if (found.clip_margin.isSet()) try result.setClipMargin(arena, found.clip_margin);
         } else result.lengths = null;
+        const own = flexbox.table;
         try result.setRare(arena, .table, .{
-            .table_layout = flexbox.table_layout,
-            .border_collapse = flexbox.border_collapse,
-            .border_spacing = flexbox.border_spacing,
-            .caption_side = flexbox.caption_side,
-            .empty_cells = flexbox.empty_cells,
+            .table_layout = own.layout,
+            .border_collapse = if (own.has_border_collapse) own.border_collapse else null,
+            .border_spacing = if (own.has_border_spacing) flexbox.border_spacing else null,
+            .caption_side = if (own.has_caption_side) own.caption_side else null,
+            .empty_cells = if (own.has_empty_cells) own.empty_cells else null,
         });
         if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
         if (flexbox.gap_percent != 0) {
@@ -2580,7 +2581,6 @@ pub fn nextRecords(
     current: Records,
 ) Allocator.Error!Records {
     var result: Records = .{};
-    const table = s.rare(.table);
     const lines = s.rare(.grid_lines);
     const transforms = s.rare(.transforms);
     const placement = s.rare(.placement);
@@ -2614,11 +2614,8 @@ pub fn nextRecords(
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
         .is_clamped = s.isClamped(),
         .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .own else .around,
-        .table_layout = table.table_layout,
-        .border_collapse = table.border_collapse,
-        .border_spacing = table.border_spacing,
-        .caption_side = table.caption_side,
-        .empty_cells = table.empty_cells,
+        .table = if (s.table) |table| .init(table.*) else .{},
+        .border_spacing = if (s.table) |table| table.border_spacing orelse .{} else .{},
         .column_span = if (declared_records.flexbox) |own| own.column_span else 1,
         .row_span = if (declared_records.flexbox) |own| own.row_span else 1,
         // Only a cell reads where its content sits, so no other element
@@ -2802,7 +2799,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
     if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
-    const has_no_box = display == .contents or @backingInt(display) >= @backingInt(style.Display.table_row_group);
+    const has_no_box = display == .contents or (display.isTablePart() and !display.isBlockContainer());
     if (has_no_box or isInlineBox(tape, node, records)) {
         record.contain = .{ .style = contain.style and display != .contents };
         return;
@@ -2866,11 +2863,11 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
             tape.rare_layouts.items[i] = record;
             tape.rare_layouts.items[i].lengths = held;
             try tape.putLengths(gpa, i, next.lengths);
+            if (record.display.isTableKind()) try tape.noteTable(gpa);
         } else {
             try tape.appendRareLayout(gpa, record, next.lengths);
             moveIntoPlace(Tape.RareLayout, tape.rare_layouts.items);
         }
-        if (record.display.isTableKind()) try tape.markTable(gpa);
     } else if (current.flexbox != null) _ = tape.rare_layouts.orderedRemove(find(Tape.RareLayout, tape.rare_layouts.items, node).?);
 
     if (next.grid) |record| {
@@ -3284,8 +3281,7 @@ test "two rules that each set part of a rare group give an element both parts, a
     try testing.expectEqual(3, placed.z_index.?);
     const table = Records.of(actual, 3).flexbox.?;
     try testing.expectEqual(style.BorderSpacing.all(3), table.border_spacing);
-    try testing.expectEqual(style.BorderCollapse.collapse, table.border_collapse);
-    try testing.expectEqual(style.TableLayout.fixed, table.table_layout);
+    try testing.expectEqual(Tape.RareLayout.Table{ .layout = .fixed, .has_border_collapse = true, .border_collapse = .collapse, .has_border_spacing = true }, table.table);
     const lines = Records.of(actual, 5).grid.?;
     try testing.expectEqual(grid.Line{ .nth = .{ .index = 2 } }, lines.row.start);
     try testing.expectEqual(grid.Line{ .nth = .{ .index = 3 } }, lines.column.end);
