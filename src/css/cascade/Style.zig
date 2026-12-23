@@ -2274,6 +2274,11 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => try s.setWrap(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
+        // `display` comes before these in the order the cascade sets a style.
+        inline .overflow_x, .overflow_y => |tag| {
+            const scrolls = value.overflow == .auto or value.overflow == .scroll;
+            @field(s, @tagName(tag)) = if (scrolls and s.display.isTableBox()) .visible else value.overflow;
+        },
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
