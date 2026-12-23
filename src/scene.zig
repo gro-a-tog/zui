@@ -4561,6 +4561,19 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     return tape.paragraphScratch().?.holderOf(tape, p, n);
 }
 
+/// `paintInlineText` for anchor `n` of paragraph `p` in a tape where a
+/// paragraph gives its first line a look: what that look paints under the
+/// line, and the rectangle of both.
+noinline fn paintFirstLine(scene: *const Scene, gpa: Allocator, tape: *Tape, segment: *Segment, p: u32, n: usize) Allocator.Error!Rect {
+    const nodes = tape.nodes.slice();
+    const line = try typographic.paintLine(gpa, tape, p, scene.scale, nodes.len + tape.decors.items.len, &segment.records);
+    const anchor = &tape.texts.items[nodes.items(.payload)[n]];
+    anchor.first_record = @intCast(segment.records.items.len);
+    anchor.end_record = anchor.first_record;
+    const rect = nodes.items(.rect)[n];
+    return if (line.w == 0) rect else hull(rect, line);
+}
+
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
 /// nothing, a run draws its part of the paragraph's lines, and any other
 /// text paints as a text does.
@@ -4579,11 +4592,11 @@ noinline fn paintInlineText(
     const rect = nodes.items(.rect)[n];
     const paragraph = paragraphs.declared[p].node;
     if (n == paragraph + 1) {
-        const line: Rect = if (tape.paragraphScratch().?.firsts.items.len != 0) try typographic.paintLine(gpa, tape, p, scene.scale, nodes.len + tape.decors.items.len, &segment.records) else .{};
+        if (tape.paragraphScratch().?.firsts.items.len != 0) return paintFirstLine(scene, gpa, tape, segment, p, n);
         const anchor = &tape.texts.items[nodes.items(.payload)[n]];
         anchor.first_record = @intCast(segment.records.items.len);
         anchor.end_record = anchor.first_record;
-        return if (line.w == 0) rect else hull(rect, line);
+        return rect;
     }
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
