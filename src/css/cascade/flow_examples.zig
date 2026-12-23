@@ -177,3 +177,60 @@ test "the static position of a box among lines is before the forced break after 
         }
     }
 }
+
+test "`margin-trim` cuts the margins that adjoin the edges of a block container, and those that collapse with them (css-box-4 §margin-trim)" {
+    const root = comptime box("root", &.{
+        box("trims", &.{
+            box("float", &.{}),
+            box("first", &.{ box("empty", &.{}), box("content", &.{}) }),
+            box("out", &.{}),
+            box("last", &.{box("content", &.{})}),
+            box("empty", &.{}),
+            box("out", &.{}),
+        }),
+        box("after", &.{}),
+    });
+    const plain =
+        \\.root, .trims, .first, .last, .empty { display: block }
+        \\.root { width: 100px }
+        \\.trims { margin: 3px 0 5px }
+        \\.first { margin-top: 10px }
+        \\.empty { margin: 30px 0 40px }
+        \\.content { display: block; height: 20px; margin: 15px 0 16px }
+        \\.last { margin-bottom: 20px }
+        \\.float { float: left; width: 0; height: 0; margin-top: 7px }
+        \\.out { display: block; position: absolute; width: 5px; height: 5px }
+        \\.after { display: block; height: 10px }
+        \\
+    ;
+    var window = try examples.open(&root, plain);
+    defer window.deinit();
+    const Case = struct { sheet: []const u8, content: f32, trims: [2]f32, after: f32, out: f32 };
+    for ([_]Case{
+        // The margins of 40 at both edges collapse with those outside.
+        .{ .sheet = "", .content = 40, .trims = .{ 40, 56 }, .after = 136, .out = 136 },
+        .{ .sheet = ".trims { margin-trim: block-start }", .content = 3, .trims = .{ 3, 56 }, .after = 99, .out = 99 },
+        .{ .sheet = ".trims { margin-trim: block-end }", .content = 40, .trims = .{ 40, 56 }, .after = 101, .out = 96 },
+        .{ .sheet = ".trims { margin-trim: block }", .content = 3, .trims = .{ 3, 56 }, .after = 64, .out = 59 },
+        // A border or a height that keeps a child's margins in keeps them whole.
+        .{ .sheet = ".trims { margin-trim: block } .first { padding-top: 1px }", .content = 44, .trims = .{ 3, 97 }, .after = 105, .out = 100 },
+        .{ .sheet = ".trims { margin-trim: block } .last { padding-bottom: 1px }", .content = 3, .trims = .{ 3, 73 }, .after = 81, .out = 76 },
+        .{ .sheet = ".trims { margin-trim: block; padding: 2px 0 }", .content = 5, .trims = .{ 3, 60 }, .after = 68, .out = 61 },
+        .{ .sheet = ".trims { margin-trim: block; display: flex; flex-direction: column }", .content = 60, .trims = .{ 3, 234 }, .after = 242, .out = 3 },
+        .{ .sheet = ".trims { margin-trim: none }", .content = 40, .trims = .{ 40, 56 }, .after = 136, .out = 136 },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case.sheet });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case.sheet});
+        const trims = examples.rect(&window, .named("trims"));
+        const rects = window.core.views.items(.tape)[Core.root].nodes.items(.rect);
+        const first = examples.find(&window, .named("first"));
+        errdefer std.log.err("content {d}, trims {d} {d}, after {d}, out {d}", .{ rects[first + 2].y, trims.y, trims.h, examples.rect(&window, .named("after")).y, rects[examples.find(&window, .named("after")) - 1].y });
+        try testing.expectEqual(case.content, rects[first + 2].y);
+        try testing.expectEqual(case.trims, .{ trims.y, trims.h });
+        try testing.expectEqual(case.after, examples.rect(&window, .named("after")).y);
+        try testing.expectEqual(case.out, rects[examples.find(&window, .named("after")) - 1].y);
+    }
+}

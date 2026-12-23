@@ -133,6 +133,9 @@ inherits_inset: bool = false,
 /// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
 /// which `Tape.LayoutScratch.may_overlap` tells paint of.
 may_overlap: bool = false,
+/// Whether a declaration sets a `margin-trim`, which
+/// `Tape.LayoutScratch.trims_margins` tells layout of.
+trims_margins: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -192,17 +195,18 @@ pub const CustomApplication = struct {
 };
 
 /// What one declaration of `container-type`, `container-name`,
-/// `container`, `contain` or `content-visibility` says.
+/// `container`, `contain`, `content-visibility` or `margin-trim` says.
 pub const ContainerApplication = struct {
     is_important: bool,
     /// Its declaration's index in the sheet.
     order: u22,
     /// Whether it sets the type, the names, or both, as the shorthand does,
-    /// or what `contain` or `content-visibility` contains.
+    /// or what `contain`, `content-visibility` or `margin-trim` does.
     sets_kind: bool,
     sets_names: bool,
     sets_contain: bool = false,
     sets_visibility: bool = false,
+    sets_trim: bool = false,
     value: query.Container,
     contain: Tape.RareLayout.Contain = .none,
 };
@@ -755,6 +759,9 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_calc_size = mayWriteCalcSize(rules);
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.may_overlap = mayOverlap(rules);
+    rules.trims_margins = for (rules.container_applications) |application| {
+        if (application.contain.trims_start or application.contain.trims_end) break true;
+    } else false;
     rules.inherits_inset = inheritsInset(rules);
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_legacy_box;
     rules.features = featuresOf(rules);
@@ -2048,7 +2055,7 @@ const Builder = struct {
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                 }
                 for (b.containers.items[containers_start..]) |application| {
-                    if (application.sets_kind or application.sets_contain or application.sets_visibility) b.record_rules.set(r);
+                    if (application.sets_kind or application.sets_contain or application.sets_visibility or application.sets_trim) b.record_rules.set(r);
                 }
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
                 b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
@@ -2443,12 +2450,12 @@ fn isValidControlColor(tokens: []const tokenizer.Token, source: []const u8) bool
 }
 
 /// What a declaration of `container-type`, `container-name`, `container`,
-/// `contain` or `content-visibility` says, or null for a declaration of
+/// `contain`, `content-visibility` or `margin-trim` says, or null for one of
 /// another property. A value that is not valid, or a CSS-wide keyword other
 /// than one that gives the initial value, applies nothing.
 fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
     const name = d.property.text() orelse return null;
-    const Which = enum { @"container-type", @"container-name", container, contain, @"content-visibility" };
+    const Which = enum { @"container-type", @"container-name", container, contain, @"content-visibility", @"margin-trim" };
     const which = std.meta.stringToEnum(Which, name) orelse return null;
     var application: ContainerApplication = .{
         .is_important = d.important,
@@ -2457,6 +2464,7 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
         .sets_names = which == .@"container-name" or which == .container,
         .sets_contain = which == .contain,
         .sets_visibility = which == .@"content-visibility",
+        .sets_trim = which == .@"margin-trim",
         .value = .{},
     };
     const value = sheet.tokens[d.value.start..d.value.end];
@@ -2477,6 +2485,7 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
         .container => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
         .contain => application.contain = query.Container.parseContain(sheet, d.value) orelse return .{ .skip = .value },
         .@"content-visibility" => application.contain = query.Container.parseVisibility(sheet, d.value) orelse return .{ .skip = .value },
+        .@"margin-trim" => application.contain = query.Container.parseTrim(sheet, d.value) orelse return .{ .skip = .value },
     }
     return .{ .container = application };
 }

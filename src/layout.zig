@@ -19,6 +19,7 @@ const css_grid = @import("layout/grid.zig");
 const css_position = @import("layout/position.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
+const margin_trim = @import("layout/margin_trim.zig");
 const wrap = @import("text/wrap.zig");
 const LineCache = @import("text/LineCache.zig");
 
@@ -333,7 +334,7 @@ noinline fn runScratch(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     if (is_whole) forgetLast(tape);
-    if (hasBoxless(tape.rare_layouts.items)) {
+    if (needsCopy(tape)) {
         try prepareCorners(Error, tape, context);
         return runBoxes(Error, tape, space, context, leafSize);
     }
@@ -5160,7 +5161,7 @@ fn leastOfBoxes(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     const scratch = tape.layout_scratch orelse return leastOf(false, false, Error, tape, space, context, leafSize);
-    if (!hasBoxless(tape.rare_layouts.items)) {
+    if (!needsCopy(tape)) {
         if (tape.grids.items.len != 0) return leastOf(true, true, Error, tape, space, context, leafSize);
         return leastOf(true, false, Error, tape, space, context, leafSize);
     }
@@ -5454,17 +5455,18 @@ noinline fn markReversed(scratch: *Tape.LayoutScratch, tape: *const Tape, column
     }
 }
 
-/// Whether an element of a tape declares a `display` that makes no box of
-/// its own.
-fn hasBoxless(rare_layouts: []const Tape.RareLayout) bool {
-    for (rare_layouts) |flexbox| {
+/// Whether layout runs on a copy of `tape`: an element of it declares a
+/// `display` that makes no box of its own, or a `margin-trim`.
+fn needsCopy(tape: *const Tape) bool {
+    if (tape.layout_scratch.?.trims_margins) return true;
+    for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.display == .contents or flexbox.display == .none) return true;
     }
     return false;
 }
 
-/// `run` for a tape on which an element's `display` is `contents` or
-/// `none`: gathers the elements that make a box into a tape of their own,
+/// `run` for a tape that `needsCopy`: gathers the elements that make a box
+/// into a tape of their own, with the margins that `margin-trim` leaves,
 /// lays that out, and copies each rectangle back. An element that makes no
 /// box gets an empty rectangle, which the pointer never hits.
 fn runBoxes(
@@ -5592,6 +5594,11 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
         try boxes.grids.append(gpa, copy);
     }
     try boxes.copyDirections(gpa, tape, .{ .nodes = kept.nodes.items });
+    if (scratch.trims_margins) {
+        @memset(index.items[0..boxes.nodes.len], Tape.RareLayout.none);
+        for (boxes.rare_layouts.items, 0..) |flexbox, i| index.items[flexbox.node] = @intCast(i);
+        margin_trim.apply(boxes, index.items);
+    }
 }
 
 /// Finds the tables of the tape and builds each, in the tape's table

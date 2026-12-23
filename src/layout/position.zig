@@ -1454,15 +1454,29 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
     return if (tape.isRightToLeft(parent)) right - width else left;
 }
 
+/// Whether a box in flow stands from element `begin` up to `end`.
+fn holdsFlow(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32) bool {
+    const ends = tape.nodes.items(.end);
+    var c = begin;
+    while (c < end) : (c = ends[c]) {
+        if (!scratch.positionOf(c).isOutOfFlow() and rareLayoutOf(tape, c).float == .none and !scratch.isHidden(ends, c)) return true;
+    }
+    return false;
+}
+
 /// Where the top of a box with no margin would be before element `n` in
 /// block container `parent`, whose content box is `content`: under the
 /// margins of the boxes before it, which collapse, and at the top where
 /// they all collapse out of it.
 fn flowPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect) f32 {
     const passed = passBlocks(scratch, tape, parent + 1, n, content.w);
-    if (passed.bottom) |bottom| return bottom + passed.margins.collapsed();
-    const own = &tape.nodes.items(.layout)[parent];
     const flexbox = rareLayoutOf(tape, parent);
+    if (passed.bottom) |bottom| {
+        const is_trimmed = flexbox.contain.trims_end and !holdsFlow(scratch, tape, n, tape.nodes.items(.end)[parent]);
+        return bottom + if (is_trimmed) 0 else passed.margins.collapsed();
+    }
+    if (flexbox.contain.trims_start) return content.y;
+    const own = &tape.nodes.items(.layout)[parent];
     const is_joined = parent != 0 and own.padding.top == 0 and flexbox.float == .none and
         flexbox.isInContext(own.scroll) and !scratch.positionOf(parent).isOutOfFlow() and isBlockContainer(tape, boxParent(tape, parent));
     return content.y + if (is_joined) 0 else passed.margins.collapsed();

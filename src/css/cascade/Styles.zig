@@ -1589,8 +1589,8 @@ noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *
     return container;
 }
 
-/// What `contain` and `content-visibility` among `entries` contain of an
-/// element, each declaration taken by its rank, with what the kind of
+/// What `contain`, `content-visibility` and `margin-trim` among `entries` do to
+/// an element, each declaration taken by its rank, with what the kind of
 /// `container` implies (css-contain-3 §contain-property, css-conditional-5
 /// §container-type). Inline, as `containerOf` is; the rest is
 /// `containmentAmong`.
@@ -1604,19 +1604,21 @@ noinline fn containmentAmong(rules: *const Rules, entries: []const u32, containe
     const Won = struct { rank: Rules.Rank, contain: Tape.RareLayout.Contain };
     var contain: ?Won = null;
     var visibility: ?Won = null;
+    var trim: ?Won = null;
     for (entries) |entry| {
         const ranks = rules.ranksAt(entry, subject);
         for (rules.containersOf(entry)) |application| {
-            if (!application.sets_contain and !application.sets_visibility) continue;
+            if (!application.sets_contain and !application.sets_visibility and !application.sets_trim) continue;
             var rank = if (application.is_important) ranks.important else ranks.normal;
             rank.order = application.order;
-            const won = if (application.sets_contain) &contain else &visibility;
+            const won = if (application.sets_contain) &contain else if (application.sets_visibility) &visibility else &trim;
             if (won.* == null or won.*.?.rank.isBelow(rank)) won.* = .{ .rank = rank, .contain = application.contain };
         }
     }
     var all = kind.containment();
     if (contain) |won| all = query.Container.both(all, won.contain);
     if (visibility) |won| all = query.Container.both(all, won.contain);
+    if (trim) |won| all = query.Container.both(all, won.contain);
     return all;
 }
 
@@ -2000,8 +2002,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
-    if (styles.rules.may_overlap) if (tape.layout_scratch) |scratch| {
-        scratch.may_overlap = true;
+    if (styles.rules.may_overlap or styles.rules.trims_margins) if (tape.layout_scratch) |scratch| {
+        scratch.may_overlap = scratch.may_overlap or styles.rules.may_overlap;
+        scratch.trims_margins = styles.rules.trims_margins;
     };
     if (writes_shadows) change = change.max(text_shadows.finish(tape));
     tape.spacings = core.groups.spacings;

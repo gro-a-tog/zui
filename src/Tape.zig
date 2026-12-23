@@ -318,8 +318,10 @@ pub const RareLayout = struct {
         scroll_container,
     };
 
-    /// What `contain` keeps inside an element (css-contain-2 §3).
-    pub const Contain = bitpack struct(u8) {
+    /// What `contain` keeps inside an element (css-contain-2 §3), and which
+    /// margins of its children `margin-trim` cuts at its own edges (css-box-4
+    /// §margin-trim).
+    pub const Contain = bitpack struct(u16) {
         size: Size = .none,
         layout: bool = false,
         paint: bool = false,
@@ -331,7 +333,9 @@ pub const RareLayout = struct {
         /// Whether what is inside it is neither drawn nor reached, as under
         /// `content-visibility: hidden` (css-contain-2 §using-cv-hidden).
         skips_contents: bool = false,
-        _: u1 = 0,
+        trims_start: bool = false,
+        trims_end: bool = false,
+        _: u7 = 0,
 
         pub const none: Contain = .{};
 
@@ -1884,6 +1888,9 @@ pub const LayoutScratch = struct {
     /// Whether an element of the tape ever had a negative margin above or below,
     /// for which `position.isLayered` looks only on a tape that has had one.
     may_overlap: bool = false,
+    /// Whether the sheet of the tape's window sets a `margin-trim`, for which
+    /// layout looks only then.
+    trims_margins: bool = false,
     /// Written by paint: whether a clip of the tape rounded its padding edge,
     /// which from then on paints and hit tests the tape in the order of its
     /// stacking contexts, as `markRoundClip` says.

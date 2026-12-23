@@ -52,7 +52,7 @@ pub const Kind = enum(u2) {
 /// What `a` and `b` contain together, the more of the two for the size, since
 /// `size` covers `inline-size`.
 pub fn both(a: Contain, b: Contain) Contain {
-    var result: Contain = @bitCast(@as(u8, @bitCast(a)) | @as(u8, @bitCast(b)));
+    var result: Contain = @bitCast(@as(u16, @bitCast(a)) | @as(u16, @bitCast(b)));
     result.size = if (@backingInt(a.size) > @backingInt(b.size)) a.size else b.size;
     return result;
 }
@@ -102,6 +102,32 @@ pub fn parseVisibility(sheet: *const Sheet, value: Sheet.Range) ?Contain {
     if (std.ascii.eqlIgnoreCase(word, "auto")) return .{ .layout = true, .paint = true, .style = true };
     if (std.ascii.eqlIgnoreCase(word, "hidden")) return .{ .size = .size, .layout = true, .paint = true, .style = true, .skips_contents = true };
     return null;
+}
+
+/// Which margins a value of `margin-trim` cuts: those at the start, those at
+/// the end, or both (css-box-4 §margin-trim).
+pub fn parseTrim(sheet: *const Sheet, value: Sheet.Range) ?Contain {
+    var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
+    const first = words.next() orelse return null;
+    const second = words.next();
+    if (words.next() != null or words.is_bad) return null;
+    if (second == null) {
+        if (std.ascii.eqlIgnoreCase(first, "none")) return .none;
+        if (std.ascii.eqlIgnoreCase(first, "block")) return .{ .trims_start = true, .trims_end = true };
+    }
+    var trim: Contain = .none;
+    for ([_]?[]const u8{ first, second }) |maybe_word| {
+        const word = maybe_word orelse continue;
+        const side: Contain = if (std.ascii.eqlIgnoreCase(word, "block-start"))
+            .{ .trims_start = true }
+        else if (std.ascii.eqlIgnoreCase(word, "block-end"))
+            .{ .trims_end = true }
+        else
+            return null;
+        if (side == trim) return null;
+        trim = both(trim, side);
+    }
+    return trim;
 }
 
 /// Whether it is a container that the container condition `wanted` can be

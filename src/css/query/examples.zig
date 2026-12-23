@@ -401,6 +401,19 @@ test "what contain and a container's type contain, css-contain-3 §contain-prope
     try testing.expectEqual(Contain.none, Container.both(.none, Container.Kind.normal.containment()));
 }
 
+test "which margins margin-trim cuts, css-box-4 §margin-trim" {
+    var sheet = try Sheet.parse(testing.allocator,
+        \\.a { margin-trim: none; margin-trim: block; margin-trim: block-start; margin-trim: block-end;
+        \\  margin-trim: BLOCK-END block-start; margin-trim: inline; margin-trim: block block-end;
+        \\  margin-trim: block-start block-start; margin-trim: none block-end; margin-trim: 0 }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    const Contain = @import("../../Tape.zig").RareLayout.Contain;
+    const block: Contain = .{ .trims_start = true, .trims_end = true };
+    const expected = [_]?Contain{ .none, block, .{ .trims_start = true }, .{ .trims_end = true }, block, null, null, null, null, null };
+    for (sheet.declarations, expected) |declaration, trim| try testing.expectEqual(trim, Container.parseTrim(&sheet, declaration.value));
+}
+
 /// Supports the properties named in `supported`, and every selector.
 const Decider = struct {
     supported: []const []const u8,
