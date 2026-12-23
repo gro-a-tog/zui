@@ -4957,6 +4957,35 @@ pub const PaddingCurve = struct {
     }
 };
 
+/// The far corner of the boxes in flow inside the element of clip `index`
+/// of `tape`, as far as no clip inside it cuts them, which add to its
+/// scrollable overflow (css-overflow-3 section 2.2).
+noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const clips = tape.clips.items;
+    const positions = if (tape.positionScratch()) |scratch|
+        if (scratch.records.items.len != 0 and scratch.outs.items.len != 0) scratch else null
+    else
+        null;
+    const end = ends[clips[index].node];
+    var far: geometry.Point = .{};
+    var next = index + 1;
+    var at = clips[index].node + 1;
+    while (at < end) {
+        if (positions) |scratch| if (scratch.positionOf(at).isOutOfFlow()) {
+            at = ends[at];
+            continue;
+        };
+        far.x = @max(far.x, rects[at].x + rects[at].w);
+        far.y = @max(far.y, rects[at].y + rects[at].h);
+        while (next < clips.len and clips[next].node < at) next += 1;
+        at = if (next < clips.len and clips[next].node == at) ends[at] else at + 1;
+    }
+    return far;
+}
+
 /// Measures clip `index` of `tape` from the last layout: the rectangle its
 /// run is cut by, which it returns, and for a scroll container, its
 /// content, within which it keeps its offset, and notes in `scene` that a
@@ -4986,6 +5015,14 @@ inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
             // clip.
             right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
             bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
+        }
+        // A child may be smaller than what it holds across the container's
+        // direction, where it fills the container.
+        if (clip.scroll.isHorizontal() or nodes.items(.layout)[n].direction == .row) {
+            @branchHint(.unlikely);
+            const far = farCornerInside(tape, index);
+            right = @max(right, far.x);
+            bottom = @max(bottom, far.y);
         }
         // So does an absolute box placed against the container or against
         // a box inside it (css-overflow-3 section 2.2).
@@ -7721,6 +7758,40 @@ test "a layer that blends paints in a group of its own inside a group that holds
     try testing.expectEqual(.close, records[i].groupOf().?.part);
     try testing.expectEqual(outer.index, records[i + 1].groupOf().?.index);
     try testing.expectEqual(.close, records[i + 1].groupOf().?.part);
+}
+
+/// A container 100 by 100 that scrolls both ways, with two children that fill
+/// it across. The first holds a box 300 wide, and the second, 40 high, a box
+/// that clips one of 900 and, `is_deep`, a box 200 high.
+const Overflowing = struct {
+    pub const Props = struct { is_deep: bool = false };
+
+    pub fn render(_: *Overflowing, ui: *Ui, props: Props) !void {
+        const list = ui.scroll(.{ .id = .named("list"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .scroll = .both });
+        defer ui.close(list);
+        const first = ui.open(.{ .width = .fill });
+        ui.close(ui.open(.{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 40 }, .background = blue }));
+        ui.close(first);
+        const second = ui.open(.{ .width = .fill, .height = .{ .fixed = 40 } });
+        defer ui.close(second);
+        const clip = ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 10 }, .clip = true });
+        ui.close(ui.open(.{ .width = .{ .fixed = 900 }, .height = .{ .fixed = 10 }, .background = red }));
+        ui.close(clip);
+        if (props.is_deep) ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 200 }, .background = red }));
+    }
+};
+
+test "a container scrolls to the end of what stands out of its children, and not of what a clip inside it cuts" {
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const list: Harness.Target = .{ .id = .named("list") };
+    const flat = try harness.openWindow(Overflowing, .{}, .{ .size = .{ .w = 200, .h = 200 } });
+    try flat.scroll(list, .{ .x = 1000, .y = 1000 });
+    try testing.expectEqual(Point{ .x = 200, .y = 0 }, try flat.scrollOffset(list));
+    const deep = try harness.openWindow(Overflowing, .{ .is_deep = true }, .{ .size = .{ .w = 200, .h = 200 } });
+    try deep.scroll(list, .{ .x = 1000, .y = 1000 });
+    try testing.expectEqual(Point{ .x = 200, .y = 150 }, try deep.scrollOffset(list));
 }
 
 /// A button that takes the box away, over a scroll container 100 high with

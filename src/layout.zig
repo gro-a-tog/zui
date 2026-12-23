@@ -2771,7 +2771,7 @@ fn Pass(
                         if (alignment == .stretch) rect.w = atLeast(rect.w, atMost(inner, fit.max));
                         if (rect.w > inner + wrap.tolerance) rect.w = atLeast(atMost(rect.w, atLeast(try pass.minContent(c), inner)), fit.min);
                     },
-                    .grow => rect.w = atLeast(rect.w, inner),
+                    .grow => rect.w = atLeast(inner, 0),
                     .percent => |fraction| rect.w = @max(fraction * inner, 0),
                 }
                 const free = @max(inner - rect.w, 0);
@@ -4205,7 +4205,7 @@ fn Pass(
                     .grow => if (has_auto)
                         measured
                     else
-                        @max(if (is_floored) measured else 0, columns.clampLimits(axis, flexbox, extra, bounds.inner, stretched)),
+                        @max(columns.clampLimits(axis, flexbox, extra, bounds.inner, stretched), 0),
                     .fit => |fit| if (alignment == .stretch and !has_auto) stretch: {
                         pass.markDefinite(axis, c);
                         break :stretch @max(if (is_floored) measured else fit.min, columns.clampLimits(axis, flexbox, extra, bounds.inner, @min(stretched, fit.max)));
@@ -5739,7 +5739,7 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
                     return true;
                 }
             },
-            .grow => extent.* = atLeast(extent.*, inner),
+            .grow => extent.* = atLeast(inner, 0),
             .percent => |fraction| extent.* = @max(fraction * inner, 0),
         }
         const free = @max(inner - extent.*, 0);
@@ -6233,7 +6233,7 @@ test "stretch leaves a fixed child alone and stops at a max" {
     }, tape);
 }
 
-test "growing and stretching across keep at least the content" {
+test "a child that grows is as large as its parent across it, and one that stretches keeps its content" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
     var box = fixed(100, 20);
@@ -6249,11 +6249,30 @@ test "growing and stretching across keep at least the content" {
 
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 100, .h = 20 },
-        .{ .x = 0, .y = 0, .w = 30, .h = 50 },
+        .{ .x = 0, .y = 0, .w = 30, .h = 20 },
         .{ .x = 0, .y = 0, .w = 30, .h = 50 },
         .{ .x = 30, .y = 0, .w = 30, .h = 40 },
         .{ .x = 30, .y = 0, .w = 30, .h = 40 },
     }, tape);
+}
+
+test "a row that grows across a column wraps at the column's width" {
+    const gpa = std.testing.allocator;
+    for ([_]style.Sizing{ .fill, .{ .percent = 1 }, .auto }) |width| {
+        var tape: Tape = .empty;
+        defer tape.deinit(gpa);
+        const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 } });
+        const row = try append(&tape, .box, root, .{ .direction = .row, .wrap = .wrap, .gap = 8, .line_gap = 8, .width = width });
+        for (0..3) |_| _ = try append(&tape, .box, row, fixed(130, 20));
+        _ = try runAsFlexbox(&tape, .{ .width = 800, .height = 600 });
+        try expectRects(&.{
+            .{ .w = 300, .h = 48 },
+            .{ .w = 300, .h = 48 },
+            .{ .w = 130, .h = 20 },
+            .{ .x = 138, .w = 130, .h = 20 },
+            .{ .y = 28, .w = 130, .h = 20 },
+        }, tape);
+    }
 }
 
 test "children that do not fit overflow" {
