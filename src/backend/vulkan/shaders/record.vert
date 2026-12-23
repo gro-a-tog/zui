@@ -78,7 +78,8 @@ layout(std430, set = 0, binding = 4) readonly buffer Planes {
 // Sprites: the atlas texel under the pixel.
 layout(location = 0) out vec2 texel;
 // Sprites: the centers of the first and the last texel of the source.
-// Inset shadows: the center and the half size of the border box. Styled
+// Inset shadows and outer ones that are cut: the center and the half size
+// of the border box. Styled
 // quads: the record's flags, which mark the corners to blend.
 layout(location = 1) flat out vec4 texel_bounds;
 // Quads: the center and the half size of the shape. Shadows: the center
@@ -108,7 +109,8 @@ layout(location = 7) flat out vec4 fill;
 layout(location = 8) flat out vec4 band;
 layout(location = 9) flat out uint record_kind;
 // Sprites: the atlas page. Inset shadows: 1 when the hole is blurred, and 0
-// when it is cut as a quad.
+// when it is cut as a quad. Outer shadows that are cut: 1 when they are
+// blurred, and 0 when they are drawn as a quad.
 layout(location = 10) flat out float layer;
 // Gradients: how far along the line the point is, as a share of the line.
 // It changes linearly across the rectangle, so each vertex works it out
@@ -142,6 +144,8 @@ const uint kind_inset = 7;
 const uint kind_corrected = 8;
 // An image with `scene.Record.nearest_flag` in its flags, likewise.
 const uint kind_nearest = 9;
+// A shadow with `scene.Record.outside_flag` in its flags, likewise.
+const uint kind_cut = 10;
 // The first kind of a pass of an effect group, as `Effects.zig` numbers
 // them.
 const uint kind_pass = 16u;
@@ -279,6 +283,8 @@ void main() {
     bool is_blurred = kind == kind_shadow && !is_inset && b.x != 0u && min(size.x, size.y) > 0.0;
     record_kind = kind == kind_shadow && !is_blurred ? kind_quad : kind;
     if (is_inset) record_kind = kind_inset;
+    bool is_cut = kind == kind_shadow && !is_inset && (flags & 4u) != 0u;
+    if (is_cut) record_kind = kind_cut;
     if (kind == kind_gradient && flags != 0u) record_kind = kind_ramp;
     if (kind == kind_quad && page != 0u) record_kind = kind_styled;
     if (kind == kind_glyph && (flags & 1u) != 0u) record_kind = kind_corrected;
@@ -389,6 +395,14 @@ void main() {
         float sigma = blurredShape(origin, size, vec4(a) * (frame.scale / fixed_steps), float(b.x) / fixed_steps);
         // Three standard deviations out, the alpha rounds to nothing.
         corner += (unit * 2.0 - 1.0) * ((3.0 * sigma + 0.5) / frame.scale);
+        layer = 1.0;
+    } else if (is_cut) {
+        vec2 half_size = size * (frame.scale * 0.5);
+        outer = vec4((origin + size * 0.5) * frame.scale, half_size);
+        radii = fitRadii(vec4(a) * (frame.scale / fixed_steps), 2.0 * half_size);
+        limits = vec2(coverageLimit(half_size), 0.0);
+        corner += (unit * 2.0 - 1.0) * (0.5 / frame.scale);
+        layer = 0.0;
     } else if (is_inset) {
         // The border box and its border, which cut the shadow to the
         // padding box as a quad's border surrounds it.
@@ -469,6 +483,20 @@ void main() {
         return;
     }
 
+    if (is_cut) {
+        // The box that casts the shadow, from the shadow's offset and spread,
+        // with its corners where a border's color and an end color would be.
+        float spread = uintBitsToFloat(b.w | (page << 16));
+        vec2 box_origin = origin + spread - vec2(signed16(b.y), signed16(b.z)) / inset_steps;
+        vec2 box_half = (size - 2.0 * spread) * (frame.scale * 0.5);
+        texel_bounds = vec4(box_origin * frame.scale + box_half, box_half);
+        uvec4 near = uvec4(round(border_color * 255.0));
+        uvec4 far = uvec4(round(end_color * 255.0));
+        vec4 corners = vec4(near.x | (near.y << 8), near.z | (near.w << 8), far.x | (far.y << 8), far.z | (far.w << 8));
+        fill_end = fitRadii(corners * (frame.scale / fixed_steps), 2.0 * box_half);
+        band = vec4(coverageLimit(box_half), 0.0, 0.0, 0.0);
+    }
+
     if (!is_projective) {
         gl_Position = vec4(corner / frame.viewport * 2.0 - 1.0, 0.0, 1.0);
         return;
@@ -488,7 +516,7 @@ void main() {
     vec2 exact = origin + unit * size;
     vec2 grown = exact;
     vec3 at = vec3(dot(map_x, vec3(exact, 1.0)), dot(map_y, vec3(exact, 1.0)), dot(map_w, vec3(exact, 1.0)));
-    bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled || is_blurred || is_inset;
+    bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled || is_blurred || is_inset || is_cut;
     // A corner behind the viewer has no screen to measure on, and the
     // rasterizer cuts the quad where w is zero.
     if (is_grown && at.z > 0.0) {

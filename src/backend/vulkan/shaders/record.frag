@@ -50,6 +50,8 @@ const uint kind_inset = 7;
 const uint kind_corrected = 8;
 // An image whose pixels take the texel nearest to them.
 const uint kind_nearest = 9;
+// An outer shadow that shows only outside the box that casts it.
+const uint kind_cut = 10;
 // The passes of an effect group, as `Effects.zig` numbers them.
 const uint kind_blur_across = 16u;
 const uint kind_blur_down = 17u;
@@ -372,6 +374,13 @@ vec4 sourceAt(vec2 at) {
     return textureLod(a8, vec3(at / vec2(textureSize(a8, 0).xy), 0.0), 0.0);
 }
 
+// Where a pass's source, mirrored at each of its edges, takes the texel for
+// `at`: the software renderer's `Edge.mirrored`.
+vec2 mirrored(vec2 at) {
+    vec2 from = mod(at - texel_bounds.xy, 2.0 * texel_bounds.zw);
+    return texel_bounds.xy + min(from, 2.0 * texel_bounds.zw - from);
+}
+
 // An estimate of the signed distance from a point to an ellipse, as the
 // software renderer measures one.
 float ellipseDistance(vec2 from_center, vec2 radii) {
@@ -381,11 +390,52 @@ float ellipseDistance(vec2 from_center, vec2 radii) {
     return k0 * (k0 - 1.0) / k1;
 }
 
+// How far `from`, from a corner of a traced edge into its box, is from the
+// corner's line, negative on the corner's side of it. The line is `count`
+// pieces from `first` in `planes`.
+float lineDistance(vec2 from, uint first, uint count) {
+    vec2 last = planes[first + count - 1u].zw;
+    bool is_cut = from.y < last.y && from.x < last.x;
+    float nearest = 1e30;
+    for (uint i = 0u; i < count; i++) {
+        vec4 piece = planes[first + i];
+        vec2 edge = piece.zw - piece.xy;
+        vec2 to = from - piece.xy;
+        float size = dot(edge, edge);
+        vec2 away = to - edge * (size > 0.0 ? clamp(dot(to, edge) / size, 0.0, 1.0) : 0.0);
+        nearest = min(nearest, dot(away, away));
+        if ((piece.y <= from.y) != (piece.w <= from.y) && from.x < piece.x + edge.x * to.y / edge.y) is_cut = !is_cut;
+    }
+    return is_cut ? -sqrt(nearest) : sqrt(nearest);
+}
+
+// How much of the pixel at `from_center` from the middle of a traced
+// edge's box the edge lets through, where `box` is the first vector of its
+// curve and `head` the second. `scene/contour.zig` measures the same.
+float tracedCoverage(vec4 box, vec4 head, vec2 from_center) {
+    bool is_outside = head.z > 0.5;
+    float share = 1.0;
+    if (is_outside) {
+        vec2 past = clamp(box.zw + from_center + 0.5, 0.0, 1.0) + clamp(box.zw - from_center + 0.5, 0.0, 1.0);
+        vec2 along = max(past - 1.0, vec2(0.0));
+        share = along.x * along.y;
+    }
+    uint at = uint(head.y + 0.5);
+    for (int corner = 0; corner < 4; corner++) {
+        vec4 cut = planes[at + uint(corner)];
+        vec2 from = box.zw - cornerSign(corner) * from_center;
+        if (cut.w == 0.0 || any(greaterThan(from, cut.xy + 1.0))) continue;
+        share *= clamp(0.5 + lineDistance(from, uint(cut.z + 0.5), uint(cut.w + 0.5)), 0.0, 1.0);
+    }
+    return is_outside ? 1.0 - share : share;
+}
+
 // How much of the pixel centered on `p`, in device pixels of the target,
 // the curves of the rounded clips that cut a flat record let through: the
 // `cuts.y` curves from `cuts.x` in `planes`, three vectors each, the
 // center and the half size of a padding box, then the radii of its corners
-// across and down, in the order of `radii`. Near a corner a curve lets
+// across and down, in the order of `radii`, or for a traced edge what
+// `tracedCoverage` reads. Near a corner a curve lets
 // through what the inner edge of its element's quad covers there, by the
 // distance `coverageNear` measures, and elsewhere all of the pixel, since
 // the scissor cuts its straight edges. `ClipCurve` in
@@ -398,6 +448,10 @@ float clipCoverage(vec2 p) {
         vec4 rx = planes[at + 1u];
         vec4 ry = planes[at + 2u];
         vec2 from_center = p - box.xy;
+        if (rx.x < 0.0) {
+            share *= tracedCoverage(box, rx, from_center);
+            continue;
+        }
         bool is_left = from_center.x < 0.0;
         bool is_top = from_center.y < 0.0;
         int near[3] = int[3](
@@ -553,6 +607,46 @@ float blendChannel(uint mode, float cb, float cs) {
     return cs;
 }
 
+// `SetLum` of compositing-1 §blendingnonseparable: the color moved to a
+// luminosity, and toward gray as far as that takes a channel out of range.
+float luminosityOf(vec3 c) {
+    return dot(c, vec3(0.3, 0.59, 0.11));
+}
+float saturationOf(vec3 c) {
+    return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+vec3 withLuminosity(vec3 c, float l) {
+    vec3 moved = c + (l - luminosityOf(c));
+    float low = min(moved.r, min(moved.g, moved.b));
+    float high = max(moved.r, max(moved.g, moved.b));
+    if (low < 0.0) moved = l + (moved - l) * (l / (l - low));
+    if (high > 1.0) moved = l + (moved - l) * ((1.0 - l) / (high - l));
+    return moved;
+}
+
+// `SetSat`: the color with its channels stretched to a saturation.
+vec3 withSaturation(vec3 c, float s) {
+    float range = saturationOf(c);
+    return range <= 0.0 ? vec3(0.0) : (c - min(c.r, min(c.g, c.b))) * (s / range);
+}
+
+// The blend function B(cb, cs) of compositing-1.
+vec3 blend(uint mode, vec3 cb, vec3 cs) {
+    if (mode == 12u) return withLuminosity(withSaturation(cs, saturationOf(cb)), luminosityOf(cb));
+    if (mode == 13u) return withLuminosity(withSaturation(cb, saturationOf(cs)), luminosityOf(cb));
+    if (mode == 14u) return withLuminosity(cs, luminosityOf(cb));
+    if (mode == 15u) return withLuminosity(cb, luminosityOf(cs));
+    return vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
+}
+
+// `source` added to `backdrop`, each channel held at 1, as the color that
+// drawn over the backdrop gives that sum.
+vec4 plusLighter(vec4 source, vec4 backdrop) {
+    vec4 sum = min(source + backdrop, vec4(1.0));
+    float alpha = backdrop.a < 1.0 ? (sum.a - backdrop.a) / (1.0 - backdrop.a) : 1.0;
+    return vec4(sum.rgb - backdrop.rgb * (1.0 - alpha), alpha);
+}
+
 // The style of side `side` of a styled quad, one less than
 // `style.BorderStyle`: 0 none, 1 hidden, 2 solid, 3 dashed, 4 dotted, 5
 // double, 6 groove, 7 ridge, 8 inset, 9 outset.
@@ -665,13 +759,15 @@ void main() {
             float deviation = widths.x / 64.0;
             int radius = int(ceil(3.0 * deviation));
             vec2 step_by = record_kind == kind_blur_across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+            bool mirrors = (uint(inner.x + 0.5) & 1u) != 0u;
             vec4 sum = vec4(0.0);
             float total = 0.0;
             for (int i = -radius; i <= radius; i++) {
                 float x = float(i);
                 float weight = exp(-(x * x) / (2.0 * deviation * deviation));
                 total += weight;
-                sum += sourceAt(at + step_by * x) * weight;
+                vec2 tap = at + step_by * x;
+                sum += sourceAt(mirrors ? mirrored(tap) : tap) * weight;
             }
             pixel = sum / total;
         } else if (record_kind == kind_color) {
@@ -696,8 +792,9 @@ void main() {
                 vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
                 vec3 cs = source.rgb / source.a;
                 vec3 cb = backdrop.a > 0.0 ? backdrop.rgb / backdrop.a : vec3(0.0);
-                vec3 mixed = vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
-                pixel = vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * mixed), source.a);
+                pixel = mode == 16u
+                    ? plusLighter(source, backdrop)
+                    : vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * blend(mode, cb, cs)), source.a);
             }
         } else if (record_kind == kind_picture) {
             // A picture of a view transition (`scene.Picture`): the source
@@ -718,9 +815,7 @@ void main() {
                 pixel = source;
             } else {
                 vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
-                vec4 sum = min(source + backdrop, vec4(1.0));
-                float alpha = backdrop.a < 1.0 ? (sum.a - backdrop.a) / (1.0 - backdrop.a) : 1.0;
-                pixel = vec4(sum.rgb - backdrop.rgb * (1.0 - alpha), alpha);
+                pixel = plusLighter(source, backdrop);
             }
         } else if (record_kind == kind_fold) {
             // A layer of a mask, read from the mask's home at `b.xy`, folded
@@ -743,14 +838,33 @@ void main() {
         } else if (record_kind == kind_drop) {
             // A drop shadow's first step: the source's alpha under the
             // pixel the shadow moves to this one, by `b.xy`, signed device
-            // pixels, in the pass's color.
-            vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
-            pixel = fill * sourceAt(at - offset).a;
+            // pixels, or, when `b.w` is set, where the three rows from
+            // `b.z` on in `planes` take this pixel, in the pass's color.
+            if (widths.w < 0.5) {
+                vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
+                pixel = fill * sourceAt(at - offset).a;
+            } else {
+                uint row = uint(widths.z + 0.5);
+                vec3 here = vec3(gl_FragCoord.xy, 1.0);
+                vec3 from = vec3(dot(planes[row].xyz, here), dot(planes[row + 1u].xyz, here), dot(planes[row + 2u].xyz, here));
+                if (from.z <= 0.0) {
+                    pixel = vec4(0.0);
+                } else {
+                    vec2 spot = from.xy / from.z - 0.5;
+                    vec2 first = floor(spot) + 0.5;
+                    vec2 part = spot - floor(spot);
+                    float top = mix(sourceAt(first).a, sourceAt(first + vec2(1.0, 0.0)).a, part.x);
+                    float bottom = mix(sourceAt(first + vec2(0.0, 1.0)).a, sourceAt(first + vec2(1.0, 1.0)).a, part.x);
+                    pixel = fill * mix(top, bottom, part.y);
+                }
+            }
         } else {
-            // A backdrop filter's picture, in place of what is behind it
-            // inside the element's rounded border box.
-            float covered = shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy);
-            pixel = vec4(sourceAt(at).rgb * covered, covered);
+            // A backdrop filter's picture inside the element's rounded
+            // border box, and inside its clip path, the shape before `b.x`,
+            // unless that is 0, faded by `b.z` of 65535.
+            float covered = shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy) * (1.0 - widths.z / 65535.0);
+            if (widths.x > 0.5) covered *= shapeCoverage(uint(widths.x + 0.5) - 1u, gl_FragCoord.xy);
+            pixel = sourceAt(at) * covered;
         }
         // A group's composite and its backdrop's picture are cut by the
         // curves around the group, which the renderer moved to where the
@@ -864,6 +978,24 @@ void main() {
         // `record.vert` says where each of the shadow's values is. In a
         // plane the blur is measured there.
         pixel = fill * blurredAlpha(at_pixel);
+    } else if (record_kind == kind_cut) {
+        // css-backgrounds-3 §shadow-shape: what of the shadow is outside the
+        // border box, which is in `texel_bounds` with its corners in
+        // `fill_end`.
+        vec2 from_box = at_pixel - texel_bounds.xy;
+        float box_coverage = is_projective
+            ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
+            : coverageNear(from_box, texel_bounds.zw, fill_end, fill_end, band.x);
+        float covered;
+        if (layer > 0.5) {
+            covered = blurredAlpha(at_pixel);
+        } else {
+            vec2 from_outer = at_pixel - outer.xy;
+            covered = is_projective
+                ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+                : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
+        }
+        pixel = fill * (covered * (1.0 - box_coverage));
     } else if (record_kind == kind_inset) {
         // css-backgrounds-3 §shadow-shape: the padding box less the hole,
         // blurred. The blur of what is outside the hole is one less the

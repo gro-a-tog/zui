@@ -20,6 +20,7 @@ const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const Paths = @import("path/Declared.zig");
+const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
 const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
@@ -820,7 +821,13 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend != .normal;
+        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+    }
+
+    /// Whether it makes the element a stacking context, as an effect that
+    /// is a group does and `isolation` too (compositing-1 §isolation).
+    pub fn isContext(effect: Effect) bool {
+        return effect.isGroup() or effect.blend == .isolate;
     }
 };
 
@@ -871,13 +878,16 @@ pub const Transform = struct {
     node: u32,
     /// The element's transform, about `origin`, or null for none.
     matrix: ?space.Mat4,
-    origin: style.Origin,
+    /// The whole transform where it takes shares of the element's box, of
+    /// which `matrix` holds the functions before the first.
+    sized: ?*const style.SizedTransform = null,
+    origin: style.Pivot,
     /// The style it is drawn with, which is `flat` for an element that clips
     /// or whose opacity is under one, whatever it declared, as CSS's
     /// grouping properties make it.
     style: style.TransformStyle,
     perspective: ?f32,
-    perspective_origin: style.Origin,
+    perspective_origin: style.Pivot,
     backface: style.BackfaceVisibility,
     /// How the element moves to new values of what it declares, which
     /// `animation` reads when the body that declares it ends.
@@ -920,13 +930,14 @@ pub const Transform = struct {
     /// What `box` declares for the element at `node`.
     pub fn init(node: u32, box: style.Box) Transform {
         const groups = box.isClip() or box.opacity != 1;
+        const lengths = box.lengths orelse &style.Lengths{};
         return .{
             .node = node,
             .matrix = box.transform,
-            .origin = box.transform_origin,
+            .origin = .init(box.transform_origin, lengths.transform_origin),
             .style = if (groups) .flat else box.transform_style,
             .perspective = box.perspective,
-            .perspective_origin = box.perspective_origin,
+            .perspective_origin = .init(box.perspective_origin, lengths.perspective_origin),
             .backface = box.backface_visibility,
             .transition = box.transition,
             .animation = box.animation,
@@ -1640,7 +1651,20 @@ fn writtenBy(comptime T: type) []const []const u8 {
 noinline fn isInPaddingCurveOf(tape: *const Tape, n: u32, point: geometry.Point) bool {
     const nodes = tape.nodes.slice();
     const look = &nodes.items(.paint)[n];
-    return @import("scene.zig").PaddingCurve.ofBox(nodes.items(.rect)[n], look.radius, look.border_widths).holds(point);
+    const rect = nodes.items(.rect)[n];
+    var radii = look.radius;
+    if (tape.contourOf(n)) |declared| {
+        const edge: contour.Edge = .init(rect, declared, radii, look.border_widths, nodes.items(.layout)[n].padding);
+        radii = edge.plainOf(rect, look.border_widths) orelse return edge.corners.holds(edge.widths, point);
+    }
+    return @import("scene.zig").PaddingCurve.ofBox(rect, radii, look.border_widths).holds(point);
+}
+
+/// The corners that element `n` declares past its radii, or null.
+pub fn contourOf(tape: *const Tape, n: u32) ?style.paint.Contour {
+    const found = tape.decorOf(n) orelse return null;
+    const images = tape.decors.items[found].effect.images orelse return null;
+    return images.contour;
 }
 
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
@@ -2018,7 +2042,10 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 
 /// Gives a tape one of whose clips rounds its padding edge a list of
 /// transforms, as `markTable` does, and sets `LayoutScratch.has_round_clip`,
-/// so that paint and the hit test take the tape out of the common walk.
+/// so that paint and the hit test take the tape out of the common walk. A
+/// tape with an element whose corners are a `style.paint.Contour` is marked
+/// too, since its paint cuts by curves as well, and one with an element
+/// that blends or isolates, whose stacking context draws into a texture.
 /// Out of line, as it runs once for a tape.
 pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
@@ -2026,8 +2053,8 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
     tape.layout_scratch.?.has_round_clip = true;
 }
 
-/// Whether a clip of `tape` rounded its padding edge in a paint, as
-/// `markRoundClip` says.
+/// Whether a clip of `tape` rounded its padding edge in a paint, or an
+/// element of it declares a contour, as `markRoundClip` says.
 pub fn hasRoundClip(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return scratch.has_round_clip;

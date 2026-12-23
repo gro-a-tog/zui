@@ -12,6 +12,7 @@ const zigimg = @import("zigimg");
 const geometry = @import("geometry.zig");
 const fit = @import("image/fit.zig");
 const trace = @import("trace.zig");
+const Orientation = @import("image/orientation.zig").Orientation;
 
 pub const Store = @import("image/Store.zig");
 pub const Handle = Store.Handle;
@@ -156,6 +157,15 @@ pub const DecodeError = error{
     InvalidData,
 } || Allocator.Error;
 
+/// Whether `decode` reads images of the MIME type `essence`, which compares
+/// without case, as `type()` of an `image-set()` names one.
+pub fn isDecoded(essence: []const u8) bool {
+    for ([_][]const u8{ "image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/jxl", "image/tiff", "image/qoi" }) |name| {
+        if (std.ascii.eqlIgnoreCase(essence, name)) return true;
+    }
+    return false;
+}
+
 /// Decodes an image file that is held in memory. The bytes say which format
 /// they are in: BMP, farbfeld, GIF, IFF, JPEG, JPEG XL, PAM, PBM, PCX, PGM,
 /// PNG, PPM, QOI, Sun raster, SGI, TGA, TIFF, WebP or XBM.
@@ -166,8 +176,34 @@ pub const DecodeError = error{
 /// a gibibyte, which is zigimg's limit, is `error.InvalidData`, and so is
 /// one with a broken frame.
 ///
+/// The picture is turned upright by the orientation its file's Exif data gives,
+/// as a browser shows it.
+///
 /// The caller owns the result and frees it with `Image.deinit`.
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
+    var decoded = try decodeStored(gpa, bytes);
+    errdefer decoded.deinit(gpa);
+    const orientation = Orientation.of(bytes);
+    if (orientation == .top_left) return decoded;
+    if (decoded.animation) |animation| {
+        for (animation.frames, 0..) |*frame, index| {
+            const turned = try orientation.turn(gpa, frame.pixels, decoded.width, decoded.height);
+            gpa.free(frame.pixels);
+            frame.pixels = turned;
+            if (index == 0) decoded.pixels = turned;
+        }
+    } else {
+        const turned = try orientation.turn(gpa, decoded.pixels, decoded.width, decoded.height);
+        gpa.free(decoded.pixels);
+        decoded.pixels = turned;
+    }
+    if (orientation.swapsSides()) std.mem.swap(u32, &decoded.width, &decoded.height);
+    return decoded;
+}
+
+/// Decodes an image file as `decode` does, with its rows and columns as the
+/// file keeps them, as `image-orientation: none` shows it.
+pub fn decodeStored(gpa: Allocator, bytes: []const u8) DecodeError!Image {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "image decode" });
     defer zone.end();
     zone.value(bytes.len);
@@ -743,4 +779,5 @@ test {
     _ = @import("image/held_test.zig");
     _ = @import("image/keyed_test.zig");
     _ = @import("image/test.zig");
+    _ = @import("image/orientation.zig");
 }

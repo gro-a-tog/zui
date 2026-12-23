@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const animation = @import("animation.zig");
+const contour = @import("scene/contour.zig");
 const Core = @import("Window.zig");
 const geometry = @import("geometry.zig");
 const Rect = geometry.Rect;
@@ -219,14 +220,27 @@ const Captured = struct {
     /// How many records the chunks hold, and how many chunks fade.
     records: u32 = 0,
     faded: u32 = 0,
+    /// How many curves cut the chunks, each counted once for each chunk.
+    curves: u32 = 0,
 };
 
 const Chunk = struct {
     records: []const Record,
     placement: Placement,
+    /// The curves that cut the records, the innermost one first.
+    curves: []const Curve = &.{},
     /// The opacity of the placement as a filter, for a run that the
     /// elements around its view fade, and nothing for any other.
     fade: []const style.Filter = &.{},
+};
+
+/// A curve that cuts copied records, in window coordinates, with the edge it
+/// cuts by when that is no padding edge.
+const Curve = struct {
+    record: Record,
+    shape: contour.Shape = undefined,
+    points: []const [2]f32 = &.{},
+    is_traced: bool = false,
 };
 
 /// An effect group that copied records name. In a type of its own, so
@@ -682,8 +696,44 @@ const Copier = struct {
             fade[0] = .{ .opacity = placement.opacity };
             captured.faded += 1;
         }
-        try captured.chunks.append(arena, .{ .records = copies[0..len], .placement = placement, .fade = fade });
+        const curves = if (copier.scene.extras.curves) try copier.curvesOf(item.placement) else &.{};
+        try captured.chunks.append(arena, .{ .records = copies[0..len], .placement = placement, .curves = curves, .fade = fade });
         captured.records += len;
+        captured.curves += @intCast(curves.len);
+    }
+
+    /// The curves that cut `placement`, the innermost one first, with a copy
+    /// of each traced edge, which the next paint of its segment replaces.
+    fn curvesOf(copier: *Copier, placement: u32) Allocator.Error![]const Curve {
+        const scene = copier.scene;
+        const arena = copier.arena;
+        var curves: std.ArrayList(Curve) = .empty;
+        var at = scene.placement_curves.items[placement];
+        while (at != scenes.Curve.none) {
+            const curve = scene.curves.items[at];
+            at = curve.parent;
+            if (curve.traced == scenes.Curve.none) {
+                var record = curve.quad();
+                record.end_color = Record.curve_mark;
+                try curves.append(arena, .{ .record = record });
+                continue;
+            }
+            const traces = &scene.contours.items[curve.traced];
+            var shape = traces.shapes.items[curve.edge];
+            var points: std.ArrayList([2]f32) = .empty;
+            for (&shape.cuts) |*cut| {
+                const line = traces.points.items[cut.first..][0..cut.len];
+                cut.first = @intCast(points.items.len);
+                try points.appendSlice(arena, line);
+            }
+            try curves.append(arena, .{
+                .record = .contour(curve.rect, 0, curve.stamp, curve.is_outside != 0),
+                .shape = shape,
+                .points = points.items,
+                .is_traced = true,
+            });
+        }
+        return curves.items;
     }
 };
 
@@ -930,8 +980,8 @@ fn write(core: *Core, transition: *Transition) Allocator.Error!void {
         }
         for (shownOf(transition, group, g)) |shown| {
             const captured = shown orelse continue;
-            record_count += 2 + captured.records + 2 * captured.faded;
-            run_count += captured.chunks.items.len;
+            record_count += 2 + captured.records + captured.curves + 2 * captured.faded;
+            run_count += captured.chunks.items.len + captured.curves;
             effect_count += 1 + captured.faded;
         }
     }
@@ -943,6 +993,7 @@ fn write(core: *Core, transition: *Transition) Allocator.Error!void {
     try refill(Record, records, gpa, record_count);
     try refill(scenes.Segment.Clip, runs, gpa, run_count);
     try refill(scenes.Group, effects, gpa, effect_count);
+    if (scene.contours.items.len > transition.segment) scene.contours.items[transition.segment].clearRetainingCapacity();
     for (transition.old_groups.items) |kept| push(scenes.Group, effects, kept.group);
     for (transition.new_groups.items) |kept| push(scenes.Group, effects, kept.group);
     for (groups, 0..) |*group, g| {
@@ -960,6 +1011,21 @@ fn write(core: *Core, transition: *Transition) Allocator.Error!void {
             push(Record, records, .group(picture, ink, .open));
             for (captured.chunks.items) |chunk| {
                 const placement = chunk.placement;
+                const first_run = runs.items.len;
+                var c = chunk.curves.len;
+                while (c > 0) {
+                    c -= 1;
+                    push(scenes.Segment.Clip, runs, .{
+                        .first = @intCast(records.items.len),
+                        .end = undefined,
+                        .first_child = 0,
+                        .end_child = 0,
+                        .end_clip = undefined,
+                        .origin = .{},
+                        .rect = .{ .w = scene.viewport.w, .h = scene.viewport.h },
+                    });
+                    push(Record, records, try placeCurve(scene, gpa, transition.segment, &chunk.curves[c]));
+                }
                 const first: u32 = @intCast(records.items.len);
                 const faded: u32 = @intCast(effects.items.len);
                 const box: Rect = .{ .x = placement.clip.x - placement.offset.x, .y = placement.clip.y - placement.offset.y, .w = placement.clip.w, .h = placement.clip.h };
@@ -980,6 +1046,10 @@ fn write(core: *Core, transition: *Transition) Allocator.Error!void {
                     .origin = placement.offset,
                     .rect = placement.clip,
                 });
+                for (runs.items[first_run..][0..chunk.curves.len]) |*run| {
+                    run.end = @intCast(records.items.len);
+                    run.end_clip = @intCast(runs.items.len);
+                }
             }
             push(Record, records, .group(picture, ink, .close));
         }
@@ -987,6 +1057,23 @@ fn write(core: *Core, transition: *Transition) Allocator.Error!void {
     }
     segment.bounds = .{ .w = scene.viewport.w, .h = scene.viewport.h };
     segment.generation +%= 1;
+}
+
+/// The record that starts a run of segment `index` cut by `curve`, whose
+/// traced edge the segment then keeps.
+fn placeCurve(scene: *scenes.Scene, gpa: Allocator, index: u32, curve: *const Curve) Allocator.Error!Record {
+    if (!curve.is_traced) return curve.record;
+    if (scene.contours.items.len <= index) try scene.contours.appendNTimes(gpa, .{}, index + 1 - scene.contours.items.len);
+    const traces = &scene.contours.items[index];
+    var shape = curve.shape;
+    for (&shape.cuts) |*cut| cut.first += @intCast(traces.points.items.len);
+    try traces.points.appendSlice(gpa, curve.points);
+    try traces.shapes.append(gpa, shape);
+    var record = curve.record;
+    const edge: u32 = @intCast(traces.shapes.items.len - 1);
+    record.a[0] = @truncate(edge);
+    record.a[1] = @truncate(edge >> 16);
+    return record;
 }
 
 /// Empties `list` and gives it room for `count` items, by hand as

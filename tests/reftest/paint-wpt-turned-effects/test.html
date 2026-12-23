@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* An effect of an element that a transform moves, in the upper row, and of
+   elements inside one, in the lower: a clip path, a blur, a color filter, a
+   mask, a blend mode and a drop shadow turn with the element. */
+.page { padding: 20px 14px; gap: 40px; width: 400px; height: 300px; background: linear-gradient(#fde68a 50%, #bfdbfe 50%) }
+.row { flex-direction: row; gap: 14px }
+.turned { transform: translate(6px, 20px) rotate(90deg); transform-origin: 50% 50% }
+.tile { width: 50px; height: 60px; background: linear-gradient(90deg, #dc2626 50%, #1d4ed8 50%) }
+.cut { clip-path: inset(0px 0px 30px 10px) }
+.soft { filter: blur(3px) }
+.dark { filter: invert(1) }
+.faded { mask-image: linear-gradient(90deg, #000000, transparent) }
+.mixed { mix-blend-mode: difference }
+.cast { filter: drop-shadow(6px 4px 0 #16a34a) }
+.half { transform: rotate(180deg) }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="tile turned cut"></div>
+    <div class="tile turned soft"></div>
+    <div class="tile turned dark"></div>
+    <div class="tile turned faded"></div>
+    <div class="tile turned mixed"></div>
+    <div class="tile turned cast"></div>
+  </div>
+  <div class="row half">
+    <div class="tile cut"></div>
+    <div class="tile soft"></div>
+    <div class="tile dark"></div>
+    <div class="tile faded"></div>
+    <div class="tile mixed"></div>
+    <div class="tile cast"></div>
+  </div>
+</div>

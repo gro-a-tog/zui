@@ -24,16 +24,20 @@ const blue: Color = .rgb(0x0000ff);
 
 const ramp = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = blue } } } }, .clip = .text }};
 
-/// A box whose gradient clips to its text, inside a page with `opacity`.
+/// A box whose gradient clips to its text, inside a page with `opacity`,
+/// and below it a box with a transform when `has_turned`.
 const Clipped = struct {
-    pub const Props = struct { opacity: f32 = 1 };
+    pub const Props = struct { opacity: f32 = 1, has_turned: bool = false };
 
     pub fn render(_: *Clipped, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .opacity = props.opacity });
         defer ui.close(root);
-        const box = ui.open(.{ .backgrounds = &ramp });
-        defer ui.close(box);
-        ui.write("A B", .{ .size = 20, .color = .transparent });
+        {
+            const box = ui.open(.{ .backgrounds = &ramp });
+            defer ui.close(box);
+            ui.write("A B", .{ .size = 20, .color = .transparent });
+        }
+        if (props.has_turned) ui.close(ui.open(.{ .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = blue, .transform = .translation(.{ .x = 30, .y = 0, .z = 0 }) }));
     }
 };
 
@@ -60,6 +64,16 @@ test "a gradient clipped to the text shows inside its glyphs and nowhere else in
     try expectPixel(&window, 25, 7, .rgb(0x2600d9));
     try expectPixel(&window, 15, 7, white);
     try expectPixel(&window, 5, 17, white);
+}
+
+test "a gradient clipped to the text shows beside an element that a transform moves" {
+    var window: Window = try .init(testing.allocator, testing.io, Clipped, .{ .has_turned = true }, .{ .size = .{ .w = 40, .h = 24 } });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    try expectPixel(&window, 5, 7, .rgb(0xd0002f));
+    try expectPixel(&window, 15, 7, white);
+    try expectPixel(&window, 32, 22, blue);
 }
 
 test "an opacity around a gradient clipped to the text fades it once" {
