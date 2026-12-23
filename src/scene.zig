@@ -2198,39 +2198,57 @@ noinline fn paintPositioned(
 /// its text painted, of the size and at the place WebKit's
 /// `RenderListMarker` gives the bullet of disc, circle and square, which
 /// css-counter-styles-3 §6.1 lets a user agent draw. A tape with bullets
-/// has a list of transforms, so only `paintPositioned` calls it, and a
-/// tape that transforms an element shows the bullets' glyphs.
+/// has a list of transforms, so only `paintPositioned` and `paintSpatial`
+/// call it.
 noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, index: u32) @TypeOf(system.*).Error!void {
     const bullets = tape.bullets orelse return;
     const segment = &scene.segments.items[index];
-    const records = segment.records.items;
-    const nodes = tape.nodes.slice();
     for (bullets.items) |bullet| {
-        const n = bullet.node;
-        if (n >= nodes.len or nodes.items(.kind)[n] != .text) continue;
-        const run = tape.texts.items[nodes.items(.payload)[n]];
-        if (run.first_record >= run.end_record or run.end_record > records.len) continue;
-        const glyph = records[run.first_record];
-        if (glyph.kind != .glyph) continue;
-        const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
-        const box = nodes.items(.parent)[n];
-        const rect = nodes.items(.rect)[box];
-        // An outside marker hangs before its item's border box, and an
-        // inside one stands in it.
-        const item = nodes.items(.rect)[nodes.items(.parent)[box]];
-        const reads_left = run.bidi.direction == .right_to_left;
-        const drawn = bulletRecord(bullet.shape, .{
-            .rect = rect,
-            .text = nodes.items(.rect)[n],
-            .is_inside = if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5,
-            .reads_left = reads_left,
-            .metrics = metrics,
-            .scale = scene.scale,
-        }, glyph.color);
-        records[run.first_record] = drawn;
-        for (records[run.first_record + 1 .. run.end_record]) |*record| record.* = .quad(.{ .rect = .{ .x = drawn.rect.x, .y = drawn.rect.y, .w = 0, .h = 0 } });
-        segment.bounds = hull(segment.bounds, drawn.rect);
+        const drawn = try paintBullet(scene, gpa, system, tape, segment.records.items, bullet) orelse continue;
+        segment.bounds = hull(segment.bounds, drawn);
     }
+}
+
+/// Draws the text `n` of `tape`, whose records are in the plane segment
+/// `held`, as the bullet it is, if it is one, before it forgets its records.
+noinline fn paintHeldBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, held: *Segment, n: u32) @TypeOf(system.*).Error!void {
+    const bullets = tape.bullets.?.items;
+    const found = std.sort.binarySearch(Tape.Bullet, bullets, n, struct {
+        fn order(node: u32, bullet: Tape.Bullet) std.math.Order {
+            return std.math.order(node, bullet.node);
+        }
+    }.order) orelse return;
+    _ = try paintBullet(scene, gpa, system, tape, held.records.items, bullets[found]);
+}
+
+/// Puts the shape of `bullet` in the place of its glyphs in `records`, and
+/// returns what it draws, or null when its text painted none.
+fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, records: []Record, bullet: Tape.Bullet) @TypeOf(system.*).Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const n = bullet.node;
+    if (n >= nodes.len or nodes.items(.kind)[n] != .text) return null;
+    const run = tape.texts.items[nodes.items(.payload)[n]];
+    if (run.first_record >= run.end_record or run.end_record > records.len) return null;
+    const glyph = records[run.first_record];
+    if (glyph.kind != .glyph) return null;
+    const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
+    const box = nodes.items(.parent)[n];
+    const rect = nodes.items(.rect)[box];
+    // An outside marker hangs before its item's border box, and an
+    // inside one stands in it.
+    const item = nodes.items(.rect)[nodes.items(.parent)[box]];
+    const reads_left = run.bidi.direction == .right_to_left;
+    const drawn = bulletRecord(bullet.shape, .{
+        .rect = rect,
+        .text = nodes.items(.rect)[n],
+        .is_inside = if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5,
+        .reads_left = reads_left,
+        .metrics = metrics,
+        .scale = scene.scale,
+    }, glyph.color);
+    records[run.first_record] = drawn;
+    for (records[run.first_record + 1 .. run.end_record]) |*record| record.* = .quad(.{ .rect = .{ .x = drawn.rect.x, .y = drawn.rect.y, .w = 0, .h = 0 } });
+    return drawn.rect;
 }
 
 /// Where a bullet goes: its `::marker` box, the box's text, whether the
@@ -3178,6 +3196,7 @@ fn paintHeldStep(
     switch (step.kind) {
         .own => {
             _ = try paintOwn(false, scene, gpa, system, frame, tape, held, segments, step.index, step.alpha);
+            if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, held, step.index);
             forgetHeld(tape, step.index);
         },
         .open => {
@@ -7414,6 +7433,10 @@ noinline fn paintSpatial(
     } else {
         try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     }
+    if (tape.bullets != null) {
+        try paintBullets(scene, gpa, system, tape, index);
+        scene.spatial.items[index].flat_bounds = scene.segments.items[index].bounds;
+    }
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
@@ -7753,6 +7776,7 @@ inline fn paintContent(
         .text => {
             const drawn = try paintLaidText(scene, gpa, system, frame, tape, out, @intCast(n));
             if (is_held) {
+                if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, out, @intCast(n));
                 const run = &tape.texts.items[nodes.items(.payload)[n]];
                 run.first_record = 0;
                 run.end_record = 0;
