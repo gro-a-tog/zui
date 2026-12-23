@@ -117,6 +117,9 @@ pub const Plan = struct {
     /// Whether it has a margin, a border or padding on its left or its right,
     /// as the cascade said when it first styled it.
     has_edges: []bool,
+    /// Whether it draws the lines of `text-decoration`, as the cascade said
+    /// when it first styled it.
+    is_decorating: []bool,
     /// What the lists of a declaration live in.
     arena: Allocator,
 
@@ -139,6 +142,8 @@ pub const Plan = struct {
         @memset(has_block_part, false);
         const has_edges = try arena.alloc(bool, n);
         @memset(has_edges, false);
+        const is_decorating = try arena.alloc(bool, n);
+        @memset(is_decorating, false);
         for (boxes, displays, 0..) |*box, *display, i| {
             const node: Document.Index = @intCast(i);
             box.* = .{};
@@ -151,7 +156,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_edges = has_edges, .arena = arena };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -185,8 +190,11 @@ pub const Plan = struct {
             const node: Document.Index = @intCast(i);
             if (plan.page.document.kind(node) != .element) continue;
             is_known.* = true;
-            // An element of `display: contents` has no box to have them.
-            plan.has_edges[i] = plan.displays[i].outer != .contents and hasEdges(&try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node }));
+            // An element of `display: contents` has no box to have either.
+            if (plan.displays[i].outer != .contents) {
+                plan.has_edges[i] = hasEdges(&try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node }));
+                plan.is_decorating[i] = isDecorating(&core.views.items(.tape)[0], tape_node);
+            }
             if (plan.isBroken(node)) is_changed = true;
         }
         return is_changed;
@@ -239,6 +247,14 @@ fn hasEdges(computed: anytype) bool {
     const lengths = [_]f32{ computed.border_widths.left, computed.border_widths.right, computed.padding.left, computed.padding.right };
     for (lengths) |length| if (length != 0) return true;
     return !std.meta.eql(computed.margin_left, .zero) or !std.meta.eql(computed.margin_right, .zero);
+}
+
+/// Whether the element at `node` of `tape` draws lines across the text inside
+/// it.
+fn isDecorating(tape: *const Tape, node: u32) bool {
+    const decor = tape.decorOf(node) orelse return false;
+    const index = tape.decors.items[decor].effect.text_decoration;
+    return index != 0 and !std.meta.eql(tape.decorations.?.entries.items[index - 1].declared.line, .none);
 }
 
 /// The `white-space-collapse` that the cascade of `core`'s last frame gave
@@ -465,9 +481,12 @@ const Walk = struct {
     /// displays it as.
     fn openBroken(walk: *Walk, node: Document.Index, part: ?Part) Tape.Node {
         // A positioned one stays the containing block of its blocks, which its
-        // offset moves too.
+        // offset moves too, and one that draws lines draws them across the
+        // text of its blocks (css-text-decor-4 §2), as no element without a
+        // box does.
         const own = walk.plan.boxes[node];
-        const box = if (!walk.plan.displays[node].is_offset) own.with(.{ .display = .contents }) else own.with(.{
+        const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node];
+        const box = if (!has_box) own.with(.{ .display = .contents }) else own.with(.{
             .display = .block,
             .margin = .{},
             .padding = .{},

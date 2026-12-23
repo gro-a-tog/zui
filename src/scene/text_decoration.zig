@@ -422,7 +422,7 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
     // device pixel.
     const thickness: f32 = switch (declared.thickness) {
         .auto => auto,
-        .from_font => if (span.metrics.underline_thickness > 0) span.metrics.underline_thickness else auto,
+        .from_font => if (span.metrics.underline_thickness > 0) @round(span.metrics.underline_thickness) else auto,
         .length => |length| @round(length * span.scale),
         .percent => |share| @round(share * span.size),
         .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
@@ -994,6 +994,7 @@ test "lines go where WebKitGTK 2.54 puts them for Inter" {
         .{ .kind = .underline, .size = 14, .baseline = 20, .ascent = 14, .declared = .{ .thickness = .{ .length = 0.2 } }, .placed = .{ .top = 21, .thickness = 1 } },
         .{ .kind = .underline, .size = 20, .baseline = 20, .ascent = 19, .declared = .{ .thickness = .{ .sum = .{ .px = 2, .percent = 0.1 } } }, .inherited = .{ .underline_offset = .{ .sum = .{ .px = -4, .percent = 0.5 } } }, .placed = .{ .top = 26, .thickness = 4 } },
         .{ .kind = .underline, .size = 14, .baseline = 290, .ascent = 14, .declared = .{ .thickness = .{ .length = 3 } }, .inherited = .{ .underline_offset = .{ .length = 3 } }, .placed = .{ .top = 293, .thickness = 3 } },
+        .{ .kind = .underline, .size = 20, .baseline = 20, .ascent = 19, .declared = .{ .thickness = .from_font }, .placed = .{ .top = 21, .thickness = 1 } },
         .{ .kind = .underline, .size = 14, .baseline = 20, .ascent = 14, .inherited = .{ .underline_position = .from_font }, .placed = .{ .top = 22, .thickness = 1 } },
         .{ .kind = .overline, .size = 14, .baseline = 83, .ascent = 14, .declared = .{ .thickness = .{ .length = 3 } }, .placed = .{ .top = 67, .thickness = 3 } },
         .{ .kind = .overline, .size = 20, .baseline = 200, .ascent = 19, .placed = .{ .top = 181, .thickness = 2 } },
