@@ -215,10 +215,11 @@ def make(sha, short, patch, video):
     if archive.wait() != 0:
         raise SystemExit(f"compare.py: git archive {sha} failed")
     # What the checkout has fetched is not fetched again, and a package that
-    # only this machine has is found.
+    # only this machine has is found. The files are links and the directory
+    # is not, since a build leaves the package it runs in by "../..".
     packages = os.path.join(ROOT, "zig-pkg")
     os.makedirs(packages, exist_ok=True)
-    os.symlink(packages, os.path.join(tree, "zig-pkg"))
+    shutil.copytree(packages, os.path.join(tree, "zig-pkg"), symlinks=True, copy_function=os.link)
     # The tree lies inside the checkout, and git apply run inside a
     # repository skips, without a word, each path outside the directory it
     # runs in. With the repository out of its reach it patches the tree.
