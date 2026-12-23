@@ -758,6 +758,9 @@ pub const Lines = struct {
     /// line, by its width, and at each break where one may (css-text-3 §8.2).
     start_hang: f32 = 0,
     hangs: std.ArrayList(hanging.Hang) = .empty,
+    /// The inline boxes inside which no line ends that has another place to
+    /// end (css-text-4 §5.2).
+    avoids: std.ArrayList(Avoid) = .empty,
     ellipsis_width: f32 = 0,
     overflow_width: f32 = 0,
     /// The room before the string of `text-overflow` beside each class of
@@ -844,6 +847,7 @@ pub const Lines = struct {
         lines.row_gaps.deinit(gpa);
         lines.gaps.deinit(gpa);
         lines.hangs.deinit(gpa);
+        lines.avoids.deinit(gpa);
         lines.first_boxes.deinit(gpa);
         lines.float_sizes.deinit(gpa);
         lines.own.deinit(gpa);
@@ -2305,7 +2309,7 @@ const Wraps = struct {
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
         return .{
-            .is_wrapped = !wrapping.isNone() or lines.has_after_solidus or lines.hangs.items.len != 0,
+            .is_wrapped = !wrapping.isNone() or lines.has_after_solidus or lines.hangs.items.len != 0 or lines.avoids.items.len != 0,
             .uses_emergency = usesEmergency(wrapping, limit),
             .moves = wrapping.mode != .nowrap and (wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks)),
             .most = lines.mostLines(),
@@ -2355,11 +2359,12 @@ const Hyphen = struct {
     breaks: []const wrap.Break = &.{},
     /// The marks that hang at a break in its place.
     hangs: []const hanging.Hang = &.{},
+    avoids: []const Avoid = &.{},
 
     fn of(lines: *const Lines, content: Content) Hyphen {
         const hangs = lines.hangs.items;
-        if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{ .glyphs = content.glyphs, .hangs = hangs };
-        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs };
+        if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{ .glyphs = content.glyphs, .hangs = hangs, .avoids = lines.avoids.items };
+        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs, .avoids = lines.avoids.items };
     }
 
     /// The room the hyphen takes at the end of a line that `b` ends: its
@@ -2372,6 +2377,28 @@ const Hyphen = struct {
         if (b.kind == .hyphen) return hyphen.width;
         const cluster = hyphen.glyphs[b.glyph].cluster;
         return if (std.mem.endsWith(u8, hyphen.text[0..cluster], soft_hyphen)) hyphen.width else 0;
+    }
+
+    /// The break of `breaks` before `end` that ends a line from glyph `first`
+    /// and pen `x`, in place of `at`, where a box avoids a break inside it: one
+    /// inside the fewest such boxes that leaves the line within `room`, and of
+    /// those the one that ranks first and stands last. Out of line, as few
+    /// lines hold such a box.
+    noinline fn outermost(hyphen: Hyphen, breaks: []const wrap.Break, first: u32, end: usize, x: f32, room: f32, at: usize) usize {
+        if (breaks[at].kind == .emergency) return at;
+        var best = at;
+        var least = Avoid.countAround(hyphen.avoids, breaks[at].glyph);
+        var i = end;
+        while (i > 0 and breaks[i - 1].glyph > first) {
+            i -= 1;
+            const b = breaks[i];
+            if (b.kind == .emergency or b.content_end + hyphen.after(b) - x > room + wrap.tolerance) continue;
+            const count = Avoid.countAround(hyphen.avoids, b.glyph);
+            if (count > least or (count == least and !(breaks[best].kind == .after_solidus and b.kind != .after_solidus))) continue;
+            best = i;
+            least = count;
+        }
+        return best;
     }
 
     /// Whether the break that a line ending before glyph `end` ends at is
@@ -2397,6 +2424,19 @@ const Hyphen = struct {
         if (width == 0) return;
         line.mark = .hyphen;
         line.width += width;
+    }
+};
+
+/// The glyphs of an inline box that avoids a break inside it.
+pub const Avoid = struct {
+    first: u32,
+    end: u32,
+
+    /// How many of `avoids` a break before `glyph` is inside.
+    fn countAround(avoids: []const Avoid, glyph: u32) u32 {
+        var count: u32 = 0;
+        for (avoids) |box| count += @intFromBool(box.first < glyph and glyph < box.end);
+        return count;
     }
 };
 
@@ -2429,10 +2469,11 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
         if (b.kind == .emergency and !uses_emergency) continue;
         const mark = if (is_end and ending.last != null) ending.room else hyphen.after(b);
         if (b.content_end + mark - x > room + wrap.tolerance) {
-            if (candidate orelse after_solidus orelse emergency) |at| {
+            if (candidate orelse after_solidus orelse emergency) |last| {
                 // The content after a soft hyphen may fit where the
                 // hyphen does not.
                 if (!is_end and mark != 0 and b.content_end - x <= room + wrap.tolerance) continue;
+                const at = if (hyphen.avoids.len == 0) last else hyphen.outermost(breaks, first, i, x, room, last);
                 const found = breaks[at];
                 out.appendAssumeCapacity(started(first, found.glyph, x, @max(0, found.content_end - x), true));
                 first = found.glyph;
@@ -2592,11 +2633,12 @@ const Cutter = struct {
             const mark = hyphen.after(b);
             if (b.content_end + mark - cutter.x > limit + wrap.tolerance) {
                 const found: ?usize = if (cutter.candidate != null) cutter.candidate_index else cutter.after_solidus orelse cutter.emergency;
-                if (found) |at| {
+                if (found) |last| {
                     if (mark != 0 and b.content_end - cutter.x <= limit + wrap.tolerance) {
                         cutter.index += 1;
                         continue;
                     }
+                    const at = if (hyphen.avoids.len == 0) last else hyphen.outermost(cutter.breaks, cutter.first, cutter.index, cutter.x, limit, last);
                     const end = cutter.breaks[at];
                     const line = started(cutter.first, end.glyph, cutter.x, @max(0, end.content_end - cutter.x), true);
                     cutter.first = end.glyph;
@@ -3531,6 +3573,8 @@ pub const Scratch = struct {
     /// each text of the paragraph being built keeps then.
     is_trimming: bool = false,
     cuts: std.ArrayList(text.white_space_trim.Cut) = .empty,
+    /// Whether one of `alignments` ever had a `wrap-inside` of `avoid`.
+    has_avoids: bool = false,
     /// Whether a paragraph ever cut its lines at another width than layout
     /// asked it for, as `Kept.flow_width` has it.
     has_flow_widths: bool = false,
@@ -3865,6 +3909,23 @@ pub const Scratch = struct {
         return scratch.alignments.items[found].unicode_bidi;
     }
 
+    /// Notes which rare properties `record`, one of `alignments`, sets.
+    pub fn noteAlignment(scratch: *Scratch, record: Tape.InlineAlign) void {
+        if (record.white_space_trim != text.white_space_trim.Trim.none) scratch.is_trimming = true;
+        if (record.wrap_inside == .avoid) scratch.has_avoids = true;
+    }
+
+    /// Keeps in the lines of paragraph `p` the glyphs of each of its inline
+    /// boxes that avoids a break inside. Out of line, as few boxes do.
+    pub noinline fn gatherAvoids(scratch: *Scratch, p: u32) Allocator.Error!void {
+        const kept = &scratch.kept.items[p];
+        const node = scratch.declared.items[p].node;
+        for (kept.shaped.boxes.items[1..]) |box| {
+            const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node + box.element, orderAlignment) orelse continue;
+            if (scratch.alignments.items[found].wrap_inside == .avoid) try kept.lines.avoids.append(scratch.gpa, .{ .first = box.first, .end = box.end });
+        }
+    }
+
     /// The `white-space-trim` of element `node`.
     pub fn trimOf(scratch: *const Scratch, node: u32) text.white_space_trim.Trim {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .none;
@@ -3872,12 +3933,12 @@ pub const Scratch = struct {
     }
 
     /// What element `node` declared of its place on its line, its vertical
-    /// alignment, its embedding and its trim, as one number for a
-    /// paragraph's inputs, 0 when it declared none.
+    /// alignment, its embedding, its trim and its `wrap-inside`, as one number
+    /// for a paragraph's inputs, 0 when it declared none.
     pub fn placeOf(scratch: *const Scratch, node: u32) u32 {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return 0;
         const record = scratch.alignments.items[found];
-        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 24);
+        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 24) | (@as(u32, @backingInt(record.wrap_inside)) << 31);
     }
 
     /// The paragraph whose lines hold element `n` of `tape`, which is inside

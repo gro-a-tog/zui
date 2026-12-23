@@ -1234,6 +1234,7 @@ test {
     _ = @import("text/spacing_test.zig");
     _ = @import("text/clamp_test.zig");
     _ = @import("text/hanging_test.zig");
+    _ = @import("text/wrap_inside_test.zig");
     _ = @import("text/white_space_test.zig");
     _ = spacing;
     _ = transform;

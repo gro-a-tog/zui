@@ -493,6 +493,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
     .{ .property = "word-break", .target = .box, .fields = &.{} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
+    .{ .property = "wrap-inside", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
 };
 

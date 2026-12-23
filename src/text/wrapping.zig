@@ -107,6 +107,13 @@ pub const LineBreak = enum(u3) {
     anywhere,
 };
 
+/// css-text-4's `wrap-inside`, for an inline box.
+pub const Inside = enum(u1) {
+    auto,
+    /// A line ends inside the box only where it has no other place to end.
+    avoid,
+};
+
 /// css-text-3's `hyphens`.
 pub const Hyphens = enum(u2) {
     /// How zui breaks with no sheet: after a soft hyphen, with no hyphen

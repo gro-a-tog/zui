@@ -713,6 +713,7 @@ pub const Property = enum(u8) {
     block_ellipsis,
     continues,
     white_space_trim,
+    wrap_inside,
     text_emphasis_style,
     text_emphasis_color,
     text_emphasis_position,
@@ -1204,6 +1205,7 @@ pub const Value = union(enum) {
     block_ellipsis: ?*const text_wrap.text_overflow.Side,
     continues: ?text_wrap.Continue,
     white_space_trim: ?text.white_space_trim.Trim,
+    wrap_inside: ?text_wrap.Inside,
     text_emphasis_style: ?*const text.emphasis.Mark,
     text_emphasis_color: ?Emphasis.Tint,
     text_emphasis_position: ?text.emphasis.Position,
@@ -1282,78 +1284,79 @@ pub const Value = union(enum) {
     /// The kind of value that a field of type `T` takes.
     fn kindOf(comptime T: type) std.meta.Tag(Value) {
         const kinds = .{
-            .{ style.Direction, .direction },                           .{ style.AlignMain, .align_main },
-            .{ style.AlignCross, .align_cross },                        .{ style.Sizing, .sizing },
-            .{ geometry.Edges, .edges },                                .{ f32, .length },
-            .{ Color, .color },                                         .{ ?style.Gradient, .gradient },
-            .{ geometry.Corners, .corners },                            .{ ?style.Shadow, .shadow },
-            .{ classes.Display, .display },                             .{ bool, .flag },
-            .{ style.FlexWrap, .wrap },                                 .{ style.AlignContent, .align_content },
-            .{ style.AlignSelf, .align_self },                          .{ style.Basis, .basis },
-            .{ i32, .integer },                                         .{ style.Length, .size },
-            .{ style.BoxSizing, .box_sizing },                          .{ classes.Tracks, .tracks },
-            .{ []const []const u8, .areas },                            .{ []const grid.TrackSize, .track_sizes },
-            .{ classes.AutoFlow, .auto_flow },                          .{ grid.SelfAlignment, .self_alignment },
-            .{ grid.ContentAlignment, .content_alignment },             .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                                  .{ style.Origin, .origin },
-            .{ style.TransformStyle, .transform_style },                .{ ?f32, .distance },
-            .{ style.BackfaceVisibility, .backface },                   .{ classes.Overflow, .overflow },
-            .{ style.Position, .position },                             .{ ?i32, .level },
-            .{ style.BorderStyle, .border_style },                      .{ ?Color, .side_color },
-            .{ []const style.Background, .layers },                     .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes },           .{ []const style.paint.Position, .positions },
-            .{ []const classes.Repeats, .repeats },                     .{ []const style.paint.BoxEdge, .box_edges },
-            .{ ?*const style.ClipPath, .clip_path },                    .{ []const style.Filter, .filters },
-            .{ ?*const style.Images, .image_group },                    .{ style.Blend, .blend },
-            .{ []const style.paint.Attachment, .attachments },          .{ []const style.Blend, .blends },
-            .{ []const style.Distance, .distances },                    .{ []const style.paint.MaskMode, .mask_modes },
-            .{ []const style.paint.Composite, .composites },            .{ style.paint.Image, .image },
-            .{ classes.Slice, .slice },                                 .{ classes.ImageWidths, .image_widths },
-            .{ classes.ImageRepeats, .image_repeats },                  .{ style.paint.MaskMode, .mask_mode },
-            .{ ?pictures.Fit, .fit },                                   .{ ?pictures.Position, .object_position },
-            .{ ?style.paint.Rendering, .rendering },                    .{ style.Float, .float },
-            .{ style.Clear, .clear },                                   .{ style.Cursor, .cursor },
-            .{ inline_layout.TextAlign, .text_align },                  .{ inline_layout.VerticalAlign, .vertical_align },
-            .{ Size, .extent },                                         .{ style.TableLayout, .table_layout },
-            .{ style.BorderCollapse, .border_collapse },                .{ style.BorderSpacing, .spacing },
-            .{ style.CaptionSide, .caption_side },                      .{ style.EmptyCells, .empty_cells },
-            .{ text.bidi.UnicodeBidi, .unicode_bidi },                  .{ style.Distance, .gap },
-            .{ []const style.Shadow, .shadows },                        .{ style.text_decoration.Lines, .decoration_lines },
-            .{ style.text_decoration.LineStyle, .decoration_style },    .{ style.text_decoration.Thickness, .decoration_thickness },
-            .{ ?style.text_decoration.Offset, .underline_offset },      .{ ?style.text_decoration.UnderlinePosition, .underline_position },
-            .{ ?style.text_decoration.SkipInk, .skip_ink },             .{ ?[]const text_shadow.Shadow, .text_shadows },
-            .{ ?style.Distance, .word_spacing },                        .{ ?style.text_spacing.Indent, .text_indent },
-            .{ ?style.text_spacing.TabSize, .tab_size },                .{ ?style.text_spacing.Transform, .text_transform },
-            .{ ?text.Family, .font_family },                            .{ ?fonts.Slant, .font_style },
-            .{ ?text.Stretch, .font_stretch },                          .{ ?fonts.Settings, .font_feature_settings },
-            .{ ?fonts.Ligatures, .font_variant_ligatures },             .{ ?text.Features.Caps, .font_variant_caps },
-            .{ ?fonts.Numeric, .font_variant_numeric },                 .{ ?fonts.EastAsian, .font_variant_east_asian },
-            .{ ?text.Features.Position, .font_variant_position },       .{ ?text.Features.Kerning, .font_kerning },
-            .{ ?text.Synthesis, .font_synthesis },                      .{ ?fonts.Alternates, .font_variant_alternates },
-            .{ ?text.Features.Emoji, .font_variant_emoji },             .{ ?style.Translate, .translate },
-            .{ ?text_wrap.Collapse, .white_space_collapse },            .{ ?text_wrap.Mode, .text_wrap_mode },
-            .{ ?text_wrap.Style, .text_wrap_style },                    .{ ?text_wrap.OverflowWrap, .overflow_wrap },
-            .{ ?text_wrap.WordBreak, .word_break },                     .{ ?text_wrap.LineBreak, .line_break },
-            .{ ?text_wrap.Hyphens, .hyphens },                          .{ ?text_wrap.AlignLast, .text_align_last },
-            .{ ?text_wrap.Justify, .text_justify },                     .{ ?text_wrap.Overflow, .text_overflow },
-            .{ ?text_wrap.Clamp, .line_clamp },                         .{ ?classes.BoxOrient, .box_orient },
-            .{ ?style.Rotate, .rotate },                                .{ ?style.Scale, .scale },
-            .{ style.TransformBox, .transform_box },                    .{ ?*const style.Offset.Path, .offset_path },
-            .{ style.Offset.Rotation, .offset_rotate },                 .{ ?style.paint.Position, .offset_anchor },
-            .{ ?style.Visibility, .visibility },                        .{ style.Mixed(style.Length), .mixed },
-            .{ style.Mixed(style.Basis), .mixed_basis },                .{ Padding, .padding },
-            .{ Ratio, .ratio },                                         .{ scrollbar.Width, .scrollbar_width },
-            .{ ?scrollbar.Colors, .scrollbar_colors },                  .{ scrollbar.Gutter, .scrollbar_gutter },
-            .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },      .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
-            .{ scroll.Behavior, .scroll_behavior },                     .{ scroll.Overscroll, .overscroll },
-            .{ scroll.SnapType, .snap_type },                           .{ scroll.SnapAlign, .snap_align },
-            .{ scroll.snap.Stop, .snap_stop },                          .{ ?text.LanguageSystem, .font_language_override },
-            .{ style.ClipMargin.Side, .clip_margin },                   .{ ?text.white_space_trim.Trim, .white_space_trim },
-            .{ style.text_decoration.Inset, .decoration_inset },        .{ ?*const OverflowSides, .text_overflow_strings },
-            .{ ?*const text.emphasis.Mark, .text_emphasis_style },      .{ ?Emphasis.Tint, .text_emphasis_color },
-            .{ ?text.autospace.Autospace, .text_autospace },            .{ ?text.emphasis.Position, .text_emphasis_position },
-            .{ ?text.emphasis.Skip, .text_emphasis_skip },              .{ ?text_wrap.Continue, .continues },
-            .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis }, .{ ?style.text_spacing.Hanging, .hanging_punctuation },
+            .{ style.Direction, .direction },                        .{ style.AlignMain, .align_main },
+            .{ style.AlignCross, .align_cross },                     .{ style.Sizing, .sizing },
+            .{ geometry.Edges, .edges },                             .{ f32, .length },
+            .{ Color, .color },                                      .{ ?style.Gradient, .gradient },
+            .{ geometry.Corners, .corners },                         .{ ?style.Shadow, .shadow },
+            .{ classes.Display, .display },                          .{ bool, .flag },
+            .{ style.FlexWrap, .wrap },                              .{ style.AlignContent, .align_content },
+            .{ style.AlignSelf, .align_self },                       .{ style.Basis, .basis },
+            .{ i32, .integer },                                      .{ style.Length, .size },
+            .{ style.BoxSizing, .box_sizing },                       .{ classes.Tracks, .tracks },
+            .{ []const []const u8, .areas },                         .{ []const grid.TrackSize, .track_sizes },
+            .{ classes.AutoFlow, .auto_flow },                       .{ grid.SelfAlignment, .self_alignment },
+            .{ grid.ContentAlignment, .content_alignment },          .{ grid.Line, .line },
+            .{ ?space.Mat4, .matrix },                               .{ style.Origin, .origin },
+            .{ style.TransformStyle, .transform_style },             .{ ?f32, .distance },
+            .{ style.BackfaceVisibility, .backface },                .{ classes.Overflow, .overflow },
+            .{ style.Position, .position },                          .{ ?i32, .level },
+            .{ style.BorderStyle, .border_style },                   .{ ?Color, .side_color },
+            .{ []const style.Background, .layers },                  .{ []const style.paint.Image, .images },
+            .{ []const style.paint.LayerSize, .layer_sizes },        .{ []const style.paint.Position, .positions },
+            .{ []const classes.Repeats, .repeats },                  .{ []const style.paint.BoxEdge, .box_edges },
+            .{ ?*const style.ClipPath, .clip_path },                 .{ []const style.Filter, .filters },
+            .{ ?*const style.Images, .image_group },                 .{ style.Blend, .blend },
+            .{ []const style.paint.Attachment, .attachments },       .{ []const style.Blend, .blends },
+            .{ []const style.Distance, .distances },                 .{ []const style.paint.MaskMode, .mask_modes },
+            .{ []const style.paint.Composite, .composites },         .{ style.paint.Image, .image },
+            .{ classes.Slice, .slice },                              .{ classes.ImageWidths, .image_widths },
+            .{ classes.ImageRepeats, .image_repeats },               .{ style.paint.MaskMode, .mask_mode },
+            .{ ?pictures.Fit, .fit },                                .{ ?pictures.Position, .object_position },
+            .{ ?style.paint.Rendering, .rendering },                 .{ style.Float, .float },
+            .{ style.Clear, .clear },                                .{ style.Cursor, .cursor },
+            .{ inline_layout.TextAlign, .text_align },               .{ inline_layout.VerticalAlign, .vertical_align },
+            .{ Size, .extent },                                      .{ style.TableLayout, .table_layout },
+            .{ style.BorderCollapse, .border_collapse },             .{ style.BorderSpacing, .spacing },
+            .{ style.CaptionSide, .caption_side },                   .{ style.EmptyCells, .empty_cells },
+            .{ text.bidi.UnicodeBidi, .unicode_bidi },               .{ style.Distance, .gap },
+            .{ []const style.Shadow, .shadows },                     .{ style.text_decoration.Lines, .decoration_lines },
+            .{ style.text_decoration.LineStyle, .decoration_style }, .{ style.text_decoration.Thickness, .decoration_thickness },
+            .{ ?style.text_decoration.Offset, .underline_offset },   .{ ?style.text_decoration.UnderlinePosition, .underline_position },
+            .{ ?style.text_decoration.SkipInk, .skip_ink },          .{ ?[]const text_shadow.Shadow, .text_shadows },
+            .{ ?style.Distance, .word_spacing },                     .{ ?style.text_spacing.Indent, .text_indent },
+            .{ ?style.text_spacing.TabSize, .tab_size },             .{ ?style.text_spacing.Transform, .text_transform },
+            .{ ?text.Family, .font_family },                         .{ ?fonts.Slant, .font_style },
+            .{ ?text.Stretch, .font_stretch },                       .{ ?fonts.Settings, .font_feature_settings },
+            .{ ?fonts.Ligatures, .font_variant_ligatures },          .{ ?text.Features.Caps, .font_variant_caps },
+            .{ ?fonts.Numeric, .font_variant_numeric },              .{ ?fonts.EastAsian, .font_variant_east_asian },
+            .{ ?text.Features.Position, .font_variant_position },    .{ ?text.Features.Kerning, .font_kerning },
+            .{ ?text.Synthesis, .font_synthesis },                   .{ ?fonts.Alternates, .font_variant_alternates },
+            .{ ?text.Features.Emoji, .font_variant_emoji },          .{ ?style.Translate, .translate },
+            .{ ?text_wrap.Collapse, .white_space_collapse },         .{ ?text_wrap.Mode, .text_wrap_mode },
+            .{ ?text_wrap.Style, .text_wrap_style },                 .{ ?text_wrap.OverflowWrap, .overflow_wrap },
+            .{ ?text_wrap.WordBreak, .word_break },                  .{ ?text_wrap.LineBreak, .line_break },
+            .{ ?text_wrap.Hyphens, .hyphens },                       .{ ?text_wrap.AlignLast, .text_align_last },
+            .{ ?text_wrap.Justify, .text_justify },                  .{ ?text_wrap.Overflow, .text_overflow },
+            .{ ?text_wrap.Clamp, .line_clamp },                      .{ ?classes.BoxOrient, .box_orient },
+            .{ ?style.Rotate, .rotate },                             .{ ?style.Scale, .scale },
+            .{ style.TransformBox, .transform_box },                 .{ ?*const style.Offset.Path, .offset_path },
+            .{ style.Offset.Rotation, .offset_rotate },              .{ ?style.paint.Position, .offset_anchor },
+            .{ ?style.Visibility, .visibility },                     .{ style.Mixed(style.Length), .mixed },
+            .{ style.Mixed(style.Basis), .mixed_basis },             .{ Padding, .padding },
+            .{ Ratio, .ratio },                                      .{ scrollbar.Width, .scrollbar_width },
+            .{ ?scrollbar.Colors, .scrollbar_colors },               .{ scrollbar.Gutter, .scrollbar_gutter },
+            .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },   .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
+            .{ scroll.Behavior, .scroll_behavior },                  .{ scroll.Overscroll, .overscroll },
+            .{ scroll.SnapType, .snap_type },                        .{ scroll.SnapAlign, .snap_align },
+            .{ scroll.snap.Stop, .snap_stop },                       .{ ?text.LanguageSystem, .font_language_override },
+            .{ style.ClipMargin.Side, .clip_margin },                .{ ?text.white_space_trim.Trim, .white_space_trim },
+            .{ ?text_wrap.Inside, .wrap_inside },                    .{ style.text_decoration.Inset, .decoration_inset },
+            .{ ?*const OverflowSides, .text_overflow_strings },      .{ ?*const text.emphasis.Mark, .text_emphasis_style },
+            .{ ?Emphasis.Tint, .text_emphasis_color },               .{ ?text.autospace.Autospace, .text_autospace },
+            .{ ?text.emphasis.Position, .text_emphasis_position },   .{ ?text.emphasis.Skip, .text_emphasis_skip },
+            .{ ?text_wrap.Continue, .continues },                    .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
+            .{ ?style.text_spacing.Hanging, .hanging_punctuation },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1882,7 +1885,7 @@ pub const Records = struct {
     fn eqlInlineAlign(a: ?*const Tape.InlineAlign, b: ?*const Tape.InlineAlign) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi and x.white_space_trim == y.white_space_trim;
+        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi and x.white_space_trim == y.white_space_trim and x.wrap_inside == y.wrap_inside;
     }
 
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
@@ -2066,7 +2069,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => s.getText(property),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim => s.getWrap(property),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => s.getEmphasis(property),
         else => unreachable,
     };
@@ -2091,7 +2094,7 @@ fn getText(s: *const Style, property: Property) Value {
 fn getWrap(s: *const Style, property: Property) Value {
     const group = (s.text_spacing orelse return .inherit).text_wrap orelse return .inherit;
     return switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2103,7 +2106,7 @@ fn getWrap(s: *const Style, property: Property) Value {
 /// `setText` sets one of the spacing group.
 noinline fn setWrap(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim => |tag| {
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(.text_wrap) and field == null) return;
             var group = s.rare(.text_wrap).*;
@@ -2296,7 +2299,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
         inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
         // A part is known here, so that it reads its side as directly as a
@@ -2349,7 +2352,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             try s.setRare(arena, .layers, group);
         },
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => try s.setText(arena, property, value),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim => try s.setWrap(arena, property, value),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
@@ -2784,12 +2787,16 @@ noinline fn keepClipMargin(s: *const Style, bars: *const Scrollbars, records: *R
 }
 
 /// Adds to `records`, the next ones of the element at `node`, what the
-/// `white-space-trim` of this style discards beside and inside it.
+/// `white-space-trim` of this style discards beside and inside it, and its
+/// `wrap-inside`.
 pub noinline fn trimRecords(s: *const Style, records: *Records, arena: Allocator, node: u32) Allocator.Error!void {
-    const trim = s.rare(.text_wrap).white_space_trim orelse return;
+    const group = s.rare(.text_wrap);
+    const trim = group.white_space_trim orelse text.white_space_trim.Trim.none;
+    const wrap_inside = group.wrap_inside orelse .auto;
     var record: Tape.InlineAlign = if (records.inline_align) |found| found.* else .{ .node = node };
-    if (trim == record.white_space_trim) return;
+    if (trim == record.white_space_trim and wrap_inside == record.wrap_inside) return;
     record.white_space_trim = trim;
+    record.wrap_inside = wrap_inside;
     records.inline_align = try Records.copyOne(arena, record);
 }
 
@@ -2926,7 +2933,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         const found = if (tape.paragraphScratch()) |paragraphs| find(Tape.InlineAlign, paragraphs.alignments.items, node) else null;
         if (found) |i| {
             tape.paragraphScratch().?.alignments.items[i] = record;
-            if (record.white_space_trim != text.white_space_trim.Trim.none) tape.paragraphScratch().?.is_trimming = true;
+            tape.paragraphScratch().?.noteAlignment(record);
         } else {
             try tape.appendInlineAlign(gpa, record);
             moveIntoPlace(Tape.InlineAlign, tape.paragraphScratch().?.alignments.items);

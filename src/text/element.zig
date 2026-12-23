@@ -1602,6 +1602,8 @@ fn buildParagraph(
         kept.lines.hangs.clearRetainingCapacity();
         if (hanging.isOn(tape)) try hanging.gather(own_gpa, tape, paragraphs, p);
     }
+    kept.lines.avoids.clearRetainingCapacity();
+    if (paragraphs.has_avoids) try paragraphs.gatherAvoids(p);
 }
 
 /// Keeps in the content of paragraph `p` each tab of a run that a sheet
@@ -2262,10 +2264,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.lines.has_ideographs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
     // Content with a break after a solidus takes the rare path, whose
     // cutters rank it below the others, and so does a first line whose look
-    // changes the metrics of its boxes, a box held by its right edge, and a
-    // mark that hangs.
+    // changes the metrics of its boxes, a box held by its right edge, a mark
+    // that hangs, and a box that avoids a break inside.
     kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
-    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0) kept.lines.is_rare = true;
+    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0 or kept.lines.avoids.items.len != 0) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();

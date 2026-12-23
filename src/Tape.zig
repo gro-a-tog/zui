@@ -592,6 +592,8 @@ pub const InlineAlign = struct {
     /// The `white-space-trim` of an inline box, an atomic inline or a
     /// paragraph.
     white_space_trim: text.white_space_trim.Trim = .none,
+    /// The `wrap-inside` of an inline box.
+    wrap_inside: style.text_wrap.Inside = .auto,
 };
 
 /// The `max_lines` of a paragraph's anchor. No text asks for that many
@@ -2145,7 +2147,7 @@ pub fn appendParagraph(tape: *Tape, gpa: Allocator, record: Paragraph) Allocator
 /// Keeps the vertical alignment an element inside a paragraph declared.
 pub fn appendInlineAlign(tape: *Tape, gpa: Allocator, record: InlineAlign) Allocator.Error!void {
     const paragraphs = try tape.ensureParagraphScratch(gpa);
-    if (record.white_space_trim != text.white_space_trim.Trim.none) paragraphs.is_trimming = true;
+    paragraphs.noteAlignment(record);
     const alignments = &paragraphs.alignments;
     // A second alignment for the same element goes over the first.
     if (alignments.items.len != 0 and alignments.items[alignments.items.len - 1].node == record.node) {

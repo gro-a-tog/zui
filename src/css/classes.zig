@@ -650,6 +650,7 @@ pub const Longhands = struct {
     block_ellipsis: ?*const text_wrap.text_overflow.Side = null,
     continues: ?text_wrap.Continue = null,
     white_space_trim: ?text.white_space_trim.Trim = null,
+    wrap_inside: ?text_wrap.Inside = null,
     text_emphasis_style: ?*const text.emphasis.Mark = null,
     text_emphasis_color: ?EmphasisTint = null,
     text_emphasis_position: ?text.emphasis.Position = null,
@@ -724,7 +725,7 @@ pub const Longhands = struct {
         .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
         .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
         .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
-        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,
+        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .wrap_inside,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2658,6 +2659,8 @@ const Builder = struct {
             setLonghand(entry, .white_space_trim, trim, at);
         } else if (eql(u8, property, "white-space-trim")) {
             setLonghand(entry, .white_space_trim, values.whiteSpaceTrim() orelse return false, at);
+        } else if (eql(u8, property, "wrap-inside")) {
+            setLonghand(entry, .wrap_inside, values.keyword(text_wrap.Inside, &.{ .{ "auto", .auto }, .{ "avoid", .avoid } }) orelse return false, at);
         } else if (eql(u8, property, "white-space-collapse")) {
             setLonghand(entry, .white_space_collapse, values.keyword(text_wrap.Collapse, &collapse_names) orelse return false, at);
         } else if (eql(u8, property, "text-wrap-mode")) {
@@ -3913,6 +3916,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-box-edge", &[_]Longhands.Name{.text_box_edge} },
     .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode, .white_space_trim } },
     .{ "white-space-trim", &[_]Longhands.Name{.white_space_trim} },
+    .{ "wrap-inside", &[_]Longhands.Name{.wrap_inside} },
     .{ "white-space-collapse", &[_]Longhands.Name{.white_space_collapse} },
     .{ "text-wrap", &[_]Longhands.Name{ .text_wrap_mode, .text_wrap_style } },
     .{ "text-wrap-mode", &[_]Longhands.Name{.text_wrap_mode} },

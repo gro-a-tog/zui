@@ -33,6 +33,8 @@ block_ellipsis: ?*const text_wrap.text_overflow.Side = null,
 continues: ?text_wrap.Continue = null,
 /// Null is `none`: it acts on the element's own box and no text takes it.
 white_space_trim: ?Trim = null,
+/// Null is `auto`: it acts on the element's own box too.
+wrap_inside: ?text_wrap.Inside = null,
 /// `-webkit-box-orient`, which no element hands down and the cascade reads
 /// alone, in `Style.settleBox`.
 box_orient: ?classes.BoxOrient = null,
