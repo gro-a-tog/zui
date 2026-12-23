@@ -19,6 +19,7 @@ const css_grid = @import("layout/grid.zig");
 const css_position = @import("layout/position.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
+const Extreme = inline_layout.Extreme;
 const phantom = @import("layout/phantom.zig");
 const margin_trim = @import("layout/margin_trim.zig");
 const wrap = @import("text/wrap.zig");
@@ -3873,29 +3874,6 @@ fn Pass(
             }
         }
 
-        /// Which width of its content an element is measured at.
-        const Extreme = enum {
-            least,
-            largest,
-
-            /// The width that a text is asked its size at.
-            fn room(extreme: Extreme) ?f32 {
-                return switch (extreme) {
-                    .least => 0,
-                    .largest => null,
-                };
-            }
-
-            /// Where the size measured at it is: `minContent` leaves it in the
-            /// position of the element, and the pass going up in its extent.
-            fn of(extreme: Extreme, rect: *const geometry.Rect) f32 {
-                return switch (extreme) {
-                    .least => rect.x,
-                    .largest => rect.w,
-                };
-            }
-        };
-
         /// The width of element `n`, which was measured `width` wide, with the
         /// widest line of its texts as wide as it is. The size of a paragraph
         /// rounds up to a device pixel, and the columns of a table do not, or
@@ -4641,7 +4619,7 @@ fn runParagraphs(
 
     const copy = &paragraphs.copy;
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .scratch = tape.layout_scratch.?, .copy = copy };
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .scratch = tape.layout_scratch.?, .copy = copy, .has_parts = has_parts };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     const floats = tape.layout_scratch.?.floats;
@@ -4652,6 +4630,9 @@ fn runParagraphs(
     // is laid out again with none, as the whole copy is, which happens on
     // the frame it leaves the last context with a float.
     if (floats != null and dropUnasked(paragraphs)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    // A paragraph asked for its least width the first time answered with the
+    // atomic inlines as they were sized.
+    if (has_parts and try findExtremes(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // A float or an atomic inline sized in another width than its
     // paragraph's is sized again in that width, and the copy laid out again.
     if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
@@ -4771,8 +4752,10 @@ fn sizeFloats(
         if (reset != at) {
             if (current) |done| {
                 if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
+                done.is_least_asked = false;
             }
             current = kept;
+            kept.atomic_extremes.clearRetainingCapacity();
             kept.is_float_met = true;
             met = 0;
             met_atomics = 0;
@@ -4794,12 +4777,16 @@ fn sizeFloats(
         const counted = if (is_float) &met else &met_atomics;
         if (counted.* >= list.len or list[counted.*] != offset) kept.is_shaped = false;
         counted.* += 1;
+        const has_extremes = !is_float and kept.is_least_asked;
+        const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, kept, scale, context, leafSize) else null;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
+        if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(kept.float_extents.items[offset - 1].w));
         if (!std.meta.eql(had, kept.float_extents.items[offset - 1])) kept.is_shaped = false;
         if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
     }
     if (current) |done| {
         if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
+        done.is_least_asked = false;
     }
     // A paragraph whose floats and atomic inlines the walk met none of has
     // lost them all.
@@ -4891,10 +4878,8 @@ fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
 
 /// Lays out float or atomic inline `n` of the paragraph at element
 /// `paragraph` as a part of its own, for `sizeFloats`, in the width that
-/// `kept.part_limit` gives the paragraph's content box: a percent width is
-/// of it, and a width that fits its content shrinks to fit it, as CSS 2.2
-/// sections 10.3.5 and 10.3.9 have it, never below the part's least width.
-/// A percent height is of `kept.part_height`, or `auto` where that is infinite.
+/// `kept.part_limit` gives the paragraph's content box, and keeps its size
+/// and where it put each element.
 fn sizeFloat(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -4906,6 +4891,90 @@ fn sizeFloat(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
+    kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, kept, kept.part_limit, scale, context, leafSize);
+    for (paragraphs.float_part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+}
+
+/// The least and the most width that atomic inline `n` of a paragraph takes,
+/// with a percent of its margins and its padding as 0 (css-sizing-3 §5.2.1), or
+/// null for one that no width of the paragraph changes. The texts inside it
+/// are left cut for its most, so `sizeFloat` lays it out again.
+noinline fn extremesOf(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    n: u32,
+    kept: *const inline_layout.Kept,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!?inline_layout.Extremes {
+    const unbounded = std.math.inf(f32);
+    switch (tape.nodes.items(.layout)[n].width) {
+        .fit => {},
+        .fixed => {
+            const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return null;
+            const record = &tape.rare_layouts.items[found];
+            if (record.margin.left != .percent and record.margin.right != .percent and !record.has_padding_share) return null;
+            return .initFill((try sizePartIn(Error, paragraphs, tape, n, kept, unbounded, scale, context, leafSize)).w);
+        },
+        else => return null,
+    }
+    var extremes: inline_layout.Extremes = .initUndefined();
+    for (std.enums.values(Extreme)) |extreme| {
+        const size = try sizePartIn(Error, paragraphs, tape, n, kept, extreme.room() orelse unbounded, scale, context, leafSize);
+        extremes.set(extreme, size.w);
+    }
+    return extremes;
+}
+
+/// Fills in `Kept.atomic_extremes` of each paragraph asked for its least width
+/// that does not have them, and returns whether one of its atomic inlines goes
+/// narrower or wider than it was sized. The parts share the layout scratch of
+/// the tape, so the copy lays out again after that.
+fn findExtremes(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!bool {
+    var has_changed = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (!kept.lacksExtremes()) continue;
+        kept.atomic_extremes.clearRetainingCapacity();
+        for (kept.atomics.items) |offset| {
+            const n = found.node + offset;
+            const own = kept.sizes.items[offset - 1].w;
+            const extremes = try extremesOf(Error, paragraphs, tape, n, kept, scale, context, leafSize);
+            try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(own));
+            const both = extremes orelse continue;
+            try sizeFloat(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
+            if (both.get(.least) != own or both.get(.largest) != own) has_changed = true;
+        }
+    }
+    return has_changed;
+}
+
+/// Lays out float or atomic inline `n` of a paragraph as a part of its own, in
+/// `paragraphs.float_part`, where the content box of the paragraph is `limit`
+/// wide, and returns the size of its margin box: a percent width is of
+/// `limit`, and a width that fits its content shrinks to fit it, as CSS 2.2
+/// sections 10.3.5 and 10.3.9 have it, never below the part's least width. A
+/// percent height is of `kept.part_height`, or `auto` where that is infinite.
+fn sizePartIn(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    n: u32,
+    kept: *const inline_layout.Kept,
+    limit: f32,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
     const gpa = paragraphs.gpa;
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[n];
@@ -4952,14 +5021,11 @@ fn sizeFloat(
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
     const leaf: Leaf = floatLeaf(Error, context, leafSize, n);
     if (std.math.isFinite(kept.part_height)) holdPart(part, tape.layout_scratch.?, kept.part_height);
-    const limit = kept.part_limit;
     const space: Space = .{ .width = limit, .height = std.math.inf(f32), .scale = scale };
-    const size = if (holds_paragraph)
-        try sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
+    return if (holds_paragraph)
+        sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
     else
-        try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
-    kept.float_extents.items[n - paragraph - 1] = size;
-    for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+        sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
 }
 
 /// Lays out `part`, the elements of a float or an atomic inline that holds
@@ -5302,6 +5368,9 @@ fn ParagraphLeaf(
         scratch: *Tape.LayoutScratch,
         /// The tape laid out, on which a paragraph is one leaf.
         copy: *const Tape,
+        /// Whether a paragraph may hold an atomic inline, as `hasPartRecord`
+        /// tells it.
+        has_parts: bool,
 
         fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             const at = leaf.nodes[@backingInt(node)];
@@ -5310,9 +5379,21 @@ fn ParagraphLeaf(
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             const asked = if (width) |given| if (isAskedExactly(leaf.copy, @backingInt(node))) given else flowWidth(leaf.scratch, leaf.copy, at, @backingInt(node), given) else null;
-            const held = try leafSize(leaf.context, @fromBackingInt(at + 1), asked);
+            var held = try leafSize(leaf.context, @fromBackingInt(at + 1), asked);
+            if (leaf.has_parts and (width orelse 0) == 0) held.w = leaf.extremeWidth(at, held.w, if (width == null) .largest else .least);
             if (held.h == 0 and leaf.scratch.paragraphs.?.isPhantom(at)) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
             return held;
+        }
+
+        /// The width of the paragraph at element `at`, whose lines are `width`
+        /// wide, with each atomic inline on them as wide as it goes there.
+        fn extremeWidth(leaf: @This(), at: u32, width: f32, extreme: Extreme) f32 {
+            const paragraphs = leaf.scratch.paragraphs.?;
+            const index = std.sort.binarySearch(inline_layout.Found, paragraphs.found.items, at, orderFound) orelse return width;
+            const kept = &paragraphs.kept.items[paragraphs.found.items[index].paragraph];
+            if (kept.atomics.items.len == 0) return width;
+            if (extreme == .least) kept.is_least_asked = true;
+            return kept.extremeWidth(extreme) orelse width;
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
@@ -5430,7 +5511,12 @@ pub fn leastWidth(
     try gatherParagraphs(paragraphs, tape);
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
     const copy = &paragraphs.copy;
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.?, .copy = copy };
+    const has_parts = hasPartRecord(tape.rare_layouts.items);
+    if (has_parts) {
+        for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].is_least_asked = true;
+        _ = try findExtremes(Error, paragraphs, tape, space.scale, context, leafSize);
+    }
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.?, .copy = copy, .has_parts = has_parts };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     return leastOfBoxes(Error, copy, space, leaf, Leaf.size);

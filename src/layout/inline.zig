@@ -2990,6 +2990,33 @@ pub const Marks = struct {
     }
 };
 
+/// Which width of its content an element is measured at: the least that holds
+/// it, or all that it takes, its min-content and its max-content width
+/// (css-sizing-3 §2.1).
+pub const Extreme = enum {
+    least,
+    largest,
+
+    /// The width that a leaf is asked its size at.
+    pub fn room(extreme: Extreme) ?f32 {
+        return switch (extreme) {
+            .least => 0,
+            .largest => null,
+        };
+    }
+
+    /// Where the size measured at it is: `minContent` of layout.zig leaves it
+    /// in the position of the element, and the pass going up in its extent.
+    pub fn of(extreme: Extreme, rect: *const geometry.Rect) f32 {
+        return switch (extreme) {
+            .least => rect.x,
+            .largest => rect.w,
+        };
+    }
+};
+
+pub const Extremes = std.enums.EnumArray(Extreme, f32);
+
 /// What layout keeps for one paragraph across renders, by the paragraph's
 /// place among those its tape declares, so that a paragraph whose content
 /// and width did not change is neither shaped nor cut again.
@@ -3101,6 +3128,10 @@ pub const Kept = struct {
     /// shrinks to fit and a percent are of, or infinity before layout knew
     /// it.
     part_limit: f32 = std.math.inf(f32),
+    /// The least and the most width of each of `atomics`, for a paragraph that
+    /// layout asks for its least width, which `is_least_asked` tells, or none.
+    atomic_extremes: std.ArrayList(Extremes) = .empty,
+    is_least_asked: bool = false,
     /// The border and the padding of a paragraph with floats or atomic
     /// inlines, in logical pixels, which its outside marker stands past.
     padding: geometry.Edges = .{},
@@ -3114,6 +3145,37 @@ pub const Kept = struct {
     /// The order of a paragraph's records: each inline box's fragments
     /// together before its runs, or by line.
     pub const LinePaint = enum(u8) { none, done };
+
+    /// Whether the paragraph was asked for its least width and does not know
+    /// that of its atomic inlines.
+    pub fn lacksExtremes(kept: *const Kept) bool {
+        return kept.is_least_asked and kept.atomic_extremes.items.len != kept.atomics.items.len;
+    }
+
+    /// The width of the lines, in logical pixels, with each atomic inline on
+    /// them as wide as `extreme` has it, or null where the paragraph does not
+    /// have `atomic_extremes`.
+    pub fn extremeWidth(kept: *const Kept, extreme: Extreme) ?f32 {
+        const extremes = kept.atomic_extremes.items;
+        if (extremes.len != kept.atomics.items.len) return null;
+        const scale = kept.shaped.scale;
+        const units = kept.shaped.units.items;
+        var widest: f32 = 0;
+        var widest_changed: f32 = 0;
+        var next: usize = 0;
+        for (kept.lines.lines.items) |line| {
+            var change: f32 = 0;
+            while (next < extremes.len) : (next += 1) {
+                const offset = kept.atomics.items[next];
+                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
+                if (units[u].first >= line.end) break;
+                change += extremes[next].get(extreme) - kept.sizes.items[offset - 1].w;
+            }
+            widest = @max(widest, line.width);
+            widest_changed = @max(widest_changed, line.width + change * scale);
+        }
+        return (kept.lines.size.w + widest_changed - widest) / scale;
+    }
 
     /// Puts each element of each atomic inline among the runs where the
     /// lines placed the atomic inline's margin box, from the corner of the
@@ -3195,6 +3257,7 @@ pub const Kept = struct {
         kept.placed.deinit(gpa);
         kept.floats.deinit(gpa);
         kept.atomics.deinit(gpa);
+        kept.atomic_extremes.deinit(gpa);
         kept.outs.deinit(gpa);
         kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);

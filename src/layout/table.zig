@@ -4485,6 +4485,41 @@ test "the columns of a table are as wide as their texts, which stand as far apar
     try testing.expectEqual(starts[0], starts[2]);
 }
 
+/// A table in a box too narrow for the lines of its two cells, the first of
+/// which holds its text in an inline block.
+const InlineBlockInCell = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InlineBlockInCell, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .{ .fixed = 60 } });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        inline for (.{ "first", "second" }) |name| {
+            const cell = ui.openParagraph(.{ .id = .named(name), .display = .table_cell }, .{});
+            defer ui.closeParagraph(cell);
+            const block: ?Tape.Node = if (name.len == "first".len) ui.openParagraph(.{ .id = .named("block"), .display = .inline_block }, .{}) else null;
+            defer if (block) |opened| ui.closeParagraph(opened);
+            ui.write("ab cd", .{});
+        }
+    }
+};
+
+test "a column is as narrow as the inline blocks of its cells go, and they take its width (CSS 2.2 §17.5.2.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(InlineBlockInCell, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    const first = (try driver.find(.{ .id = .named("first") })).rect;
+    const block = (try driver.find(.{ .id = .named("block") })).rect;
+    try testing.expectEqual(first.w, (try driver.find(.{ .id = .named("second") })).rect.w);
+    try testing.expect(block.w <= first.w);
+    // The first line of the second cell stands beside the last of the block's
+    // two (§17.5.3).
+    try testing.expectEqual(first.h * 2, block.h * 3);
+}
+
 test "the lines of a cell go inside its half of the borders that collapse, of which a hidden one takes nothing (CSS 2.2 §17.6.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
