@@ -2623,17 +2623,19 @@ fn endLifts(scene: *Scene, gpa: Allocator, tape: *Tape, scratch: *const position
     for (lifted.segments.items[painted..]) |unused| emptyLift(scene, unused);
     // An element inside a lift has its records in the lift's segment, which
     // a look rewrites there, and a text or an icon forgets where its
-    // records are, as one inside a plane does.
+    // records are, as one inside a plane does. What an open anchored element
+    // holds paints in the view's segment, wherever the element stands.
     lifted.looks.clearRetainingCapacity();
     try lifted.looks.ensureTotalCapacity(gpa, tape.targets.items.len);
     const ends = tape.nodes.items(.end);
     for (lifts) |lift| {
         if (lift.proxy != position.none) continue;
-        for (lift.node..ends[lift.node]) |n| forgetHeld(tape, @intCast(n));
+        for (lift.node..ends[lift.node]) |n| if (!isInTop(scratch.tops.items, ends, @intCast(n))) forgetHeld(tape, @intCast(n));
     }
     for (tape.targets.items, 0..) |*target, i| {
         for (lifts, lifted.hands.items) |lift, hand| {
             if (lift.proxy != position.none or target.node < lift.node or target.node >= ends[lift.node]) continue;
+            if (isInTop(scratch.tops.items, ends, target.node)) break;
             if (target.flags.hasAny(.looks) and target.record != Tape.Target.no_record) {
                 lifted.looks.appendAssumeCapacity(.{ .target = @intCast(i), .segment = hand.segment, .record = target.record });
             }
@@ -2641,6 +2643,13 @@ fn endLifts(scene: *Scene, gpa: Allocator, tape: *Tape, scratch: *const position
             break;
         }
     }
+}
+
+/// Whether element `node` is one of the anchored elements `tops`, or
+/// inside one.
+fn isInTop(tops: []const position.Top, ends: []const u32, node: u32) bool {
+    for (tops) |top| if (node >= top.node and node < ends[top.node]) return true;
+    return false;
 }
 
 /// Empties lift segment `index`, which nothing places any more, and damages
