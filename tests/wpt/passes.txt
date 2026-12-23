@@ -4916,6 +4916,7 @@ css/css-break/out-of-flow-in-multicolumn-065.html
 css/css-break/out-of-flow-in-multicolumn-066.html
 css/css-break/out-of-flow-in-multicolumn-069.html
 css/css-break/out-of-flow-in-multicolumn-070.html
+css/css-break/out-of-flow-in-multicolumn-071.html
 css/css-break/out-of-flow-in-multicolumn-072.html
 css/css-break/out-of-flow-in-multicolumn-074.html
 css/css-break/out-of-flow-in-multicolumn-075.html
@@ -7595,6 +7596,7 @@ css/css-multicol/multicol-nested-031.html
 css/css-multicol/multicol-nested-032.html
 css/css-multicol/multicol-nested-033.html
 css/css-multicol/multicol-nested-column-rule-001.xht
+css/css-multicol/multicol-nested-column-rule-002.html
 css/css-multicol/multicol-nested-column-rule-003.html
 css/css-multicol/multicol-nested-margin-001.xht
 css/css-multicol/multicol-nested-margin-002.xht
