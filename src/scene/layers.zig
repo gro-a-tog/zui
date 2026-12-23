@@ -574,6 +574,26 @@ fn stopsOf(image: style.paint.Image) []const style.Stop {
     };
 }
 
+/// The opaque color whose luminance corrects the glyphs that cut `run`,
+/// layers over `color`: the mean of the stops of the first gradient, or
+/// `color` when no layer draws an image. Null where a picture shows, whose
+/// colors the scene does not know.
+pub fn tintOf(run: []const style.Background, color: geometry.Color) ?geometry.Color {
+    for (run) |layer| {
+        if (layer.image == .none) continue;
+        var sum: [3]u32 = @splat(0);
+        var count: u32 = 0;
+        for (stopsOf(layer.image)) |stop| {
+            if (stop.is_hint) continue;
+            for (&sum, [_]u8{ stop.color.r, stop.color.g, stop.color.b }) |*channel, value| channel.* += value;
+            count += 1;
+        }
+        if (count == 0) return null;
+        return .{ .r = @intCast(sum[0] / count), .g = @intCast(sum[1] / count), .b = @intCast(sum[2] / count), .a = 255 };
+    }
+    return if (color.a == 0) null else .{ .r = color.r, .g = color.g, .b = color.b, .a = 255 };
+}
+
 /// Where each stop of a gradient is, along it from 0 to 1, as
 /// css-images-3 §color-stop-fixup places them: a stop with no position
 /// goes at the start, at the end, or half way between its neighbors, and

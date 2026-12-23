@@ -4277,7 +4277,7 @@ pub noinline fn appendClippedToText(
             else
                 appendBorderMask(records, rect, look, styles);
         }
-        if (clip.isText()) try appendTextMask(scene, gpa, system, frame, tape, segment, n);
+        if (clip.isText()) try appendTextMask(scene, gpa, system, frame, tape, segment, n, layers.tintOf(run, if (end == backgrounds.len) color else .transparent));
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.group(group, box, .close));
         // The glyphs cut the layers to the border box and to themselves,
@@ -4316,9 +4316,11 @@ fn appendBorderMask(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, s
 /// Appends the glyphs of the texts of element `n` of `tape` and its
 /// descendants that layout shows, with their emphasis marks, opaque, as the mask that cuts a layer
 /// clipped to the text: as `paintText` and `paintInlineText` paint them,
-/// but in white, since a text of `color: transparent` shows its layer all
-/// the same. The texts keep the records their own paint gives them.
-fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, n: usize) @TypeOf(system.*).Error!void {
+/// but in `color`, the opaque color of the layer, since a text of
+/// `color: transparent` shows its layer all the same. A renderer corrects
+/// their coverage by it, and leaves it with null. The texts keep the records
+/// their own paint gives them.
+fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, n: usize, color: ?Color) @TypeOf(system.*).Error!void {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -4356,8 +4358,8 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
     const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {
         if (record.kind != .glyph and record.kind != .image) continue;
-        record.color = white;
-        if (record.kind == .glyph) record.padding &= ~Record.corrected_flag;
+        record.color = color orelse white;
+        if (record.kind == .glyph and color == null) record.padding &= ~Record.corrected_flag;
     }
 }
 

@@ -8,6 +8,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
+const layers = @import("layers.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -83,6 +84,24 @@ test "an opacity around a gradient clipped to the text fades it once" {
     try window.frame();
     // Half of the gradient's color over the white page.
     try expectPixel(&window, 5, 7, .rgb(0xe88097));
+}
+
+test "the glyphs that cut a layer take its color, by which a renderer corrects their coverage" {
+    const over = [_]style.Background{ .{ .image = .none, .clip = .text }, ramp[0] };
+    for ([_][]const style.Background{ &ramp, &over, &.{.{ .image = .none, .clip = .text }}, &.{.{ .image = .{ .url = "missing" }, .clip = .text }} }, [_]?Color{ .rgb(0x7f007f), .rgb(0x7f007f), blue, null }) |run, color| {
+        try testing.expectEqual(color, layers.tintOf(run, blue));
+    }
+    try testing.expectEqual(null, layers.tintOf(&.{.{ .image = .none, .clip = .text }}, .transparent));
+    var window: Window = try .init(testing.allocator, testing.io, Clipped, .{}, .{ .size = .{ .w = 40, .h = 24 } });
+    defer window.deinit();
+    try window.frame();
+    var glyphs: u32 = 0;
+    for (window.core.scene.segments.items) |segment| for (segment.records.items) |record| {
+        if (record.kind != .glyph or record.color.a == 0) continue;
+        try testing.expectEqual(Color.rgb(0x7f007f), record.color);
+        glyphs += 1;
+    };
+    try testing.expectEqual(2, glyphs);
 }
 
 /// The box of `Clipped` styled by a sheet.
