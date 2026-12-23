@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 8px; font-family: Inter; font-size: 18px }
+.outer { display: block; width: 240px; background: #e2e8f0; direction: rtl }
+.start { text-align: start }
+.end { text-align: end }
+.center { text-align: center }
+.left { text-align: left }
+.same { direction: ltr; text-align: match-parent; white-space: normal }
+</style>
+<div class="column">
+<div class="outer start"><p class="same">As its parent</p></div>
+<div class="outer end"><p class="same">At the end</p></div>
+<div class="outer center"><p class="same">In the middle</p></div>
+<div class="outer left"><p class="same">On the left</p></div>
+</div>

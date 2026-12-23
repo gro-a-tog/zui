@@ -10,6 +10,9 @@ const Distance = @import("paint.zig").Distance;
 const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
+const text_overflow = @import("../text/wrapping.zig").text_overflow;
+pub const Emphasis = @import("../text/emphasis.zig").Emphasis;
+pub const Autospace = @import("../text/autospace.zig").Autospace;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -18,12 +21,20 @@ pub const TextSpacing = struct {
     /// The room added after each typographic character unit, in logical
     /// pixels, which may be negative: CSS's `letter-spacing`, with 0 for
     /// `normal`. A text that sets it shapes with no optional ligatures, as
-    /// css-text-3 §8.2 asks.
+    /// css-text-4 §8.2 asks.
     letter_spacing: f32 = 0,
+    /// The share of the font size that the letter spacing adds to that,
+    /// CSS's percentage.
+    letter_share: f32 = 0,
     /// The room added to each word separator, in logical pixels and as a
-    /// share of the separator's own advance: CSS's `word-spacing`, which
-    /// css-text-4 lets take a percentage.
+    /// share of the font size: CSS's `word-spacing` (css-text-4 §8.1).
     word_spacing: Distance = .{},
+    /// Where the text opens room between an ideograph and a letter or a
+    /// numeral, and that room as a share of the advance of an ideograph:
+    /// CSS's `text-autospace`, whose initial value opens it, and its
+    /// `text-autospace-size`.
+    autospace: Autospace = .none,
+    autospace_size: f32 = 0.125,
     /// How far the first line of a paragraph starts in from its start edge,
     /// as `Indent` says.
     text_indent: Indent = .{},
@@ -44,14 +55,68 @@ pub const TextSpacing = struct {
     /// Which edges of the block around the text are cut to the text, and
     /// to which of its font's metrics.
     text_box: TextBox = .{},
+    /// The strings that `text-overflow` shows, where the wrapping's
+    /// `overflow` is `strings`, and otherwise ignored. A value from the
+    /// window's table points into the table, good until its next `intern`.
+    overflow_strings: ?*const text_overflow.Sides = null,
+    /// The emphasis marks of the text, or null for CSS's initial values of
+    /// `text-emphasis` and its kin. A value from the window's table points into
+    /// the table, as `overflow_strings` does.
+    emphasis: ?*const Emphasis = null,
 
     pub const none: TextSpacing = .{};
+
+    /// What a line that reads right to left where `is_right_to_left` shows
+    /// at its end edge where its content does not fit.
+    pub fn overflowAtEnd(spacing: *const TextSpacing, is_right_to_left: bool) text_overflow.Mark {
+        return switch (spacing.wrapping.overflow.atEnd(is_right_to_left)) {
+            .unset => .unset,
+            .clip => .clip,
+            .ellipsis => .ellipsis,
+            .ellipsis_left, .ellipsis_right => unreachable,
+            .strings => spacing.overflow_strings.?.atEnd(is_right_to_left).mark(),
+        };
+    }
+
+    /// The wrapping with its `overflow` as a line's end edge takes it, as
+    /// `overflowAtEnd` has it, where a string cuts a line as an ellipsis
+    /// does.
+    pub fn wrappingAtEnd(spacing: *const TextSpacing, is_right_to_left: bool) Wrapping {
+        var result = spacing.wrapping;
+        result.overflow = switch (spacing.overflowAtEnd(is_right_to_left)) {
+            .unset => .unset,
+            .clip => .clip,
+            .ellipsis, .string => .ellipsis,
+        };
+        return result;
+    }
+
+    /// The letter spacing as one distance, whose share is of the font size.
+    pub fn letterSpacing(spacing: TextSpacing) Distance {
+        return .{ .px = spacing.letter_spacing, .percent = spacing.letter_share };
+    }
+
+    /// `spacing` with the letter spacing `letter`.
+    pub fn withLetterSpacing(spacing: TextSpacing, letter: Distance) TextSpacing {
+        var result = spacing;
+        result.letter_spacing = letter.px;
+        result.letter_share = letter.percent;
+        return result;
+    }
+
+    /// Where a text in the variant's language opens room, since only French
+    /// opens any around punctuation (css-text-4 §8.4).
+    pub fn autospaceIn(spacing: *const TextSpacing) Autospace {
+        var autospace = spacing.autospace;
+        autospace.punctuation = autospace.punctuation and std.mem.eql(u8, &spacing.variant.language.code, "fr\x00");
+        return autospace;
+    }
 
     /// Whether it moves a glyph from where shaping put it: whether its
     /// letter spacing, its word spacing or its tab size is not the initial
     /// one. A transform changes the text itself, and an indent the line.
     pub fn movesGlyphs(spacing: TextSpacing) bool {
-        return spacing.letter_spacing != 0 or spacing.word_spacing.px != 0 or spacing.word_spacing.percent != 0 or
+        return spacing.letter_spacing != 0 or spacing.letter_share != 0 or !std.meta.eql(spacing.word_spacing, Distance{}) or
             !std.meta.eql(spacing.tab_size, TabSize{});
     }
 };
@@ -163,13 +228,17 @@ pub const Case = enum(u8) {
     capitalize,
 };
 
-/// A language whose case mappings differ from Unicode's default ones, as
-/// SpecialCasing.txt gives them: in Turkish and Azeri the dotted and the
-/// dotless i, and in Lithuanian the dot above an i with an accent.
+/// A language whose case mappings differ from Unicode's default ones. As
+/// SpecialCasing.txt gives them, in Turkish and Azeri the dotted and the
+/// dotless i, and in Lithuanian the dot above an i with an accent. As
+/// css-text-3 §2.1.2 asks besides, a Dutch word that starts with "ij"
+/// capitalizes both letters, and Greek capitals take no accent.
 pub const Language = enum(u8) {
     other,
     turkic,
     lithuanian,
+    dutch,
+    greek,
 
     /// The language of a BCP 47 tag, as an HTML `lang` attribute gives it,
     /// from its primary subtag.
@@ -177,20 +246,26 @@ pub const Language = enum(u8) {
         const primary = tag[0 .. std.mem.findAny(u8, tag, "-_") orelse tag.len];
         if (std.ascii.eqlIgnoreCase(primary, "tr") or std.ascii.eqlIgnoreCase(primary, "az")) return .turkic;
         if (std.ascii.eqlIgnoreCase(primary, "lt")) return .lithuanian;
+        if (std.ascii.eqlIgnoreCase(primary, "nl")) return .dutch;
+        if (std.ascii.eqlIgnoreCase(primary, "el")) return .greek;
         return .other;
     }
 };
 
-/// CSS's `text-transform`: a case, and `full-width`, which shows each
-/// character that has one in its full-width form. The language is that of
-/// the element that set the transform, whose rules of case it follows.
+/// CSS's `text-transform`: a case, `full-width`, which shows each character
+/// that has one in its full-width form, `full-size-kana`, which shows a small
+/// kana as the full-size one, and `math-auto`, which shows a text of one
+/// character in italics. The language is that of the element that set the
+/// transform, whose rules of case it follows.
 pub const Transform = struct {
     case: Case = .none,
     full_width: bool = false,
+    full_size_kana: bool = false,
+    math_auto: bool = false,
     language: Language = .other,
 
     pub fn isNone(transform: Transform) bool {
-        return transform.case == .none and !transform.full_width;
+        return transform.case == .none and !transform.full_width and !transform.full_size_kana and !transform.math_auto;
     }
 };
 
@@ -208,24 +283,52 @@ pub const Id = enum(u16) {
 /// pass the largest id gives `none` for each new value past it.
 pub const Table = struct {
     values: std.array_hash_map.Auto(Key, void) = .empty,
+    /// The strings of the values that have some, each pair kept once.
+    strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
+    /// The emphasis marks of the values that have some, each kept once.
+    emphases: std.array_hash_map.Auto(Emphasis, void) = .empty,
+    /// Whether a value it met opens room between characters, and whether one
+    /// opens any around punctuation.
+    has_autospace: bool = false,
+    has_autospaced_punctuation: bool = false,
 
     pub const empty: Table = .{};
 
     pub fn deinit(table: *Table, gpa: Allocator) void {
         table.values.deinit(gpa);
+        table.strings.deinit(gpa);
+        table.emphases.deinit(gpa);
         table.* = undefined;
     }
 
     /// The value that `id` names.
     pub fn get(table: *const Table, id: Id) TextSpacing {
         if (id == .none) return .none;
-        return table.values.keys()[@backingInt(id) - 1].value();
+        const key = &table.values.keys()[@backingInt(id) - 1];
+        var result = key.value();
+        if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
+        if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
+        return result;
     }
 
     /// The id of `value`, which the table keeps when it is new.
     pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
-        const key: Key = .of(value);
+        var key: Key = .of(value);
+        if (value.wrapping.overflow == .strings) {
+            const strings = (try table.strings.getOrPut(gpa, value.overflow_strings.?.*)).index + 1;
+            // Past as many pairs as an id counts, a text shows an ellipsis.
+            if (std.math.cast(u16, strings)) |index| key.strings = index else key.wrapping = @bitCast(asEllipsis(value.wrapping));
+        }
+        if (value.emphasis) |emphasis| {
+            const index = (try table.emphases.getOrPut(gpa, emphasis.*)).index + 1;
+            // Past as many as an id counts, a text shows no marks.
+            key.emphasis = std.math.cast(u16, index) orelse 0;
+        }
         if (std.meta.eql(key, Key.of(.none))) return .none;
+        if (value.autospace != Autospace.none) {
+            table.has_autospace = true;
+            if (value.autospaceIn().punctuation) table.has_autospaced_punctuation = true;
+        }
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});
@@ -233,14 +336,21 @@ pub const Table = struct {
         };
         return @fromBackingInt(@as(u16, @intCast(index + 1)));
     }
+
+    fn asEllipsis(wrapping: Wrapping) Wrapping {
+        var result = wrapping;
+        result.overflow = .ellipsis;
+        return result;
+    }
 };
 
-/// A value as the table keys it: integers with no padding, so that equal
-/// values hash alike and a length compares by its bits.
+/// A value as the table keys it: integers, so that a length hashes and
+/// compares by its bits.
 const Key = extern struct {
     wrapping: u64,
     hyphenation: Hyphenation,
     letter_spacing: u32,
+    letter_share: u32,
     word_px: u32,
     word_percent: u32,
     indent_px: u32,
@@ -248,14 +358,21 @@ const Key = extern struct {
     tab_amount: u32,
     case: u8,
     language: u8,
-    /// One bit each: `full-width`, a tab size that is a length, `hanging`
-    /// and `each-line`.
+    /// One bit each: `full-width`, a tab size that is a length, `hanging`,
+    /// `each-line`, `full-size-kana` and `math-auto`.
     flags: u8,
     /// One bit each for a trimmed start and a trimmed end, then two bits
     /// of the over edge and one of the under edge.
     text_box: u8,
+    autospace: u8,
+    autospace_size: u32,
     start_owner: u16,
     end_owner: u16,
+    /// The index of the strings of `text-overflow` in the table, plus one,
+    /// or 0 for none.
+    strings: u16 = 0,
+    /// The index of its emphasis marks in the table, plus one, or 0 for none.
+    emphasis: u16 = 0,
     variant: text.Variant,
 
     fn of(spacing: TextSpacing) Key {
@@ -266,6 +383,7 @@ const Key = extern struct {
             .wrapping = @bitCast(spacing.wrapping),
             .hyphenation = spacing.hyphenation,
             .letter_spacing = bits(spacing.letter_spacing),
+            .letter_share = bits(spacing.letter_share),
             .word_px = bits(spacing.word_spacing.px),
             .word_percent = bits(spacing.word_spacing.percent),
             .indent_px = bits(indent.length.px),
@@ -274,9 +392,12 @@ const Key = extern struct {
             .case = @backingInt(transform.case),
             .language = @backingInt(transform.language),
             .flags = @as(u8, @intFromBool(transform.full_width)) | (@as(u8, @intFromBool(spacing.tab_size.is_length)) << 1) |
-                (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3),
+                (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3) |
+                (@as(u8, @intFromBool(transform.full_size_kana)) << 4) | (@as(u8, @intFromBool(transform.math_auto)) << 5),
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4),
+            .autospace = @bitCast(spacing.autospace),
+            .autospace_size = bits(spacing.autospace_size),
             // An edge that none trims has no owner, so that two values
             // that differ only there are one.
             .start_owner = if (box.trims_start) box.start_owner else 0,
@@ -288,6 +409,7 @@ const Key = extern struct {
     fn value(key: Key) TextSpacing {
         return .{
             .letter_spacing = @bitCast(key.letter_spacing),
+            .letter_share = @bitCast(key.letter_share),
             .word_spacing = .{ .px = @bitCast(key.word_px), .percent = @bitCast(key.word_percent) },
             .text_indent = .{
                 .length = .{ .px = @bitCast(key.indent_px), .percent = @bitCast(key.indent_percent) },
@@ -298,8 +420,12 @@ const Key = extern struct {
             .text_transform = .{
                 .case = @fromBackingInt(key.case),
                 .full_width = key.flags & 1 != 0,
+                .full_size_kana = key.flags & 16 != 0,
+                .math_auto = key.flags & 32 != 0,
                 .language = @fromBackingInt(key.language),
             },
+            .autospace = @bitCast(key.autospace),
+            .autospace_size = @bitCast(key.autospace_size),
             .variant = key.variant,
             .wrapping = @bitCast(key.wrapping),
             .hyphenation = key.hyphenation,
@@ -347,6 +473,17 @@ test Table {
     const trimmed_id = try table.intern(testing.allocator, trimmed);
     try testing.expect(trimmed_id != .none and trimmed_id != id);
     try testing.expectEqual(trimmed, table.get(trimmed_id));
+    const strings: [2]text_overflow.Sides = .{
+        .{ .left = .of(">"), .right = .of(">") },
+        .{ .left = .clip, .right = .of("[...]") },
+    };
+    var ids: [2]Id = undefined;
+    for (&strings, &ids) |*sides, *found| found.* = try table.intern(testing.allocator, .{ .wrapping = .{ .overflow = .strings }, .overflow_strings = sides });
+    try testing.expect(ids[0] != ids[1]);
+    try testing.expectEqual(ids[0], try table.intern(testing.allocator, table.get(ids[0])));
+    try testing.expectEqualStrings(">", table.get(ids[0]).overflowAtEnd(true).string);
+    try testing.expectEqualStrings("[...]", table.get(ids[1]).overflowAtEnd(false).string);
+    try testing.expectEqual(.clip, table.get(ids[1]).overflowAtEnd(true));
 }
 
 test Indent {
@@ -364,6 +501,8 @@ test "a language's case rules come from the primary subtag of its tag" {
     try testing.expectEqual(Language.turkic, Language.ofTag("tr"));
     try testing.expectEqual(Language.turkic, Language.ofTag("az-Latn"));
     try testing.expectEqual(Language.lithuanian, Language.ofTag("LT"));
+    try testing.expectEqual(Language.dutch, Language.ofTag("NL-be"));
+    try testing.expectEqual(Language.greek, Language.ofTag("el"));
     try testing.expectEqual(Language.other, Language.ofTag("en-US"));
     try testing.expectEqual(Language.other, Language.ofTag(""));
 }

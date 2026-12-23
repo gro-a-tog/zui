@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  ::marker { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.page { flex-direction: row; padding: 8px 0 }
+.ul { display: block; padding: 0 40px; width: 200px }
+.li { display: list-item; margin-bottom: 5px; line-height: 20px; background: #e2e8f0 }
+.pad { padding: 0 20px }
+.edge { border: solid #dc2626; border-width: 0 4px }
+.indent { text-indent: 30px }
+.center { text-align: center }
+.square { list-style-type: square }
+.number { list-style-type: decimal }
+.open { list-style-type: disclosure-open }
+.closed { list-style-type: disclosure-closed }
+.inside { list-style-position: inside }
+.rtl { direction: rtl }
+</style>
+<div class="page">
+<div class="ul">
+  <p class="li">plain</p>
+  <p class="li pad">padding</p>
+  <p class="li pad edge square">border</p>
+  <p class="li indent square">indent</p>
+  <p class="li center">center</p>
+  <p class="li pad open">open</p>
+  <p class="li pad closed">closed</p>
+  <p class="li pad inside">inside</p>
+  <p class="li pad number">number</p>
+</div>
+<div class="ul rtl">
+  <p class="li">plain</p>
+  <p class="li pad">padding</p>
+  <p class="li pad edge square">border</p>
+  <p class="li indent square">indent</p>
+  <p class="li center">center</p>
+  <p class="li pad open">open</p>
+  <p class="li pad closed">closed</p>
+  <p class="li pad inside">inside</p>
+</div>
+</div>

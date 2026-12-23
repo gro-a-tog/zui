@@ -23,7 +23,10 @@ const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
+const emphasis = @import("scene/emphasis.zig");
+const marks = @import("text/emphasis.zig");
 const text_element = @import("text/element.zig");
+const typographic = @import("text/typographic.zig");
 const video = @import("video.zig");
 const visibility = @import("visibility.zig");
 const Color = geometry.Color;
@@ -1734,9 +1737,9 @@ pub fn paint(
     // The two walks are inlined by force: left to it, LLVM keeps one of them
     // out of line, which costs a frame whose root paints a hundred slots 400
     // instructions.
-    // A tape whose texts cast shadows walks as a decorated one does, whose
-    // walk casts them.
-    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
+    // A tape whose texts cast shadows or have emphasis marks walks as a
+    // decorated one does, whose walk paints them.
+    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null and !marks.isOn(tape)) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
     // The shadows the last paint cast go with its records, which only the
     // walks after the inlined one cast, so that it pays no test for them.
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
@@ -1976,14 +1979,15 @@ noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *
         const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
         const box = nodes.items(.parent)[n];
         const rect = nodes.items(.rect)[box];
-        // An outside marker hangs before its item's content box, and an
+        // An outside marker hangs before its item's border box, and an
         // inside one stands in it.
-        const item = nodes.items(.parent)[box];
-        const content_x = nodes.items(.rect)[item].x + nodes.items(.layout)[item].padding.left;
+        const item = nodes.items(.rect)[nodes.items(.parent)[box]];
+        const reads_left = run.bidi.direction == .right_to_left;
         const drawn = bulletRecord(bullet.shape, .{
             .rect = rect,
             .text = nodes.items(.rect)[n],
-            .is_inside = rect.x + rect.w > content_x + 0.5,
+            .is_inside = if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5,
+            .reads_left = reads_left,
             .metrics = metrics,
             .scale = scene.scale,
         }, glyph.color);
@@ -1994,12 +1998,14 @@ noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *
 }
 
 /// Where a bullet goes: its `::marker` box, the box's text, whether the
-/// marker is inside its item, the metrics of the text's font as a line
-/// rounds them in device pixels, and the scale they are at.
+/// marker is inside its item, whether the item reads right to left, the
+/// metrics of the text's font as a line rounds them in device pixels, and the
+/// scale they are at.
 const BulletPlace = struct {
     rect: Rect,
     text: Rect,
     is_inside: bool,
+    reads_left: bool,
     metrics: inline_layout.Box,
     scale: f32,
 };
@@ -2008,16 +2014,23 @@ const BulletPlace = struct {
 /// from the ascent of the marker's font in whole pixels, A: a square whose
 /// side is half of two thirds of A and a pixel, (A×2/3+1)/2, 3×(A−A×2/3)/2
 /// below the top of the marker's line box, both with their fractions, and
-/// before the item's content by two thirds of A in whole pixels and seven
-/// more, or at the start of the line for a marker inside its item.
+/// before the item by two thirds of A in whole pixels and seven more, or at
+/// the start of the line for a marker inside its item. In an item that reads
+/// right to left it is as far from the other edge.
 fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Record {
     const metrics = place.metrics;
     const ascent = @round(metrics.ascent / place.scale);
     const offset = ascent * 2 / 3;
     const side = (offset + 1) / 2;
-    const baseline = (place.text.y * place.scale + (metrics.line_height - metrics.ascent - metrics.descent) / 2 + metrics.ascent) / place.scale;
+    // The text of an outside marker is as high as its line, and that of an
+    // inside one as its font.
+    const leading = @floor((place.text.h * place.scale - metrics.ascent - metrics.descent) / 2);
+    const baseline = (place.text.y * place.scale + leading + metrics.ascent) / place.scale;
     const top = baseline - ascent + 3 * (ascent - offset) / 2;
-    const x = if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - (@floor(offset) + 7);
+    const hang: f32 = @floor(offset) + 7;
+    const x = if (place.reads_left)
+        (if (place.is_inside) place.rect.x + place.rect.w else place.rect.x + hang) - @floor(side)
+    else if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - hang;
     const rect: Rect = .{ .x = x, .y = top, .w = side, .h = side };
     return switch (shape) {
         .disclosure_open => triangleRecord(.open, place, baseline, color),
@@ -2037,20 +2050,23 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
 /// The record of the triangle `disclosure` in `color` at `place`, whose
 /// line has its baseline at `baseline`: the outline of WebKit's glyph,
 /// which starts at the start of the line for a marker inside its item and
-/// as far before the item's content as the marker's text advances for one
-/// outside, and stands on the baseline, both rounded to device pixels as
-/// WebKit places text. It is a border with one side shown, in a box twice
-/// the triangle's size toward its point, so that each slanted edge is the
-/// mitre of a corner whose sides blend, antialiased as a glyph's edge is.
-/// The shown side is the left or the top, so it comes after the hidden one
-/// at the left's corners, which mixes its coverage in a straight line.
+/// as far before the item as the marker's text advances for one outside, and
+/// stands on the baseline, both rounded to device pixels as WebKit places
+/// text. In an item that reads right to left it follows the space of that
+/// text, and a closed one points left. It is a border with one side shown, in
+/// a box twice the triangle's size toward its point, so that each slanted
+/// edge is the mitre of a corner whose sides blend, antialiased as a glyph's
+/// edge is. The left or the right side, where it is the shown one, comes
+/// after the hidden ones, which mixes its coverage in a straight line.
 fn triangleRecord(disclosure: inline_layout.Disclosure, place: BulletPlace, baseline: f32, color: Color) Record {
     const scale = place.scale;
     const size = place.metrics.size;
-    const start = if (place.is_inside) place.rect.x * scale else (place.rect.x + place.rect.w) * scale - disclosure.width(size);
+    const unit = size / inline_layout.Disclosure.em;
+    const start = if (place.reads_left)
+        place.rect.x * scale + inline_layout.Disclosure.space * unit
+    else if (place.is_inside) place.rect.x * scale else (place.rect.x + place.rect.w) * scale - disclosure.width(size);
     const x = @round(start);
     const y = @round(baseline * scale);
-    const unit = size / inline_layout.Disclosure.em;
     const left = (x + disclosure.left * unit) / scale;
     const top = (y - disclosure.top * unit) / scale;
     const w = (disclosure.right - disclosure.left) * unit / scale;
@@ -2062,6 +2078,16 @@ fn triangleRecord(disclosure: inline_layout.Disclosure, place: BulletPlace, base
             .border_widths = .{ .top = h, .right = w / 2, .bottom = h, .left = w / 2 },
         }, .{ .top = .solid, .right = .none, .bottom = .none, .left = .none });
         record.padding = 0b0011;
+        return record;
+    }
+    if (place.reads_left) {
+        const right = (x + (disclosure.advance - disclosure.left) * unit) / scale;
+        var record: Record = .styledQuad(.{
+            .rect = .{ .x = right - 2 * w, .y = top, .w = 2 * w, .h = h },
+            .border_color = color,
+            .border_widths = .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
+        }, .{ .top = .none, .right = .solid, .bottom = .none, .left = .none });
+        record.padding = 0b0110_0110;
         return record;
     }
     var record: Record = .styledQuad(.{
@@ -2878,7 +2904,8 @@ fn paintOwn(
     } else if (tape.decorOf(n)) |found| {
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
-        drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
+        const run: Runs.Run = .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look };
+        drawn = try paintOwnDecorated(scene, gpa, system, frame, tape, segment, segments, run, alpha);
         try reserveAll(gpa, tape, segment);
     } else if (inlineBoxOf(tape, n)) |p| {
         drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
@@ -2914,7 +2941,7 @@ fn paintOwn(
                 // starts.
                 if (holder == .paragraph) paragraphs.next = holder.paragraph;
                 const start = segment.records.items.len;
-                var text_rect = if (tape.decorations != null or tape.text_shadows != null)
+                var text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
                     try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
                 else if (in_float)
                     try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -2970,7 +2997,7 @@ inline fn paintLaidText(
     // that paragraph's lines, where the cursor starts.
     if (holder == .paragraph) paragraphs.next = holder.paragraph;
     const start = segment.records.items.len;
-    const drawn = if (tape.decorations != null or tape.text_shadows != null)
+    const drawn = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
         try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
     else if (in_float)
         try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -3035,10 +3062,10 @@ fn paintTape(
         .ends = nodes.items(.end),
         .kinds = if (decorated) kinds else &.{},
         .len = nodes.len,
-        // Every text of a tape whose texts cast shadows paints as one
-        // inside an element that decorates text does, which casts them, so
+        // Every text of a tape whose texts cast shadows or have emphasis marks
+        // paints as one inside an element that decorates text does, so
         // that a walk of any other tape pays nothing at its texts.
-        .lines = if (decorated) @intFromBool(tape.text_shadows != null) else 0,
+        .lines = if (decorated) @intFromBool(tape.text_shadows != null or marks.isOn(tape)) else 0,
     };
     if (hiding) {
         runs.hidden = tape.layout_scratch.?.block.hidden.items;
@@ -3115,8 +3142,11 @@ fn paintTape(
             } else unreachable,
             .decor => if (decorated) {
                 const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
+                const broken = if (inlined) brokenAt(tape, run.start) else null;
                 const drawn = if (substitute) |found|
                     try paintSubstitute(gpa, segment, substitutes.tables, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
+                else if (broken) |fragments|
+                    try paintBrokenDecorated(true, scene, gpa, system, frame, tape, segment, index, run, fragments)
                 else
                     try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
                 if (drawn) |rect| {
@@ -3258,7 +3288,7 @@ noinline fn paintDecorated(
         },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
-            const text_rect = if (tape.decorations != null or tape.text_shadows != null) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+            const text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape)) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -3655,7 +3685,7 @@ fn appendBorderMask(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, s
 }
 
 /// Appends the glyphs of the texts of element `n` of `tape` and its
-/// descendants that layout shows, opaque, as the mask that cuts a layer
+/// descendants that layout shows, with their emphasis marks, opaque, as the mask that cuts a layer
 /// clipped to the text: as `paintText` and `paintInlineText` paint them,
 /// but in white, since a text of `color: transparent` shows its layer all
 /// the same. The texts keep the records their own paint gives them.
@@ -3691,6 +3721,7 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         };
         const start = segment.records.items.len;
         _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
+        if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
         if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
     }
     const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
@@ -4443,10 +4474,11 @@ noinline fn paintLinedRun(
 /// Paints text element `n` of `tape` with the lines that the elements
 /// around it draw: their underlines and overlines, then its glyphs, as
 /// `paintInlineText` paints them with `paragraphs` and `paintText` without,
-/// then their lines through, as `text_decoration.paintAround` says, with
-/// the shadows of the glyphs and the lines under all of them, as
-/// `text_shadow.cast` says. Returns a rectangle that holds them all. Out of line, as `paintText` is, so that a text with no decoration
-/// around it pays one test for it.
+/// and its emphasis marks, then their lines through, as
+/// `text_decoration.paintAround` says, with the shadows of the glyphs, the
+/// marks and the lines under all of them, as `text_shadow.cast` says. Returns a
+/// rectangle that holds them all. Out of line, as `paintText` is, so that a
+/// text with no decoration around it pays one test for it.
 noinline fn paintLinedText(
     scene: *Scene,
     gpa: Allocator,
@@ -4459,9 +4491,14 @@ noinline fn paintLinedText(
 ) @TypeOf(system.*).Error!Rect {
     const element: u32 = @intCast(n);
     const lines: u32 = @intCast(segment.records.items.len);
-    const under = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .under);
+    const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under);
     var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
-    const over = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over);
+    // The marks paint with the glyphs, before the lines through them.
+    if (marks.isOn(tape)) {
+        const p = if (paragraphs) |cursor| cursor.find(n) else null;
+        if (try emphasis.paint(scene, gpa, system, tape, segment, p, element)) |rect| drawn = hull(drawn, rect);
+    }
+    const over = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .over);
     // The shadows go under all of it, the lines among what they copy.
     if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element, lines)) |shadows| {
         drawn = hull(drawn, shadows.rect);
@@ -4557,6 +4594,19 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     return tape.paragraphScratch().?.holderOf(tape, p, n);
 }
 
+/// `paintInlineText` for anchor `n` of paragraph `p` in a tape where a
+/// paragraph gives its first line a look: what that look paints under the
+/// line, and the rectangle of both.
+noinline fn paintFirstLine(scene: *const Scene, gpa: Allocator, tape: *Tape, segment: *Segment, p: u32, n: usize) Allocator.Error!Rect {
+    const nodes = tape.nodes.slice();
+    const line = try typographic.paintLine(gpa, tape, p, scene.scale, nodes.len + tape.decors.items.len, &segment.records);
+    const anchor = &tape.texts.items[nodes.items(.payload)[n]];
+    anchor.first_record = @intCast(segment.records.items.len);
+    anchor.end_record = anchor.first_record;
+    const rect = nodes.items(.rect)[n];
+    return if (line.w == 0) rect else hull(rect, line);
+}
+
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
 /// nothing, a run draws its part of the paragraph's lines, and any other
 /// text paints as a text does. Where a `relative` inline box around the run
@@ -4576,6 +4626,7 @@ noinline fn paintInlineText(
     const rect = nodes.items(.rect)[n];
     const paragraph = paragraphs.declared[p].node;
     if (n == paragraph + 1) {
+        if (tape.paragraphScratch().?.firsts.items.len != 0) return paintFirstLine(scene, gpa, tape, segment, p, n);
         const anchor = &tape.texts.items[nodes.items(.payload)[n]];
         anchor.first_record = @intCast(segment.records.items.len);
         anchor.end_record = anchor.first_record;
@@ -4592,28 +4643,115 @@ noinline fn paintInlineText(
 }
 
 /// The quad of one fragment of an inline box that `look` paints, at `rect`,
-/// with the start edge's border and corners only on the first fragment and
-/// the end edge's only on the last, as css-break-3 §5.4 slices a box.
+/// with the edges that `sliceOf` leaves it.
 fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Record {
-    var widths = look.border_widths;
-    var radii = look.radius;
-    if (!is_first) {
-        widths.left = 0;
-        radii.top_left = 0;
-        radii.bottom_left = 0;
-    }
-    if (!is_last) {
-        widths.right = 0;
-        radii.top_right = 0;
-        radii.bottom_right = 0;
-    }
+    const slice = sliceOf(look, is_first, is_last);
     return .quad(.{
         .rect = rect,
-        .background = look.background,
-        .border_color = look.border_color,
-        .border_widths = widths,
-        .corner_radii = radii,
+        .background = slice.background,
+        .border_color = slice.border_color,
+        .border_widths = slice.border_widths,
+        .corner_radii = slice.radius,
     });
+}
+
+/// `look`, of an inline box, as one of its fragments has it: with the start
+/// edge's border and corners only on the first fragment and the end edge's
+/// only on the last, as css-break-3 §5.4 slices a box.
+inline fn sliceOf(look: Tape.Paint, is_first: bool, is_last: bool) Tape.Paint {
+    var slice = look;
+    if (!is_first) {
+        slice.border_widths.left = 0;
+        slice.radius.top_left = 0;
+        slice.radius.bottom_left = 0;
+    }
+    if (!is_last) {
+        slice.border_widths.right = 0;
+        slice.radius.top_right = 0;
+        slice.radius.bottom_right = 0;
+    }
+    return slice;
+}
+
+/// The fragments of element `n` of `tape` when it is an inline box that
+/// reaches more than one line, or null. Out of line, as few elements with a
+/// decor are inline boxes.
+noinline fn brokenAt(tape: *const Tape, n: usize) ?inline_layout.Fragments {
+    if (tape.nodes.items(.kind)[n] != .box) return null;
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const fragments = paragraphs.fragmentsOf(tape, @intCast(n)) orelse return null;
+    return if (fragments.count() > 1) fragments else null;
+}
+
+/// `paintDecorated` for an element that `paintOwn` paints, whether or not it
+/// is an inline box on more than one line. Out of line, since a second call
+/// in `paintOwn` costs each element that has no decor a register.
+noinline fn paintOwnDecorated(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    segments: []const u32,
+    run: Runs.Run,
+    alpha: f32,
+) @TypeOf(system.*).Error!?Rect {
+    if (tape.declaredParagraphs().len != 0) if (brokenAt(tape, run.start)) |fragments| {
+        return paintBrokenDecorated(false, scene, gpa, system, frame, tape, segment, 0, run, fragments);
+    };
+    return paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, run, alpha);
+}
+
+/// `paintDecorated` for an inline box that reaches the lines of `fragments`:
+/// its shadows, its background, its border and its outline on each. The
+/// outline of a fragment is closed on every side (css-ui-4 §3.1), and a
+/// gradient and a picture start again on each line.
+noinline fn paintBrokenDecorated(
+    comptime groups: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    run: Runs.Run,
+    fragments: inline_layout.Fragments,
+) @TypeOf(system.*).Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const n = run.start;
+    const decor = tape.decors.items[run.decor];
+    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor]);
+    const box = nodes.items(.rect)[fragments.paragraph];
+    const padding = nodes.items(.layout)[fragments.paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const count = fragments.count();
+    var drawn: ?Rect = null;
+    var seen: usize = 0;
+    for (fragments.all) |fragment| {
+        if (fragment.box != fragments.box) continue;
+        const is_first = seen == 0;
+        seen += 1;
+        const is_last = seen == count;
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, fragments.at, scene.scale);
+        const look = sliceOf(nodes.items(.paint)[n], is_first, is_last);
+        var insets = nodes.items(.layout)[n].padding;
+        if (!is_first) insets.left = 0;
+        if (!is_last) insets.right = 0;
+        const has_look = run.has_look and is_first;
+        // Not `ensureUnusedCapacity`, for the reason `paintInlineText` gives.
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
+        const part = if (hasOwnEffect(decor.effect))
+            try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, look, insets, decor, has_look)
+        else
+            appendDecorated(&segment.records, rect, look, decor.shadow, decor.gradient, has_look);
+        if (part) |inside| drawn = if (drawn) |others| hull(others, inside) else inside;
+    }
+    if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
+    // The room that the walk made for the elements after this one.
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+    return drawn;
 }
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
@@ -5376,9 +5514,12 @@ const Runs = struct {
                 runs.innermost = clip;
                 return .{ .kind = .open, .start = clip, .end = clip };
             }
-            // A group and a clip that end together paint nothing between
-            // them, so either may end first.
-            if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
+            // Of a group and a clip that end together, the one inside the
+            // other ends first, so that the clip does not cut the record that
+            // closes the group.
+            if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start and
+                (runs.innermost == Tape.Clip.none or runs.clips[runs.innermost].node < runs.decors[runs.group].node))
+            {
                 const group = runs.group;
                 runs.group = runs.decors[group].parent;
                 runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
@@ -5487,9 +5628,11 @@ const Runs = struct {
 
     /// Passes over each element of `hidden` that starts where the walk
     /// stands, with everything inside it, once no open clip or group ends
-    /// there: such an element follows them, so they close first, as
-    /// `PlaneRuns.next` closes them before it passes over one.
+    /// there and no clip opens there: such an element follows the first and
+    /// is inside the second, so they close and open first, as
+    /// `PlaneRuns.next` has them before it passes over one.
     fn skipHidden(runs: *Runs, comptime decorated: bool) void {
+        if (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node + 1 == runs.start) return;
         while (runs.hidden.len != 0 and runs.hidden[0] == runs.start and !runs.closesAt(runs.start, decorated)) {
             const end = runs.ends[runs.hidden[0]];
             runs.hidden = runs.hidden[1..];
@@ -5816,6 +5959,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     const offset = placement.offset;
     const clip = placement.clip;
     const opacity = placement.opacity;
+    if (drawn.is_painted) segment.bounds = withInk(segment.bounds, segment.records.items);
     const covered: Rect = if (is_visible) intersect(.{
         .x = offset.x + segment.bounds.x,
         .y = offset.y + segment.bounds.y,
@@ -5841,6 +5985,18 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     // A scroll moves a run without a paint, and with one, when the
     // segment's records were set aside after the scroll had moved them.
     damageScrolls(scene, index, is_damaged or is_whole);
+}
+
+/// `bounds` grown to hold what the glyphs of `records` draw past the line
+/// boxes of their texts, which are lower than the font where `line-height`
+/// is. Damage alone needs it, to draw again all that a text drew.
+noinline fn withInk(bounds: Rect, records: []const Record) Rect {
+    var grown = bounds;
+    for (records) |record| switch (record.kind) {
+        .glyph, .image => grown = hull(grown, record.rect),
+        else => {},
+    };
+    return grown;
 }
 
 /// Adds to the damage the part of the window that each run of segment
@@ -6471,7 +6627,11 @@ fn paintPlanes(
             .decor => {
                 // A group opens where no plane holds it.
                 const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
-                const drawn = if (is_held)
+                const broken = if (has_paragraphs) brokenAt(tape, run.start) else null;
+                const drawn = if (broken) |fragments| (if (is_held)
+                    try paintBrokenDecorated(false, scene, gpa, system, frame, tape, out, 0, decorated, fragments)
+                else
+                    try paintBrokenDecorated(true, scene, gpa, system, frame, tape, out, index, decorated, fragments)) else if (is_held)
                     try paintDecorated(false, scene, gpa, system, frame, tape, out, 0, segments, decorated, runs.alpha)
                 else
                     try paintDecorated(true, scene, gpa, system, frame, tape, out, index, segments, decorated, runs.alpha);
@@ -7020,7 +7180,9 @@ const PlaneRuns = struct {
             runs.innermost = clip;
             return .{ .kind = .open, .start = clip, .end = clip };
         }
-        if (group_end == start) {
+        const holds_clip = runs.group != Tape.Decor.none and runs.innermost != Tape.Clip.none and
+            runs.clips[runs.innermost].node >= runs.decors[runs.group].node;
+        if (group_end == start and !holds_clip) {
             const group = runs.group;
             runs.group = runs.decors[group].parent;
             runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
@@ -7512,6 +7674,44 @@ test "a tape with a plane paints nothing of an element whose display is none, an
     }
 }
 
+/// A text whose lines are half as tall as its font, which goes.
+const Tight = struct {
+    pub const Props = struct { shows: *const bool, in_paragraph: bool };
+
+    pub fn render(_: *Tight, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .padding = .all(20) });
+        defer ui.close(page);
+        if (!props.shows.*) return;
+        ui.styleText(.{ .size = 16, .line_height = 8, .color = red });
+        const p = if (props.in_paragraph) ui.openParagraph(.{}, .{}) else null;
+        ui.write("abc", .{});
+        if (p) |open| ui.closeParagraph(open);
+    }
+};
+
+test "damage takes in what a text draws past its line boxes" {
+    for ([_]bool{ false, true }) |in_paragraph| {
+        var shows = true;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Tight, .{ .shows = &shows, .in_paragraph = in_paragraph }, .{ .has_damage = true, .size = .{ .w = 200, .h = 100 } });
+        defer window.deinit();
+        try window.frame();
+        var ink: ?Rect = null;
+        for (window.core.scene.segments.items) |segment| {
+            for (segment.records.items) |record| {
+                if (record.kind == .glyph) ink = if (ink) |so_far| hull(so_far, record.rect) else record.rect;
+            }
+        }
+        try testing.expect(ink.?.h > 8);
+        window.core.scene.damage.clear();
+        shows = false;
+        window.invalidate();
+        try window.frame();
+        var damaged: PixelRect = .{};
+        for (window.core.scene.damage.rects()) |rect| damaged = if (damaged.isEmpty()) rect else damaged.join(rect);
+        try testing.expect(damaged.contains(.of(ink.?, 1, window.core.scene.pixelSize())));
+    }
+}
+
 /// A box whose `display` is `none`, which keeps a clip that paint never
 /// opens, before a panel 40 by 40 that clips a box twice its size.
 const HiddenBeforeClip = struct {
@@ -7592,6 +7792,56 @@ test "a group or a clip that ends where an element whose display is none starts 
     const panel = segment.clips.items[1];
     try testing.expectEqual(1, panel.end - panel.first);
     try testing.expectEqual(green, segment.records.items[panel.first].color);
+}
+
+/// A panel that clips, whose first child is a box whose `display` is `none`,
+/// and in it a box twice its size.
+const HiddenFirst = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HiddenFirst, ui: *Ui, _: Props) !void {
+        const panel = ui.open(.{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .display = .none, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 80 }, .background = green }));
+    }
+};
+
+test "a clip whose first child is an element whose display is none clips what comes after it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HiddenFirst, .{}, .{ .size = .{ .w = 200, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const segment = &window.core.scene.segments.items[0];
+    try testing.expectEqual(1, segment.clips.items.len);
+    const panel = segment.clips.items[0];
+    try testing.expectEqual(Rect{ .w = 40, .h = 40 }, panel.rect);
+    try testing.expectEqual(1, panel.end - panel.first);
+    try testing.expectEqual(green, segment.records.items[panel.first].color);
+}
+
+/// A panel in a group of its own, whose last child is an empty box that
+/// clips and so ends where the group ends.
+const ClipLastInGroup = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ClipLastInGroup, ui: *Ui, _: Props) !void {
+        const panel = ui.open(.{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .background = blue, .filter = &.{.{ .opacity = 0.5 }} });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .width = .{ .fixed = 0 }, .height = .{ .fixed = 0 }, .clip = true }));
+    }
+};
+
+test "a clip that ends with the group around it holds no record that closes the group" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ClipLastInGroup, .{}, .{ .size = .{ .w = 200, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const segment = &window.core.scene.segments.items[0];
+    try testing.expectEqual(1, segment.clips.items.len);
+    const clip = segment.clips.items[0];
+    try testing.expectEqual(clip.first, clip.end);
+    var shown: usize = 0;
+    for (window.core.scene.items.items) |item| shown += item.len;
+    try testing.expectEqual(segment.records.items.len, shown);
 }
 
 /// A panel 100 by 40 turned a quarter about its middle, with a box 20 by 20
