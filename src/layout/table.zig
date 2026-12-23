@@ -1219,6 +1219,13 @@ pub const Table = struct {
         return tracks[0..len];
     }
 
+    /// Whether every row or every column that `cell` spans is collapsed, so
+    /// that nothing of it shows (CSS 2.2 §17.5.5).
+    fn isCellCollapsed(table: *const Table, cell: *const Cell) bool {
+        if (table.collapsed_columns != 0 and shownOf(Column, table.columns.items[cell.column..][0..cell.columns]).len == 0) return true;
+        return table.collapsed_rows != 0 and shownOf(Row, table.rows.items[cell.row..][0..cell.rows]).len == 0;
+    }
+
     /// Where the border box of cell `i` starts from the left of the
     /// table's content box.
     pub fn cellLeft(table: *const Table, i: usize) f32 {
@@ -1677,6 +1684,9 @@ pub const Scratch = struct {
     /// Written by `position.plan`: whether it has a step for the borders of
     /// each collapsing table, which the last cell then leaves to it.
     has_border_steps: bool = false,
+    /// Written by `preparePaint`: the cells that show nothing, since every
+    /// row or every column they span is collapsed.
+    collapsed: std.ArrayList(u32) = .empty,
     /// Written by `preparePaint`: the cells under which the substitutes of
     /// kind `cells` paint their backgrounds.
     pieces: std.ArrayList(geometry.Rect) = .empty,
@@ -1712,6 +1722,7 @@ pub const Scratch = struct {
         scratch.handed.deinit(gpa);
         scratch.missing.deinit(gpa);
         scratch.unseen.deinit(gpa);
+        scratch.collapsed.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -1857,7 +1868,7 @@ pub const Scratch = struct {
         const rects = nodes.items(.rect);
         const kinds = nodes.items(.kind);
         for (table.cells.items) |cell| {
-            if (cell.node == none) continue;
+            if (cell.node == none or table.isCellCollapsed(&cell)) continue;
             const outer = rects[cell.node];
             const left = outer.x + cell.used.left - cell.padding.left;
             const top = outer.y + cell.used.top - cell.padding.top;
@@ -1885,6 +1896,7 @@ pub const Scratch = struct {
         scratch.has_covered_borders = false;
         scratch.has_border_steps = false;
         scratch.pieces.clearRetainingCapacity();
+        scratch.collapsed.clearRetainingCapacity();
         const nodes = tape.nodes.slice();
         try scratch.indexRecords(tape);
         try scratch.places.resize(gpa, nodes.len);
@@ -1908,6 +1920,11 @@ pub const Scratch = struct {
         const rects = nodes.items(.rect);
         for (scratch.tables.items[0..scratch.count]) |*table| {
             try scratch.placeCells(table, rects);
+            if (table.collapsed_columns + table.collapsed_rows != 0) {
+                for (table.cells.items) |*cell| {
+                    if (cell.node != none and table.isCellCollapsed(cell)) try scratch.collapsed.append(gpa, cell.node);
+                }
+            }
             // A row, a group or a column draws no border of its own in
             // either model: in the separated one it has none, and in the
             // collapsing one its border is a candidate of the grid's edges
@@ -1938,7 +1955,27 @@ pub const Scratch = struct {
                 return a.node < b.node;
             }
         }.lessThan);
+        if (scratch.collapsed.items.len != 0) try scratch.hideCollapsed(tape);
         return scratch.substitutes.items.len != 0;
+    }
+
+    /// Adds the collapsed cells to the elements of `tape` that paint passes
+    /// over, which stay in the order of the tape with none inside another.
+    fn hideCollapsed(scratch: *const Scratch, tape: *const Tape) Allocator.Error!void {
+        const layout_scratch = tape.layout_scratch.?;
+        const ends = tape.nodes.items(.end);
+        const hidden = &layout_scratch.block.hidden;
+        try hidden.appendSlice(layout_scratch.gpa, scratch.collapsed.items);
+        std.mem.sort(u32, hidden.items, {}, std.sort.asc(u32));
+        var len: usize = 0;
+        var end: u32 = 0;
+        for (hidden.items) |n| {
+            if (n < end) continue;
+            hidden.items[len] = n;
+            len += 1;
+            end = ends[n];
+        }
+        hidden.shrinkRetainingCapacity(len);
     }
 
     /// Writes where each cell of `table` lies into `cell_rects`, from the
@@ -2103,8 +2140,8 @@ pub const Scratch = struct {
         Span.lines(scratch.spans.items[0..count], across);
         Span.lines(scratch.spans.items[count..], down);
         var last: u32 = none;
-        for (table.cells.items) |cell| {
-            if (cell.node != none) last = if (last == none) cell.node else @max(last, cell.node);
+        for (table.cells.items) |*cell| {
+            if (cell.node != none and !table.isCellCollapsed(cell)) last = if (last == none) cell.node else @max(last, cell.node);
         }
         const first: u32 = @intCast(scratch.segments.items.len);
         const leading = table.outermost(0);
@@ -4532,6 +4569,32 @@ test "visibility: collapse takes a row, a group or a column out of the table, wh
     try testing.expectEqual(first.y + first.h + 4, third.y);
 }
 
+test "a cell whose columns or rows are all collapsed shows nothing, and the borders of its table stay (CSS 2.2 §17.5.5)" {
+    const red: Color = comptime .rgb(0xff0000);
+    const wide: Node = comptime .{ .box = .{ .display = .block, .width = .{ .fixed = 30 }, .height = .{ .fixed = 10 }, .background = red } };
+    const plain: Node = comptime .{ .box = .{ .display = .table_cell }, .inside = &.{blockOf("plain", 20, 10)} };
+    // It would show in a collapsed row too, from which a cell inherits.
+    const over: Node = comptime .{ .box = .{ .display = .table_cell }, .inside = &.{ wide, .{ .box = .{ .display = .none } } }, .visibility = .visible };
+    const line: style.Box = comptime .{ .display = .table_row };
+    const parts: []const Node = comptime &.{
+        .{ .box = .{ .display = .table_column } },
+        .{ .box = .{ .display = .table_column }, .visibility = .collapse },
+        .{ .box = line, .inside = &.{ plain, over } },
+        .{ .box = line, .inside = &.{over}, .visibility = .collapse },
+    };
+    inline for (.{ .separate, .collapse }, .{ false, true }) |collapse, has_borders| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Boxes(&.{
+            .{ .box = .{ .display = .table, .border_collapse = collapse, .border = if (has_borders) .{ .widths = .all(2), .color = .rgb(0x0000ff) } else .{} }, .inside = parts },
+        }), .{}, .{ .size = .{ .w = 100, .h = 50 } });
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(has_borders, records.len != 0);
+        for (records) |record| try testing.expect(!std.meta.eql(record.color, red));
+    }
+}
+
 test "a row collapses beside an element that makes no box, for which layout runs on a copy" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
@@ -4583,19 +4646,22 @@ const Letters = struct {
             defer ui.closeParagraph(line);
             for (0..5) |_| ui.write("a b", look);
         }
-        inline for (.{ "texts", "blocks" }) |name| {
+        inline for (.{ "texts", "blocks", "loose" }) |name| {
             const table = ui.open(.{ .id = .named(name), .display = .table });
             defer ui.close(table);
             const row = ui.open(.{ .display = .table_row });
             defer ui.close(row);
-            for (0..5) |_| {
-                const has_block = comptime std.mem.eql(u8, name, "blocks");
-                const cell = if (has_block) ui.open(.{ .display = .table_cell }) else ui.openParagraph(.{ .display = .table_cell }, .{});
-                defer if (has_block) ui.close(cell) else ui.closeParagraph(cell);
-                if (!has_block) {
+            for (0..5) |i| {
+                if (comptime std.mem.eql(u8, name, "texts")) {
+                    const cell = ui.openParagraph(.{ .display = .table_cell }, .{});
+                    defer ui.closeParagraph(cell);
                     ui.write("a b", look);
                     continue;
                 }
+                // CSS makes the cell around a block of the row.
+                const is_loose = comptime std.mem.eql(u8, name, "loose");
+                const cell: ?Tape.Node = if (is_loose and i % 2 == 1) null else ui.open(.{ .display = .table_cell });
+                defer if (cell) |opened| ui.close(opened);
                 const text = ui.openParagraph(.{ .display = .block }, .{});
                 defer ui.closeParagraph(text);
                 ui.write("a b", look);
@@ -4609,7 +4675,7 @@ test "the columns of a table are as wide as their texts, which stand as far apar
     defer harness.deinit();
     const driver = try harness.openWindow(Letters, .{}, .{ .size = .{ .w = 300, .h = 100 } });
     const line = (try driver.find(.{ .id = .named("line") })).rect;
-    inline for (.{ "texts", "blocks" }) |name| {
+    inline for (.{ "texts", "blocks", "loose" }) |name| {
         const table = (try driver.find(.{ .id = .named(name) })).rect;
         try testing.expectApproxEqAbs(line.w, table.w, 1);
         // No text wraps in a cell whose edges round to fewer pixels than its
@@ -4618,16 +4684,15 @@ test "the columns of a table are as wide as their texts, which stand as far apar
     }
     const records = try driver.records(testing.allocator);
     defer testing.allocator.free(records);
-    var starts: [3][10]f32 = undefined;
+    var starts: [4][10]f32 = undefined;
     var count: usize = 0;
     for (records) |record| {
         if (record.kind != .glyph) continue;
         starts[count / 10][count % 10] = record.rect.x;
         count += 1;
     }
-    try testing.expectEqual(30, count);
-    try testing.expectEqual(starts[0], starts[1]);
-    try testing.expectEqual(starts[0], starts[2]);
+    try testing.expectEqual(40, count);
+    for (starts[1..]) |others| try testing.expectEqual(starts[0], others);
 }
 
 /// A table in a box too narrow for the lines of its two cells, the first of
