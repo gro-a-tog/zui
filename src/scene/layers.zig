@@ -750,7 +750,7 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
         .radial => |g| {
             shape = .radial;
             repeating = g.repeating;
-            const c: geometry.Point = .{ .x = g.center.x.resolve(own.w), .y = g.center.y.resolve(own.h) };
+            const c = centerOf(g.center, own.w, own.h);
             const radii_xy = radiiOf(g, c, own_rect);
             placed = place(stops, radii_xy[0], &positions);
             const first, const period = periodOf(placed, repeating);
@@ -767,7 +767,8 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
         .conic => |g| {
             shape = .conic;
             repeating = g.repeating;
-            origin = .{ .x = tile.x + g.center.x.resolve(own.w) * stretch[0], .y = tile.y + g.center.y.resolve(own.h) * stretch[1] };
+            const c = centerOf(g.center, own.w, own.h);
+            origin = .{ .x = tile.x + c.x * stretch[0], .y = tile.y + c.y * stretch[1] };
             placed = place(stops, 360, &positions);
             const first, const period = periodOf(placed, repeating);
             size = .{ period, 0 };
@@ -950,7 +951,7 @@ const Expanded = struct {
                 const radians = g.angleIn(tile.w, tile.h) * (std.math.tau / 360.0);
                 break :linear .{ g.interpolation, lineLength(.{ .x = @sin(radians), .y = -@cos(radians) }, tile) };
             },
-            .radial => |g| .{ g.interpolation, radiiOf(g, .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) }, tile)[0] },
+            .radial => |g| .{ g.interpolation, radiiOf(g, centerOf(g.center, tile.w, tile.h), .{ .x = 0, .y = 0, .w = tile.w, .h = tile.h })[0] },
             .conic => |g| .{ g.interpolation, 360 },
             .none, .picture, .url, .set, .filter, .cross_fade, .fallback => unreachable,
         };
@@ -1142,6 +1143,14 @@ const max_range = 7.99;
 /// A stop's place as a ramp record holds it.
 fn clampRange(t: f32) f32 {
     return std.math.clamp(t, -max_range, max_range);
+}
+
+/// The center `center` of a gradient in a tile of `w` by `h`. One that
+/// `calc()` puts at infinity stays near enough for `f32` to square its
+/// distance.
+fn centerOf(center: style.paint.Position, w: f32, h: f32) geometry.Point {
+    const far = 1 << 40;
+    return .{ .x = std.math.clamp(center.x.resolve(w), -far, far), .y = std.math.clamp(center.y.resolve(h), -far, far) };
 }
 
 /// The radii of a radial gradient's ending shape, across and down, as

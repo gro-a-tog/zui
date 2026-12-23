@@ -249,6 +249,15 @@ test "a radial gradient goes from its center to its farthest corner by default" 
     try testing.expect(mid.r > 0x68 and mid.r < 0x98);
 }
 
+test "a gradient centered at infinity shows the color that its center would" {
+    const far = std.math.floatMax(f32);
+    const layers = [_]style.Background{.{ .image = .{ .radial = .{ .circle = true, .center = .{ .x = .{ .percent = 0 }, .y = .{ .px = far } }, .stops = &.{ .{ .color = blue, .at = .{ .px = far } }, .{ .color = red, .at = .{} } } } } }};
+    const box = sized(20, 20, .{ .backgrounds = &layers });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 20, .h = 20 });
+    defer drawn.deinit();
+    try drawn.expect(10, 10, blue);
+}
+
 test "a conic gradient turns clockwise from up" {
     const layers = [_]style.Background{.{ .image = .{ .conic = .{ .stops = &.{ .{ .color = red }, .{ .color = blue } } } } }};
     const box = sized(40, 40, .{ .backgrounds = &layers });
