@@ -60,6 +60,10 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "split-ref.html", .bytes = "<!DOCTYPE html>" ++ edged ++ "<body><div><span style='padding-left: 50px'></span></div>" ++ square ++ "<div><span style='padding-right: 20px'></span></div>" },
     .{ .name = "indented.html", .bytes = "<!DOCTYPE html><link rel=match href=indented-ref.html><style>body { text-indent: 50px } b::before { content: ''; display: block } b { display: block; font-weight: 400 }</style><body>a<div>b</div>c<b>d</b>" },
     .{ .name = "indented-ref.html", .bytes = "<!DOCTYPE html><body><div style='padding-left: 50px'>a<div>b</div></div><div>c</div><div>d</div>" },
+    .{ .name = "each-line.html", .bytes = "<!DOCTYPE html><link rel=match href=each-line-ref.html><body><div style='text-indent: 50px each-line'>a<div style='text-indent: 0'>b</div>c</div>" },
+    .{ .name = "each-line-ref.html", .bytes = "<!DOCTYPE html><body><div style='padding-left: 50px'>a</div><div>b</div><div style='padding-left: 50px'>c</div>" },
+    .{ .name = "clear.html", .bytes = "<!DOCTYPE html><link rel=match href=clear-ref.html><style>body > b { float: left; width: 50px; height: 50px; background: green }</style><body><b></b><br clear=all><b></b>x<br clear=left><p style='margin: 0'>y</p>" },
+    .{ .name = "clear-ref.html", .bytes = "<!DOCTYPE html><style>div { height: 50px; margin-left: 50px } p { margin: 0 } b { position: absolute; left: 8px; top: 8px; width: 50px; height: 100px; background: green }</style><body><b></b><div></div><div>x</div><p>y</p>" },
     .{ .name = "space.html", .bytes = "<!DOCTYPE html><link rel=match href=space-ref.html><style>div { font: 50px/50px serif; width: 50px; white-space: pre; background: green }</style><body><div> </div>" },
     .{ .name = "space-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
     .{ .name = "auto.html", .bytes = "<!DOCTYPE html><link rel=match href=auto-ref.html>" ++ hebrew ++ "<body><div dir=auto>\u{5d0}<b></b></div>" },
@@ -137,6 +141,18 @@ test "the lines of an inline box broken around a block cross the text of the blo
 
 test "an indent moves the first line of a block, and no line after a block in it (css-text-3 §7.1)" {
     const outcome = try runPage("indented.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "an indent of each line moves the line after a block too (css-text-3 §7.1)" {
+    const outcome = try runPage("each-line.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "the line after a br that clears goes below the floats before it, which stay children of the block (CSS 2.2 §9.5.2)" {
+    const outcome = try runPage("clear.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }

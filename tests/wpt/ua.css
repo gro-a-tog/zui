@@ -98,6 +98,9 @@ q::after { content: close-quote; }
    which no rule of a page overrides: an important declaration of the
    first layer beats every other. */
 br { white-space: pre; font: inherit !important; }
+br[clear=left i] { clear: left; }
+br[clear=right i] { clear: right; }
+br[clear=all i], br[clear=both i] { clear: both; }
 nobr { white-space: nowrap; }
 wbr::before { content: "\200B"; }
 

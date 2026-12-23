@@ -20,6 +20,8 @@ pub const Display = struct {
     outer: Outer,
     inner: Inner = .flow,
     is_out_of_flow: bool = false,
+    /// Whether it floats.
+    is_floating: bool = false,
     /// Whether it is positioned in flow: `relative` or `sticky`.
     is_offset: bool = false,
 
@@ -60,12 +62,13 @@ pub const Display = struct {
             .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .table, .is_out_of_flow = is_out_of_flow },
         };
         var result = of_display;
+        result.is_floating = result.outer != .none and float != .none and position != .absolute and position != .fixed;
         result.is_offset = result.outer != .none and (position == .relative or position == .sticky);
         return result;
     }
 
     fn eql(a: Display, b: Display) bool {
-        return a.outer == b.outer and a.inner == b.inner and a.is_out_of_flow == b.is_out_of_flow;
+        return a.outer == b.outer and a.inner == b.inner and a.is_out_of_flow == b.is_out_of_flow and a.is_floating == b.is_floating;
     }
 };
 
@@ -119,6 +122,11 @@ pub const Plan = struct {
     has_inline_part: []bool,
     /// Whether its `::before` is the block.
     starts_with_block: []bool,
+    /// Whether its `text-indent` indents each line after a forced break too,
+    /// as the cascade said, and with it each line after a block.
+    indents_each_line: []bool,
+    /// The floats that the line after a `br` goes below, as the cascade said.
+    clears: []style.Clear,
     /// Whether it has a margin, a border or padding on its left or its right,
     /// as the cascade said when it first styled it.
     has_edges: []bool,
@@ -149,6 +157,10 @@ pub const Plan = struct {
         @memset(has_inline_part, false);
         const starts_with_block = try arena.alloc(bool, n);
         @memset(starts_with_block, false);
+        const indents_each_line = try arena.alloc(bool, n);
+        @memset(indents_each_line, false);
+        const clears = try arena.alloc(style.Clear, n);
+        @memset(clears, .none);
         const has_edges = try arena.alloc(bool, n);
         @memset(has_edges, false);
         const is_decorating = try arena.alloc(bool, n);
@@ -165,7 +177,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -184,7 +196,14 @@ pub const Plan = struct {
             // again only where that changes how: the pass below says so.
             if (!now.eql(display.*)) is_changed = true;
             display.* = now;
-            const collapse = collapseOf(core, tape_node);
+            if (isLineBreak(&plan.page.document, @intCast(i)) and computed.clear != plan.clears[i]) {
+                plan.clears[i] = computed.clear;
+                is_changed = true;
+            }
+            const spacing = spacingOf(core, tape_node);
+            if (spacing.text_indent.each_line != plan.indents_each_line[i]) is_changed = true;
+            plan.indents_each_line[i] = spacing.text_indent.each_line;
+            const collapse = spacing.wrapping.collapse;
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
             const parts = try partsOf(arena, core, tape_node);
@@ -285,13 +304,16 @@ fn isDecorating(tape: *const Tape, node: u32) bool {
     return index != 0 and !std.meta.eql(tape.decorations.?.entries.items[index - 1].declared.line, .none);
 }
 
-/// The `white-space-collapse` that the cascade of `core`'s last frame gave
-/// the element at `tape_node`.
-fn collapseOf(core: anytype, tape_node: u32) style.text_wrap.Collapse {
-    const styles = core.styles orelse return .collapse;
-    const group = styles.groupAt(0, tape_node) orelse return .collapse;
-    const id = core.groups.get(group).spacing;
-    return if (id == .none) .collapse else core.groups.spacingOf(id).wrapping.collapse;
+/// The spacing that the cascade of `core`'s last frame gave the element at
+/// `tape_node`.
+fn spacingOf(core: anytype, tape_node: u32) style.TextSpacing {
+    const styles = core.styles orelse return .{};
+    const group = styles.groupAt(0, tape_node) orelse return .{};
+    return core.groups.spacingOf(core.groups.get(group).spacing);
+}
+
+fn isLineBreak(document: *const Document, node: Document.Index) bool {
+    return document.namespace(node) == .html and std.mem.eql(u8, document.name(node), "br");
 }
 
 /// Whether a text right inside `node` is white space alone.
@@ -572,7 +594,10 @@ const Walk = struct {
         var has_block = walk.plan.has_block_part[node];
         var children = walk.document.children(node);
         while (children.next()) |child| switch (walk.classOf(child)) {
-            .inline_level => has_inline = true,
+            .inline_level => {
+                has_inline = true;
+                if (walk.plan.clears[child] != .none) has_block = true;
+            },
             .block_level => has_block = true,
             .space, .neutral => {},
         };
@@ -588,7 +613,8 @@ const Walk = struct {
         walk.blocks(node);
     }
 
-    /// Declares the children of `node`, one of which is block-level: each
+    /// Declares the children of `node`, one of which is block-level or a `br`
+    /// that clears floats, which an empty block after its line does: each
     /// block, and a paragraph around each run of inline content. An inline
     /// box that holds a block breaks around it (CSS 2.2 §9.2.1.1): what
     /// stands in each run is a part of it, and an element with no box holds
@@ -598,13 +624,21 @@ const Walk = struct {
         var around: Around = .{};
         var holders: Holders = .{};
         var start: usize = 0;
-        var is_first = !walk.plan.starts_with_block[node];
+        const indents_all = walk.plan.indents_each_line[node];
+        var is_first = indents_all or !walk.plan.starts_with_block[node];
         for (steps, 0..) |step, i| switch (step) {
-            .item, .enter, .leave => {},
+            .item => |child| if (walk.plan.clears[child] != .none) {
+                walk.run(steps[start .. i + 1], &around, &holders, is_first);
+                start = i + 1;
+                is_first = indents_all;
+                holders.keep(walk, 0);
+                walk.ui.close(walk.ui.open(anonymous.with(.{ .clear = walk.plan.clears[child] })));
+            },
+            .enter, .leave => {},
             .block => |child| {
                 walk.run(steps[start..i], &around, &holders, is_first);
                 start = i + 1;
-                is_first = false;
+                is_first = indents_all;
                 walk.blockAround(child, around, &holders);
             },
         };
@@ -682,9 +716,10 @@ const Walk = struct {
 
     /// Declares `steps`, none of them a block, inside the broken boxes of
     /// `around`: in an anonymous paragraph when one is inline or an end of a
-    /// broken box, and otherwise each out-of-flow element alone. Only a
-    /// paragraph that `is_first` among the blocks has the first line of the
-    /// element around them, which `text-indent` moves (css-text-3 §7.1).
+    /// broken box, and otherwise each out-of-flow element alone. A paragraph
+    /// takes the `text-indent` of the element around them where it
+    /// `is_first` among the blocks, and so holds that element's first line,
+    /// or where the indent moves each line after a break (css-text-3 §7.1).
     fn run(walk: *Walk, steps: []const Step, around: *Around, holders: *Holders, is_first: bool) void {
         const has_inline = for (steps) |step| switch (step) {
             .item => |node| if (walk.classOf(node) == .inline_level) break true,
@@ -700,12 +735,21 @@ const Walk = struct {
             };
             return;
         }
+        // A float before the line stands where it would in the block, and is
+        // the block's child to a selector there.
+        const leading = for (steps, 0..) |step, i| {
+            if (step != .item or walk.document.kind(step.item) != .element or !walk.plan.displays[step.item].is_floating) {
+                if (step == .item and walk.classOf(step.item) == .space) continue;
+                break i;
+            }
+            walk.blockAround(step.item, around.*, holders);
+        } else steps.len;
         holders.keep(walk, 0);
         const paragraph = walk.ui.openParagraph(if (is_first) anonymous else later_anonymous, .{});
         defer walk.ui.closeParagraph(paragraph);
         var opened: [Around.max]Tape.Node = undefined;
         for (around.slice(), 0..) |node, depth| opened[depth] = walk.openPart(node, if (leavesIn(steps, node)) .end else .middle);
-        for (steps) |step| switch (step) {
+        for (steps[leading..]) |step| switch (step) {
             .item => |node| walk.inlineItem(node),
             .enter => |node| {
                 opened[around.len] = walk.openPart(node, .start);
@@ -806,7 +850,7 @@ const Walk = struct {
         // An inline box, or an element with no box of its own.
         const opened = walk.open(node);
         defer walk.ui.close(opened);
-        if (document.namespace(node) == .html and std.mem.eql(u8, document.name(node), "br")) {
+        if (isLineBreak(document, node)) {
             walk.ui.write("\n", .{});
             return;
         }
