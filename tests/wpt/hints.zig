@@ -66,7 +66,10 @@ pub fn append(arena: Allocator, out: *std.ArrayList(u8), document: *const Docume
             try out.print(arena, "{s}[{s}=\"{s}\"] {{ {s}: {s}; }}\n", .{ name, hint.attribute, written, hint.property, declared });
         }
     }
-    if (std.mem.eql(u8, name, "table")) try appendBorder(arena, out, document, node);
+    if (std.mem.eql(u8, name, "table")) {
+        try appendBorder(arena, out, document, node);
+        try appendRules(arena, out, document, node);
+    }
     const is_cell = std.mem.eql(u8, name, "td") or std.mem.eql(u8, name, "th");
     if (is_cell and document.attribute(node, "nowrap") != null) try out.print(arena, "{s}[nowrap] {{ white-space: nowrap; }}\n", .{name});
 }
@@ -80,6 +83,26 @@ fn appendBorder(arena: Allocator, out: *std.ArrayList(u8), document: *const Docu
     if (width == 0) return;
     try out.print(arena, "table[border=\"{s}\"] {{ border: {d}px outset gray; }}\n", .{ written, width });
     try appendCells(arena, out, "border", written, "border", "1px inset gray");
+}
+
+/// Appends the borders that a table's `rules` draws between its groups, its
+/// rows or its columns, which collapse.
+fn appendRules(arena: Allocator, out: *std.ArrayList(u8), document: *const Document, node: Document.Index) Allocator.Error!void {
+    const written = document.attribute(node, "rules") orelse return;
+    const rules = oneOf(written, &.{ "none", "groups", "rows", "cols", "all" }) orelse return;
+    try out.print(arena, "table[rules=\"{s}\"] {{ border-style: hidden; border-collapse: collapse; }}\n", .{written});
+    if (std.mem.eql(u8, rules, "groups")) {
+        try out.print(arena, "table[rules=\"{s}\"] > colgroup {{ border-inline-width: 1px; border-inline-style: solid; }}\n", .{written});
+        try out.print(arena, "table[rules=\"{s}\"] > :is(thead, tbody, tfoot) {{ border-block-width: 1px; border-block-style: solid; }}\n", .{written});
+    } else if (std.mem.eql(u8, rules, "rows")) {
+        for ([_][]const u8{ "", ":is(thead, tbody, tfoot) > " }) |group| {
+            try out.print(arena, "table[rules=\"{s}\"] > {s}tr {{ border-block-width: 1px; border-block-style: solid; }}\n", .{ written, group });
+        }
+    } else {
+        const line = if (std.mem.eql(u8, rules, "all")) "solid" else if (std.mem.eql(u8, rules, "cols")) "none solid" else "none";
+        try appendCells(arena, out, "rules", written, "border-width", "1px");
+        try appendCells(arena, out, "rules", written, "border-style", line);
+    }
 }
 
 /// Appends a declaration for the cells of a table whose `attribute` is
@@ -131,7 +154,7 @@ const testing = std.testing;
 
 test append {
     const html = @import("html.zig");
-    var document = try html.parse(testing.allocator, "<!DOCTYPE html><body><table width=300 height='50%' cellpadding=4 border bgcolor=lime><tr valign=top><td width=0 align=char nowrap>");
+    var document = try html.parse(testing.allocator, "<!DOCTYPE html><body><table width=300 height='50%' cellpadding=4 border bgcolor=lime rules=cols><tr valign=top><td width=0 align=char nowrap>");
     defer document.deinit(testing.allocator);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -149,6 +172,11 @@ test append {
         \\table[border=""] { border: 1px outset gray; }
         \\table[border=""] > tr > :is(td, th) { border: 1px inset gray; }
         \\table[border=""] > :is(thead, tbody, tfoot) > tr > :is(td, th) { border: 1px inset gray; }
+        \\table[rules="cols"] { border-style: hidden; border-collapse: collapse; }
+        \\table[rules="cols"] > tr > :is(td, th) { border-width: 1px; }
+        \\table[rules="cols"] > :is(thead, tbody, tfoot) > tr > :is(td, th) { border-width: 1px; }
+        \\table[rules="cols"] > tr > :is(td, th) { border-style: none solid; }
+        \\table[rules="cols"] > :is(thead, tbody, tfoot) > tr > :is(td, th) { border-style: none solid; }
         \\tr[valign="top"] { vertical-align: top; }
         \\td[nowrap] { white-space: nowrap; }
         \\

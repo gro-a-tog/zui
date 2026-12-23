@@ -247,6 +247,10 @@ pub const Plan = struct {
             const node: Document.Index = @intCast(i);
             if (plan.page.document.kind(node) != .element) continue;
             is_known.* = true;
+            if (std.mem.eql(u8, plan.page.document.name(node), "th") and isAligned(core, plan.tape_nodes[plan.page.document.parent(node).?])) {
+                plan.boxes[i] = try withAttribute(plan.arena, plan.boxes[i], .{ .name = .named(aligned_attribute), .value = "" });
+                is_changed = true;
+            }
             plan.is_inline_box[i] = plan.displays[i].outer == .inline_box;
             // An element of `display: contents` has no box to have either.
             if (plan.displays[i].outer != .contents) {
@@ -418,6 +422,14 @@ fn spacingOf(core: anytype, tape_node: u32) style.TextSpacing {
     return core.groups.spacingOf(core.groups.get(group).spacing);
 }
 
+/// Whether the cascade computed a `text-align` other than `start` for the
+/// element at `tape_node`.
+fn isAligned(core: anytype, tape_node: u32) bool {
+    const styles = core.styles orelse return false;
+    const aligns = styles.views.items[0].aligns.items;
+    return tape_node < aligns.len and aligns[tape_node] != .start;
+}
+
 fn isLineBreak(document: *const Document, node: Document.Index) bool {
     return document.namespace(node) == .html and std.mem.eql(u8, document.name(node), "br");
 }
@@ -484,6 +496,15 @@ fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allo
 /// The attribute that the user agent sheet reads the direction of an
 /// element with `dir=auto` from.
 const direction_attribute = "zui-wpt-dir";
+
+/// The attribute of a `th` whose parent has a `text-align` for it to inherit,
+/// without which the user agent sheet centers it (HTML §15.3.8).
+const aligned_attribute = "zui-wpt-aligned";
+
+/// `box` with `attribute` after its own.
+fn withAttribute(arena: Allocator, box: style.Box, attribute: style.Attribute) Allocator.Error!style.Box {
+    return box.with(.{ .attributes = try std.mem.concat(arena, style.Attribute, &.{ box.attributes, &.{attribute} }) });
+}
 
 /// The direction HTML §3.2.6.4 gives element `node` where its `dir` is
 /// `auto`, or where it is a `bdi` with no `dir`: that of the first strong
@@ -917,10 +938,7 @@ const Walk = struct {
     /// part of a broken inline box the edges and the generated content that
     /// another part has.
     fn partOf(walk: *Walk, box: style.Box, part: Part) style.Box {
-        const attributes = walk.plan.arena.alloc(style.Attribute, box.attributes.len + 1) catch @panic("OOM");
-        @memcpy(attributes[0..box.attributes.len], box.attributes);
-        attributes[box.attributes.len] = .{ .name = .fromName(part_attribute), .value = @tagName(part) };
-        return box.with(.{ .attributes = attributes });
+        return withAttribute(walk.plan.arena, box, .{ .name = .named(part_attribute), .value = @tagName(part) }) catch @panic("OOM");
     }
 
     /// Declares the children of table or part of a table `node`: each block a

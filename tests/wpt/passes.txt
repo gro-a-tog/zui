@@ -8493,6 +8493,7 @@ css/css-tables/row-group-margin-border-padding.html
 css/css-tables/row-group-order.html
 css/css-tables/row-margin-border-padding.html
 css/css-tables/rowspan-cell-border-after-color.html
+css/css-tables/rules-groups.html
 css/css-tables/subpixel-collapsed-borders-001.html
 css/css-tables/subpixel-collapsed-borders-002.html
 css/css-tables/subpixel-collapsed-borders-003.html
@@ -8547,6 +8548,7 @@ css/css-tables/tentative/paint/background-image-row.html
 css/css-tables/tentative/paint/collapsed-border-large-cell.html
 css/css-tables/tentative/section-no-tbody-fixed-distribution.html
 css/css-tables/tentative/section-no-tbody-percent-distribution.html
+css/css-tables/th-text-align.html
 css/css-tables/visibility-collapse-border-spacing-001.html
 css/css-tables/visibility-collapse-border-spacing-002.html
 css/css-tables/visibility-hidden-collapsed-borders.html
