@@ -88,9 +88,6 @@ css/css-grid/alignment/grid-baseline-align-cycles-001.html
 # Wait for a paragraph that is a table cell to be laid out as a cell, which `src/layout/table.zig` does not do (`table-paragraph-cell.patch` beside this file does, and gains 53 tests and loses 6), and for a table's columns to keep the fraction of a pixel that their text has. (PPP)
 css/CSS2/box-display/display-007.xht
 
-# Waits for `filter` to make its element the containing block of the boxes out of flow inside it (filter-effects-1 §5). The test passed while its reference, a relative inline box as the containing block, was placed as wrongly as it was. (PPP)
-css/filter-effects/filtered-inline-is-container-with-block-content.html
-
 # Waits for a clamp to hide the block-level boxes after its clamp point (css-overflow-4 §5). The two blocks after the fifth line passed at no width, as items of the row that an inline box holding blocks was laid out as, until the loader declared such a box as none (CSS 2.2 §9.2.1.1). (PFF)
 css/css-overflow/line-clamp/line-clamp-031.html
 
@@ -148,9 +145,6 @@ css/css-flexbox/flexbox-definite-sizes-003.html
 
 # Waits for `clip-path: border-box` (css-masking-1).
 css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
-
-# Waits for the marker of a transformed list item to stand where that of any other does.
-css/css-transforms/transform-transformable-list-item.html
 
 # Contradict css-lists-3 §4.4: they want the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
 css/css-lists/li-value-reversed-007a.html
