@@ -205,15 +205,15 @@ pub const FontSet = struct {
     /// The font at `index`. It lives as long as the configuration it was
     /// sorted from.
     pub fn pattern(set: FontSet, index: usize) Pattern {
-        std.lang.assert(index < set.len());
+        std.safety.assert(index < set.len());
         return .{ .handle = set.handle.fonts[index].? };
     }
 
     /// Puts the fonts at `a` and `b` in each other's place, for a caller
     /// that ranks them by what Fontconfig does not know.
     pub fn swap(set: FontSet, a: usize, b: usize) void {
-        std.lang.assert(a < set.len());
-        std.lang.assert(b < set.len());
+        std.safety.assert(a < set.len());
+        std.safety.assert(b < set.len());
         // As `std.mem.swap`, which takes no pointer into a C array.
         const fonts = set.handle.fonts;
         const kept = fonts[a];

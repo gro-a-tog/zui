@@ -72,6 +72,12 @@ pub fn take(seen: *Seen, gpa: Allocator, core: *const Core, input: *const Input,
         if (was_visible) |element| try out.append(gpa, .{ .element = element, .states = .initOne(.focus_visible) });
         if (now_visible) |element| try out.append(gpa, .{ .element = element, .states = .initOne(.focus_visible) });
     }
+    try seen.keepInput(gpa, core, input);
+}
+
+/// Keeps `input` with no word of what changed, as a restyle of every
+/// element does, after which each element shows the states of `input`.
+pub fn keepInput(seen: *Seen, gpa: Allocator, core: *const Core, input: *const Input) Allocator.Error!void {
     try keep(gpa, core, &seen.hovered, input.hovered.items);
     try keep(gpa, core, &seen.active, input.active.items);
     try keep(gpa, core, &seen.focused, input.focused.items);
@@ -82,7 +88,7 @@ pub fn take(seen: *Seen, gpa: Allocator, core: *const Core, input: *const Input,
 }
 
 /// Forgets every chain, so that the next `take` finds every element of the
-/// chains it is given, as a new sheet must.
+/// chains it is given.
 pub fn reset(seen: *Seen) void {
     seen.hovered.clearRetainingCapacity();
     seen.active.clearRetainingCapacity();

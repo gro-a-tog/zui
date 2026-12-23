@@ -44,7 +44,7 @@ file once. Each file's tests include ziglint's own tests of the rule.
 | `no_c_outside_ffi` | | `@ptrCast`, `@alignCast`, `@constCast`, `anyopaque`, `[*c]T`, and `@import("c")`. A directory that holds bindings to C turns the rule off in its own `zlinter.zon`. |
 | `no_unapproved_vtable` | | A struct declared as `VTable`, and a struct field named `vtable`. An approved interface carries the disable comment with its reason. |
 | `no_duplicate_import` | Z007 | A declaration whose value is an `@import` of a path that an earlier declaration of the file imports. |
-| `split_compound_assert` | Z016 | `assert(a and b)` with std's assert, as `std.lang.assert`, as `std.debug.assert`, or by a name the file gives either. ziglint knew only `std.debug.assert`, which std has since renamed, so it passed four such asserts in zui. |
+| `split_compound_assert` | Z016 | `assert(a and b)` with std's assert, as `std.safety.assert`, as `std.debug.assert`, or by a name the file gives either. ziglint knew only `std.debug.assert`, which std has since renamed, so it passed four such asserts in zui. |
 | `this_alias` | Z019, Z021, Z022 | `const X = @This();` in a struct that has a name; at the top of a file with fields, an alias that is neither the file's name nor `Self`; and in a struct with no name, an alias that is not `Self`. |
 | `no_redundant_catch` | Z025 | `x catch \|err\| return err`, which is `try x`. |
 | `prefer_write_all` | Z034 | `print` of a format with no placeholders and no arguments on a `std.Io.Writer`, which is `writeAll`. |

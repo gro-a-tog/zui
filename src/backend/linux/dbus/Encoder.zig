@@ -8,7 +8,7 @@ const Encoder = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 
 const names = @import("names.zig");
 const signature = @import("signature.zig");

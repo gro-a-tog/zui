@@ -4,7 +4,7 @@
 //! gives x and y for a parameter, so `at` first solves for the parameter.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Bezier = @This();
 
 /// The x of the first control point, from 0 to 1.

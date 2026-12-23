@@ -53,7 +53,7 @@ pub fn Instance(comptime T: type) type {
 
         /// The value. `header` must start a value of this type.
         pub fn valueOf(header: *align(max_align) Header) *T {
-            std.lang.assert(owns(header));
+            std.safety.assert(owns(header));
             const self: *Self = @fieldParentPtr("header", header);
             return &self.value;
         }

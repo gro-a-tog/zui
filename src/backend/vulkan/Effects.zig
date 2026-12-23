@@ -202,10 +202,10 @@ pub const Pass = extern struct {
 };
 
 comptime {
-    std.lang.assert(@sizeOf(Pass) == @sizeOf(scene.Record));
-    std.lang.assert(@offsetOf(Pass, "kind") == @offsetOf(scene.Record, "kind"));
-    std.lang.assert(@offsetOf(Pass, "flags") == @offsetOf(scene.Record, "padding"));
-    std.lang.assert(@offsetOf(Pass, "b") == @offsetOf(scene.Record, "b"));
+    std.safety.assert(@sizeOf(Pass) == @sizeOf(scene.Record));
+    std.safety.assert(@offsetOf(Pass, "kind") == @offsetOf(scene.Record, "kind"));
+    std.safety.assert(@offsetOf(Pass, "flags") == @offsetOf(scene.Record, "padding"));
+    std.safety.assert(@offsetOf(Pass, "b") == @offsetOf(scene.Record, "b"));
 }
 
 /// One step of a group: a pass from one layer into another or into the
@@ -551,7 +551,7 @@ pub fn sizeOf(effects: *const Effects, layer: Layer) [2]u32 {
 pub fn prepareBackdrops(effects: *Effects, gpa: Allocator, out: *Plan, is_whole: bool) Allocator.Error!void {
     if (!out.has_kept_backdrop) return;
     const backdrops = &effects.backdrops;
-    std.lang.assert(backdrops.texture != null);
+    std.safety.assert(backdrops.texture != null);
     // A target that holds nothing was drawn by no frame that this
     // texture's pictures followed.
     if (is_whole) backdrops.held.clearRetainingCapacity();

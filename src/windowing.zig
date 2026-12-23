@@ -356,7 +356,7 @@ pub const IconCopy = struct {
                 copy.height = 0;
             },
             .picture => |picture| {
-                std.lang.assert(picture.pixels.len == @as(usize, picture.width) * picture.height * 4);
+                std.safety.assert(picture.pixels.len == @as(usize, picture.width) * picture.height * 4);
                 copy.kind = .picture;
                 copy.width = picture.width;
                 copy.height = picture.height;
@@ -600,7 +600,7 @@ pub fn holdAwakeOf(core: *Core) void {
 /// by doing nothing.
 pub fn releaseAwakeOf(core: *Core) void {
     const status = &core.shell;
-    std.lang.assert(status.awake_holds != 0);
+    std.safety.assert(status.awake_holds != 0);
     status.awake_holds -= 1;
     if (status.awake_holds == 0) status.asked.awake = false;
 }

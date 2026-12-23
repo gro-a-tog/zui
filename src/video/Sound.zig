@@ -299,7 +299,7 @@ fn dropOldest(sound: *Sound, moments: usize) void {
         if (run.waiting != 0 or sound.run_count == 1) break;
         sound.popRun();
     }
-    std.lang.assert(left == 0);
+    std.safety.assert(left == 0);
     sound.start = (sound.start + moments * channels) % sound.samples.len;
     sound.len -= moments * channels;
     sound.place = sound.firstRun().place(sound.format.sample_rate);

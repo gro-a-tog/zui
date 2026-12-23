@@ -5,7 +5,7 @@
 //! stacked elements to the view around it as `Lift`s, and `reach` hit-tests.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
@@ -825,6 +825,17 @@ fn copyBack(scratch: *Scratch, tape: *Tape, by: Point) void {
     if (tape.layout_scratch.?.has_padding_share) layout.copyPadding(tape, &scratch.part, scratch.part_nodes.items);
 }
 
+/// The way from `from` to the device pixel nearest `to` at `scale`, in whole
+/// device pixels, so that the edges layout snapped stay snapped. The two ends
+/// are rounded and not the distance, whose half pixel would move an element
+/// that stands on its pixel to the next.
+pub fn wayTo(to: Point, from: Point, scale: f32) Point {
+    return .{
+        .x = (@floor(to.x * scale + 0.5) - @floor(from.x * scale + 0.5)) / scale,
+        .y = (@floor(to.y * scale + 0.5) - @floor(from.y * scale + 0.5)) / scale,
+    };
+}
+
 /// How an element out of flow lays out along one axis, and the space its
 /// part lays out in along it.
 const Along = struct {
@@ -1000,9 +1011,7 @@ fn placeOut(
     const is_high = is_top or declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
     const y = cb.y + placeAlong(cb.h, top, bottom, is_high, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false);
-    // Moved by whole device pixels, the edges layout snapped stay snapped.
-    const scale = space.scale;
-    copyBack(scratch, tape, .{ .x = @round((x - placed.x) * scale) / scale, .y = @round((y - placed.y) * scale) / scale });
+    copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
@@ -1058,8 +1067,7 @@ fn placeAnchored(
     const placed = scratch.part.nodes.items(.rect)[0];
     const target = rects[anchorOf(tape, n, anchored)];
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
-    const scale = space.scale;
-    copyBack(scratch, tape, .{ .x = @round((at.x - placed.x) * scale) / scale, .y = @round((at.y - placed.y) * scale) / scale });
+    copyBack(scratch, tape, wayTo(.{ .x = at.x, .y = at.y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
