@@ -4688,8 +4688,8 @@ noinline fn paintInlineText(
 
 /// The quad of one fragment of an inline box that `look` paints, at `rect`,
 /// with the edges that `sliceOf` leaves it.
-fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Record {
-    const slice = sliceOf(look, is_first, is_last);
+fn fragmentQuad(look: Tape.Paint, rect: Rect, fragment: inline_layout.Fragment) Record {
+    const slice = sliceOf(look, fragment);
     return .quad(.{
         .rect = rect,
         .background = slice.background,
@@ -4699,17 +4699,17 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Rec
     });
 }
 
-/// `look`, of an inline box, as one of its fragments has it: with the start
-/// edge's border and corners only on the first fragment and the end edge's
-/// only on the last, as css-break-3 §5.4 slices a box.
-inline fn sliceOf(look: Tape.Paint, is_first: bool, is_last: bool) Tape.Paint {
+/// `look`, of an inline box, as `fragment` of it has it: with the border and
+/// the corners of the edges the fragment has, as css-break-3 §5.4 slices a
+/// box.
+inline fn sliceOf(look: Tape.Paint, fragment: inline_layout.Fragment) Tape.Paint {
     var slice = look;
-    if (!is_first) {
+    if (!fragment.has_left) {
         slice.border_widths.left = 0;
         slice.radius.top_left = 0;
         slice.radius.bottom_left = 0;
     }
-    if (!is_last) {
+    if (!fragment.has_right) {
         slice.border_widths.right = 0;
         slice.radius.top_right = 0;
         slice.radius.bottom_right = 0;
@@ -4728,7 +4728,7 @@ noinline fn brokenAt(tape: *const Tape, n: usize) ?inline_layout.Fragments {
 }
 
 /// `paintDecorated` for an element that `paintOwn` paints, whether or not it
-/// is an inline box on more than one line. Out of line, since a second call
+/// is an inline box of more than one fragment. Out of line, since a second call
 /// in `paintOwn` costs each element that has no decor a register.
 noinline fn paintOwnDecorated(
     scene: *Scene,
@@ -4770,19 +4770,17 @@ noinline fn paintBrokenDecorated(
     const box = nodes.items(.rect)[fragments.paragraph];
     const padding = nodes.items(.layout)[fragments.paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
-    const count = fragments.count();
     var drawn: ?Rect = null;
     var seen: usize = 0;
     for (fragments.all) |fragment| {
         if (fragment.box != fragments.box) continue;
         const is_first = seen == 0;
         seen += 1;
-        const is_last = seen == count;
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, fragments.at, scene.scale);
-        const look = sliceOf(nodes.items(.paint)[n], is_first, is_last);
+        const look = sliceOf(nodes.items(.paint)[n], fragment);
         var insets = nodes.items(.layout)[n].padding;
-        if (!is_first) insets.left = 0;
-        if (!is_last) insets.right = 0;
+        if (!fragment.has_left) insets.left = 0;
+        if (!fragment.has_right) insets.right = 0;
         const has_look = run.has_look and is_first;
         // Not `ensureUnusedCapacity`, for the reason `paintInlineText` gives.
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
@@ -4799,8 +4797,8 @@ noinline fn paintBrokenDecorated(
 }
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
-/// css-break-3 §5.4 slices a box across lines: the start edge's border and
-/// corners only on the first fragment, and the end edge's only on the last.
+/// css-break-3 §5.4 slices a box across lines: the border and the corners of
+/// an edge only on the fragment that has it.
 /// With `always`, the box has a look, and its first fragment has a record
 /// even when it shows nothing, which the look rewrites. Returns a rectangle
 /// that holds the quads, or null when there are none.
@@ -4840,11 +4838,10 @@ noinline fn paintInlineBox(
         if (fragment.box != b) continue;
         const is_first = seen == 0;
         seen += 1;
-        const is_last = seen == count;
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, fragment));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;

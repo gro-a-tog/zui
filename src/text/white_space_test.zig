@@ -446,6 +446,15 @@ test "justify adds room beside each ideograph, and none between two letters (css
     for ([_]u32{ 0, 6, 9 }, [_]f32{ 0, 17, 26 }) |offset, x| try testing.expectEqual(x, penOf(&isolated, offset).x);
 }
 
+test "justify moves each part of a box that bidi reordering cut" {
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "a\u{5d0}" }, .close, .{ .text = "\u{5d1}b" } }, ".p { width: 56px; text-align: justify; text-align-last: justify; text-justify: inter-character }");
+    defer window.deinit();
+    // The line is 32 wide, so 8 go to each of its three places.
+    for (keptOf(&window).lines.fragments.items, [_][2]f32{ .{ 0, 8 }, .{ 32, 8 } }) |fragment, across| {
+        try testing.expectEqual(across, .{ fragment.rect.x, fragment.rect.w });
+    }
+}
+
 test "each run spreads by its own text-justify" {
     const words: []const Item = &.{ .{ .text = "a b " }, .{ .open = "b" }, .{ .text = "c d" }, .close, .{ .text = " eeee" } };
     const p = ".p { width: 64px; white-space: normal; text-align: justify }";
