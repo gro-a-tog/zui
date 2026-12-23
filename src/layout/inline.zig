@@ -622,18 +622,34 @@ pub const Fragment = struct {
 /// What `text-box-trim` leaves of a paragraph's line boxes (css-inline-3
 /// §5.3): how far above the baseline of its first line the content box
 /// starts, and how far below the baseline of its last line it ends, in
-/// device pixels, each null for an edge that is not cut. `text-box-edge`
+/// device pixels, each `none` for an edge that is not cut. `text-box-edge`
 /// chooses the metric of the font that each is (§5.2).
 pub const Trim = struct {
-    over: ?f32 = null,
-    under: ?f32 = null,
+    over: Distance = .none,
+    under: Distance = .none,
     /// The same edges for a line that starts or ends a column, where an
     /// element around the text trims that side.
-    column_over: ?f32 = null,
-    column_under: ?f32 = null,
+    column_over: Distance = .none,
+    column_under: Distance = .none,
+
+    /// A distance from a baseline in the four bytes of its `f32`. Every
+    /// paragraph copies a `Trim`, which fits one vector register so.
+    pub const Distance = enum(u32) {
+        /// The bits of a NaN, which no distance has.
+        none = std.math.maxInt(u32),
+        _,
+
+        pub fn unwrap(distance: Distance) ?f32 {
+            return if (distance == .none) null else @bitCast(@backingInt(distance));
+        }
+
+        pub fn fromPixels(pixels: f32) Distance {
+            return @fromBackingInt(@as(u32, @bitCast(pixels)));
+        }
+    };
 
     pub fn isNone(trim: Trim) bool {
-        return trim.over == null and trim.under == null;
+        return trim.over == .none and trim.under == .none;
     }
 };
 
@@ -918,8 +934,8 @@ pub const Lines = struct {
         const items = lines.lines.items;
         if (items.len == 0) return;
         const last = items[items.len - 1];
-        const start = if (lines.trim.over) |over| items[0].top + items[0].baseline - over else 0;
-        const end = if (lines.trim.under) |under| last.height - last.baseline - under else 0;
+        const start = if (lines.trim.over.unwrap()) |over| items[0].top + items[0].baseline - over else 0;
+        const end = if (lines.trim.under.unwrap()) |under| last.height - last.baseline - under else 0;
         lines.size.h -= start + end;
         if (start == 0) return;
         for (items) |*line| line.top -= start;

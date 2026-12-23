@@ -2384,15 +2384,15 @@ const Walk = struct {
 
     fn trimsOf(walk: *const Walk, n: u32, p: u32) Trims {
         const trim = walk.paragraphs.?.kept.items[p].lines.trim;
-        if (walk.state.is_whole or (trim.column_over == null and trim.column_under == null)) return .{};
+        if (walk.state.is_whole or (trim.column_over == .none and trim.column_under == .none)) return .{};
         const text = walk.tape.texts.items[walk.paragraphs.?.declared.items[p].anchor];
         const trimmed = walk.tape.spacings.?.get(text.spacing).text_box;
-        const start: ?u32 = if (trim.column_over != null) walk.trimmerOf(n, trimmed.start_owner, .top) else null;
-        const end: ?u32 = if (trim.column_under != null) walk.trimmerOf(n, trimmed.end_owner, .bottom) else null;
+        const start: ?u32 = if (trim.column_over != .none) walk.trimmerOf(n, trimmed.start_owner, .top) else null;
+        const end: ?u32 = if (trim.column_under != .none) walk.trimmerOf(n, trimmed.end_owner, .bottom) else null;
         const root = walk.container().node;
         return .{
-            .over = if (start != null) trim.column_over else null,
-            .under = if (end != null and (end.? != root or !walk.spansAfter(n))) trim.column_under else null,
+            .over = if (start != null) trim.column_over.unwrap() else null,
+            .under = if (end != null and (end.? != root or !walk.spansAfter(n))) trim.column_under.unwrap() else null,
             .is_first_row = start == root,
         };
     }
@@ -2440,7 +2440,7 @@ const Walk = struct {
             .top = top,
             .count = @intCast(count),
             .items = kept.lines.lines.items[0..count],
-            .bottom = if (kept.lines.trim.under != null) top + kept.lines.size.h / walk.scale else inf,
+            .bottom = if (kept.lines.trim.under != .none) top + kept.lines.size.h / walk.scale else inf,
             .trims = walk.trimsOf(n, p),
             .floats = kept.floats.items,
         };

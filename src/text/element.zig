@@ -992,10 +992,10 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
     const in_columns = tape.columnScratch() != null;
     if (!trims_start and !trims_end and !in_columns) return .{};
     return .{
-        .over = if (trims_start) try overOf(system, gpa, box, firstLineRun(tape, index, run), scale) else null,
-        .under = if (trims_end) try underOf(system, gpa, box, run, scale) else null,
-        .column_over = if (in_columns and box.trims_start) try overOf(system, gpa, box, run, scale) else null,
-        .column_under = if (in_columns and box.trims_end) try underOf(system, gpa, box, run, scale) else null,
+        .over = if (trims_start) .fromPixels(try overOf(system, gpa, box, firstLineRun(tape, index, run), scale)) else .none,
+        .under = if (trims_end) .fromPixels(try underOf(system, gpa, box, run, scale)) else .none,
+        .column_over = if (in_columns and box.trims_start) .fromPixels(try overOf(system, gpa, box, run, scale)) else .none,
+        .column_under = if (in_columns and box.trims_end) .fromPixels(try underOf(system, gpa, box, run, scale)) else .none,
     };
 }
 

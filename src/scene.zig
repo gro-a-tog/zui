@@ -1748,7 +1748,8 @@ pub fn paint(
         if (visibility.hasHidden(tape)) return paintHidden(scene, gpa, system, frame, tape, index, segments, .visible);
         if (transforms.items.len != 0) {
             forgetTops(tape);
-            return paintSpatial(scene, gpa, system, frame, tape, index, segments);
+            if (tape.columnScratch() != null) return paintSpatial(true, scene, gpa, system, frame, tape, index, segments);
+            return paintSpatial(false, scene, gpa, system, frame, tape, index, segments);
         }
         return paintPositioned(scene, gpa, system, frame, tape, index, segments);
     }
@@ -1781,7 +1782,8 @@ noinline fn paintHidden(
     };
     if (transforms.items.len != 0) {
         forgetTops(tape);
-        return paintSpatial(scene, gpa, system, frame, tape, index, segments);
+        if (tape.columnScratch() != null) return paintSpatial(true, scene, gpa, system, frame, tape, index, segments);
+        return paintSpatial(false, scene, gpa, system, frame, tape, index, segments);
     }
     return paintPositioned(scene, gpa, system, frame, tape, index, segments);
 }
@@ -2312,9 +2314,10 @@ fn SubstituteCursor(comptime is_active: bool) type {
 /// view's segment as a run that holds nothing, whose origin a scroll moves
 /// and the plane's run reads. With `curves`, a clip whose padding edge
 /// curves starts each of its runs with its curve record, as
-/// `openCurvedClip` says, for a tape that `paintMarked` marked. A copy
-/// of the walk for each, so that a tape with no plane or no curve pays
-/// nothing for them.
+/// `openCurvedClip` says, for a tape that `paintMarked` marked. With
+/// `broken`, a box that columns broke paints as its fragments. A copy of
+/// the walk for each, so that a tape with none of them pays nothing for
+/// them.
 fn paintStacked(
     comptime planes: bool,
     comptime curves: bool,
@@ -6463,7 +6466,10 @@ pub fn damageHeld(scene: *Scene, index: u32, held: u32) void {
 /// nothing for each clip inside a plane, so that a clip's run stands at its
 /// index among the tape's clips, where a scroll moves it. Out of line, as
 /// `paintText` is, so that a tape with no plane does not pay for its code.
+/// `broken` is as `paintStacked` has it: a tape that lays content out in
+/// columns has a copy of its own.
 noinline fn paintSpatial(
+    comptime broken: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -6507,26 +6513,13 @@ noinline fn paintSpatial(
     spatial.contexts.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
     if (is_stacked) {
-        if (tape.columnScratch() != null) try paintBrokenPlanes(scene, gpa, system, frame, tape, index, segments) else try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
+        try paintStacked(true, true, broken, scene, gpa, system, frame, tape, index, segments);
     } else {
         try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     }
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
-}
-
-/// `paintStacked` of a tape with planes that lays content out in columns.
-noinline fn paintBrokenPlanes(
-    scene: *Scene,
-    gpa: Allocator,
-    system: anytype,
-    frame: u32,
-    tape: *Tape,
-    index: u32,
-    segments: []const u32,
-) @TypeOf(system.*).Error!void {
-    return paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Works out which elements of `tape` that declare something of CSS's 3D
