@@ -47,6 +47,11 @@ pub const Scratch = struct {
     /// Written by layout: where each element that has a record stood across
     /// before its edges moved to device pixels, by its index in `records`.
     across: std.ArrayList(Across) = .empty,
+    /// Scratch of layout: the element whose padding box was the last
+    /// containing block, or `none`, and that box, since most of a tape's
+    /// boxes out of flow share one, which is in place before all of them.
+    around: u32 = none,
+    around_box: Rect = .{},
     /// Written by layout: the elements whose `display` is `none` and that
     /// are inside no other such element, in declaration order.
     hidden: std.ArrayList(u32) = .empty,
@@ -385,10 +390,14 @@ fn initialBlock(space: layout.Space, root: Rect) Rect {
 /// containing block when it finds none (css-position-3 section 2.1).
 /// `nodes` is the slice of the tape's columns that the caller made, since
 /// a slice costs about fifteen instructions to make.
-fn containingBlock(comptime against: Against, scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, position: style.Position, space: layout.Space) Rect {
+fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, position: style.Position, space: layout.Space) Rect {
     if (position == .absolute or position == .fixed) {
         if (containerAround(scratch, tape, n, position)) |at| {
-            const padding_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
+            if (at != scratch.around) {
+                scratch.around = at;
+                scratch.around_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
+            }
+            const padding_box = scratch.around_box;
             if (against != .grids) return padding_box;
             const content_box = inside(exactRect(scratch, nodes, at), nodes.items(.layout)[at].padding);
             return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, content_box, space.scale);
@@ -509,6 +518,7 @@ pub fn run(
     @memset(scratch.index.items, none);
     try scratch.across.resize(gpa, scratch.records.items.len);
     @memset(scratch.across.items, .{});
+    scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
     for (scratch.records.items, 0..) |*record, i| {
@@ -1314,7 +1324,7 @@ fn leafExtent(sizing: style.Sizing, space: f32, padding: f32) f32 {
 /// `placeOut` for element `n`, which `isPlainLeaf` says needs no layout:
 /// its size and its place by the same sections, with no part to gather and
 /// lay out. Its edges land on device pixels as layout lands them.
-fn placeLeaf(comptime against: Against, scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) void {
+fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) void {
     const record = scratch.recordOf(n).?;
     const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
