@@ -163,6 +163,38 @@ test "an inline box and an element that makes no box share no 3D space and no pe
     }
 }
 
+/// Two boxes in flow at one place beside a box with a plane, which share a
+/// 3D space: the blue one paints on top by the order of CSS 2.2 Appendix E,
+/// though it comes first.
+const Reordered = struct {
+    pub const Props = struct { how: enum { layers, float, order } };
+
+    pub fn render(_: *Reordered, ui: *Ui, props: Props) !void {
+        const is_items = props.how == .order;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20), .display = if (is_items) .flex else .block, .direction = .column, .transform_style = .preserve_3d });
+        defer ui.close(root);
+        const pulled: style.Margin = .{ .top = .{ .fixed = if (is_items) -40 else -20 } };
+        if (props.how == .layers) {
+            const line = ui.openParagraph(sized(.{ .display = .block }).with(.{ .background = red }), .{});
+            defer ui.closeParagraph(line);
+            ui.close(ui.open(sized(.{ .display = .inline_block })));
+        } else {
+            ui.close(ui.open(sized(.{ .display = .block, .order = if (is_items) 1 else 0, .margin = if (is_items) pulled else .{}, .float = if (props.how == .float) .left else .none })));
+        }
+        ui.close(ui.open(sized(.{ .display = .block, .margin = if (props.how == .layers) pulled else .{} }).with(.{ .background = red })));
+        ui.close(ui.open(sized(.{ .display = .block, .transform = .translation(.{ .x = 40, .y = 0, .z = -10 }) })));
+    }
+};
+
+test "a view with a plane paints what is in flow in the order that it has with none" {
+    for ([_]@FieldType(Reordered.Props, "how"){ .layers, .float, .order }) |how| {
+        var window = try open(Reordered, .{ .how = how });
+        defer window.deinit();
+        errdefer std.log.err("{t}", .{how});
+        try testing.expectEqual(blue, at(&window, 30, 30));
+    }
+}
+
 /// Boxes of one size at one place in one 3D space, the last on top.
 const Stacked = struct {
     pub const Props = struct { boxes: []const style.Box };

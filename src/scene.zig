@@ -2349,7 +2349,7 @@ inline fn paintPositionedTape(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
     if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(false, false, scene, gpa, system, frame, tape, index, segments);
-    if (position.isLayered(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (isOutOfTreeOrder(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     dropHands(scene, index);
@@ -2362,6 +2362,14 @@ inline fn paintPositionedTape(
     }
     if (isHiding(tape)) return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// Whether what `tape` has in flow paints in another order than its tree's,
+/// which `position.plan` then gives: it paints in the layers of CSS 2.2
+/// Appendix E, a paragraph holds a float or an atomic inline, or an item has
+/// an `order`.
+fn isOutOfTreeOrder(tape: *const Tape) bool {
+    return position.isLayered(tape) or hasParagraphFloat(tape) or position.isOrdered(tape);
 }
 
 /// Whether lines cut an inline box of `tape` with a decor, whose pieces take
@@ -7308,7 +7316,7 @@ noinline fn paintSpatial(
     // something, walks the steps of `position.plan`, and so does one that
     // `Tape.markStepped` marked. The rest walk in declaration order, where a
     // scroll moves this segment's runs by their indices again.
-    if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
+    if (isUnmarkedBroken(tape) or isOutOfTreeOrder(tape)) try tape.markStepped(gpa);
     const is_stacked = tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (is_stacked) {
         _ = try readyPositions(tape);
