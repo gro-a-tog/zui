@@ -17,6 +17,7 @@ const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
+const values = @import("../values.zig");
 
 /// The zoomed values that hold a list, each kept once, which tapes point
 /// into until the resolver forgets them (`Resolver.forget`).
@@ -99,7 +100,7 @@ fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Er
     @setEvalBranchQuota(10_000);
     for (std.enums.values(Style.Property)) |property| {
         const value = computed.get(property);
-        const holds_list = switch (value) {
+        const holds_list = value.calculation() != null or switch (value) {
             inline else => |held| if (comptime holdsLength(@TypeOf(held)) and hasPointer(@TypeOf(held))) switch (@typeInfo(@TypeOf(held))) {
                 .pointer => held.len != 0,
                 .optional => held != null,
@@ -112,8 +113,10 @@ fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Er
     }
 }
 
-/// Whether a value of type `T` points at what it holds.
+/// Whether a value of type `T` points at what it holds, but for the
+/// calculation of a size.
 fn hasPointer(comptime T: type) bool {
+    if (T == *const style.Calculation) return false;
     return switch (@typeInfo(T)) {
         .pointer => true,
         .optional => |optional| hasPointer(optional.child),
@@ -233,6 +236,19 @@ fn holdsLength(comptime T: type) bool {
     };
 }
 
+/// `calculation` with each length in its tree times `factor`.
+fn scaleCalculation(arena: Allocator, calculation: ?*const style.Calculation, factor: f32) Allocator.Error!?*const style.Calculation {
+    const found = calculation orelse return null;
+    if (found.* != .nodes) return found;
+    const nodes = try arena.dupe(values.Node, found.nodes);
+    for (nodes) |*node| {
+        if (node.tag == .value and node.value.unit == .px) node.value.value *= factor;
+    }
+    const scaled = try arena.create(style.Calculation);
+    scaled.* = .{ .nodes = nodes };
+    return scaled;
+}
+
 /// `value` with each length in it times `factor`. What it points at and
 /// holds a length is written anew into `arena`.
 fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Error!T {
@@ -243,10 +259,12 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
         Style.Size => {
             scaled.sizing = try scale(style.Sizing, arena, value.sizing, factor);
             scaled.offset *= factor;
+            scaled.calculation = try scaleCalculation(arena, value.calculation, factor);
         },
         style.Mixed(style.Length), style.Mixed(style.Basis) => {
             scaled.length = try scale(@TypeOf(value.length), arena, value.length, factor);
             scaled.offset *= factor;
+            scaled.calculation = try scaleCalculation(arena, value.calculation, factor);
         },
         // The numbers along a conic gradient are degrees.
         style.Conic => scaled.center = try scale(@TypeOf(value.center), arena, value.center, factor),

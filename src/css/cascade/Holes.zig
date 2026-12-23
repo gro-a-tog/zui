@@ -11,6 +11,7 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const geometry = @import("../../geometry.zig");
+const style = @import("../../style.zig");
 const Resolver = @import("Resolver.zig");
 const Customs = @import("Customs.zig");
 const Rules = @import("Rules.zig");
@@ -90,8 +91,11 @@ pub fn isFillable(comptime tag: std.meta.Tag(Style.Value)) bool {
 }
 
 /// Whether a value of type `T` holds a pointer, through its optionals,
-/// arrays, structs and unions, as std/hash/auto_hash.zig walks a type.
+/// arrays, structs and unions, as std/hash/auto_hash.zig walks a type. One
+/// to the calculation of a size counts for none, since few sizes have one:
+/// `Style.Value.calculation` tells.
 pub fn holdsPointer(comptime T: type) bool {
+    if (T == *const style.Calculation) return false;
     return switch (@typeInfo(T)) {
         .pointer => true,
         .optional => |info| holdsPointer(info.child),

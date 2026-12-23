@@ -13,6 +13,7 @@
 //! without it both baselines lie at the bottom edge (css-align-3 §9.1).
 
 const std = @import("std");
+const style = @import("../style.zig");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 
@@ -63,7 +64,17 @@ pub const Length = union(enum) {
     pub const fit_content_stretch: Length = .{ .fit_content = .{ .percent = 0, .px = inf } };
 
     /// A fraction of a length and what it adds.
-    pub const Mixed = struct { percent: f32, px: f32 };
+    pub const Mixed = struct {
+        percent: f32,
+        px: f32,
+        /// What gives a size in place of the fraction, or null.
+        calculation: ?*const style.Calculation = null,
+
+        fn resolve(mixed: Mixed, basis: f32) f32 {
+            const calculation = mixed.calculation orelse return mixed.percent * basis + mixed.px;
+            return @max(calculation.resolve(basis, 0), 0) + mixed.px;
+        }
+    };
 
     /// Its length against `basis`, or null where it is `auto`, a size of
     /// content, or a fraction of a length that is not known.
@@ -72,7 +83,7 @@ pub const Length = union(enum) {
             .auto, .min_content, .max_content, .fit_content => null,
             .fixed => |value| value,
             .percent => |fraction| if (basis) |known| fraction * known else null,
-            .mixed => |mixed| if (basis) |known| mixed.percent * known + mixed.px else null,
+            .mixed => |mixed| if (basis) |known| mixed.resolve(known) else null,
         };
     }
 
@@ -2848,7 +2859,7 @@ fn isPlain(item: *const Item, axis: Axis, template: *const Template) bool {
 fn isZero(length: Length) bool {
     return switch (length) {
         .fixed, .percent => |value| value == 0,
-        .mixed => |mixed| mixed.percent == 0 and mixed.px == 0,
+        .mixed => |mixed| mixed.percent == 0 and mixed.px == 0 and mixed.calculation == null,
         .auto, .min_content, .max_content, .fit_content => false,
     };
 }
@@ -3070,7 +3081,10 @@ fn hashLength(hasher: *std.hash.Wyhash, length: Length) void {
     hasher.update(&.{@backingInt(length)});
     switch (length) {
         .fixed, .percent => |value| hasher.update(std.mem.asBytes(&value)),
-        .mixed, .fit_content => |mixed| hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px })),
+        .mixed, .fit_content => |mixed| {
+            hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px }));
+            if (mixed.calculation) |calculation| hasher.update(std.mem.asBytes(&@intFromPtr(calculation)));
+        },
         .auto, .min_content, .max_content => {},
     }
 }

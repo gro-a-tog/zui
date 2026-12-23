@@ -30,6 +30,8 @@ pub const DropShadow = paint.DropShadow;
 pub const Blend = paint.Blend;
 pub const text_decoration = @import("style/text_decoration.zig");
 pub const TextDecoration = text_decoration.TextDecoration;
+pub const Calculation = @import("style/calculation.zig").Calculation;
+pub const Calculations = @import("style/calculation.zig").Calculations;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// Whether an element shows, as CSS's `visibility` says.
@@ -428,6 +430,15 @@ pub fn Mixed(comptime T: type) type {
         /// The logical pixels that a `percent` adds to its fraction. Any
         /// other length ignores it.
         offset: f32 = 0,
+        /// What gives the length in place of the two, or null. The length
+        /// is then 0 percent and the offset `Calculation.placeholder`.
+        calculation: ?*const Calculation = null,
+
+        const Self = @This();
+
+        pub fn calculated(calculation: *const Calculation) Self {
+            return .{ .length = .{ .percent = 0 }, .offset = Calculation.placeholder, .calculation = calculation };
+        }
     };
 }
 
@@ -474,6 +485,8 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
+    /// What gives a size in place of its percentage and what that adds.
+    calculations: Calculations = .{},
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call

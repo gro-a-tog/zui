@@ -583,9 +583,11 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
 
 /// Whether `value` points into the class it was read from: a kind whose
 /// type holds a pointer, such as a grid's lists, the layers of a background
-/// or a mask, an image's stops, a clip path or a list of filters. Such a
-/// value keeps its class, since the tape points into it.
+/// or a mask, an image's stops, a clip path or a list of filters, or a size
+/// that a calculation gives. Such a value keeps its class, since the tape
+/// points into it.
 fn holdsLists(value: Style.Value) bool {
+    if (value.calculation() != null) return true;
     return switch (value) {
         inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),
     };

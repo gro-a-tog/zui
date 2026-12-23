@@ -458,6 +458,8 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
 pub const Size = struct {
     sizing: style.Sizing = .auto,
     offset: f32 = 0,
+    /// What gives the size in place of the two, as `style.Mixed` has it.
+    calculation: ?*const style.Calculation = null,
 };
 
 /// An aspect ratio as one declaration gives it: the ratio, which the field
@@ -1173,6 +1175,14 @@ pub const Value = union(enum) {
         return switch (value) {
             .extent, .calc_size => |held| held,
             else => unreachable,
+        };
+    }
+
+    /// The calculation that gives this value of a size, or null.
+    pub fn calculation(value: Value) ?*const style.Calculation {
+        return switch (value) {
+            inline .extent, .calc_size, .mixed, .mixed_basis => |held| held.calculation,
+            else => null,
         };
     }
 
@@ -2059,11 +2069,15 @@ noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Valu
 inline fn getLength(s: *const Style, comptime property: Property) Value {
     const lengths: *const style.Lengths = s.lengths orelse &.{};
     return switch (property) {
-        .width, .height => .{ .extent = .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) } },
-        .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis } },
+        .width, .height => .{ .extent = .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)), .calculation = @field(lengths.calculations, @tagName(property)) } },
+        .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis, .calculation = lengths.calculations.basis } },
         .padding => .{ .padding = .{ .px = s.padding, .share = lengths.padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = s.aspect_ratio, .is_auto = lengths.is_ratio_auto } },
-        .min_width, .max_width, .min_height, .max_height => .{ .mixed = .{ .length = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) } },
+        .min_width, .max_width, .min_height, .max_height => .{ .mixed = .{
+            .length = @field(s, @tagName(property)),
+            .offset = @field(lengths, @tagName(property)),
+            .calculation = @field(lengths.calculations, @tagName(property)),
+        } },
         .margin_top, .margin_right, .margin_bottom, .margin_left => .{ .mixed = .{ .length = @field(s, @tagName(property)), .offset = @field(lengths.margin, sideOf(property)) } },
         .padding_top, .padding_right, .padding_bottom, .padding_left => .{ .gap = .{ .px = @field(s.padding, sideOf(property)), .percent = @field(lengths.padding, sideOf(property)) } },
         else => comptime unreachable,
@@ -2135,12 +2149,19 @@ noinline fn setOffset(s: *Style, arena: Allocator, property: Property, value: Va
     switch (property) {
         inline .width, .height => |tag| {
             @field(lengths, @tagName(tag)) = value.asSize().offset;
+            @field(lengths.calculations, @tagName(tag)) = value.asSize().calculation;
             @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = value == .calc_size;
         },
-        .flex_basis => lengths.basis = value.mixed_basis.offset,
+        .flex_basis => {
+            lengths.basis = value.mixed_basis.offset;
+            lengths.calculations.basis = value.mixed_basis.calculation;
+        },
         .padding => lengths.padding = value.padding.share,
         .aspect_ratio => lengths.is_ratio_auto = value.ratio.is_auto,
-        inline .min_width, .max_width, .min_height, .max_height => |tag| @field(lengths, @tagName(tag)) = value.mixed.offset,
+        inline .min_width, .max_width, .min_height, .max_height => |tag| {
+            @field(lengths, @tagName(tag)) = value.mixed.offset;
+            @field(lengths.calculations, @tagName(tag)) = value.mixed.calculation;
+        },
         inline .margin_top, .margin_right, .margin_bottom, .margin_left => |tag| @field(lengths.margin, sideOf(tag)) = value.mixed.offset,
         inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| @field(lengths.padding, sideOf(tag)) = value.gap.percent,
         else => unreachable,

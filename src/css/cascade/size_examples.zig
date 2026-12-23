@@ -1,0 +1,115 @@
+//! Sizes that only layout resolves: math functions that compare a length
+//! with a percentage (css-values-4 §10.9), and `stretch` (css-sizing-4 §6.1).
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const Tape = @import("../../Tape.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const compiled_classes = @import("../classes.zig");
+const examples = @import("examples.zig");
+const Element = examples.Element;
+const classes = examples.classes;
+
+/// An element named `name` of the classes `list` that holds nothing.
+fn leaf(comptime name: []const u8, comptime list: []const []const u8) Element {
+    return .{ .box = .{ .id = .named(name), .classes = classes(list) } };
+}
+
+fn expectSize(window: *const TestWindow, comptime name: []const u8, w: f32, h: f32) !void {
+    const rect = examples.rect(window, .named(name));
+    errdefer std.debug.print("{s} is {d} by {d}\n", .{ name, rect.w, rect.h });
+    try testing.expectApproxEqAbs(w, rect.w, 1e-3);
+    try testing.expectApproxEqAbs(h, rect.h, 1e-3);
+}
+
+test "min(), max(), clamp() and round() of a length and a percentage size a block, an item and an absolute box in layout (css-values-4 §10.9)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        leaf("min", &.{"min"}),
+        leaf("max", &.{"max"}),
+        leaf("clamp", &.{"clamp"}),
+        leaf("round", &.{"round"}),
+        leaf("limits", &.{"limits"}),
+        .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{ leaf("item", &.{"item"}), leaf("basis", &.{"basis"}) } },
+        .{ .box = .{ .classes = classes(&.{"grid"}) }, .children = &.{leaf("cell", &.{ "min", "tall" })} },
+        leaf("placed", &.{ "min", "placed" }),
+    } };
+    const sheet =
+        \\.page { display: block; position: relative; width: 400px; height: 300px }
+        \\.page > * { height: 10px }
+        \\.min { width: min(100%, 250px) }
+        \\.max { width: max(25%, 5em, 60px); font-size: 10px }
+        \\.clamp { width: clamp(50px, 50% - 20px, 300px); height: max(5%, 3px) }
+        \\.round { width: round(down, 33%, 50px) }
+        \\.limits { min-width: max(50px, 20%); max-width: min(40%, 1000px) }
+        \\.row { display: flex; flex-direction: row; height: 40px }
+        \\.item { box-sizing: content-box; width: min(50%, 1000px); padding: 5px; height: min(50%, 15px) }
+        \\.basis { flex: 0 0 min(10%, 30px) }
+        \\.grid { display: grid; grid-template-columns: 200px 200px; grid-template-rows: 100px; height: 100px }
+        \\.tall { height: max(30%, 20px) }
+        \\.placed { position: absolute; top: 0; left: 0; height: min(100%, 77px) }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "min", 250, 10);
+    try expectSize(&window, "max", 100, 10);
+    try expectSize(&window, "clamp", 180, 15);
+    try expectSize(&window, "round", 100, 10);
+    try expectSize(&window, "limits", 160, 10);
+    try expectSize(&window, "item", 210, 25);
+    try expectSize(&window, "basis", 30, 0);
+    try expectSize(&window, "cell", 200, 30);
+    try expectSize(&window, "placed", 250, 77);
+
+    // The compiler reads the same sizes into a class.
+    const app = comptime compiled_classes.sheet(".min { width: min(100%, 250px) } .over { width: 50% }");
+    try testing.expect(app.class("min").box.lengths.?.?.calculations.width != null);
+    try testing.expectEqual(null, app.class("min").with(app.class("over")).box.lengths.?);
+}
+
+test "a size that stretches is its containing block's less its margins (css-sizing-4 §6.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        leaf("block", &.{"block"}),
+        .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{leaf("item", &.{"item"})} },
+        leaf("placed", &.{"placed"}),
+        .{ .box = .{ .classes = classes(&.{"open"}) }, .children = &.{.{ .box = .{ .id = .named("auto"), .classes = classes(&.{"high"}) }, .children = &.{leaf("inside", &.{"block"})} }} },
+        leaf("limited", &.{"limited"}),
+    } };
+    const sheet =
+        \\.page { display: block; position: relative; width: 400px; height: 300px }
+        \\.block { box-sizing: content-box; width: stretch; height: 20px; margin: 0 10px 0 5%; padding: 3px }
+        \\.row { display: flex; flex-direction: row; height: 50px; width: 200px }
+        \\.item { box-sizing: content-box; width: 10px; height: -webkit-fill-available; margin: 5px 0 10px; align-self: start; border: 2px solid; padding: 1px }
+        \\.placed { position: absolute; width: stretch; height: stretch; margin: 20px }
+        \\.open { display: block }
+        \\.high { display: block; height: stretch }
+        \\.limited { width: 1000px; max-width: stretch; margin: 0 50px; height: 5px }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "block", 370, 26);
+    try expectSize(&window, "item", 16, 35);
+    try expectSize(&window, "placed", 360, 260);
+    // Of a height that is `auto`, it is `auto`.
+    try expectSize(&window, "auto", 400, 26);
+    try expectSize(&window, "limited", 300, 5);
+}
+
+test "zoom multiplies the lengths of a calculation and no percentage, and a window of another size works it out again" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{ leaf("zoomed", &.{"zoomed"}), leaf("wide", &.{"wide"}) } };
+    const sheet =
+        \\.page { display: block; width: 100vw; height: 100px }
+        \\.page > * { height: 10px }
+        \\.zoomed { width: min(100%, 100px); zoom: 2 }
+        \\.wide { width: min(50%, 210px) }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "zoomed", 200, 20);
+    try window.resize(.{ .w = 1000, .h = 200 }, 1);
+    try window.frame();
+    try expectSize(&window, "wide", 210, 10);
+    try window.resize(.{ .w = 300, .h = 200 }, 1);
+    try window.frame();
+    try expectSize(&window, "wide", 150, 10);
+}

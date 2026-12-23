@@ -21,6 +21,9 @@ pub const BaseType = enum(u3) { length, angle, time, frequency, resolution, flex
 pub const Unit = enum(u8) {
     number,
     percent,
+    /// The size that `size` names inside a `calc-size()` (css-sizing-4 §7),
+    /// which no token writes.
+    size,
     // §absolute-lengths
     px,
     cm,
@@ -113,7 +116,7 @@ pub const Unit = enum(u8) {
         return switch (unit) {
             .number => null,
             .percent => .percent,
-            .px, .cm, .mm, .q, .in, .pt, .pc => .length,
+            .size, .px, .cm, .mm, .q, .in, .pt, .pc => .length,
             .em, .rem, .ex, .rex, .cap, .rcap, .ch, .rch, .ic, .ric, .lh, .rlh => .length,
             .vw, .vh, .vi, .vb, .vmin, .vmax, .svw, .svh, .svi, .svb, .svmin, .svmax => .length,
             .lvw, .lvh, .lvi, .lvb, .lvmin, .lvmax, .dvw, .dvh, .dvi, .dvb, .dvmin, .dvmax => .length,
@@ -153,7 +156,7 @@ pub const Unit = enum(u8) {
     pub fn stage(unit: Unit) Stage {
         if (unit.factor() != null) return if (unit == .percent) .layout else .parse;
         return switch (unit) {
-            .cqw, .cqh, .cqi, .cqb, .cqmin, .cqmax => .layout,
+            .size, .cqw, .cqh, .cqi, .cqb, .cqmin, .cqmax => .layout,
             else => .restyle,
         };
     }
@@ -184,11 +187,12 @@ pub const Stage = enum(u2) {
     layout,
 };
 
-/// The units a dimension token can name: all but `number` and `percent`.
+/// The units a dimension token can name: all but `number`, `percent` and
+/// `size`.
 const dimension_units = map: {
     const names = @typeInfo(Unit).@"enum".field_names;
-    var entries: [names.len - 2]struct { []const u8, Unit } = undefined;
-    for (names[2..], &entries) |name, *entry| entry.* = .{ name, @field(Unit, name) };
+    var entries: [names.len - 3]struct { []const u8, Unit } = undefined;
+    for (names[3..], &entries) |name, *entry| entry.* = .{ name, @field(Unit, name) };
     break :map std.StaticStringMap(Unit).initComptime(entries);
 };
 
@@ -249,6 +253,8 @@ pub const Context = struct {
     /// What a percentage is of, in the canonical unit of the type it
     /// resolves to, such as the width of the containing block in pixels.
     percent_basis: ?f64 = null,
+    /// What the basis of a `calc-size()` lays out at, for `size`.
+    size: ?f64 = null,
     /// The size of a device pixel in logical pixels, which
     /// `round(line-width, ...)` snaps to.
     device_pixel: ?f64 = null,
@@ -256,6 +262,7 @@ pub const Context = struct {
     /// How many pixels one of a length unit that needs context is.
     fn pixels(context: Context, unit: Unit) ?f64 {
         return switch (unit) {
+            .size => context.size,
             .em, .ex, .cap, .ch, .ic, .lh => (context.font orelse return null).unit(unit),
             .rem => (context.root orelse return null).unit(.em),
             .rex => (context.root orelse return null).unit(.ex),
@@ -621,6 +628,78 @@ pub const Value = union(enum) {
         return .{ .length = at_none.value, .fraction = (at_whole.value - at_none.value) / 100 };
     }
 };
+
+/// Keeps in `table` what `value`, a calculation of lengths and percentages
+/// under `nodes`, is before layout: its tree with the lengths that
+/// `context` knows in pixels. Null for any other value, and for one that
+/// needs more than `context` knows before layout does.
+pub fn beforeLayout(value: Value, nodes: []const Node, context: Context, table: *Table) ?Calc {
+    const calc = switch (value) {
+        .calc => |calc| calc,
+        .numeric => return null,
+    };
+    if (calc.accepts.percentages != .dimension) return null;
+    var pool: Pool = .{};
+    const root = pool.load(calc.nodes(nodes)) orelse return null;
+    const info: Info = .{ .context = context, .percentages = .dimension, .percent_to = calc.accepts.dimension };
+    const simple = simplify(&pool, root, &info) orelse return null;
+    const kept = store(&pool, simple, calc.accepts, table);
+    if (table.len > table.nodes.len) return null;
+    for (kept.nodes(table.nodes)) |node| {
+        if (node.tag != .value or node.value.unit == .percent or node.value.unit == .size) continue;
+        if (node.value.unit.stage() != .parse) return null;
+    }
+    return kept;
+}
+
+/// What the tree of `nodes`, as `beforeLayout` keeps one, comes to in
+/// pixels where its percentages are of `basis` and `size` is `size`. NaN is
+/// zero, and an infinity is the largest length (§calc-ieee).
+pub fn inLayout(nodes: []const Node, basis: f64, size: f64) f64 {
+    const known = evaluate(nodes, 0, basis, size) orelse resolved: {
+        const accepts: Accepts = .length_percentage;
+        const value: Value = .{ .calc = .{ .start = 0, .len = @intCast(nodes.len), .accepts = accepts } };
+        const found = value.resolve(nodes, .{ .percent_basis = basis, .size = size }, accepts) orelse break :resolved 0;
+        break :resolved found.value;
+    };
+    return if (std.math.isNan(known)) 0 else std.math.clamp(known, -1e9, 1e9);
+}
+
+/// What the node at `at` comes to, where it and those under it are the sums
+/// and comparisons that most sizes are made of, or null for another.
+fn evaluate(nodes: []const Node, at: u8, basis: f64, size: f64) ?f64 {
+    const node = &nodes[at];
+    var total: f64 = switch (node.tag) {
+        .value => return switch (node.value.unit) {
+            .percent => node.value.value / 100 * basis,
+            .size => node.value.value * size,
+            else => node.value.value,
+        },
+        .sum => 0,
+        .product => 1,
+        .negate => return -(evaluate(nodes, @backingInt(node.first), basis, size) orelse return null),
+        .min, .max, .clamp => evaluate(nodes, @backingInt(node.first), basis, size) orelse return null,
+        else => return null,
+    };
+    if (node.tag == .clamp) {
+        const middle = nodes[@backingInt(node.first)].next;
+        const value = evaluate(nodes, @backingInt(middle), basis, size) orelse return null;
+        const most = evaluate(nodes, @backingInt(nodes[@backingInt(middle)].next), basis, size) orelse return null;
+        return maximum(total, minimum(value, most));
+    }
+    var child = if (node.tag == .min or node.tag == .max) nodes[@backingInt(node.first)].next else node.first;
+    while (child != .none) : (child = nodes[@backingInt(child)].next) {
+        const value = evaluate(nodes, @backingInt(child), basis, size) orelse return null;
+        total = switch (node.tag) {
+            .sum => total + value,
+            .product => total * value,
+            .min => minimum(total, value),
+            .max => maximum(total, value),
+            else => unreachable,
+        };
+    }
+    return total;
+}
 
 /// A length and a fraction of a basis together, which a length-percentage
 /// computes to when it mixes the two (§mixed-percentages).

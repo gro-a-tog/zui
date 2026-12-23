@@ -159,23 +159,31 @@ pub const Class = struct {
         var merged = bottom;
         if (over.width != null) {
             merged.width = top.width;
+            merged.calculations.width = top.calculations.width;
             merged.is_width_calc_size = top.is_width_calc_size;
         }
         if (over.height != null) {
             merged.height = top.height;
+            merged.calculations.height = top.calculations.height;
             merged.is_height_calc_size = top.is_height_calc_size;
         }
         if (over.inset != null) merged.inset = top.inset;
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
         inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
-            if (@field(over, name) != null) @field(merged, name) = @field(top, name);
+            if (@field(over, name) != null) {
+                @field(merged, name) = @field(top, name);
+                @field(merged.calculations, name) = @field(top.calculations, name);
+            }
         }
         const sides = .{ "top", "right", "bottom", "left" };
         if (over.margin != null) merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left }).?;
         if (over.padding != null) merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, .{ .padding_top, .padding_right, .padding_bottom, .padding_left }).?;
         if (over.flex != null) {
             const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
-            if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) merged.basis = top.basis;
+            if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) {
+                merged.basis = top.basis;
+                merged.calculations.basis = top.calculations.basis;
+            }
         }
         return merged;
     }
@@ -1921,10 +1929,12 @@ const Builder = struct {
             if (eql(u8, property, "width")) {
                 box.width = read.length;
                 entry.lengths.width = read.offset;
+                entry.lengths.calculations.width = read.calculation;
                 entry.lengths.is_width_calc_size = is_calc_size;
             } else {
                 box.height = read.length;
                 entry.lengths.height = read.offset;
+                entry.lengths.calculations.height = read.calculation;
                 entry.lengths.is_height_calc_size = is_calc_size;
             }
         } else if (eql(u8, property, "background-color")) {
@@ -3009,6 +3019,7 @@ const Builder = struct {
             const basis: style.Mixed(style.Basis) = l.flex_basis orelse .{ .length = .auto };
             box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = basis.length };
             entry.lengths.basis = basis.offset;
+            entry.lengths.calculations.basis = basis.calculation;
         }
         if (l.margin_top != null or l.margin_right != null or l.margin_bottom != null or l.margin_left != null) {
             const zero: style.Mixed(style.Length) = .{ .length = .zero };
@@ -3020,6 +3031,7 @@ const Builder = struct {
             if (@field(l, name)) |limit| {
                 @field(box, name) = limit.length;
                 @field(entry.lengths, name) = limit.offset;
+                @field(entry.lengths.calculations, name) = limit.calculation;
             }
         }
         if (l.grid_column_start != null or l.grid_column_end != null) {
@@ -4477,6 +4489,36 @@ const Values = struct {
         return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
     }
 
+    /// A size that is not negative, as `mixed` reads one, or a calculation
+    /// that no sum of a length and a percentage is, or `stretch`.
+    fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
+        if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
+        if (v.calculation()) |found| return .calculated(found);
+        return v.mixed(T, .non_negative);
+    }
+
+    /// The calculation that the next token starts, where only layout
+    /// resolves it and it is no sum of a length and a percentage, as
+    /// `min(100%, 40rem)` is none. Null, with nothing read, for any other
+    /// value.
+    fn calculation(v: *Values) ?*const style.Calculation {
+        const token = v.peek() orelse return null;
+        if (token.tag != .function) return null;
+        var reader = v.readerAt(v.index);
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
+        const tree = nodes[0..@min(table.len, nodes.len)];
+        if (value == .numeric or value.lengthPercentage(tree, .{ .font = v.font }) != null) return null;
+        var kept: [css_values.max_nodes]css_values.Node = undefined;
+        var room: css_values.Table = .{ .nodes = &kept };
+        const calc = css_values.beforeLayout(value, tree, .{ .font = v.font }, &room) orelse return null;
+        const lasting = v.builder.keep(css_values.Node, calc.nodes(&kept)) orelse return null;
+        const found = v.builder.keepOne(style.Calculation, .{ .nodes = lasting }) orelse return null;
+        v.index = @intCast(reader.index);
+        return found;
+    }
+
     /// A width or a height: its sizing, with what a percent adds, which a
     /// calculation of a length and a percentage gives, one of the sizes of
     /// content of css-sizing-3 §3.2, or a `calc-size()` of css-sizing-4 §7
@@ -4488,7 +4530,7 @@ const Values = struct {
             const size = v.calcSize() orelse return null;
             return size.resolved();
         }
-        return v.mixed(style.Sizing, .non_negative);
+        return v.resolvedSize(style.Sizing);
     }
 
     /// A keyword of a size of content, or `fit-content(limit)`, when the
@@ -6519,7 +6561,7 @@ const Values = struct {
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
-        return v.mixed(style.Basis, .non_negative);
+        return v.resolvedSize(style.Basis);
     }
 
     /// A value of the `flex` shorthand, with what it leaves out as
@@ -6609,7 +6651,7 @@ const Values = struct {
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
-        return v.mixed(style.Length, .non_negative);
+        return v.resolvedSize(style.Length);
     }
 
     /// A value of `aspect-ratio` as width over height, 0 for `auto`, and
