@@ -5746,7 +5746,12 @@ const Values = struct {
 
     fn layerLength(v: *Values) ?style.paint.LayerLength {
         if (v.isKeyword("auto")) return .auto;
-        return .{ .length = v.lengthPercentage() orelse return null };
+        const read = v.mixed(style.Length, .non_negative) orelse return null;
+        return switch (read.length) {
+            .fixed => |px| .{ .length = .pixels(px) },
+            .percent => |share| .{ .length = .{ .px = read.offset, .percent = share } },
+            else => null,
+        };
     }
 
     fn isAtKeyword(v: *Values, word: []const u8) bool {

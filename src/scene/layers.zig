@@ -23,8 +23,9 @@ const Background = style.Background;
 /// ends at its last stop read.
 pub const max_stops = 64;
 
-/// The most tiles of one layer along each axis.
-pub const max_tiles = 64;
+/// The most tiles of one layer. A layer of more draws its image larger,
+/// so that this many fill its box.
+const max_tiles = 1 << 16;
 
 /// An element's three boxes, in its segment's coordinates, and the radii
 /// of the outer one.
@@ -205,12 +206,35 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     if (layer.repeat_y == .round) tile.h = rounded(area.h, tile.h);
     if (!(tile.w > 0 and tile.h > 0)) return null;
 
-    const position: geometry.Point = .{
+    var position: geometry.Point = .{
         .x = area.x + layer.position.x.resolve(area.w - tile.w),
         .y = area.y + layer.position.y.resolve(area.h - tile.h),
     };
-    const across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
-    const down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+    if (found == .picture) {
+        // A picture of one column of texels looks the same however often it
+        // repeats across, and so does one of one row down.
+        const texels = pictures.target.images.at(found.picture.index);
+        if (texels.width == 1 and layer.repeat_x == .repeat) {
+            position.x = painted.x;
+            tile.w = painted.w;
+        }
+        if (texels.height == 1 and layer.repeat_y == .repeat) {
+            position.y = painted.y;
+            tile.h = painted.h;
+        }
+    }
+    const pixel = 1 / pictures.target.scale;
+    if (layer.repeat_x == .repeat) tile.w = coarsened(tile.w, pixel);
+    if (layer.repeat_y == .repeat) tile.h = coarsened(tile.h, pixel);
+    var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
+    var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+    const count = @as(u64, across.count) * down.count;
+    if (count > max_tiles) {
+        const factor = @ceil(@sqrt(@as(f32, @floatFromInt(count)) / max_tiles));
+        tile = .{ .w = tile.w * factor, .h = tile.h * factor };
+        across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
+        down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+    }
 
     var prepared: Prepared = undefined;
     if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
@@ -371,6 +395,12 @@ pub fn tileSize(size: style.paint.LayerSize, intrinsic: ?geometry.Size, area: ge
             },
         },
     };
+}
+
+/// The least whole multiple of `length` that is a device pixel or longer:
+/// tiles smaller than a pixel show no more than their colors.
+fn coarsened(length: f32, pixel: f32) f32 {
+    return if (length < pixel) length * @ceil(pixel / length) else length;
 }
 
 /// A tile's length made to fit a whole number of times into `area`, as
@@ -1095,6 +1125,26 @@ test place {
         .{ .color = .rgb(0) },
         .{ .color = .rgb(0) },
     }, 200, &out));
+}
+
+test "a layer tiles its whole box however small its tiles are" {
+    const gpa = testing.allocator;
+    var target: scene.Scene = .{};
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(gpa);
+    const stops = [_]style.Stop{ .{ .color = .rgb(0x008000) }, .{ .color = .rgb(0x008000) } };
+    const image: style.paint.Image = .{ .linear = .{ .stops = &stops } };
+    const boxes: Boxes = .of(.{ .x = 0, .y = 0, .w = 400, .h = 300 }, .{}, .{}, .{});
+    const pictures: Pictures = .{ .target = &target, .atlas = undefined };
+    // Tiles of 4 by 4, more than 64 across and down, and tiles of a fifth
+    // of a pixel, each drawn as one of a whole pixel.
+    for ([_]f32{ 4, 0.2 }, [_]usize{ 100 * 75, 400 * 300 / 4 }) |length, count| {
+        records.clearRetainingCapacity();
+        const layer: Background = .{ .image = image, .size = .{ .size = .{ .width = .{ .length = .pixels(length) }, .height = .{ .length = .pixels(length) } } } };
+        const drawn = (try appendLayer(gpa, &records, pictures, boxes, layer)).?;
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 400, .h = 300 }, drawn);
+        try testing.expectEqual(count, records.items.len);
+    }
 }
 
 test tilesAlong {
