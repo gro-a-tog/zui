@@ -383,12 +383,27 @@ pub const Context = struct {
     }
 
     fn matchesCompound(context: *Context, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
+        return context.matchesParts(false, compound, element, scope);
+    }
+
+    /// The loop over the parts of `compound`. The first part that asks for a
+    /// namespace starts it again in a copy that `has_namespaces`, out of
+    /// line, as few sheets name one.
+    fn matchesParts(context: *Context, comptime has_namespaces: bool, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
         const parts = context.index.sheet.selectors;
         var declared: ?Tape.Declared = null;
         var i = compound.start;
         while (i < compound.end) {
             const prepared = &context.index.prepared[i];
-            what: switch (prepared.kind) {
+            if (has_namespaces and prepared.kind == .namespaced) switch (context.matchesNamespace(i, element)) {
+                .no => return false,
+                .yes => {
+                    i = prepared.next;
+                    continue;
+                },
+                .past => {},
+            };
+            switch (if (has_namespaces) prepared.tested() else prepared.kind) {
                 .any => {},
                 .never => return false,
                 .tag => {
@@ -415,22 +430,21 @@ pub const Context = struct {
                 .user_state => if (!context.isDeferred(compound, element) and !context.input.has(element, prepared.user_state)) return false,
                 .pseudo => if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false,
                 .nesting => if (!context.matchesNesting(element, scope)) return false,
-                .namespaced => switch (context.matchesNamespace(i, element)) {
-                    .no => return false,
-                    .yes => {},
-                    .past => continue :what prepared.inner,
-                },
+                .namespaced => return if (has_namespaces) unreachable else context.matchesInNamespaces(compound, element, scope),
             }
             i = prepared.next;
         }
         return true;
     }
 
+    noinline fn matchesInNamespaces(context: *Context, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
+        return context.matchesParts(true, compound, element, scope);
+    }
+
     /// Whether the namespace that part `i` asks for is that of `element`:
     /// `past` leaves the rest of the part to test, and `yes` says that an
-    /// attribute in some namespace meets it. Out of line, as few sheets name
-    /// a namespace.
-    noinline fn matchesNamespace(context: *Context, i: u32, element: tree.Element) enum { no, yes, past } {
+    /// attribute in some namespace meets it.
+    fn matchesNamespace(context: *Context, i: u32, element: tree.Element) enum { no, yes, past } {
         const tests = context.index.namespace_tests;
         const asked = tests[std.sort.binarySearch(namespaces.Test, tests, i, namespaces.Test.order).?];
         const declared = context.declaredOf(element);

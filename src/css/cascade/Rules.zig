@@ -123,6 +123,8 @@ has_flow_relative: bool = false,
 has_widthless_borders: bool = false,
 /// Whether a rule inherits the color of a border.
 hands_border_color: bool = false,
+/// Whether a rule sets the style of a border's side.
+sets_border_style: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
 /// value that measures the element's font, a size that `calc-size()` may
@@ -753,6 +755,9 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_calc_size = mayWriteCalcSize(rules);
     rules.has_widthless_borders = leavesBorderWidth(rules);
     rules.hands_border_color = handsBorderColor(rules);
+    rules.sets_border_style = for (rules.applications) |application| {
+        if (Style.borderWidthOf(application.property) != null) break true;
+    } else false;
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);

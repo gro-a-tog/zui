@@ -1385,7 +1385,7 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// outline takes too.
 pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
     if (declared_style.paintsAs(computed)) return declared_decor;
-    if (computed.withoutUndrawn()) |drawn| return drawn.nextDecor(gpa, rules, tape, declared_style, node, declared_decor, current_color);
+    if (rules.sets_border_style) if (computed.withoutUndrawn()) |drawn| return drawn.nextDecor(gpa, rules, tape, declared_style, node, declared_decor, current_color);
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
         decor.image = own.image;

@@ -20,4 +20,8 @@ pub fn declare(ui: *zui.Ui) void {
         defer ui.close(tile);
         ui.close(ui.open(.{ .classes = classes(&.{"in"}) }));
     }
+    const level = ui.open(.{ .classes = classes(&.{ "tile", "level" }) });
+    ui.close(ui.open(.{ .classes = classes(&.{"bar"}) }));
+    ui.close(level);
+    ui.close(ui.open(.{ .classes = classes(&.{"over"}) }));
 }

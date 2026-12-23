@@ -1723,18 +1723,21 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             continue;
         }
         const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
-        const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
-        if (decor_node == n and decors[d].effect.clip_path != null and !decors[d].isGroup()) scratch.has_cuts = true;
+        const is_faded = decor_node == n and faded: {
+            const is_group = decors[d].isGroup();
+            if (decors[d].effect.clip_path != null and !is_group) scratch.has_cuts = true;
+            break :faded decors[d].opacity < 1 or is_group;
+        };
         // css-transforms-1 section 2 and css-transforms-2 section 3.1: an
         // element with a plane, and one that contains what is positioned
         // inside it by what it declares of 3D space, makes a stacking
         // context, which keeps what its plane draws together.
-        const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n));
+        const position: style.Position = if (record) |found| found.position else .static;
+        const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n) or willMakeContext(tape, n, position));
         if (record_node == n) r += 1;
         if (decor_node == n) d += 1;
         if (transform_node == n) t += 1;
         if (n == 0 or scratch.isHidden(ends, n) or rareLayoutOf(tape, n).display == .contents) continue;
-        const position: style.Position = if (record) |found| found.position else .static;
         const z_index: ?i32 = if (record) |found| found.z_index else null;
         // css-position-3 section 4: a level makes a positioned element a
         // stacking context, as it does a flex or grid item, and `fixed` and
@@ -1742,8 +1745,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // under one, and filter-effects-1, css-masking-1 and compositing-1:
         // so do a filter, a clip path, a mask and a blend mode.
         const is_leveled = z_index != null and (position != .static or isItem(tape, n));
-        const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed or
-            (transform_node == n and willMakeContext(tape, n, position));
+        const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed;
         if (position == .static and !is_context) continue;
         scratch.member.items[n] = @intCast(scratch.stacked.items.len);
         scratch.stacked.appendAssumeCapacity(.{
@@ -1806,7 +1808,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     }
 
     var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats, .has_order = has_order, .root_members = root_members };
-    try planner.context(0, 1);
+    switch (scratch.has_cuts) {
+        inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
+    }
     // What the view hands to the view around it, each in a segment of its
     // own, in declaration order, which the view around it orders. A
     // `fixed` element that a mounted view handed goes on as it is.
@@ -1826,7 +1830,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             continue;
         }
         try planner.step(.lift_open, ordinal);
-        try planner.member(@intCast(i), none, 1);
+        switch (scratch.has_cuts) {
+            inline else => |has_cuts| try planner.member(has_cuts, @intCast(i), none, 1),
+        }
         try planner.step(.lift_close, 0);
     }
     // The top layer: each anchored element in declaration order, faded by
@@ -1834,7 +1840,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.stacked.items) |stacked| {
         if (stacked.position != .anchored or stacked.context != none) continue;
         try planner.step(.top, stacked.node);
-        try planner.context(stacked.node, 1);
+        switch (scratch.has_cuts) {
+            inline else => |has_cuts| try planner.context(has_cuts, stacked.node, 1),
+        }
         try planner.step(.close, 0);
     }
 }
@@ -1984,15 +1992,17 @@ const Planner = struct {
     }
 
     /// Paints stacking context `n`, whose elements outside it are faded by
-    /// `outer`, in the phases of Appendix E.
-    fn context(planner: *Planner, n: u32, outer: f32) Allocator.Error!void {
+    /// `outer`, in the phases of Appendix E. With `has_cuts`, `clip` cuts an
+    /// element of the tape: a copy for each, so that a tape with no `clip`
+    /// tests nothing for one.
+    fn context(planner: *Planner, comptime has_cuts: bool, n: u32, outer: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const alpha = outer * opacityOf(planner.tape, n);
         // A plane holds its element and the whole of its stacking context,
         // which nothing else paints into.
         const plane = planeOf(planner.tape, n);
         if (plane != none) try planner.step(.plane_open, plane);
-        const is_cut = scratch.has_cuts and cutOf(planner.tape, n) != null;
+        const is_cut = has_cuts and cutOf(planner.tape, n) != null;
         if (is_cut) try planner.step(.cut, n);
         try planner.own(n, alpha);
         const clips = scratch.clip_of.items[n] != none;
@@ -2004,14 +2014,14 @@ const Planner = struct {
         // Step 2: the stacking contexts with a negative level. What the
         // view hands to the view around it paints there instead.
         while (at < order.len and stacked[order[at]].context == n and stacked[order[at]].z < 0) : (at += 1) {
-            if (!stacked[order[at]].is_lifted) try planner.member(order[at], n, alpha);
+            if (!stacked[order[at]].is_lifted) try planner.member(has_cuts, order[at], n, alpha);
         }
         // Steps 3 to 7: the elements in flow.
         try planner.flow(n, alpha);
         // Steps 8 and 9: the positioned elements and stacking contexts at
         // level 0, then those above.
         while (at < order.len and stacked[order[at]].context == n) : (at += 1) {
-            if (!stacked[order[at]].is_lifted) try planner.member(order[at], n, alpha);
+            if (!stacked[order[at]].is_lifted) try planner.member(has_cuts, order[at], n, alpha);
         }
         if (clips) try planner.step(.close, 0);
         if (is_cut) try planner.step(.close, 0);
@@ -2023,14 +2033,14 @@ const Planner = struct {
     /// apply to it, and the run of its sticky offset. With `around` of
     /// `none`, every clip around it that applies to it is copied, as for
     /// what the view hands to the view around it.
-    fn member(planner: *Planner, index: u32, around: u32, alpha: f32) Allocator.Error!void {
+    fn member(planner: *Planner, comptime has_cuts: bool, index: u32, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
         if (stacked.proxy != none) return planner.proxy(stacked, around, alpha);
         const mark = scratch.pending.items.len;
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
-        if (scratch.has_cuts) {
+        if (has_cuts) {
             try planner.pushCuts(stacked.node, around);
         } else if (planner.tape.clips.items.len != 0) {
             var walk: Applying = .init(scratch, planner.tape, stacked.node);
@@ -2044,7 +2054,7 @@ const Planner = struct {
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.copy(scratch.pending.items[i]);
+            if (has_cuts) try planner.copy(scratch.pending.items[i]) else try planner.step(.copy, scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2053,9 +2063,9 @@ const Planner = struct {
             opened += 1;
         }
         if (stacked.is_context) {
-            try planner.context(stacked.node, alpha);
+            try planner.context(has_cuts, stacked.node, alpha);
         } else {
-            if (scratch.has_cuts and cutOf(planner.tape, stacked.node) != null) {
+            if (has_cuts and cutOf(planner.tape, stacked.node) != null) {
                 try planner.step(.cut, stacked.node);
                 opened += 1;
             }
