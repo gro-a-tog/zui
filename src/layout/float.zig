@@ -182,6 +182,9 @@ pub const Scratch = struct {
     /// moved to device pixels, which its margin box keeps, as CSS keeps the
     /// fraction of a width.
     widths: std.ArrayList(f32) = .empty,
+    /// Where the left border edge of each float stood as the pass across
+    /// placed what is inside it, by its element.
+    starts: std.ArrayList(f32) = .empty,
     /// While `is_asking`, the floats that the paragraph layout measures next
     /// lays its lines out around, from the corner of its content box in
     /// device pixels.
@@ -246,6 +249,7 @@ pub const Scratch = struct {
         scratch.roots.deinit(gpa);
         scratch.offsets.deinit(gpa);
         scratch.widths.deinit(gpa);
+        scratch.starts.deinit(gpa);
         scratch.asked.deinit(gpa);
         scratch.texts.deinit(gpa);
         scratch.text_areas.deinit(gpa);

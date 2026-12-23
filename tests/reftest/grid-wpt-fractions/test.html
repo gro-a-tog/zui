@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Texts whose widths end between device pixels (css-sizing-3 §5.1), as items
+   of a row from either end, in the middle, in a column that wraps and in a
+   grid, in a float, in boxes out of flow placed from the right, from both
+   sides and in the middle, and in inline boxes on a line. Each text starts
+   where the one before it ends, and no box is too narrow for its text. */
+.page { display: block; width: 400px; padding: 8px }
+.row { flex-direction: row; width: 384px; height: 22px }
+.end { justify-content: flex-end }
+.middle { justify-content: center }
+.apart { justify-content: space-between }
+.a { background: #bae6fd }
+.b { background: #fde68a }
+.c { background: #bbf7d0 }
+.lines { flex-wrap: wrap; align-content: flex-start; width: 384px; height: 44px }
+.grid { display: grid; grid-template-columns: auto auto auto; justify-content: end; width: 384px }
+.block { display: block; position: relative; width: 384px; height: 22px }
+.right { float: right }
+.left { float: left }
+.far { position: absolute; right: 0; top: 0 }
+.centered { position: absolute; left: 0; right: 0; margin: 0 auto; width: fit-content }
+.shrunk { position: absolute; left: 0; top: 0; display: block }
+.over { position: absolute; left: 3px; right: 3px; top: 0; text-align: right }
+.inline { display: inline-flex }
+.box { display: inline-block }
+.word { display: block }
+.words { width: auto }
+</style>
+<div class="page">
+  <div class="row"><p class="a">fifth</p><p class="b">Willow</p><p class="c">jagged little</p></div>
+  <div class="row end"><p class="a">fifth</p><p class="b">Willow</p><p class="c">jagged little</p></div>
+  <div class="row middle"><p class="a">fifth</p><p class="b">Willow</p><p class="c">jagged little</p></div>
+  <div class="row apart"><p class="a">fifth</p><p class="b">Willow</p><p class="c">jagged little</p></div>
+  <div class="lines"><p class="a">fifth ill</p><p class="b">Willow</p><p class="c">jagged little</p><p class="a">in a line</p></div>
+  <div class="grid"><p class="a">fifth</p><p class="b">Willow</p><p class="c">jagged little</p></div>
+  <div class="block"><p class="right a">fifth</p><p class="right b">Willow</p><p class="left c">jagged little</p><p class="left a">ill</p></div>
+  <div class="block"><p class="far a">jagged little fifth</p><p class="centered b">Willow</p></div>
+  <div class="block"><div class="shrunk a"><p class="words">Willow in jagged light</p><p class="over">fifth</p></div></div>
+  <p class="words">On <span class="inline a"><span class="word">fifth</span><span class="word">ill</span></span> a <span class="box b">Willow</span> line <span class="box c">jagged <span class="box a">little</span></span> end</p>
+</div>

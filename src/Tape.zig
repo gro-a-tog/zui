@@ -1828,6 +1828,10 @@ pub const LayoutScratch = struct {
     /// or null where it is the space's width. Kept here, not in `layout.Space`,
     /// which every view's layout fills.
     padding_basis: ?f32 = null,
+    /// Written by layout: the width of the root of the tape that it laid out
+    /// last, before the root's edges moved to device pixels, where the root
+    /// has a record.
+    root_width: f32 = 0,
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,

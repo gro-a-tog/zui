@@ -716,7 +716,7 @@ pub const Lines = struct {
             top += line.height;
             widest = @max(widest, line.width);
         }
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+        lines.size = .{ .w = widest, .h = top };
     }
 
     /// `layOut` for a paragraph whose lines go around floats, are
@@ -794,7 +794,7 @@ pub const Lines = struct {
             top += line.height;
             widest = @max(widest, by + line.width);
         }
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+        lines.size = .{ .w = widest, .h = top };
     }
 
     /// Shortens `line` to end in an ellipsis within `room` where it is too
@@ -963,7 +963,7 @@ pub const Lines = struct {
             top += line.height;
             widest = @max(widest, line.width);
         }
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+        lines.size = .{ .w = widest, .h = top };
     }
 
     /// `layOut` for a paragraph beside floats: each line is cut to the room
@@ -1017,7 +1017,7 @@ pub const Lines = struct {
             widest = @max(widest, line.offset + line.width);
         }
         lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+        lines.size = .{ .w = widest, .h = top };
     }
 
     /// Whether the line that comes next, which `is_last` says ends the
@@ -1111,7 +1111,7 @@ pub const Lines = struct {
             lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
             floats.advance();
         }
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = total };
+        lines.size = .{ .w = widest, .h = total };
     }
 
     /// The indent of the line that comes next, as `text-indent` gives the
@@ -2452,6 +2452,11 @@ pub const Kept = struct {
     /// a spacing.
     laid_contents: u32 = 0,
     limit: f32 = std.math.nan(f32),
+    /// The width of the paragraph's content box in device pixels, with its
+    /// edges on them, and the width layout computed before it put them
+    /// there, which its lines are cut and aligned in.
+    box_width: f32 = std.math.nan(f32),
+    exact_width: f32 = std.math.nan(f32),
     text_align: TextAlign = .start,
     /// The spacing of the paragraph's anchor, whose indent `lines` took.
     spacing: style.text_spacing.Id = .none,
@@ -2546,6 +2551,12 @@ pub const Kept = struct {
     /// The order of a paragraph's records: each inline box's fragments
     /// together before its runs, or by line.
     pub const LinePaint = enum(u8) { none, done };
+
+    /// The width to cut the lines at for a content box `width` wide, in
+    /// device pixels.
+    pub fn limitFor(kept: *const Kept, width: f32) f32 {
+        return if (@abs(width - kept.box_width) <= wrap.tolerance) kept.exact_width else width;
+    }
 
     /// Puts each element of each atomic inline among the runs where the
     /// lines placed the atomic inline's margin box, from the corner of the

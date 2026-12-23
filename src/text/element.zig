@@ -865,9 +865,10 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
         const paragraphs = tape.paragraphScratch() orelse return 0;
         const p = paragraphs.paragraphOfAnchor(index) orelse return 0;
         const kept = &paragraphs.kept.items[p];
-        if (may_shape and kept.limit != width * scale) {
+        const limit = kept.limitFor(width * scale);
+        if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
-            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
+            try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
     }
@@ -907,7 +908,7 @@ fn measureParagraph(
 ) @TypeOf(system.*).Error!geometry.Size {
     const paragraphs = tape.paragraphScratch() orelse return .{};
     const p = paragraphs.paragraphOfAnchor(index) orelse return .{};
-    const limit = if (width) |logical| logical * scale else std.math.inf(f32);
+    const limit = if (width) |logical| paragraphs.kept.items[p].limitFor(logical * scale) else std.math.inf(f32);
     // A clamp of a block around the paragraph counts the lines of the
     // texts before it, which a paragraph with no width has not.
     const clamped: Clamped = if (tape.texts.items[index].spacing != .none)
@@ -1420,6 +1421,7 @@ fn buildParagraph(
         }
     }
     try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
+    if (tape.spacings != null) trimLastSpace(tape, shaped, edges.items, first);
     if (firsts) |given| try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
     try resolveLevels(tape, paragraphs, p);
     const byte_levels = paragraphs.byte_levels.items;
@@ -1580,6 +1582,21 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
         try transform.append(gpa, &shaped.text, tape.textBytes(run), value.text_transform);
     }
     shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(shaped.text.items.len);
+}
+
+/// Takes the collapsible space at the end of the last run from the text of
+/// `shaped`, whose first element is `first`, before a font can kern the
+/// letter ahead of it (css-text-3 §4.1.2). An edge of a box after the space
+/// goes where the text then ends.
+noinline fn trimLastSpace(tape: *const Tape, shaped: *inline_layout.Shaped, edges: []inline_layout.Edge, first: u32) void {
+    if (shaped.units.items.len == 0) return;
+    const last = &shaped.units.items[shaped.units.items.len - 1];
+    if (last.is_atomic) return;
+    const run = tape.texts.items[tape.nodes.items(.payload)[first + last.element]];
+    if (run.spacing == .none) return;
+    white_space.trimEnd(&shaped.text, last.text_start, tape.spacings.?.get(run.spacing).wrapping.collapse);
+    last.text_end = @intCast(shaped.text.items.len);
+    for (edges) |*edge| edge.offset = @min(edge.offset, last.text_end);
 }
 
 /// Where the text of `shaped` ends before the floats that stand just ahead of

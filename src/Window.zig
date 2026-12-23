@@ -1936,13 +1936,15 @@ fn countsUploads(comptime Renderer: type) bool {
 fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
     const metrics = system.fontMetrics(gpa, font, 100) catch return null;
     const cap_height = system.capHeight(gpa, font, 100) catch return null;
-    const zero_advance = system.zeroAdvance(gpa, font, 100) catch return null;
+    // At a size whose steps of 1/64 pixel hold the font's own units, so that
+    // `8ch` is as wide as eight zeros.
+    const zero_advance = system.zeroAdvance(gpa, font, 1024) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = 100 * system.text_scale;
     return .{
         .cap_height = cap_height / size,
-        .zero_advance = zero_advance / size,
+        .zero_advance = zero_advance / (1024 * system.text_scale),
         .ascent = metrics.ascent / size,
         .descent = metrics.descent / size,
         .line_gap = metrics.line_gap / size,

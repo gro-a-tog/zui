@@ -693,9 +693,9 @@ pub noinline fn paintRun(
     }
     if (firsts.letter) |letter| {
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
-            const rect = typographic.letter_rect;
+            const rect = element.snapped(typographic.letter_rect, scale, kept.corner.offset());
             out.appendAssumeCapacity(.quad(.{
-                .rect = .{ .x = origin.x + rect.x / scale, .y = origin.y + rect.y / scale, .w = rect.w / scale, .h = rect.h / scale },
+                .rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .w = rect.w, .h = rect.h },
                 .background = letter.background,
                 .border_color = letter.border_color,
                 .border_widths = letter.border_widths,

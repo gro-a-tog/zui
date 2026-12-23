@@ -34,6 +34,9 @@ pub const Space = struct {
     height: f32,
     /// Device pixels for each logical pixel. Every edge lands on one.
     scale: f32 = 1,
+    /// Where the corner of the space stands, less than a device pixel from
+    /// one, from which every edge and every glyph rounds.
+    corner: geometry.Point = .{},
 };
 
 /// Writes the `rect` of every element of `tape` and returns the root's size
@@ -108,6 +111,18 @@ pub fn keepsCorners(comptime Context: type) bool {
 pub fn leafCorner(context: anytype, node: Tape.Node) *LineCache.Corner {
     comptime assert(keepsCorners(@TypeOf(context)));
     return context.corner(node);
+}
+
+/// Whether passes tell a context of type `Context` how wide each text is
+/// before its edges move to device pixels, by its method `keepWidth`.
+fn keepsWidths(comptime Context: type) bool {
+    return std.meta.hasMethod(Context, "keepWidth");
+}
+
+/// Whether passes tell a context of type `Context` where each element stands
+/// across before its edges move to device pixels, by its method `keepRect`.
+fn keepsRects(comptime Context: type) bool {
+    return std.meta.hasMethod(Context, "keepRect");
 }
 
 /// Asks `context` for its column of corners, where it keeps one and `tape`
@@ -265,7 +280,11 @@ inline fn runWith(
     if (tape.layout_scratch != null) {
         if (tape.declaredParagraphs().len != 0) {
             @branchHint(.unlikely);
-            return @call(.never_inline, runParagraphs, .{ positioned, Error, tape, space, context, leafSize });
+            const size = try @call(.never_inline, runParagraphs, .{ positioned, Error, tape, space, context, leafSize });
+            if (!positioned) return size;
+            // The slot of the view takes this size and hands it back as the
+            // space to lay out in, which has to hold the lines.
+            return .{ .w = @ceil(size.w * space.scale - wrap.tolerance) / space.scale, .h = size.h };
         }
         if (positioned and tape.declaredPositions().len != 0) {
             @branchHint(.unlikely);
@@ -353,7 +372,7 @@ fn runAs(
 ) Error!geometry.Size {
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
-    const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
+    const scratch: *Tape.LayoutScratch = if (flexible or comptime keepsWidths(@TypeOf(context))) tape.layout_scratch.? else undefined;
     var displays: Displays = .empty;
     var has_share = false;
     var has_contain = false;
@@ -421,11 +440,11 @@ fn runAs(
     const pass = whole;
 
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
-    try pass.placeRoot(.horizontal, space.width, content, space.width);
+    try pass.placeRoot(.horizontal, space.corner.x, space.width, content, space.width);
     try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, nodes.len });
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len, context });
-    try pass.placeRoot(.vertical, space.height, content, space.width);
+    try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
     try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
     if (flexible and has_share) {
         @branchHint(.unlikely);
@@ -2429,6 +2448,7 @@ fn Pass(
                         columns.rect[c].x = if (flexbox.float == .left) start + left else start + inner - right - width;
                         columns.rect[c].w = width;
                         floats.widths.items[c] = width;
+                        floats.starts.items[c] = columns.rect[c].x;
                     }
                 },
                 .vertical => {
@@ -2597,9 +2617,9 @@ fn Pass(
         /// below the root's and `left` from the view's edge, and is `width`
         /// wide, where the flow would put the top of its margin box at
         /// `flow`. The pass across placed what is inside it, so all of it
-        /// moves across with it, by whole device pixels, which keeps every
-        /// edge on one.
-        fn floatDown(pass: *const Self, c: usize, top: f32, flow: f32, left: f32, width: f32, floats: *css_float.Scratch) Allocator.Error!void {
+        /// moves across with it where that is by whole device pixels, which
+        /// keeps every edge on one, and is laid out again where it is not.
+        fn floatDown(pass: *const Self, c: usize, top: f32, flow: f32, left: f32, width: f32, floats: *css_float.Scratch) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const margin_left = columns.marginOn(flexbox, .left, width, 0);
@@ -2613,11 +2633,30 @@ fn Pass(
                 .clear = flexbox.clear,
             }, left, left + width);
             try floats.areas.append(pass.scratch.gpa, area);
-            const moved = @round((area.left + margin_left) * pass.scale) / pass.scale - rect.x;
-            if (moved != 0) {
+            const x = area.left + margin_left;
+            const off = (x - floats.starts.items[c]) * pass.scale;
+            const moved = @round(x * pass.scale) / pass.scale - rect.x;
+            if (@abs(off - @round(off)) > wrap.tolerance) {
+                @branchHint(.unlikely);
+                try pass.arrangeFloat(c, x, floats);
+            } else if (moved != 0) {
                 for (columns.rect[c..columns.end[c]]) |*inside| inside.x += moved;
             }
             floats.offsets.items[c] = area.top + margin_top - top;
+        }
+
+        /// Lays out float `c` across again with its left border edge at `x`,
+        /// so that the edges and the glyphs inside round from there.
+        noinline fn arrangeFloat(pass: *const Self, c: usize, x: f32, floats: *css_float.Scratch) Error!void {
+            const columns = pass.columns;
+            const height = columns.rect[c].h;
+            _ = try pass.measure(.horizontal, c, columns.end[c], pass.context);
+            columns.rect[c].x = x;
+            columns.rect[c].w = floats.widths.items[c];
+            floats.starts.items[c] = x;
+            try pass.arrange(.horizontal, c, columns.end[c]);
+            _ = try pass.measure(.vertical, c, columns.end[c], pass.context);
+            columns.rect[c].h = height;
         }
 
         /// Places box `c`, which starts a block formatting context of its
@@ -3224,15 +3263,17 @@ fn Pass(
         }
 
         /// Sets the root's place and extent along `axis` in `available`,
-        /// which stands in for a parent's content box. `width` is what a
-        /// percent margin of the root is a fraction of.
-        fn placeRoot(pass: Self, comptime axis: Axis, available: f32, content: f32, width: f32) Error!void {
+        /// which stands in for a parent's content box that starts at
+        /// `corner`. `width` is what a percent margin of the root is a
+        /// fraction of.
+        fn placeRoot(pass: Self, comptime axis: Axis, corner: f32, available: f32, content: f32, width: f32) Error!void {
             const columns = pass.columns;
             const root = &columns.rect[0];
             const layout = &columns.layout[0];
             if (!flexible or columns.flexbox[0] == Tape.RareLayout.none) {
-                axis.position(root).* = 0;
+                axis.position(root).* = corner;
                 axis.extent(root).* = rootExtent(axis.sizing(layout), 0, available, axis.extent(root).*, content);
+                if (comptime axis == .horizontal and (flexible or keepsWidths(@TypeOf(pass.context)))) pass.scratch.root_width = root.w;
                 return;
             }
             const flexbox = columns.rareLayoutOf(0);
@@ -3253,8 +3294,9 @@ fn Pass(
             }
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
-            axis.position(root).* = before;
+            axis.position(root).* = corner + before;
             axis.extent(root).* = columns.clampLimits(axis, flexbox, extra, bound, extent);
+            if (axis == .horizontal) pass.scratch.root_width = root.w;
         }
 
         /// The height of a root `extent` high in a space `room` high, which
@@ -3280,9 +3322,11 @@ fn Pass(
             return base;
         }
 
-        /// The root's size with its margins.
+        /// The root's size with its margins, and with the width it had before
+        /// its edges moved to device pixels where a paragraph is inside.
         fn rootSize(pass: Self, width: f32) geometry.Size {
-            const root = pass.columns.rect[0];
+            var root = pass.columns.rect[0];
+            if (comptime keepsWidths(@TypeOf(pass.context))) root.w = pass.scratch.root_width;
             if (!flexible or pass.columns.flexbox[0] == Tape.RareLayout.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
@@ -3303,6 +3347,10 @@ fn Pass(
             const pixel = 1 / scale;
             const corner_column = pass.corner_column;
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
+                if (comptime axis == .horizontal and keepsWidths(@TypeOf(pass.context))) {
+                    if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
+                }
+                if (comptime axis == .horizontal and keepsRects(@TypeOf(pass.context))) pass.context.keepRect(@fromBackingInt(@intCast(n)), rect.*, scale);
                 if (last > n + 1) {
                     const leading = axis.leading(layout.padding);
                     const inner = @max(axis.extent(rect).* - leading - axis.trailing(layout.padding), 0);
@@ -5104,6 +5152,7 @@ fn runParagraphs(
     const ends = nodes.items(.end);
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
+        kept.box_width = std.math.nan(f32);
         try kept.sizes.resize(paragraphs.gpa, ends[found.node] - found.node - 1);
         @memset(kept.sizes.items, .{});
         for (found.node + 1..ends[found.node]) |n| {
@@ -5122,7 +5171,7 @@ fn runParagraphs(
 
     const copy = &paragraphs.copy;
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .scratch = tape.layout_scratch.? };
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.? };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     const floats = tape.layout_scratch.?.floats;
@@ -5309,14 +5358,11 @@ fn boundParts(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!bool {
-    const layouts = tape.nodes.items(.layout);
-    const copy_rects = paragraphs.copy.nodes.items(.rect);
     var is_sized = false;
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
-        const padding = layouts[found.node].padding;
-        const width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        const width = kept.exact_width / scale;
         if (width == kept.part_limit) continue;
         kept.part_limit = width;
         kept.is_shaped = false;
@@ -5451,8 +5497,8 @@ fn sizePart(
     var size = try runCopy(Error, part, space, leaf, leafSize);
     const root = &part.nodes.items(.layout)[0];
     if (root.width == .fit and size.w > limit + wrap.tolerance) {
-        const widest = part.nodes.items(.rect)[0].w;
-        const margins = size.w - widest;
+        const margins = size.w - part.nodes.items(.rect)[0].w;
+        const widest = part.layout_scratch.?.root_width;
         // The part shares the tape's paragraph scratch, which `leastWidth`
         // would gather the tape's paragraphs into, and holds no paragraph.
         const least = try leastOfBoxes(Error, part, space, leaf, leafSize);
@@ -5460,31 +5506,13 @@ fn sizePart(
         if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
         size = try runCopy(Error, part, space, leaf, leafSize);
     }
-    keepRootFraction(part, space.scale, &size);
+    // A box in a line stands where the line put it, and the line goes on
+    // from where the box ends (CSS 2.2 section 10.3.9), so two boxes of 57.6
+    // pixels take 115.2 of a line.
+    const placed = &part.nodes.items(.rect)[0];
+    size.w += part.layout_scratch.?.root_width - placed.w;
+    placed.w = part.layout_scratch.?.root_width;
     return size;
-}
-
-/// Gives the root of `part`, which a layout just placed, the width that a
-/// length declares for its border box, where that ends between device
-/// pixels, and `size` with it: a box in a line stands where the line put
-/// it, and the line goes on from where the box ends (CSS 2.2 section
-/// 10.3.9), so two boxes of 57.6 pixels take 115.2 of a line. What is
-/// inside the box was laid out in the box of whole pixels. A width that a
-/// minimum or a maximum changed is a pixel or more from the length, and
-/// stays.
-fn keepRootFraction(part: *Tape, scale: f32, size: *geometry.Size) void {
-    if (part.rare_layouts.items.len == 0 or part.rare_layouts.items[0].node != 0) return;
-    const layout = &part.nodes.items(.layout)[0];
-    const declared = switch (layout.width) {
-        .fixed => |length| length,
-        else => return,
-    };
-    const root = &part.nodes.items(.rect)[0];
-    const exact = declared + boxExtra(&part.rare_layouts.items[0], layout.padding.left + layout.padding.right);
-    const over = root.w - exact;
-    if (@abs(over) * scale <= wrap.tolerance or @abs(over) * scale >= 1) return;
-    size.w -= over;
-    root.w -= over;
 }
 
 /// `sizePart` for the part in the paragraph scratch of `tape` that holds
@@ -5517,60 +5545,15 @@ noinline fn sizeParagraphPart(
     var size = try runParagraphs(false, Error, part, space, leaf, leafSize);
     const root = &part.nodes.items(.layout)[0];
     if (root.width == .fit and size.w > limit + wrap.tolerance) {
-        const widest = part.nodes.items(.rect)[0].w;
+        const widest = part.layout_scratch.?.root_width;
         const margins = size.w - widest;
         const least = try leastWidth(Error, part, space, leaf, leafSize);
         root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
         if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
         size = try runParagraphs(false, Error, part, space, leaf, leafSize);
-    } else if (root.width == .fit or root.width.isIntrinsic()) {
-        // A box that shrinks to fit the lines of its own paragraph, or of
-        // the one paragraph that it holds and nothing beside, is as wide
-        // as the widest, which ends between device pixels, and the line
-        // the box stands on goes on from there (CSS 2.2 section 10.3.9).
-        // The box's layout took the next device pixel, which holds the
-        // text. A size of its content is one of its lines too
-        // (css-sizing-3 section 5.1).
-        const sole = soleParagraph(paragraphs, part, space.scale) orelse return size;
-        const lines = &paragraphs.kept.items[sole].lines;
-        var widest: f32 = 0;
-        for (lines.lines.items) |line| widest = @max(widest, line.width);
-        const over = lines.size.w - widest;
-        if (over > wrap.tolerance and over < 1) {
-            size.w -= over / space.scale;
-            part.nodes.items(.rect)[0].w -= over / space.scale;
-        }
-    } else {
-        keepRootFraction(part, space.scale, &size);
     }
+    part.nodes.items(.rect)[0].w = part.layout_scratch.?.root_width;
     return size;
-}
-
-/// The paragraph whose lines alone give the root of `part` its width, as
-/// an index into the declared ones: the root itself, or the one paragraph
-/// inside it through boxes that each hold one child as wide as their
-/// content box. Null where anything else has a say in the width, as the
-/// columns of a table have, which are whole pixels wide.
-fn soleParagraph(paragraphs: *const inline_layout.Scratch, part: *const Tape, scale: f32) ?u32 {
-    if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0 and part.rare_layouts.items[0].display.isTableKind()) return null;
-    const nodes = part.nodes.slice();
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    const layouts = nodes.items(.layout);
-    var n: u32 = 0;
-    while (true) {
-        const inner = rects[n].w - layouts[n].padding.left - layouts[n].padding.right;
-        for (paragraphs.found.items) |found| {
-            if (found.node < n) continue;
-            if (found.node > n) break;
-            const lines = &paragraphs.kept.items[found.paragraph].lines;
-            return if (@abs(inner * scale - lines.size.w) <= wrap.tolerance) found.paragraph else null;
-        }
-        const c = n + 1;
-        if (c >= ends[n] or ends[c] != ends[n]) return null;
-        if (@abs(rects[c].w - inner) * scale > wrap.tolerance) return null;
-        n = c;
-    }
 }
 
 /// Whether `Context` is the leaf callback of a part that `sizeFloat` lays
@@ -5676,6 +5659,7 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         if (next_found < paragraphs.found.items.len and paragraphs.found.items[next_found].node == n) {
             // A leaf of the passes, which `ParagraphLeaf` hands to the anchor.
             element.kind = .text;
+            element.payload = paragraphs.found.items[next_found].paragraph;
             next_found += 1;
         }
         copy.nodes.appendAssumeCapacity(element);
@@ -5707,6 +5691,8 @@ fn ParagraphLeaf(
         nodes: []const u32,
         /// The kinds of the elements of the tape gathered from.
         kinds: []const Tape.Kind,
+        /// The payloads of the copy, which for a paragraph is its index.
+        payloads: []const u32,
         /// What the tape keeps for layout, whose float scratch says which
         /// floats a paragraph lays out around.
         scratch: *Tape.LayoutScratch,
@@ -5732,6 +5718,25 @@ fn ParagraphLeaf(
             const at = leaf.nodes[@backingInt(node)];
             if (leaf.kinds[at] == .box) return null;
             return leafSizeAround(Error, leaf.context, @fromBackingInt(at), width, around);
+        }
+
+        /// Notes how wide a paragraph `rect` across makes its content box,
+        /// before and after its edges move to device pixels.
+        pub fn keepWidth(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
+            if (leaf.kinds[leaf.nodes[@backingInt(node)]] != .box) return;
+            const kept = &leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]];
+            const extra = (padding.left + padding.right) * scale;
+            const exact = @max(rect.w * scale - extra, 0);
+            // One laid out across again takes the width it left the last
+            // time, on device pixels, where nothing gave it another.
+            if (!(@abs(exact - kept.box_width) <= wrap.tolerance)) kept.exact_width = exact;
+            kept.box_width = @max(@floor((rect.x + rect.w) * scale + 0.5) - @floor(rect.x * scale + 0.5) - extra, 0);
+        }
+
+        pub const keepRect = if (keepsRects(Context)) keepRectOf else {};
+
+        fn keepRectOf(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+            leaf.context.keepRect(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, scale);
         }
 
         pub const corner = if (keepsCorners(Context)) cornerOf else {};
@@ -5774,7 +5779,7 @@ pub fn leastWidth(
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.? };
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .payloads = paragraphs.copy.nodes.items(.payload), .scratch = tape.layout_scratch.? };
     const copy = &paragraphs.copy;
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
@@ -5961,7 +5966,7 @@ fn placeParagraphs(
             const shift = context.shiftOf(kept.shift);
             if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
         }
-        if (!kept.is_shaped or kept.limit != width * scale or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
+        if (!kept.is_shaped or kept.limit != kept.limitFor(width * scale) or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
         const x = rect.x + padding.left;
         const y = rect.y + padding.top;
         const inside = rects[n + 1 .. ends[n]];
@@ -6022,6 +6027,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
     try floats.offsets.resize(gpa, count);
     @memset(floats.offsets.items, std.math.nan(f32));
     try floats.widths.resize(gpa, count);
+    try floats.starts.resize(gpa, count);
     floats.areas.clearRetainingCapacity();
     floats.first = 0;
     const entries = scratch.block.entries.items;
@@ -6102,6 +6108,18 @@ fn BoxLeaf(
 
         pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
             return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width, around);
+        }
+
+        pub const keepWidth = if (keepsWidths(Context)) keepWidthOf else {};
+
+        fn keepWidthOf(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
+            leaf.context.keepWidth(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, padding, scale);
+        }
+
+        pub const keepRect = if (keepsRects(Context)) keepRectOf else {};
+
+        fn keepRectOf(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+            leaf.context.keepRect(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, scale);
         }
 
         pub const corner = if (keepsCorners(Context)) cornerOf else {};

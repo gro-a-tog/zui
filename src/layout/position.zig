@@ -12,6 +12,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const inline_layout = @import("inline.zig");
 const LineCache = @import("../text/LineCache.zig");
+const wrap = @import("../text/wrap.zig");
 const layout = @import("../layout.zig");
 const alignment = @import("alignment.zig");
 const grid_area = @import("grid_area.zig");
@@ -22,6 +23,14 @@ const Rect = geometry.Rect;
 
 /// An index into a list that names nothing.
 pub const none = std.math.maxInt(u32);
+
+/// Where an element stood across before its edges moved to device pixels:
+/// how far its left edge was from the pixel it moved to, and its width, or
+/// null for one that a line placed.
+const Across = struct {
+    off: f32 = 0,
+    width: ?f32 = null,
+};
 
 /// What a tape's elements declare of positioning and stacking, and what
 /// layout and paint keep for them. Every list keeps its capacity, so that a
@@ -35,6 +44,9 @@ pub const Scratch = struct {
 
     /// Written by layout: each element's index in `records`, or `none`.
     index: std.ArrayList(u32) = .empty,
+    /// Written by layout: where each element that has a record stood across
+    /// before its edges moved to device pixels, by its index in `records`.
+    across: std.ArrayList(Across) = .empty,
     /// Written by layout: the elements whose `display` is `none` and that
     /// are inside no other such element, in declaration order.
     hidden: std.ArrayList(u32) = .empty,
@@ -113,6 +125,7 @@ pub const Scratch = struct {
         const gpa = scratch.gpa;
         scratch.records.deinit(gpa);
         scratch.index.deinit(gpa);
+        scratch.across.deinit(gpa);
         scratch.hidden.deinit(gpa);
         scratch.outs.deinit(gpa);
         scratch.stickies.deinit(gpa);
@@ -375,9 +388,9 @@ fn initialBlock(space: layout.Space, root: Rect) Rect {
 fn containingBlock(comptime against: Against, scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, position: style.Position, space: layout.Space) Rect {
     if (position == .absolute or position == .fixed) {
         if (containerAround(scratch, tape, n, position)) |at| {
-            const padding_box = inside(nodes.items(.rect)[at], nodes.items(.paint)[at].border_widths);
+            const padding_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
             if (against != .grids) return padding_box;
-            const content_box = inside(nodes.items(.rect)[at], nodes.items(.layout)[at].padding);
+            const content_box = inside(exactRect(scratch, nodes, at), nodes.items(.layout)[at].padding);
             return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, content_box, space.scale);
         }
     }
@@ -385,6 +398,18 @@ fn containingBlock(comptime against: Against, scratch: *const Scratch, tape: *co
     // view's `fixed` element, which the root places against the window.
     if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
     return initialBlock(space, nodes.items(.rect)[0]);
+}
+
+/// The rectangle of element `n` of the tape whose columns are `nodes`, as
+/// it stood across before its edges moved to device pixels.
+fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) Rect {
+    var rect = nodes.items(.rect)[n];
+    const at = scratch.index.items[n];
+    if (at == none) return rect;
+    const across = scratch.across.items[at];
+    rect.x += across.off;
+    rect.w = across.width orelse return rect;
+    return rect;
 }
 
 /// The containing block of an element of the top layer that stands against
@@ -482,6 +507,8 @@ pub fn run(
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
+    try scratch.across.resize(gpa, scratch.records.items.len);
+    @memset(scratch.across.items, .{});
     scratch.outs.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
     for (scratch.records.items, 0..) |*record, i| {
@@ -745,12 +772,20 @@ fn Part(
     return struct {
         context: Context,
         nodes: []const u32,
+        scratch: *Scratch,
         /// Whether the part's first element stands at its static position
         /// across, and down.
         is_static: [2]bool = .{ false, false },
 
         fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        }
+
+        /// Notes where an element with a record stands across, for the
+        /// boxes out of flow whose containing block it makes.
+        pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
+            const at = part.scratch.index.items[part.nodes[@backingInt(node)]];
+            if (at != none) part.scratch.across.items[at] = .{ .off = offPixel(rect.x, scale), .width = rect.w };
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
@@ -793,7 +828,7 @@ fn layOutPart(
 ) Error!geometry.Size {
     const part = &scratch.part;
     const Leaf = Part(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .is_static = is_static };
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     // The part's texts keep their payloads, which index the tape's texts,
@@ -801,9 +836,28 @@ fn layOutPart(
     // paragraph.
     part.texts = tape.texts;
     defer part.texts = .empty;
+    // A root with nothing that layout computes a width for writes none.
+    tape.layout_scratch.?.root_width = std.math.nan(f32);
     const size = try layout.runInFlow(Error, part, space, leaf, Leaf.size);
     copyBack(scratch, tape, by);
     return size;
+}
+
+/// How wide the root of the part that `layOutPart` laid out last is, before
+/// its edges moved to device pixels where layout noted that.
+fn exactWidth(scratch: *const Scratch, tape: *const Tape) f32 {
+    const exact = tape.layout_scratch.?.root_width;
+    return if (std.math.isNan(exact)) scratch.part.nodes.items(.rect)[0].w else exact;
+}
+
+fn holdsText(kinds: []const Tape.Kind) bool {
+    return std.mem.findScalar(Tape.Kind, kinds, .text) != null;
+}
+
+/// How far `x` stands from the device pixel nearest it at `scale`.
+fn offPixel(x: f32, scale: f32) f32 {
+    const off = x - @floor(x * scale + 0.5) / scale;
+    return if (@abs(off) * scale <= wrap.tolerance) 0 else off;
 }
 
 /// The least width of the root of the part that `layOutPart` laid out last
@@ -818,7 +872,7 @@ fn leastWidthOfPart(
 ) Error!f32 {
     const part = &scratch.part;
     const Leaf = Part(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     part.texts = tape.texts;
@@ -1036,14 +1090,15 @@ fn placeOut(
     // 2.2 section 10.3.7). Only a box the room cut short asks for that.
     if (across.sizing == .fit and declared_width == .fit) {
         const cut = across.sizing.fit.max;
-        if (cut < declared_width.fit.max and scratch.part.nodes.items(.rect)[0].w >= cut) {
+        if (cut < declared_width.fit.max and exactWidth(scratch, tape) >= cut) {
             const least = try leastWidthOfPart(Error, scratch, tape, room, context, leafSize);
             root.width = .{ .fit = .{ .min = across.sizing.fit.min, .max = @min(declared_width.fit.max, @max(cut, least)) } };
             _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
         }
     }
 
-    const placed = scratch.part.nodes.items(.rect)[0];
+    var placed = scratch.part.nodes.items(.rect)[0];
+    placed.w = exactWidth(scratch, tape);
     var static = (if (across_static or down_static) lineStatic(tape, n, space.scale) else null) orelse staticPosition(against, scratch, tape, n, parent, content, .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
@@ -1055,6 +1110,18 @@ fn placeOut(
     const is_high = is_top or declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
     const y = cb.y + placeAlong(cb.h, top, bottom, is_high, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false);
+    // A box with a text is laid out again from where it stands between
+    // device pixels, so that the glyphs round as those of a box in flow do.
+    const corner: Point = .{
+        .x = if (across_static) 0 else offPixel(x - (margin_left orelse 0), space.scale),
+        .y = if (down_static) 0 else offPixel(y - (margin_top orelse 0), space.scale),
+    };
+    if ((corner.x != 0 or corner.y != 0) and holdsText(scratch.part.nodes.items(.kind))) {
+        var from = room;
+        from.corner = corner;
+        _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
+        placed = scratch.part.nodes.items(.rect)[0];
+    }
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
