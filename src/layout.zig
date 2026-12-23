@@ -2107,7 +2107,8 @@ fn Pass(
                 .min_content, .max_content => columns.rect[c].w,
                 .fit_content => |limit| try pass.fitContentWidth(c, limit, inner, available),
             };
-            return pass.clampContent(.horizontal, c, inner, available, width);
+            const clamped = try pass.clampContent(.horizontal, c, inner, available, width);
+            return if (flexible and pass.tables != null) pass.tableExtent(.horizontal, c, clamped) else clamped;
         }
 
         /// Lays out the block formatting context that block container

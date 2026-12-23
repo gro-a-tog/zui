@@ -3510,6 +3510,20 @@ test "a table is no narrower than its columns and its caption, whatever it decla
     try expectRect(driver, .named("narrow"), .{ .y = 30, .w = 75, .h = 10 });
 }
 
+test "a table that floats or is out of flow is no narrower than its columns (CSS 2.2 §17.5.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const filled: Node = comptime .{ .box = .{ .display = .table_cell }, .inside = &.{.{ .box = .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 10 } } }} };
+    const driver = try harness.openWindow(Boxes(&.{.{ .box = .{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 50 } }, .inside = &.{
+        rowOf(.{ .id = .named("floated"), .display = .table, .float = .left, .width = .{ .fixed = 30 } }, &.{filled}),
+        .{ .box = .{ .id = .named("after"), .float = .left, .width = .{ .fixed = 5 }, .height = .{ .fixed = 5 } } },
+        rowOf(.{ .id = .named("placed"), .display = .table, .position = .absolute, .inset = &.{ .top = .{ .fixed = 20 }, .left = .{ .fixed = 0 } }, .width = .{ .fixed = 30 } }, &.{filled}),
+    } }}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("floated"), .{ .w = 60, .h = 10 });
+    try expectRect(driver, .named("after"), .{ .x = 60, .w = 5, .h = 5 });
+    try expectRect(driver, .named("placed"), .{ .y = 20, .w = 60, .h = 10 });
+}
+
 test "a table with no cell takes its border and padding, and no spacing (css-tables-3 §3.7)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
