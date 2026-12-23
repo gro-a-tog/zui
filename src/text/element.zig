@@ -7,8 +7,10 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const grapheme = @import("../edit/grapheme.zig");
 const float = @import("../layout/float.zig");
 const inline_layout = @import("../layout/inline.zig");
+const phantom = @import("../layout/phantom.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
@@ -1501,7 +1503,45 @@ fn buildParagraph(
         try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
-    if (tape.spacings != null) try shapeMarks(system, gpa, tape, paragraphs, p, scale);
+    if (tape.spacings != null) {
+        if (builder.ends_at_break) shaped.is_phantom = phantom.isPhantom(shaped);
+        try shapeMarks(system, gpa, tape, paragraphs, p, scale);
+        if (std.mem.findScalar(u8, shaped.text.items, '\t') != null) try gatherTabs(system, gpa, tape, paragraphs, p, scale);
+    }
+}
+
+/// Keeps in the content of paragraph `p` each tab of a run that a sheet
+/// spaces, with the distance between its stops: its `tab-size`, in spaces of
+/// the paragraph's own font with their letter and word spacing (css-text-3
+/// §4.2). Out of line, as few paragraphs preserve a tab.
+noinline fn gatherTabs(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
+    const own_gpa = paragraphs.gpa;
+    const declared = paragraphs.declared.items[p];
+    const shaped = &paragraphs.kept.items[p].shaped;
+    const anchor = tape.texts.items[declared.anchor];
+    const own: spacing.Device = if (anchor.spacing == .none) .{} else .of(tape.spacings.?.get(anchor.spacing), scale);
+    const px = anchor.size * scale;
+    const space = try advanceOf(system, gpa, " ", anchor.font, px);
+    const zero = try advanceOf(system, gpa, "0", anchor.font, px);
+    const payloads = tape.nodes.items(.payload);
+    for (shaped.glyphs.items, shaped.owners.items, 0..) |glyph, owner, g| {
+        const unit = shaped.units.items[owner];
+        if (unit.is_atomic or shaped.text.items[glyph.cluster] != '\t') continue;
+        const run = tape.texts.items[payloads[declared.node + unit.element]];
+        if (run.spacing == .none) continue;
+        var device = own;
+        const size = tape.spacings.?.get(run.spacing).tab_size;
+        device.tab_spaces = !size.is_length;
+        device.tab = if (size.is_length) size.amount * scale else size.amount;
+        try shaped.tabs.append(own_gpa, .{ .glyph = @intCast(g), .interval = device.tabInterval(space), .least = zero / 2 });
+    }
+}
+
+/// The advance of `bytes`, one character, in `font` at `px` device pixels.
+fn advanceOf(system: anytype, gpa: Allocator, bytes: []const u8, font: text.Font, px: f32) @TypeOf(system.*).Error!f32 {
+    var sum: f32 = 0;
+    for (system.lines.at(try system.item(gpa, bytes, font, px, &.{}, 0, &.{})).glyphs) |glyph| sum += glyph.advance;
+    return sum;
 }
 
 /// Keeps in `shaped` each stretch of the glyphs from `base` on, which `item`
@@ -1560,6 +1600,7 @@ noinline fn shapeSpaced(
 /// runs set a spacing.
 noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shaped: *inline_layout.Shaped) Allocator.Error!void {
     const value = tape.spacings.?.get(run.spacing);
+    const unit = &shaped.units.items[shaped.units.items.len - 1];
     if (value.wrapping.changesText()) {
         // A collapsible space after the paragraph's start or after another
         // goes, the one before it in another run among them (css-text-3
@@ -1567,19 +1608,22 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
         // the bytes before are those before the floats just ahead of the
         // run, as Blink collapses spaces around a float.
         const before = shaped.text.items[0..flowingEnd(shaped)];
-        var state: white_space.State = .{ .is_after_space = before.len == 0 or before[before.len - 1] == ' ' or before[before.len - 1] == '\n' };
+        // One that starts a line leaves no place for that line to end.
+        const follows_space = std.mem.endsWith(u8, before, " ");
+        var state: white_space.State = .{ .is_after_space = before.len == 0 or follows_space or before[before.len - 1] == '\n' };
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, tape.textBytes(run), value.wrapping.collapse, &state);
         } else {
             var collapsed: std.ArrayList(u8) = .empty;
             defer collapsed.deinit(gpa);
             try white_space.append(gpa, &collapsed, tape.textBytes(run), value.wrapping.collapse, &state);
-            try transform.append(gpa, &shaped.text, collapsed.items, value.text_transform);
+            try transform.appendAfter(gpa, &shaped.text, before.len, collapsed.items, value.text_transform);
         }
+        unit.has_lost_space = state.has_lost_space and follows_space;
     } else {
-        try transform.append(gpa, &shaped.text, tape.textBytes(run), value.text_transform);
+        try transform.appendAfter(gpa, &shaped.text, flowingEnd(shaped), tape.textBytes(run), value.text_transform);
     }
-    shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(shaped.text.items.len);
+    unit.text_end = @intCast(shaped.text.items.len);
 }
 
 /// Where the text of `shaped` ends before the floats that stand just ahead of
@@ -1656,7 +1700,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         const wrapping = value.wrapping;
         unit.keeps_spaces = wrapping.keepsSpaces();
         unit.holds_spaces = wrapping.holdsSpaces();
-        const rules = wrapping.rules();
+        const rules = wrapping.rulesIn(value.variant.language);
         if (rules != line_break.Rules{}) {
             try line_break.tailor(own_gpa, shaped.text.items, unit.text_start, unit.text_end, rules, &paragraphs.opportunities, 0);
             if (rules.emergency != .none) shaped.tailored.emergency = true;
@@ -1671,7 +1715,100 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         }
         words.end = unit.text_end;
     }
+    if (shaped.boxes.items.len > 1 or paragraphs.kept.items[p].atomics.items.len != 0) try tailorBoundaries(tape, paragraphs, p);
     try words.hyphenate(paragraphs, shaped);
+}
+
+/// Decides again the place between each two units of paragraph `p` that
+/// stand in different inline boxes, and the place beside an atomic inline
+/// (css-text-3 §5.1). The `white-space` of their nearest common ancestor
+/// controls it, and the other properties of either side may let a line break
+/// there, which §5.1 leaves open. A space that goes or hangs at the line's
+/// end stays with its own box's.
+fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) Allocator.Error!void {
+    const own_gpa = paragraphs.gpa;
+    const declared = paragraphs.declared.items[p];
+    const shaped = &paragraphs.kept.items[p].shaped;
+    const bytes = shaped.text.items;
+    const units = shaped.units.items;
+    // The places as Unicode's rules give them, which a run's rules may
+    // have taken away.
+    var given: std.ArrayList(line_break.Break) = .empty;
+    defer given.deinit(own_gpa);
+    var last: ?inline_layout.Unit = null;
+    // The rules of the last collapsed space that lets a line break where it
+    // stood (css-text-3 §4.1.1).
+    var lost_space: ?line_break.Rules = null;
+    for (units) |unit| {
+        if (unit.has_lost_space) {
+            const rules = rulesOf(tape, spacingOfUnit(tape, declared, shaped, unit));
+            if (!rules.is_nowrap) lost_space = rules;
+        }
+        if (unit.text_start == unit.text_end) continue;
+        defer last = unit;
+        defer lost_space = null;
+        const before = last orelse continue;
+        const at = unit.text_start;
+        if (lost_space) |rules| {
+            _ = try line_break.retailor(own_gpa, bytes, at, .{ .offset = at, .mandatory = false }, @splat(rules), &paragraphs.opportunities);
+            continue;
+        }
+        // A float stands between neither.
+        if (before.float != .none or unit.float != .none) continue;
+        const is_beside_atomic = before.is_atomic or unit.is_atomic;
+        if (!is_beside_atomic and before.box == unit.box) continue;
+        if (!before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, at))) continue;
+        const ids: [2]style_text_spacing.Id = .{ spacingOfUnit(tape, declared, shaped, before), spacingOfUnit(tape, declared, shaped, unit) };
+        const outer = spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box));
+        if (!is_beside_atomic and ids[0] == ids[1] and ids[0] == outer) continue;
+        const around = rulesOf(tape, outer);
+        var sides: [2]line_break.Rules = .{ rulesOf(tape, ids[0]), rulesOf(tape, ids[1]) };
+        for (&sides) |*side| {
+            side.is_nowrap = around.is_nowrap;
+            side.is_space_breaking = around.is_space_breaking;
+        }
+        if (given.items.len == 0) _ = try line_break.opportunities(own_gpa, bytes, &given);
+        const index = std.sort.binarySearch(line_break.Break, given.items, at, orderOpportunity);
+        var place: ?line_break.Break = if (index) |i| given.items[i] else null;
+        // A line may break between an atomic inline and a no-break space,
+        // which no other character of its class allows.
+        const no_break_space = "\u{a0}";
+        if (is_beside_atomic and place == null and (std.mem.endsWith(u8, bytes[0..at], no_break_space) or std.mem.startsWith(u8, bytes[at..], no_break_space))) {
+            place = .{ .offset = at, .mandatory = false };
+        }
+        if (try line_break.retailor(own_gpa, bytes, at, place, sides, &paragraphs.opportunities)) shaped.tailored.emergency = true;
+    }
+}
+
+/// What the spacing `id` asks of line breaking.
+fn rulesOf(tape: *const Tape, id: style_text_spacing.Id) line_break.Rules {
+    if (id == .none) return .{};
+    const value = tape.spacings.?.get(id);
+    return value.wrapping.rulesIn(value.variant.language);
+}
+
+/// The spacing of the run of `unit`, or for an atomic inline that of the
+/// inline box around it.
+fn spacingOfUnit(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, unit: inline_layout.Unit) style_text_spacing.Id {
+    const n = declared.node + unit.element;
+    if (unit.is_atomic or tape.nodes.items(.kind)[n] != .text) return spacingOfBox(tape, declared, shaped, unit.box);
+    return tape.texts.items[tape.nodes.items(.payload)[n]].spacing;
+}
+
+/// The spacing that inline box `box` of the paragraph hands its texts: the
+/// anchor's for the root, and otherwise that of a run right inside it, or of
+/// the first run anywhere inside when it holds none.
+fn spacingOfBox(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, box: u32) style_text_spacing.Id {
+    if (box == 0) return tape.texts.items[declared.anchor].spacing;
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    for (shaped.units.items) |unit| {
+        const n = declared.node + unit.element;
+        if (unit.box == box and !unit.is_atomic and kinds[n] == .text) return tape.texts.items[payloads[n]].spacing;
+    }
+    const n = declared.node + shaped.boxes.items[box].element;
+    return if (boxRun(tape, n)) |run| run.spacing else .none;
 }
 
 /// Marks on the breaks of `shaped` the places among `opportunities` that
@@ -1788,20 +1925,75 @@ fn resolveLevels(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) 
     const controls = &paragraphs.controls;
     controls.clearRetainingCapacity();
     const end: u32 = @intCast(shaped.text.items.len);
+    if (std.mem.findAny(u8, shaped.text.items, "\n\r") != null) return resolveSplitLevels(paragraphs, p, properties);
     var block: [2]bidi.Control = undefined;
     const around = properties.blockControls(0, end, &block);
     if (around.len != 0) try controls.append(own_gpa, around[0]);
     for (paragraphs.edges.items) |edge| {
-        const box = shaped.boxes.items[edge.box];
-        const embedding = paragraphs.embeddingOf(declared.node + box.element);
-        if (embedding == .normal) continue;
-        const inline_properties: bidi.Properties = .{ .direction = box.direction, .unicode_bidi = embedding };
-        var classes: [2]bidi.Class = undefined;
-        const placed = if (edge.is_start) inline_properties.inlineStart(&classes) else inline_properties.inlineEnd(&classes);
-        for (placed) |class| try controls.append(own_gpa, .{ .offset = edge.offset, .class = class });
+        for (edgeControls(paragraphs, p, edge)) |class| try controls.append(own_gpa, .{ .offset = edge.offset, .class = class });
     }
     if (around.len != 0) try controls.append(own_gpa, around[1]);
     shaped.base_level = try bidi.resolve(own_gpa, &paragraphs.bidi, shaped.text.items, properties.base(), controls.items, &paragraphs.byte_levels);
+}
+
+/// The controls that the inline box of `edge` places in the text of
+/// paragraph `p` at that edge, by its `unicode-bidi`.
+fn edgeControls(paragraphs: *const inline_layout.Scratch, p: u32, edge: inline_layout.Edge) []const bidi.Class {
+    const box = paragraphs.kept.items[p].shaped.boxes.items[edge.box];
+    const embedding = paragraphs.embeddingOf(paragraphs.declared.items[p].node + box.element);
+    if (embedding == .normal) return &.{};
+    const properties: bidi.Properties = .{ .direction = box.direction, .unicode_bidi = embedding };
+    return if (edge.is_start) properties.inlineStart() else properties.inlineEnd();
+}
+
+/// `resolveLevels` for a paragraph whose text holds a forced break, each of
+/// which ends a bidi paragraph with a level of its own under `unicode-bidi:
+/// plaintext`. An inline box open at the break closes its embedding before
+/// it and opens it again after it (css-writing-modes-4 §2.4.2).
+noinline fn resolveSplitLevels(paragraphs: *inline_layout.Scratch, p: u32, properties: bidi.Properties) Allocator.Error!void {
+    const own_gpa = paragraphs.gpa;
+    const shaped = &paragraphs.kept.items[p].shaped;
+    const bytes = shaped.text.items;
+    const controls = &paragraphs.controls;
+    const edges = paragraphs.edges.items;
+    const levels = &paragraphs.byte_levels;
+    levels.clearRetainingCapacity();
+    var open: std.ArrayList(inline_layout.Edge) = .empty;
+    defer open.deinit(own_gpa);
+    var part: std.ArrayList(bidi.Level) = .empty;
+    defer part.deinit(own_gpa);
+    var next_edge: usize = 0;
+    var start: u32 = 0;
+    while (true) {
+        const found = std.mem.findAnyPos(u8, bytes, start, "\n\r");
+        const is_last = found == null;
+        var end: u32 = @intCast(if (found) |at| at + 1 else bytes.len);
+        if (std.mem.startsWith(u8, bytes[found orelse end ..], "\r\n")) end += 1;
+        controls.clearRetainingCapacity();
+        const override: ?bidi.Class = if (!properties.isOverride()) null else if (properties.direction == .right_to_left) .right_to_left_override else .left_to_right_override;
+        if (override) |class| try controls.append(own_gpa, .{ .offset = 0, .class = class });
+        for (open.items) |edge| {
+            for (edgeControls(paragraphs, p, edge)) |class| try controls.append(own_gpa, .{ .offset = 0, .class = class });
+        }
+        while (next_edge < edges.len) : (next_edge += 1) {
+            const edge = edges[next_edge];
+            // A box that starts after the break is the next one's, with
+            // its end where it holds nothing.
+            if (!is_last and (edge.offset > end or (edge.offset == end and edge.is_start))) break;
+            for (edgeControls(paragraphs, p, edge)) |class| try controls.append(own_gpa, .{ .offset = edge.offset - start, .class = class });
+            if (edge.is_start) try open.append(own_gpa, edge) else _ = open.pop();
+        }
+        const level = try bidi.resolve(own_gpa, &paragraphs.bidi, bytes[start..end], properties.base(), controls.items, &part);
+        if (part.items.len != 0 and levels.items.len == 0) try levels.appendNTimes(own_gpa, 0, start);
+        if (part.items.len != 0) try levels.appendSlice(own_gpa, part.items) else if (levels.items.len != 0) try levels.appendNTimes(own_gpa, 0, end - start);
+        if (start == 0) {
+            shaped.base_level = level;
+        } else if (level != shaped.base_level or shaped.levels_after.items.len != 0) {
+            try shaped.levels_after.append(own_gpa, .{ .start = start, .level = level });
+        }
+        if (is_last or end == bytes.len) break;
+        start = end;
+    }
 }
 
 /// The direction of the inline box at element `n`: that of the first text
@@ -1919,6 +2111,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
     if (kept.lines.has_after_solidus) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
+    if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();
     if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);
     // In line, as LLVM took it before the clamp joined the check above.
@@ -1974,7 +2167,8 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.has_patterns = kept.shaped.tailored.patterns;
     kept.lines.hyphen_width = if (kept.marks.hyphen) |hyphen| hyphen.width else 0;
     kept.lines.ellipsis_width = if (kept.marks.ellipsis) |ellipsis| ellipsis.width else 0;
-    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone();
+    kept.lines.is_phantom = kept.shaped.is_phantom;
+    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone() or kept.shaped.is_phantom;
 }
 
 /// `indent` in device pixels at `scale`, with its share as it is.

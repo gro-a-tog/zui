@@ -18,6 +18,7 @@ const css_grid = @import("layout/grid.zig");
 const css_position = @import("layout/position.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
+const phantom = @import("layout/phantom.zig");
 const wrap = @import("text/wrap.zig");
 const LineCache = @import("text/LineCache.zig");
 
@@ -4354,7 +4355,7 @@ fn runParagraphs(
 
     const copy = &paragraphs.copy;
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .scratch = tape.layout_scratch.? };
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .scratch = tape.layout_scratch.?, .copy = copy };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     const floats = tape.layout_scratch.?.floats;
@@ -4913,6 +4914,8 @@ fn ParagraphLeaf(
         /// What the tape keeps for layout, whose float scratch says which
         /// floats a paragraph lays out around.
         scratch: *Tape.LayoutScratch,
+        /// The tape laid out, on which a paragraph is one leaf.
+        copy: *const Tape,
 
         fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             const at = leaf.nodes[@backingInt(node)];
@@ -4920,7 +4923,9 @@ fn ParagraphLeaf(
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
-            return leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            const held = try leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            if (held.h == 0 and leaf.scratch.paragraphs.?.isPhantom(at)) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
+            return held;
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
@@ -4977,8 +4982,8 @@ pub fn leastWidth(
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.? };
     const copy = &paragraphs.copy;
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.?, .copy = copy };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     return leastOfBoxes(Error, copy, space, leaf, Leaf.size);

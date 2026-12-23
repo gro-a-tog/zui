@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const line_break = @import("line_break.zig");
+const text = @import("../text.zig");
 const Wrap = @import("../style.zig").Wrap;
 
 /// The patterns of `hyphens: auto` and what a text holds of them.
@@ -254,7 +255,24 @@ pub const Wrapping = bitpack struct(u64) {
             .emergency = emergency,
             .is_space_breaking = wrapping.collapse == .break_spaces,
             .is_nowrap = wrapping.mode == .nowrap,
+            .strictness = switch (wrapping.line_break) {
+                .auto, .anywhere => .auto,
+                .strict => .strict,
+                .normal => .normal,
+                .loose => .loose,
+            },
         };
+    }
+
+    /// `rules` for a text in `language`, whose writing system the values
+    /// `normal` and `loose` of `line-break` read (css-text-3 §5.3).
+    pub fn rulesIn(wrapping: Wrapping, language: text.Language) line_break.Rules {
+        var result = wrapping.rules();
+        if (result.strictness == .normal or result.strictness == .loose) {
+            const han = language.han();
+            result.is_cj = han != null and han != .korean;
+        }
+        return result;
     }
 
     /// Whether it changes the text that is shaped: its spaces collapse, or
@@ -326,6 +344,9 @@ test Wrapping {
     try std.testing.expectEqual(line_break.Rules{}, Wrapping.none.rules());
     const anywhere: Wrapping = .{ .overflow_wrap = .anywhere, .word_break = .keep_all };
     try std.testing.expectEqual(line_break.Rules{ .word_break = .keep_all, .emergency = .anywhere }, anywhere.rules());
+    const loose: Wrapping = .{ .line_break = .loose };
+    try std.testing.expect(loose.rulesIn(.of("ja")).is_cj and loose.rulesIn(.of("zh-Hant")).is_cj);
+    try std.testing.expect(!loose.rulesIn(.of("ko")).is_cj and !loose.rulesIn(.of("en")).is_cj);
     try std.testing.expect(!Wrapping.none.cutsRows());
     try std.testing.expect(!(Wrapping{ .collapse = .collapse, .hyphens = .manual }).cutsRows());
     try std.testing.expect(anywhere.cutsRows());

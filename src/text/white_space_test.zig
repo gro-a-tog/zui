@@ -1,0 +1,221 @@
+//! White space and line breaking of paragraphs under a sheet (css-text-3 §4
+//! and §5), on the testing backend, whose glyphs are half as wide as the font
+//! size and lines as high.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const inline_layout = @import("../layout/inline.zig");
+const Tape = @import("../Tape.zig");
+const Ui = @import("../Ui.zig");
+const Core = @import("../Window.zig");
+const Window = @import("../testing.zig").Window;
+
+/// What a paragraph of `Page` holds, in order.
+const Item = union(enum) {
+    text: []const u8,
+    /// An inline box of a class, up to the next `close`.
+    open: []const u8,
+    /// A block 10 pixels square of a class.
+    atomic: []const u8,
+    close,
+};
+
+/// A block of class `outer` that holds a paragraph of class `p`, and after
+/// it a block 10 pixels high.
+fn Page(comptime items: []const Item) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
+            defer ui.close(outer);
+            {
+                const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+                defer ui.closeParagraph(p);
+                var opened: [4]Tape.Node = undefined;
+                var depth: usize = 0;
+                inline for (items) |item| switch (item) {
+                    .text => |bytes| ui.write(bytes, .{}),
+                    .open => |class| {
+                        opened[depth] = ui.open(.{ .classes = comptime &.{.fromName(class)} });
+                        depth += 1;
+                    },
+                    .atomic => |class| ui.close(ui.open(.{ .classes = comptime &.{.fromName(class)}, .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } })),
+                    .close => {
+                        depth -= 1;
+                        ui.close(opened[depth]);
+                    },
+                };
+            }
+            ui.close(ui.open(.{ .classes = comptime &.{.fromName("after")}, .display = .block, .height = .{ .fixed = 10 } }));
+        }
+    };
+}
+
+/// A window whose only paragraph `items` makes, laid out under `sheet` with a
+/// font of 16 pixels.
+fn open(comptime items: []const Item, comptime sheet: []const u8) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, Page(items), .{}, .{ .sheet = ".p { font-size: 16px }" ++ sheet, .size = .{ .w = 800, .h = 600 } });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+fn keptOf(window: *const Window) *const inline_layout.Kept {
+    return &window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[0];
+}
+
+/// The rectangle layout gave element `n` of the page.
+fn rectOf(window: *const Window, n: u32) geometry.Rect {
+    return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[n];
+}
+
+/// Checks the text of each line of the paragraph, whose spaces that go at the
+/// end of a line stay in it.
+fn expectLines(window: *const Window, expected: []const []const u8) !void {
+    const kept = keptOf(window);
+    const content = kept.shaped.content();
+    const lines = kept.lines.lines.items;
+    for (expected, 0..) |bytes, index| {
+        try testing.expect(index < lines.len);
+        const line = lines[index];
+        const start = if (line.first < content.glyphs.len) content.glyphs[line.first].cluster else content.text.len;
+        const end = if (line.end < content.glyphs.len) content.glyphs[line.end].cluster else content.text.len;
+        try testing.expectEqualStrings(bytes, std.mem.trimEnd(u8, content.text[start..end], "\n"));
+    }
+    try testing.expectEqual(expected.len, lines.len);
+}
+
+/// The pen of the glyph that byte `offset` of the paragraph's text starts.
+fn penOf(window: *const Window, offset: u32) geometry.Point {
+    const kept = keptOf(window);
+    for (kept.shaped.glyphs.items, kept.lines.positions.items) |glyph, position| {
+        if (glyph.cluster == offset) return position;
+    }
+    unreachable;
+}
+
+test "a preserved tab goes on to a stop of the block, whatever inline boxes stand before it" {
+    // Stops 32 apart from the edge of the block: the box's padding moves the
+    // tab's own pen and no stop.
+    var window = try open(&.{ .{ .text = "a" }, .{ .open = "b" }, .{ .text = "\tb" }, .close }, ".p { white-space: pre; tab-size: 4 } .b { padding-left: 10px }");
+    defer window.deinit();
+    try testing.expectEqual(32, penOf(&window, 2).x);
+}
+
+test "a tab whose size is 0 takes no room, and one closer than half a digit to its stop is passed over" {
+    var none = try open(&.{.{ .text = "a\tb" }}, ".p { white-space: pre; tab-size: 0 }");
+    defer none.deinit();
+    try testing.expectEqual(8, penOf(&none, 2).x);
+    // The stop at 10 is 2 from the pen at 8, less than half of a digit's 8.
+    var close = try open(&.{.{ .text = "a\tb" }}, ".p { white-space: pre; tab-size: 10px }");
+    defer close.deinit();
+    try testing.expectEqual(20, penOf(&close, 2).x);
+}
+
+test "a collapsible space that goes at the end of a line leaves its inline box no room for it" {
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "aaa " }, .close, .{ .text = "bbb" } }, ".p { width: 40px; white-space: normal }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "aaa ", "bbb" });
+    try testing.expectEqual(3 * 8, keptOf(&window).lines.fragments.items[0].rect.w);
+}
+
+test "a line that justify spreads adds no room in the white space that hangs at its end" {
+    var window = try open(&.{.{ .text = "a b   ccccc" }}, ".p { width: 40px; white-space: pre-wrap; text-align: justify }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "a b   ", "ccccc" });
+    // The one separator inside the line takes the 16 that are left.
+    try testing.expectEqual(40 - 8, penOf(&window, 2).x);
+}
+
+test "under plaintext each forced break starts a bidi paragraph with a direction of its own" {
+    var window = try open(&.{.{ .text = "ab\n\u{5d0}\u{5d1}" }}, ".p { width: 80px; white-space: pre; unicode-bidi: plaintext; text-align: start }");
+    defer window.deinit();
+    try testing.expectEqual(0, penOf(&window, 0).x);
+    try testing.expectEqual(80 - 16, penOf(&window, 5).x);
+}
+
+test "the place between two inline boxes takes the white-space of the box around both, and breaks where either side allows it" {
+    // The words are 32 wide.
+    const words: []const Item = &.{ .{ .open = "b" }, .{ .text = "aaaa" }, .close, .{ .open = "c" }, .{ .text = "bbbb" }, .close };
+    var kept = try open(words, ".p { width: 40px }");
+    defer kept.deinit();
+    try expectLines(&kept, &.{"aaaabbbb"});
+    var broken = try open(words, ".p { width: 36px } .c { word-break: break-all }");
+    defer broken.deinit();
+    try expectLines(&broken, &.{ "aaaa", "bbbb" });
+    // A space at the end of a box stays with the box.
+    const spaced: []const Item = &.{ .{ .open = "b" }, .{ .text = "aaaa " }, .close, .{ .text = "bbbb" } };
+    var nowrap = try open(spaced, ".p { width: 40px } .b { white-space: nowrap }");
+    defer nowrap.deinit();
+    try expectLines(&nowrap, &.{"aaaa bbbb"});
+}
+
+test "a collapsible space that went after another leaves its place to break, and one at the start of the paragraph none" {
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "aaaa " }, .close, .{ .text = " bbbb" } }, ".p { width: 40px; white-space: normal } .b { white-space: nowrap }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "aaaa ", "bbbb" });
+    var start = try open(&.{ .{ .text = " " }, .{ .open = "b" }, .{ .text = " bbbb" }, .close }, ".p { width: 40px; white-space: normal }");
+    defer start.deinit();
+    try expectLines(&start, &.{"bbbb"});
+}
+
+test "a paragraph whose lines hold nothing has no height, and the margins around it collapse through it" {
+    // The page is the block, the paragraph, its anchor, the inline box, and
+    // the block after.
+    const empty: []const Item = &.{ .{ .open = "b" }, .close };
+    const sheet = ".p { margin: 20px 0; white-space: normal } .after { margin-top: 5px }";
+    var window = try open(empty, sheet);
+    defer window.deinit();
+    const count: u32 = @intCast(window.core.views.items(.tape)[Core.root].nodes.len);
+    try testing.expectEqual(0, rectOf(&window, 1).h);
+    try testing.expectEqual(20, rectOf(&window, count - 1).y);
+    try testing.expectEqual(20 + 10, rectOf(&window, 0).h);
+    // An edge on its left keeps the line.
+    var edged = try open(empty, sheet ++ ".b { padding-left: 1px }");
+    defer edged.deinit();
+    try testing.expectEqual(16, rectOf(&edged, 1).h);
+}
+
+test "an empty inline box at the end of a paragraph has a fragment on its last line, and one a clamp cut away has none" {
+    const items: []const Item = &.{ .{ .text = "aaaa bbbb" }, .{ .open = "b" }, .close };
+    var window = try open(items, ".p { width: 40px } .b { padding-left: 6px }");
+    defer window.deinit();
+    try testing.expectEqual(1, keptOf(&window).lines.fragments.items.len);
+    try testing.expectEqual(geometry.Rect{ .x = 32, .y = 16, .w = 6, .h = 16 }, keptOf(&window).lines.fragments.items[0].rect);
+    var clamped = try open(items, ".p { width: 40px; line-clamp: 1 } .b { padding-left: 6px }");
+    defer clamped.deinit();
+    try testing.expectEqual(0, keptOf(&clamped).lines.fragments.items.len);
+}
+
+test "the end edge of an inline box stays on its line where an empty box ends it" {
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "aa" }, .{ .open = "c" }, .close, .close, .{ .text = "\nbb" } }, ".p { white-space: pre } .b { padding-right: 6px }");
+    defer window.deinit();
+    try testing.expectEqual(0, penOf(&window, 3).x);
+}
+
+test "the edges of nested inline boxes stand around their own content on a line read right to left" {
+    // The Hebrew box stands left of the letter it comes after, with its own
+    // padding on its left and on its right.
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "\u{5d0}" }, .{ .open = "c" }, .{ .text = "\u{5d1}" }, .close, .close }, ".p { direction: rtl; width: 100px } .b { padding: 0 3px } .c { padding: 0 5px }");
+    defer window.deinit();
+    const fragments = keptOf(&window).lines.fragments.items;
+    try testing.expectEqual(2, fragments.len);
+    try testing.expectEqual(2 * 8 + 2 * 3 + 2 * 5, fragments[0].rect.w);
+    try testing.expectEqual(100 - 32, fragments[0].rect.x);
+    try testing.expectEqual(8 + 2 * 5, fragments[1].rect.w);
+    try testing.expectEqual(100 - 32 + 3, fragments[1].rect.x);
+}
+
+test "balanced lines are no narrower than the widest word where a break inside one is the last resort" {
+    var window = try open(&.{.{ .text = "aa bbbbbbbbbb" }}, ".p { width: 88px; text-wrap: balance; overflow-wrap: anywhere }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "aa ", "bbbbbbbbbb" });
+}
+
+test "a line breaks after a space that a joiner follows" {
+    var window = try open(&.{.{ .text = "aaaa \u{200d}bbbb" }}, ".p { width: 40px }");
+    defer window.deinit();
+    try testing.expectEqual(2, keptOf(&window).lines.lines.items.len);
+}

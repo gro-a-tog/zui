@@ -1228,6 +1228,7 @@ test {
     _ = @import("text/system.zig");
     _ = @import("text/test.zig");
     _ = @import("text/spacing_test.zig");
+    _ = @import("text/white_space_test.zig");
     _ = spacing;
     _ = transform;
     _ = wrap;

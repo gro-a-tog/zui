@@ -53,7 +53,7 @@ pub const Device = struct {
             .tab = if (tab.is_length) tab.amount * scale else tab.amount,
             .tab_spaces = !tab.is_length,
             .variant = spacing.variant,
-            .breaks = spacing.wrapping.rules(),
+            .breaks = spacing.wrapping.rulesIn(spacing.variant.language),
             .style = spacing.wrapping.style,
             .hyphen = spacing.wrapping.hyphens.showsHyphen(),
             .hyphenation = hyphenationOf(spacing),
@@ -77,7 +77,7 @@ pub const Device = struct {
     /// A hash of it, which the line cache keys a spaced line by beside its
     /// bytes.
     pub fn hash(device: Device) u64 {
-        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u8, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 16) | (@as(u32, @intFromBool(device.hyphen)) << 18), device.own };
+        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u16, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 24) | (@as(u32, @intFromBool(device.hyphen)) << 26), device.own };
         var hasher: std.hash.Wyhash = .init(2);
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
@@ -88,7 +88,7 @@ pub const Device = struct {
     /// How far apart the tab stops are in device pixels, where a space is
     /// `space` wide: with its letter and word spacing, as css-text-3 §4.2
     /// counts the spaces of a tab.
-    fn tabInterval(device: Device, space: f32) f32 {
+    pub fn tabInterval(device: Device, space: f32) f32 {
         if (!device.tab_spaces) return device.tab;
         return device.tab * (space + device.letter + device.word + device.word_share * space);
     }
@@ -133,10 +133,11 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, sp
         }
         const last = &glyphs[end - 1];
         var extra: f32 = 0;
-        if (unit.len != 0 and unit[0] == '\t' and interval > 0) {
+        if (unit.len != 0 and unit[0] == '\t') {
             // A tab advances to the next stop, and to the one after it
-            // when the next is closer than half a space.
-            var stop = (@floor(pen / interval) + 1) * interval;
+            // when the next is closer than half a space. Stops no distance
+            // apart leave it no room.
+            var stop = if (interval > 0) (@floor(pen / interval) + 1) * interval else pen;
             if (stop - pen < space / 2) stop += interval;
             extra = (stop - pen) - advance;
             for (glyphs[first..end]) |*glyph| {

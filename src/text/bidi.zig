@@ -74,36 +74,28 @@ pub const Properties = bitpack struct(u8) {
 
     /// The controls an inline box with these properties puts before its
     /// content, as the table of §2.4.2 has them: at most two, outermost
-    /// first, in `out`.
-    pub fn inlineStart(properties: Properties, out: *[2]Class) []const Class {
+    /// first.
+    pub fn inlineStart(properties: Properties) []const Class {
         const rtl = properties.direction == .right_to_left;
-        switch (properties.unicode_bidi) {
-            .normal => return out[0..0],
-            .embed => out[0] = if (rtl) .right_to_left_embedding else .left_to_right_embedding,
-            .isolate => out[0] = if (rtl) .right_to_left_isolate else .left_to_right_isolate,
-            .bidi_override => out[0] = if (rtl) .right_to_left_override else .left_to_right_override,
-            .plaintext => out[0] = .first_strong_isolate,
-            .isolate_override => {
-                out.* = if (rtl) .{ .right_to_left_isolate, .right_to_left_override } else .{ .left_to_right_isolate, .left_to_right_override };
-                return out;
-            },
-        }
-        return out[0..1];
+        return switch (properties.unicode_bidi) {
+            .normal => &.{},
+            .embed => if (rtl) &.{.right_to_left_embedding} else &.{.left_to_right_embedding},
+            .isolate => if (rtl) &.{.right_to_left_isolate} else &.{.left_to_right_isolate},
+            .bidi_override => if (rtl) &.{.right_to_left_override} else &.{.left_to_right_override},
+            .plaintext => &.{.first_strong_isolate},
+            .isolate_override => if (rtl) &.{ .right_to_left_isolate, .right_to_left_override } else &.{ .left_to_right_isolate, .left_to_right_override },
+        };
     }
 
     /// The controls an inline box with these properties puts after its
-    /// content, innermost first, in `out`.
-    pub fn inlineEnd(properties: Properties, out: *[2]Class) []const Class {
-        switch (properties.unicode_bidi) {
-            .normal => return out[0..0],
-            .embed, .bidi_override => out[0] = .pop_directional_format,
-            .isolate, .plaintext => out[0] = .pop_directional_isolate,
-            .isolate_override => {
-                out.* = .{ .pop_directional_format, .pop_directional_isolate };
-                return out;
-            },
-        }
-        return out[0..1];
+    /// content, innermost first.
+    pub fn inlineEnd(properties: Properties) []const Class {
+        return switch (properties.unicode_bidi) {
+            .normal => &.{},
+            .embed, .bidi_override => &.{.pop_directional_format},
+            .isolate, .plaintext => &.{.pop_directional_isolate},
+            .isolate_override => &.{ .pop_directional_format, .pop_directional_isolate },
+        };
     }
 
     /// The controls a block container with these properties puts around

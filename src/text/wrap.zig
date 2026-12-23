@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const line_break = @import("line_break.zig");
+const white_space = @import("white_space.zig");
 const text = @import("../text.zig");
 const wrapping = @import("wrapping.zig");
 
@@ -242,7 +243,7 @@ fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: 
             right = @max(right, glyphs[end].x + glyphs[end].advance);
         }
         if (right - row.x > room + tolerance) break;
-        if (!(cluster < bytes.len and isBlank(bytes[cluster]))) {
+        if (!white_space.isHanging(bytes, cluster)) {
             result.end = end;
             result.width = right - row.x;
         }
@@ -275,7 +276,7 @@ fn shortenStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, r
         pen -= advance;
         if (right - pen > room + tolerance) break;
         start = first;
-        if (!(cluster < bytes.len and isBlank(bytes[cluster]))) kept = first;
+        if (!white_space.isHanging(bytes, cluster)) kept = first;
     }
     return .{
         .first = row.first,
@@ -614,7 +615,7 @@ pub fn place(
             breaks.appendAssumeCapacity(.{ .glyph = @intCast(index), .x = x, .content_end = content_end, .mandatory = false });
         }
         x += glyph.advance;
-        const is_blank = glyph.cluster < bytes.len and isBlank(bytes[glyph.cluster]);
+        const is_blank = white_space.isHanging(bytes, glyph.cluster);
         if (!is_blank) content_end = x;
     }
     if (!is_in_text_order) breaks.shrinkRetainingCapacity(breaks_before);
@@ -694,11 +695,6 @@ pub fn markSoftHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, brea
         has_any = true;
     }
     return has_any;
-}
-
-/// White space that hangs past the end of a row that wrapping cut.
-fn isBlank(byte: u8) bool {
-    return byte == ' ' or byte == '\t';
 }
 
 /// Breaks for glyphs that all advance by `advance`, as a hand would write
