@@ -9,6 +9,7 @@ const input = @import("input.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
+const Look = @import("css/cascade/Look.zig");
 const Layer = @import("overlay/Layer.zig");
 
 pub const Options = struct {
@@ -38,6 +39,11 @@ pub const backdrop_tag: Tape.Tag = .named("::backdrop");
 /// element is a `dialog`.
 pub const dialog_tag: Tape.Tag = .named("dialog");
 
+/// How a dialog larger than the window stays inside it, which the body's
+/// fields and every rule of a sheet win over. The limits of HTML §15.3.4 take
+/// off its dialog's own border and padding, and zui's has neither.
+pub const look: Look = .{ .css = ":modal { max-width: 100%; max-height: 100%; overflow: auto }" };
+
 /// Where each element of the top layer that stands against the window is
 /// anchored. Its node does not matter, since it stands against no anchor.
 const in_window: style.Position = .{ .anchored = .{ .to = @fromBackingInt(0), .is_fixed = true } };
@@ -62,6 +68,11 @@ pub fn declare(ui: *Ui, box: style.Box, options: Options) Result {
     dialog.states.insert(.modal);
     // A press outside it lands on the backdrop, which cancels.
     dialog.dismiss = .outside_press;
+    if (!look.offer(ui)) {
+        if (std.meta.eql(dialog.max_width, style.Length.auto)) dialog.max_width = .{ .percent = 1 };
+        if (std.meta.eql(dialog.max_height, style.Length.auto)) dialog.max_height = .{ .percent = 1 };
+        if (dialog.scroll == .none and !dialog.clip) dialog.scroll = .both;
+    }
     // It takes the focus where nothing inside it does, which Tab passes
     // over, so that Escape reaches it.
     dialog.focusable = true;
@@ -794,4 +805,82 @@ test "a dialog takes the focus when the element inside it that had it goes, so t
     try driver.key("escape");
     try testing.expectEqual(2, cancels);
     try testing.expect(try driver.isFocused(.{ .id = .named("dialog") }));
+}
+
+/// A dialog that declares `box`, over a page that fills the window. It holds
+/// a block `width` by `height` and the button `end` at the block's far
+/// corner.
+const Large = struct {
+    pub const Props = struct { box: style.Box, width: f32 = 600, height: f32 = 400 };
+
+    pub fn render(_: *Large, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        var box = props.box;
+        box.id = .named("dialog");
+        box.background = white;
+        const dialog = ui.openModal(box, .{});
+        defer ui.close(dialog.node);
+        const block = ui.open(.{ .width = .{ .fixed = props.width }, .height = .{ .fixed = props.height }, .align_main = .end, .align_cross = .end });
+        defer ui.close(block);
+        _ = button(ui, .named("end"), "End");
+    }
+};
+
+/// The rectangles of the dialog that `Large` declares with `props`, and of
+/// its button `end`, in a window 300 by 200 with `sheet`, or none, once a wheel over
+/// the dialog has moved it as far as it goes both ways.
+fn largeRects(props: Large.Props, sheet: ?[]const u8) ![2]geometry.Rect {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Large, props, .{ .size = window_options.size, .sheet = sheet });
+    try driver.act(&.{.{ .scroll = .{ .position = .{ .x = 150, .y = 100 }, .delta = .{ .x = 1000, .y = 1000 } } }});
+    return .{ (try driver.find(.{ .id = .named("dialog") })).rect, (try driver.find(.{ .id = .named("end") })).rect };
+}
+
+/// A sheet with a rule of no dialog, under which the limits are rules of
+/// the user agent origin and no fields of the box.
+const other_sheet = "button { color: #ff0000 }";
+
+test "a dialog larger than the window takes no more than the window and scrolls to its end" {
+    const window: geometry.Rect = .{ .w = 300, .h = 200 };
+    const end: geometry.Rect = .{ .x = 260, .y = 180, .w = 40, .h = 20 };
+    for ([_]?[]const u8{ null, other_sheet }) |sheet| {
+        // By a size of its own, by its content, and with a padding, which
+        // the window holds too.
+        try testing.expectEqual([_]geometry.Rect{ window, end }, try largeRects(.{ .box = .{ .width = .{ .fixed = 600 }, .height = .{ .fixed = 400 } } }, sheet));
+        try testing.expectEqual([_]geometry.Rect{ window, end }, try largeRects(.{ .box = .{} }, sheet));
+        const padded = try largeRects(.{ .box = .{ .padding = .all(10) } }, sheet);
+        try testing.expectEqual(window, padded[0]);
+        try testing.expectEqual(geometry.Rect{ .x = 250, .y = 170, .w = 40, .h = 20 }, padded[1]);
+        // One larger than the window along one axis is bounded along that
+        // axis alone.
+        const wide = try largeRects(.{ .box = .{}, .height = 100 }, sheet);
+        try testing.expectEqual(geometry.Rect{ .y = 50, .w = 300, .h = 100 }, wide[0]);
+    }
+}
+
+test "a dialog that fills the window fills it whole" {
+    const window: geometry.Rect = .{ .w = 300, .h = 200 };
+    for ([_]?[]const u8{ null, other_sheet }) |sheet| {
+        try testing.expectEqual(window, (try largeRects(.{ .box = .{ .width = .fill, .height = .fill } }, sheet))[0]);
+        try testing.expectEqual(window, (try largeRects(.{ .box = .{ .width = .{ .percent = 1 }, .height = .{ .percent = 1 } } }, sheet))[0]);
+    }
+}
+
+test "a body and a sheet bound a dialog and clip it their own way" {
+    for ([_]?[]const u8{ null, other_sheet }) |sheet| {
+        const bounded = try largeRects(.{ .box = .{ .max_width = .{ .fixed = 200 }, .max_height = .{ .fixed = 120 } } }, sheet);
+        try testing.expectEqual(geometry.Rect{ .x = 50, .y = 40, .w = 200, .h = 120 }, bounded[0]);
+        // One that clips its content does not scroll it.
+        const clipped = try largeRects(.{ .box = .{ .clip = true } }, sheet);
+        try testing.expectEqual(geometry.Rect{ .w = 300, .h = 200 }, clipped[0]);
+        try testing.expectEqual(geometry.Rect{ .x = 560, .y = 380, .w = 40, .h = 20 }, clipped[1]);
+    }
+    const inset = try largeRects(.{ .box = .{} }, "dialog:modal { max-width: calc(100% - 32px); max-height: calc(100% - 40px); overflow-y: auto }");
+    try testing.expectEqual(geometry.Rect{ .x = 16, .y = 20, .w = 268, .h = 160 }, inset[0]);
+    // `none` lifts the limits, as it lifts the user agent's in a browser.
+    const free = try largeRects(.{ .box = .{} }, "dialog:modal { max-width: none; max-height: none; overflow: visible }");
+    try testing.expectEqual(600, free[0].w);
+    try testing.expectEqual(400, free[0].h);
 }
