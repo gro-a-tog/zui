@@ -427,6 +427,31 @@ pub inline fn rare(s: *const Style, comptime name: Rare) *const Group(name) {
     return @field(holder, @tagName(name)) orelse &@as(Group(name), .{});
 }
 
+/// Computes a `display` of `-webkit-box` or `-webkit-inline-box`: a block that
+/// clamps its lines where `-webkit-box-orient` is vertical and a clamp is
+/// set, and a flex container elsewhere. A clamp that does not apply is taken
+/// away, as one of `-webkit-line-clamp` in any other box is (css-overflow-4
+/// §webkit-line-clamp and §continue).
+pub noinline fn settleBox(s: *Style, arena: Allocator) Allocator.Error!void {
+    const is_inline = s.display == .webkit_inline_box;
+    const is_box = is_inline or s.display == .webkit_box;
+    if (!is_box and !s.hasRare(.text_wrap)) return;
+    var group = s.rare(.text_wrap).*;
+    const orient = group.box_orient orelse .horizontal;
+    group.box_orient = null;
+    var applies = false;
+    if (group.line_clamp) |*clamp| if (clamp.lines != 0) {
+        applies = if (is_box) orient == .vertical else !clamp.is_legacy;
+        clamp.is_legacy = false;
+        if (!applies) group.line_clamp = null;
+    };
+    if (is_box) {
+        s.display = if (applies) (if (is_inline) .inline_block else .flow_root) else if (is_inline) .inline_flex else .flex;
+        if (!applies) s.direction = if (orient == .vertical) .column else .row;
+    }
+    try s.setRare(arena, .text_wrap, group);
+}
+
 /// Whether its `line-clamp` gives it a clamp, which starts a formatting
 /// context (css-overflow-4 §4.1).
 fn isClamped(s: *const Style) bool {
@@ -658,6 +683,7 @@ pub const Property = enum(u8) {
     text_justify,
     text_overflow,
     line_clamp,
+    box_orient,
     scrollbar_width,
     scrollbar_color,
     scrollbar_gutter,
@@ -762,6 +788,7 @@ pub const Property = enum(u8) {
             .inset_left => "left",
             .blend => "mix-blend-mode",
             .text_direction => "direction",
+            .box_orient => "-webkit-box-orient",
             .radius_top_left => "border-top-left-radius",
             .radius_top_right => "border-top-right-radius",
             .radius_bottom_right => "border-bottom-right-radius",
@@ -1130,6 +1157,7 @@ pub const Value = union(enum) {
     text_justify: ?text_wrap.Justify,
     text_overflow: ?text_wrap.Overflow,
     line_clamp: ?text_wrap.Clamp,
+    box_orient: ?classes.BoxOrient,
     translate: ?style.Translate,
     rotate: ?style.Rotate,
     scale: ?style.Scale,
@@ -1256,18 +1284,19 @@ pub const Value = union(enum) {
             .{ ?text_wrap.WordBreak, .word_break },                  .{ ?text_wrap.LineBreak, .line_break },
             .{ ?text_wrap.Hyphens, .hyphens },                       .{ ?text_wrap.AlignLast, .text_align_last },
             .{ ?text_wrap.Justify, .text_justify },                  .{ ?text_wrap.Overflow, .text_overflow },
-            .{ ?text_wrap.Clamp, .line_clamp },                      .{ ?style.Rotate, .rotate },
-            .{ ?style.Scale, .scale },                               .{ style.TransformBox, .transform_box },
-            .{ ?*const style.Offset.Path, .offset_path },            .{ style.Offset.Rotation, .offset_rotate },
-            .{ ?style.paint.Position, .offset_anchor },              .{ ?style.Visibility, .visibility },
-            .{ style.Mixed(style.Length), .mixed },                  .{ style.Mixed(style.Basis), .mixed_basis },
-            .{ Padding, .padding },                                  .{ Ratio, .ratio },
-            .{ scrollbar.Width, .scrollbar_width },                  .{ ?scrollbar.Colors, .scrollbar_colors },
-            .{ scrollbar.Gutter, .scrollbar_gutter },                .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },
-            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },   .{ scroll.Behavior, .scroll_behavior },
-            .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
-            .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
-            .{ ?text.LanguageSystem, .font_language_override },      .{ style.ClipMargin.Side, .clip_margin },
+            .{ ?text_wrap.Clamp, .line_clamp },                      .{ ?classes.BoxOrient, .box_orient },
+            .{ ?style.Rotate, .rotate },                             .{ ?style.Scale, .scale },
+            .{ style.TransformBox, .transform_box },                 .{ ?*const style.Offset.Path, .offset_path },
+            .{ style.Offset.Rotation, .offset_rotate },              .{ ?style.paint.Position, .offset_anchor },
+            .{ ?style.Visibility, .visibility },                     .{ style.Mixed(style.Length), .mixed },
+            .{ style.Mixed(style.Basis), .mixed_basis },             .{ Padding, .padding },
+            .{ Ratio, .ratio },                                      .{ scrollbar.Width, .scrollbar_width },
+            .{ ?scrollbar.Colors, .scrollbar_colors },               .{ scrollbar.Gutter, .scrollbar_gutter },
+            .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },   .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
+            .{ scroll.Behavior, .scroll_behavior },                  .{ scroll.Overscroll, .overscroll },
+            .{ scroll.SnapType, .snap_type },                        .{ scroll.SnapAlign, .snap_align },
+            .{ scroll.snap.Stop, .snap_stop },                       .{ ?text.LanguageSystem, .font_language_override },
+            .{ style.ClipMargin.Side, .clip_margin },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1980,7 +2009,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => s.getText(property),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => s.getWrap(property),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => s.getWrap(property),
         else => unreachable,
     };
 }
@@ -2004,7 +2033,7 @@ fn getText(s: *const Style, property: Property) Value {
 fn getWrap(s: *const Style, property: Property) Value {
     const group = (s.text_spacing orelse return .inherit).text_wrap orelse return .inherit;
     return switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2016,7 +2045,7 @@ fn getWrap(s: *const Style, property: Property) Value {
 /// `setText` sets one of the spacing group.
 noinline fn setWrap(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => |tag| {
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(.text_wrap) and field == null) return;
             var group = s.rare(.text_wrap).*;
@@ -2183,7 +2212,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .padding => s.getWide(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient, .padding => s.getWide(property),
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
         inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
         // A part is known here, so that it reads its side as directly as a
@@ -2236,7 +2265,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             try s.setRare(arena, .layers, group);
         },
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => try s.setText(arena, property, value),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => try s.setWrap(arena, property, value),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .box_orient => try s.setWrap(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {
@@ -2501,7 +2530,7 @@ pub fn nextRecords(
         .float = s.float,
         .clear = s.clear,
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
-        .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .own else .around,
+        .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .line_clamp else .around,
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,

@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Where a clip that does not scroll cuts. WebKitGTK reads no
+   overflow-clip-margin, so the rule at the end cuts its boxes there with
+   clip-path, or the child where the edge is inside the border. The boxes
+   that clip along one axis are square, since WebKitGTK clips a round one
+   along both. */
+.page { display: flex; flex-direction: row; gap: 20px; padding: 20px; width: 400px }
+.column { display: block; width: 76px; height: 260px }
+.box { display: block; width: 50px; height: 40px; margin: 0 13px 30px; padding: 4px; border: 3px solid #1d4ed8; border-radius: 10px; background-color: #dbeafe }
+.ink { display: block; position: relative; left: -30px; top: -24px; width: 100px; height: 80px; background-color: #f59e0b80 }
+.both { overflow: clip }
+.across { overflow-x: clip; border-radius: 0 }
+.down { overflow-y: clip; border-radius: 0 }
+.past { overflow: clip; overflow-clip-margin: 8px }
+.border { overflow: clip; overflow-clip-margin: border-box }
+.content { overflow: clip; overflow-clip-margin: content-box 1px }
+.uneven { overflow: clip; border-radius: 0; overflow-clip-margin-block: -2px; overflow-clip-margin-left: 11px }
+.given { display: block; overflow-clip-margin: 6px }
+.taker { overflow: clip; overflow-clip-margin: inherit }
+.pane { display: block; contain: paint; overflow-clip-margin: 5px }
+@supports not (overflow-clip-margin: 1px) {
+  .past, .border, .content, .uneven, .taker { overflow: visible }
+  .past { clip-path: inset(-5px round 15px) }
+  .border { clip-path: inset(0 round 10px) }
+  .content .ink { clip-path: inset(23px 33px 29px 29px round 4px) }
+  .uneven .ink { clip-path: inset(22px 30px 28px 15px) }
+  .taker { clip-path: inset(-3px round 13px) }
+  .pane { contain: none; clip-path: inset(-2px round 12px) }
+}
+</style>
+<div class="page">
+  <div class="column">
+    <div class="box both"><div class="ink"></div></div>
+    <div class="box across"><div class="ink"></div></div>
+    <div class="box down"><div class="ink"></div></div>
+  </div>
+  <div class="column">
+    <div class="box past"><div class="ink"></div></div>
+    <div class="box border"><div class="ink"></div></div>
+    <div class="box content"><div class="ink"></div></div>
+  </div>
+  <div class="column">
+    <div class="box uneven"><div class="ink"></div></div>
+    <div class="given"><div class="box taker"><div class="ink"></div></div></div>
+    <div class="box pane"><div class="ink"></div></div>
+  </div>
+</div>

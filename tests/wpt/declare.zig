@@ -51,9 +51,9 @@ pub const Display = struct {
             .contents => .{ .outer = .contents },
             .@"inline" => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
             .inline_block => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
-            .inline_flex, .inline_grid, .inline_table => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .inline_flex, .inline_grid, .inline_table, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .block, .flow_root, .list_item, .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
-            .flex, .grid, .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .flex, .grid, .webkit_box, .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
         };
         var result = of_display;
         result.is_offset = result.outer != .none and (position == .relative or position == .sticky);

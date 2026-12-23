@@ -35,9 +35,11 @@ pub const Name = enum(u16) {
 pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
     if (raw.len >= 2 and raw[0] == '-') {
-        // css-overflow-4 §4.2 keeps `-webkit-line-clamp` for the pages
-        // that clamp with it, which zui reads as `line-clamp`.
-        if (tokenizer.eqlKeyword(raw, "-webkit-line-clamp")) return @fromBackingInt(@as(u16, comptime indexOf("line-clamp")));
+        // css-overflow-4 §webkit-line-clamp keeps the two for the pages that
+        // clamp with them.
+        inline for (.{ "-webkit-line-clamp", "-webkit-box-orient" }) |name| {
+            if (tokenizer.eqlKeyword(raw, name)) return @fromBackingInt(@as(u16, comptime indexOf(name)));
+        }
         // css-ui-4 §6.2 keeps `-webkit-user-select` as an alias of
         // `user-select`.
         if (tokenizer.eqlKeyword(raw, "-webkit-user-select")) return @fromBackingInt(@as(u16, comptime indexOf("user-select")));
@@ -133,6 +135,8 @@ pub const Mapping = struct {
 
 /// The properties zui maps, sorted by name.
 pub const mapped = [_]Mapping{
+    .{ .property = "-webkit-box-orient", .target = .box, .fields = &.{} },
+    .{ .property = "-webkit-line-clamp", .target = .box, .fields = &.{} },
     .{ .property = "align-content", .target = .box, .fields = &.{ "align_content", "grid" } },
     .{ .property = "align-items", .target = .box, .fields = &.{ "align_cross", "grid" } },
     .{ .property = "align-self", .target = .box, .fields = &.{"align_self"} },

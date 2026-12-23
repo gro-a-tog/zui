@@ -372,12 +372,19 @@ pub const Display = enum(u5) {
     /// and increments the `list-item` counter (css-display-3 §2.3,
     /// css-lists-3 §3).
     list_item,
+    /// `-webkit-box` and `-webkit-inline-box`, which the cascade computes to a
+    /// block that clamps its lines or to a flex container
+    /// (css-overflow-4 §webkit-line-clamp).
+    webkit_box,
+    webkit_inline_box,
     grid,
     inline_grid,
 
     /// The `display` of a box of this display.
     pub fn box(display: Display) style.Display {
         return switch (display) {
+            .webkit_box => .flex,
+            .webkit_inline_box => .inline_flex,
             .grid => .flex,
             .inline_grid => .inline_flex,
             .list_item => .block,
@@ -401,6 +408,10 @@ pub const Display = enum(u5) {
         };
     }
 };
+
+/// The axis that `-webkit-box-orient` lays the children of a `-webkit-box`
+/// along.
+pub const BoxOrient = enum(u1) { horizontal, vertical };
 
 /// The value of `grid-template-columns` or `grid-template-rows`: its parts,
 /// and whether it is `subgrid`, whose parts are then the names of its lines
@@ -612,7 +623,8 @@ pub const Longhands = struct {
     /// `white-space-collapse`, `text-wrap-mode` and `text-wrap-style`,
     /// css-text-3's `overflow-wrap`, `word-break`, `line-break`, `hyphens`,
     /// `text-align-last` and `text-justify`, and css-overflow's `text-overflow`
-    /// and `line-clamp`, which `max-lines` and `-webkit-line-clamp` set too. The
+    /// and `line-clamp`, which `max-lines` and `-webkit-line-clamp` set too, and
+    /// `-webkit-box-orient`, which says whether the latter applies. The
     /// cascade keeps them in `css.cascade.Style.Wrapping`.
     white_space_collapse: ?text_wrap.Collapse = null,
     text_wrap_mode: ?text_wrap.Mode = null,
@@ -625,6 +637,7 @@ pub const Longhands = struct {
     text_justify: ?text_wrap.Justify = null,
     text_overflow: ?text_wrap.Overflow = null,
     line_clamp: ?text_wrap.Clamp = null,
+    box_orient: ?BoxOrient = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
     /// No field of the box holds them, so the cascade composes them into
@@ -692,7 +705,7 @@ pub const Longhands = struct {
         .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
         .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
         .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,     .font_language_override,
+        .text_box_edge,     .font_language_override,  .box_orient,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2516,7 +2529,8 @@ const Builder = struct {
     /// css-text-3, css-text-4 and css-overflow write them: `white-space`
     /// and `text-wrap` as shorthands of their longhands, `word-wrap` as the
     /// alias of `overflow-wrap` that `properties.lookup` makes it, and
-    /// `-webkit-line-clamp` and `max-lines` into `line-clamp`. Returns null
+    /// `-webkit-line-clamp` and `max-lines` into `line-clamp`, with
+    /// `-webkit-box-orient`, which the first asks of its box. Returns null
     /// when `property` is none of them, and false when zui cannot read the
     /// value.
     fn applyWrap(entry: *Entry, property: []const u8, values: *Values) ?bool {
@@ -2581,8 +2595,22 @@ const Builder = struct {
             }) orelse return false, at);
         } else if (eql(u8, property, "text-overflow")) {
             setLonghand(entry, .text_overflow, values.textOverflow() orelse return false, at);
-        } else if (eql(u8, property, "line-clamp") or eql(u8, property, "-webkit-line-clamp")) {
-            setLonghand(entry, .line_clamp, values.lineClamp(true) orelse return false, at);
+        } else if (eql(u8, property, "line-clamp")) {
+            var clamp = values.lineClamp(true) orelse return false;
+            if (!values.isEnd()) {
+                if (clamp.lines == 0 or !values.isKeyword("-webkit-legacy")) return false;
+                clamp.is_legacy = true;
+            }
+            setLonghand(entry, .line_clamp, clamp, at);
+        } else if (eql(u8, property, "-webkit-line-clamp")) {
+            var clamp = values.lineClamp(true) orelse return false;
+            clamp.is_legacy = clamp.lines != 0;
+            setLonghand(entry, .line_clamp, clamp, at);
+        } else if (eql(u8, property, "-webkit-box-orient")) {
+            setLonghand(entry, .box_orient, values.keyword(BoxOrient, &.{
+                .{ "horizontal", .horizontal }, .{ "inline-axis", .horizontal },
+                .{ "vertical", .vertical },     .{ "block-axis", .vertical },
+            }) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
             setLonghand(entry, .line_clamp, values.lineClamp(false) orelse return false, at);
         } else return null;
@@ -3782,6 +3810,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-justify", &[_]Longhands.Name{.text_justify} },
     .{ "text-overflow", &[_]Longhands.Name{.text_overflow} },
     .{ "line-clamp", &[_]Longhands.Name{.line_clamp} },
+    .{ "-webkit-line-clamp", &[_]Longhands.Name{.line_clamp} },
+    .{ "-webkit-box-orient", &[_]Longhands.Name{.box_orient} },
     .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
 
@@ -6363,7 +6393,11 @@ const Values = struct {
         if (v.isListItem()) return if (listItem(v)) .list_item else null;
         const outer = v.next() orelse return null;
         if (outer.tag != .ident) return null;
-        const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse return null;
+        const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse {
+            if (!v.isEnd()) return null;
+            if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-box")) return .webkit_box;
+            return if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-inline-box")) .webkit_inline_box else null;
+        };
         if (v.isEnd()) return switch (first) {
             .list_item => unreachable,
             .flex => .flex,

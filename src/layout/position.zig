@@ -380,12 +380,47 @@ pub fn clipMarginOf(tape: *const Tape, n: u32) style.ClipMargin {
     return lengthsOf(tape, &record).clip_margin;
 }
 
+/// Whether the lines of element `n` of `tape` are of another formatting
+/// context than those around it.
+pub fn hasOwnLines(tape: *const Tape, n: u32) bool {
+    if (tape.nodes.items(.kind)[n] != .box) return false;
+    const record = rareLayoutOf(tape, n);
+    if (record.display == .contents) return false;
+    if (record.context != .around or record.float != .none or tape.nodes.items(.layout)[n].scroll != .none) return true;
+    if (inline_layout.isOutOfFlow(tape, n)) return true;
+    return switch (record.display) {
+        .block, .@"inline" => isGrid(tape, n),
+        .flex => !isColumn(tape, n),
+        else => true,
+    };
+}
+
+/// Whether element `n` of `tape` holds lines that its own clamp counts.
+pub fn holdsLines(tape: *const Tape, n: u32) bool {
+    if (tape.nodes.items(.kind)[n] != .box) return true;
+    const display = rareLayoutOf(tape, n).display;
+    return switch (display) {
+        .flex, .inline_flex => isColumn(tape, n),
+        .@"inline" => true,
+        else => display.isBlockContainer() and !isGrid(tape, n),
+    };
+}
+
+/// Whether element `n`, a flexbox, stacks its children, as an element does
+/// by zui's default, and so stands for a block where lines are counted.
+fn isColumn(tape: *const Tape, n: u32) bool {
+    return tape.nodes.items(.layout)[n].direction == .column and !isGrid(tape, n);
+}
+
+fn isGrid(tape: *const Tape, n: u32) bool {
+    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return false;
+    return tape.grids.items[found].template != null;
+}
+
 /// Whether element `n` lays out its children as blocks: a `block` or a
 /// `flow_root` with no grid template.
 fn isBlockContainer(tape: *const Tape, n: u32) bool {
-    if (!rareLayoutOf(tape, n).display.isBlockContainer()) return false;
-    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return true;
-    return tape.grids.items[found].template == null;
+    return rareLayoutOf(tape, n).display.isBlockContainer() and !isGrid(tape, n);
 }
 
 /// The nearest element around `n` that makes a box, past those whose

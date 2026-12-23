@@ -51,6 +51,7 @@ const text_element = @import("../../text/element.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const bidi = @import("../../text/bidi.zig");
 const Font = @import("../../text.zig").Font;
+const text_wrap = @import("../../text/wrapping.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -1810,6 +1811,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // `text-overflow` acts on the lines of the element that sets it, and
     // CSS hands it to no element inside.
     const scopes_overflow = features.contains(.text_overflow);
+    const scopes_clamp = features.contains(.line_clamp);
     // An important `text-wrap-mode` ranks over the own `wrap` of the texts
     // inside the element it applies to, and no element inside inherits
     // that rank, as no element inherits a declaration's importance.
@@ -1968,6 +1970,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
+        if (scopes_clamp) own.spacing = try styles.withoutClamp(core, tape, node, outer, own.spacing);
         if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
         sources[node] = outer_source;
@@ -3064,6 +3067,24 @@ noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Gro
     return made;
 }
 
+/// `own`, the spacing that element `node` of `tape` hands down over that of
+/// the group `outer`, or null for the latter, without the clamp of a box
+/// around it where the element starts a formatting context, whose lines are
+/// counted apart, and without its own where it lays out no lines
+/// (css-overflow-4 §max-lines). Out of line, as only a sheet that clamps
+/// asks.
+noinline fn withoutClamp(styles: *Styles, core: *const Core, tape: *const Tape, node: u32, outer: inherit.Group, own: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
+    const spacing = if (own) |found| found.* else core.groups.spacingOf(core.groups.get(outer).spacing);
+    if (!spacing.wrapping.isClamped()) return own;
+    const is_own = own != null and spacing.wrapping.clamp_owner == text_wrap.Wrapping.ownerOf(node);
+    if (if (is_own) position.holdsLines(tape, node) else !position.hasOwnLines(tape, node)) return own;
+    const made = try styles.rare.allocator().create(style.TextSpacing);
+    made.* = spacing;
+    made.wrapping.clamp = .unset;
+    made.wrapping.clamp_owner = 0;
+    return made;
+}
+
 /// `spacing` with the mode of its wrapping marked important where an
 /// important declaration among `applicable` sets `text-wrap-mode`, so that
 /// the mode ranks over the own `wrap` of the texts inside it. Out of line,
@@ -4029,8 +4050,8 @@ noinline fn cascadeRare(rules: *const Rules, entries: []const u32, declared: *co
 
 /// The body of `cascade`, compiled once for a plain sheet and once, with
 /// `is_rare`, for one that holds a rule inside `@scope`, a flow-relative
-/// property, a value that measures the element's font or a size that
-/// `calc-size()` may write.
+/// property, a value that measures the element's font, a size that
+/// `calc-size()` may write or a `-webkit-box`.
 inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     // A rank and a value are read only where `set` holds their property, so
     // they stay undefined: a table of defaults would be filled for each
@@ -4076,6 +4097,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         computed.border_color = computed.color orelse parent.color;
     }
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
+    if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
 }
 
 /// Resolves the element's font family and weight first, and notes its

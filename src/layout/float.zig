@@ -981,22 +981,22 @@ test "a float wider than its containing block stands clear of a float on the oth
 
 /// A block of each class around a float 30 high.
 fn declareContexts(ui: *Ui) void {
-    inline for (.{ "hidden", "clip", "clamp", "plain" }) |name| {
+    inline for (.{ "hidden", "clip", "plain" }) |name| {
         const holder = ui.open(.{ .classes = comptime &.{.named(name)} });
         defer ui.close(holder);
         ui.close(ui.open(.{ .classes = comptime &.{.named("float")} }));
     }
 }
 
-test "from a sheet, hidden overflow and a line clamp start a block formatting context, and clipped overflow does not (css-overflow-3 3.1, css-overflow-4 4.1)" {
+test "from a sheet, hidden overflow starts a block formatting context, and clipped overflow does not (css-overflow-3 §overflow-control)" {
     const sheet =
-        \\.hidden, .clip, .clamp, .plain { display: block }
-        \\.hidden { overflow: hidden } .clip { overflow: clip } .clamp { line-clamp: 2 }
+        \\.hidden, .clip, .plain { display: block }
+        \\.hidden { overflow: hidden } .clip { overflow: clip }
         \\.float { float: left; width: 20px; height: 30px }
     ;
     var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareContexts), .{}, .{ .sheet = sheet });
     defer window.deinit();
     try window.frame();
     const rects = rectsOf(&window);
-    try testing.expectEqual([4]f32{ 30, 0, 30, 0 }, .{ rects[1].h, rects[3].h, rects[5].h, rects[7].h });
+    try testing.expectEqual([3]f32{ 30, 0, 0 }, .{ rects[1].h, rects[3].h, rects[5].h });
 }

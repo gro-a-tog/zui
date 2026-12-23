@@ -309,6 +309,9 @@ pub const RareLayout = struct {
         around,
         /// One of its own.
         own,
+        /// One of its own whose lines a clamp counts, and whose floats make it
+        /// no taller (css-overflow-4 §line-clamp-containers).
+        line_clamp,
         /// One of its own, as a scroll container has (css-overflow-3 §3.1),
         /// which has no automatic minimum either (css-flexbox-1 §4.5). A
         /// body's `clip` stands for `hidden`, so a box that sets it is one.

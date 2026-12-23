@@ -120,10 +120,13 @@ has_pictures: bool = false,
 has_flow_relative: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
-/// value that measures the element's font or a size that `calc-size()`
-/// may write, so that a sheet with none of them takes a cascade with no
-/// test for each (`Styles.cascade`).
+/// value that measures the element's font, a size that `calc-size()` may
+/// write or a `-webkit-box`, so that a sheet with none of them takes a
+/// cascade with no test for each (`Styles.cascade`).
 has_rare_cascade: bool = false,
+/// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
+/// asks for one, which `Style.settleBox` computes.
+has_legacy_box: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -744,7 +747,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
     rules.has_calc_size = mayWriteCalcSize(rules);
-    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
+    rules.has_legacy_box = hasLegacyBox(rules);
+    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_legacy_box;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
@@ -915,6 +919,9 @@ pub const Feature = enum {
     scrolling,
     /// A rule sets `text-overflow`, which no element hands down.
     text_overflow,
+    /// A rule sets `line-clamp`, which counts the lines of one formatting
+    /// context.
+    line_clamp,
     /// A rule sets `text-wrap-mode` with `!important`, which ranks over the
     /// own `wrap` of the texts inside the element it applies to, as
     /// `style.text_wrap.Wrapping.isWrapping` ranks them, and which no
@@ -941,6 +948,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
         } else false,
         .text_overflow => rules.sets.contains(.text_overflow),
+        .line_clamp => rules.sets.contains(.line_clamp),
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
@@ -1135,6 +1143,20 @@ fn measuresFonts(rules: *const Rules) bool {
     for (rules.custom_applications) |custom| {
         if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
     }
+    return false;
+}
+
+/// Whether a value of `rules` is a `display` of `-webkit-box` or a clamp
+/// that asks for one. One that waits for the element counts where the sheet
+/// sets `-webkit-box-orient`.
+fn hasLegacyBox(rules: *const Rules) bool {
+    if (rules.sets.contains(.box_orient)) return true;
+    if (!rules.sets.contains(.display) and !rules.sets.contains(.line_clamp)) return false;
+    for (rules.values) |value| switch (value) {
+        .display => |display| if (display == .webkit_box or display == .webkit_inline_box) return true,
+        .line_clamp => |clamp| if (clamp) |found| if (found.is_legacy) return true,
+        else => {},
+    };
     return false;
 }
 

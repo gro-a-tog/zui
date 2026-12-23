@@ -148,3 +148,82 @@ test "a sharp corner that a clip margin moves out stays one, and a circle stays 
     try testing.expectEqual(130, ClipShape.of(tape, clipOf(&window, "circle")).radii.top_left);
     try testing.expectEqual(0, ClipShape.of(tape, clipOf(&window, "square")).radii.top_left);
 }
+
+test "`-webkit-line-clamp` clamps a vertical `-webkit-box` alone, which is then a block (css-overflow-4 §webkit-line-clamp)" {
+    const words: Element = comptime .{ .box = .{ .id = .named("words"), .classes = examples.classes(&.{"words"}) }, .text = "aa bb cc dd" };
+    const after = comptime box("after", &.{});
+    const root = box("root", &.{ .{ .box = .{ .id = .named("clamp"), .classes = examples.classes(&.{"clamp"}) }, .children = &.{ words, after } }, box("last", &.{}) });
+    const plain =
+        \\.root { display: block; font-size: 16px; line-height: 16px; white-space: normal }
+        \\.clamp { width: 24px }
+        \\.words { display: block; width: 24px }
+        \\.after { display: block; width: 24px; height: 5px }
+        \\
+    ;
+    var window = try examples.open(&root, plain);
+    defer window.deinit();
+    const Case = struct { sheet: []const u8, height: f32, after: geometry.Point };
+    for ([_]Case{
+        .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2", .height = 37, .after = .{ .x = 0, .y = 32 } },
+        .{ .sheet = "display: -webkit-inline-box; -webkit-box-orient: block-axis; line-clamp: 3", .height = 53, .after = .{ .x = 0, .y = 48 } },
+        .{ .sheet = "display: block; line-clamp: 2", .height = 37, .after = .{ .x = 0, .y = 32 } },
+        // It asks for the box, and this is another.
+        .{ .sheet = "display: block; -webkit-line-clamp: 2", .height = 69, .after = .{ .x = 0, .y = 64 } },
+        .{ .sheet = "display: block; line-clamp: 2 -webkit-legacy", .height = 69, .after = .{ .x = 0, .y = 64 } },
+        // With no clamp, or none that applies, the box is a flex container.
+        .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical", .height = 69, .after = .{ .x = 0, .y = 64 } },
+        .{ .sheet = "display: -webkit-box; line-clamp: 2", .height = 64, .after = .{ .x = 24, .y = 0 } },
+    }) |case| {
+        const sheet = try std.fmt.allocPrint(testing.allocator, "{s}.clamp {{ {s} }}", .{ plain, case.sheet });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case.sheet});
+        try testing.expectEqual(case.height, examples.rect(&window, .named("clamp")).h);
+        const stands = examples.rect(&window, .named("after"));
+        const around = examples.rect(&window, .named("clamp"));
+        try testing.expectEqual(case.after, geometry.Point{ .x = stands.x - around.x, .y = stands.y - around.y });
+    }
+}
+
+test "a clamp counts the lines of its own formatting context, keeps the margins inside, and its floats make it no taller (css-overflow-4 §max-lines)" {
+    const Case = struct { sheet: []const u8, inside: f32, last: f32 };
+    const root = comptime box("root", &.{
+        .{ .box = .{ .id = .named("clamp"), .classes = examples.classes(&.{"clamp"}) }, .children = &.{
+            box("float", &.{}),
+            .{ .box = .{ .id = .named("first"), .classes = examples.classes(&.{ "words", "first" }) }, .text = "aa bb" },
+            .{ .box = .{ .id = .named("inside"), .classes = examples.classes(&.{ "words", "inside" }) }, .text = "aa bb cc" },
+            .{ .box = .{ .id = .named("last"), .classes = examples.classes(&.{"words"}) }, .text = "aa bb cc" },
+        } },
+    });
+    const plain =
+        \\.root { display: block; font-size: 16px; line-height: 16px; white-space: normal }
+        \\.clamp { display: block; width: 24px; line-clamp: 3 }
+        \\.words { display: block }
+        \\.first { margin-top: 5px }
+        \\.float { float: left; width: 0; height: 500px }
+        \\
+    ;
+    var window = try examples.open(&root, plain);
+    defer window.deinit();
+    for ([_]Case{
+        // A block's lines count, so the last has none left.
+        .{ .sheet = ".inside { display: block }", .inside = 16, .last = 0 },
+        .{ .sheet = ".inside { display: flow-root }", .inside = 48, .last = 16 },
+        .{ .sheet = ".inside { overflow: hidden }", .inside = 48, .last = 16 },
+        .{ .sheet = ".inside { display: flex; flex-direction: row }", .inside = 48, .last = 16 },
+        .{ .sheet = ".inside { display: grid }", .inside = 48, .last = 16 },
+        // One that starts another clamp counts its own.
+        .{ .sheet = ".inside { line-clamp: 2 }", .inside = 32, .last = 16 },
+        .{ .sheet = ".clamp { display: grid }", .inside = 48, .last = 48 },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case.sheet });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case.sheet});
+        try testing.expectEqual(case.inside, examples.rect(&window, .named("inside")).h);
+        try testing.expectEqual(case.last, examples.rect(&window, .named("last")).h);
+        if (case.last < 48) try testing.expectEqual(5 + 32 + case.inside + case.last, examples.rect(&window, .named("clamp")).h);
+    }
+}

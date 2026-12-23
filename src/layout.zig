@@ -2099,7 +2099,9 @@ fn Pass(
                 floats.first = outer;
             }
             try pass.walkBlocks(root, &walk, floats);
-            return @max(walk.edge + walk.margins.collapsed(), css_float.lowest(floats.current()), 0);
+            const flow = @max(walk.edge + walk.margins.collapsed(), 0);
+            if (pass.columns.rareLayoutOf(root).context == .line_clamp) return flow;
+            return @max(flow, css_float.lowest(floats.current()));
         }
 
         /// Walks the children of block container `n`, the innermost box of
