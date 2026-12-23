@@ -230,8 +230,10 @@ const Run = struct {
 /// paragraph's level. `controls`, in offset order, are the controls a style
 /// places between the bytes. Leaves `levels` empty when every level is 0, so
 /// such text costs one pass. A byte of a unit X9 removes takes the level of
-/// the unit before it, as §5.2 suggests. Bytes that are not UTF-8 read as one
-/// replacement character each. Asserts that `bytes.len` fits a `u32`.
+/// the unit before it, as §5.2 suggests, or of the unit after it where it
+/// opens an embedding, whose text it then stands beside. Bytes that are not
+/// UTF-8 read as one replacement character each. Asserts that `bytes.len` fits
+/// a `u32`.
 pub fn resolve(
     gpa: Allocator,
     scratch: *Scratch,
@@ -249,12 +251,21 @@ pub fn resolve(
     try levels.resize(gpa, bytes.len);
     const units = scratch.original.items.len;
     var level = paragraph;
+    // Where the units that wait for the level of the one after them start.
+    var held: ?u32 = null;
     for (0..units) |i| {
-        if (!scratch.isRemoved(i)) level = scratch.levels.items[i];
-        const start = scratch.offsets.items[i];
+        const start = held orelse scratch.offsets.items[i];
+        if (!scratch.isRemoved(i)) {
+            level = scratch.levels.items[i];
+            held = null;
+        } else if (held != null or opensEmbedding(scratch.original.items[i])) {
+            held = start;
+            continue;
+        }
         const end = if (i + 1 < units) scratch.offsets.items[i + 1] else @as(u32, @intCast(bytes.len));
         @memset(levels.items[start..end], level);
     }
+    if (held) |start| @memset(levels.items[start..], level);
     return paragraph;
 }
 
@@ -826,17 +837,19 @@ fn isIsolateControl(class: Class) bool {
     return isIsolateInitiator(class) or class == .pop_directional_isolate;
 }
 
-fn isRemovedClass(class: Class) bool {
+fn opensEmbedding(class: Class) bool {
     return switch (class) {
         .left_to_right_embedding,
         .right_to_left_embedding,
         .left_to_right_override,
         .right_to_left_override,
-        .pop_directional_format,
-        .boundary_neutral,
         => true,
         else => false,
     };
+}
+
+fn isRemovedClass(class: Class) bool {
+    return opensEmbedding(class) or class == .pop_directional_format or class == .boundary_neutral;
 }
 
 /// L1 for one line of a paragraph: gives `levels`, one for each of the
@@ -1217,6 +1230,19 @@ test "a control that a style places opens an isolate with no character of its ow
     const override = [_]Control{ .{ .offset = 0, .class = .right_to_left_override }, .{ .offset = 3, .class = .pop_directional_format } };
     _ = try resolve(gpa, &scratch, "abc", .left_to_right, &override, &levels);
     try testing.expectEqualSlices(Level, &.{ 1, 1, 1 }, levels.items);
+}
+
+test "a control that opens an embedding takes the level of the text in it, and one that closes it too" {
+    const gpa = testing.allocator;
+    var scratch: Scratch = .empty;
+    defer scratch.deinit(gpa);
+    var levels: std.ArrayList(Level) = .empty;
+    defer levels.deinit(gpa);
+
+    // "a", a right-to-left override, "b", its end, "c", and an override
+    // with nothing in it.
+    _ = try resolve(gpa, &scratch, "a\u{202e}b\u{202c}c\u{202e}", .left_to_right, &.{}, &levels);
+    try testing.expectEqualSlices(Level, &.{ 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0 }, levels.items);
 }
 
 test reorder {

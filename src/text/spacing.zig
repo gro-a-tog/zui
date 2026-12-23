@@ -5,6 +5,7 @@
 //! `shapeWith` shapes letter-spaced text without optional ligatures.
 
 const std = @import("std");
+const uucode = @import("uucode");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
 const line_break = @import("line_break.zig");
@@ -173,12 +174,24 @@ fn unitEnd(content: []const u8, cluster: u32, after: []const text.ShapedGlyph) u
 }
 
 /// How many typographic character units `unit` holds: its grapheme
-/// clusters, of which a ligature stands for several.
+/// clusters, of which a ligature stands for several, without the ones that
+/// are a format character alone, which letter spacing ignores (css-text-3
+/// §8.2).
 fn unitsIn(unit: []const u8) u32 {
     var count: u32 = 0;
     var clusters = grapheme.iterator(unit);
-    while (clusters.next()) |_| count += 1;
+    while (clusters.next()) |cluster| {
+        if (cluster[0] >= 0x80 and isFormat(cluster)) continue;
+        count += 1;
+    }
     return count;
+}
+
+/// Whether `cluster` is one character of the general category Cf, such as a
+/// bidirectional control or a zero width space.
+fn isFormat(cluster: []const u8) bool {
+    const first = utf8.decodeFirst(cluster);
+    return first.len == cluster.len and uucode.get(.general_category, first.value) == .other_format;
 }
 
 /// How many word separators `unit` holds, as css-text-3 §8.1 lists them:
@@ -242,6 +255,19 @@ test "a ligature takes the letter spacing of each unit it stands for" {
     apply("fix", &ligature, .{ .letter = 3 }, .{ .advance = 10 });
     try testing.expectEqual(16, ligature[0].advance);
     try testing.expectEqual(16, ligature[1].x);
+}
+
+test "a format character takes no letter spacing" {
+    // A right-to-left override between two letters.
+    const content = "a\u{202e}b";
+    var glyphs = testGlyphs("abc", 10);
+    glyphs[1].advance = 0;
+    glyphs[2].x = 10;
+    glyphs[2].cluster = 4;
+    apply(content, &glyphs, .{ .letter = 3 }, .{ .advance = 10 });
+    try testing.expectEqual(13, glyphs[0].advance);
+    try testing.expectEqual(0, glyphs[1].advance);
+    try testing.expectEqual(13, glyphs[2].x);
 }
 
 test "a tab advances to the next stop, counted in spaces with their spacing, or in pixels" {
