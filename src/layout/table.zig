@@ -3524,6 +3524,19 @@ test "a table that floats or is out of flow is no narrower than its columns (CSS
     try expectRect(driver, .named("placed"), .{ .y = 20, .w = 60, .h = 10 });
 }
 
+test "a table out of flow takes no more room than its containing block has, wherever its insets put it (css-tables-3 §abspos)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const floated: Node = comptime .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 40 }, .height = .{ .fixed = 10 } } };
+    const filled: Node = comptime .{ .box = .{ .display = .table_cell }, .inside = &.{ floated, floated, floated } };
+    const driver = try harness.openWindow(Boxes(&.{.{ .box = .{ .display = .block, .position = .relative, .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .margin = .{ .left = .{ .fixed = 80 } } }, .inside = &.{
+        rowOf(.{ .id = .named("table"), .display = .table, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = -80 } } }, &.{filled}),
+    } }}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    // Its three floats take 120, and it has 180 before the right edge of the
+    // containing block.
+    try expectRect(driver, .named("table"), .{ .w = 100, .h = 20 });
+}
+
 test "a table with no cell takes its border and padding, and no spacing (css-tables-3 §3.7)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

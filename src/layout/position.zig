@@ -1139,7 +1139,13 @@ fn placeOut(
     const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
     // A table fits its columns between two insets too (CSS 2.2 §17.5.2).
     const is_fitted = is_top or flexbox.display == .table;
-    const across = if (is_fitted) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across, true);
+    const across = if (is_fitted) fitted: {
+        var made = topAlong(root.width, cb.w, left, right, lead_across, margins_across, true);
+        // Its room is never wider than its containing block, wherever its
+        // insets put it (css-tables-3 §abspos).
+        if (flexbox.display == .table and made.sizing == .fit) made.sizing.fit.max = @min(made.sizing.fit.max, cb.w);
+        break :fitted made;
+    } else along(root.width, cb.w, left, right, lead_across, margins_across, true);
     const down = if (is_fitted) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down, false);
     root.width = across.sizing;
     root.height = down.sizing;

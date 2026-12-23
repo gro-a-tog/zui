@@ -1276,6 +1276,7 @@ css/CSS2/linebox/vertical-align-baseline-002.xht
 css/CSS2/linebox/vertical-align-baseline-006.xht
 css/CSS2/linebox/vertical-align-baseline-007.xht
 css/CSS2/linebox/vertical-align-baseline-008.xht
+css/CSS2/linebox/vertical-align-baseline-009.xht
 css/CSS2/linebox/vertical-align-baseline-010.xht
 css/CSS2/linebox/vertical-align-negative-leading-001.html
 css/CSS2/linebox/vertical-align-nested-top-001.html
@@ -8410,6 +8411,9 @@ css/css-style-attr/style-attr-specificity-001.xht
 css/css-style-attr/style-attr-urls-001.xht
 css/css-syntax/missing-semicolon.html
 css/css-tables/absolute-tables-007.html
+css/css-tables/absolute-tables-008.tentative.html
+css/css-tables/absolute-tables-009.tentative.html
+css/css-tables/absolute-tables-010.tentative.html
 css/css-tables/absolute-tables-012.html
 css/css-tables/absolute-tables-013.html
 css/css-tables/absolute-tables-014.html
