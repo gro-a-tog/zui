@@ -45,12 +45,22 @@ test "a stop hangs at the end of any line, under allow-end where it does not fit
 }
 
 test "a mark of a paragraph that reads to the left hangs past the edge it reads from" {
-    var window = try clamp_test.open(&.{ .{ .paragraph = "c" }, .{ .text = "(\u{5d0}\u{5d1}" }, .close }, wrapped ++ ".c { hanging-punctuation: first; direction: rtl }");
-    defer window.deinit();
-    var buffer: [8]Record = undefined;
-    var right: f32 = 0;
-    for (try clamp_test.glyphsOf(&window, &buffer)) |glyph| right = @max(right, glyph.rect.x);
-    try testing.expectEqual(80, right);
+    inline for (.{
+        .{ "(\u{5d0}\u{5d1}", "first", 64, 80 },
+        .{ "\u{5d0}\u{5d1},", "force-end", 56, 72 },
+    }) |case| {
+        var window = try clamp_test.open(&.{ .{ .paragraph = "c" }, .{ .text = case[0] }, .close }, wrapped ++ ".c { hanging-punctuation: " ++ case[1] ++ "; direction: rtl }");
+        defer window.deinit();
+        var buffer: [8]Record = undefined;
+        var left: f32 = 80;
+        var right: f32 = 0;
+        for (try clamp_test.glyphsOf(&window, &buffer)) |glyph| {
+            left = @min(left, glyph.rect.x);
+            right = @max(right, glyph.rect.x);
+        }
+        try testing.expectEqual(case[2], left);
+        try testing.expectEqual(case[3], right);
+    }
 }
 
 test "a padding between a mark and the edge of its line keeps the mark in the line" {

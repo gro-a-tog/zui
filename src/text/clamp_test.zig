@@ -318,7 +318,7 @@ test "a frame that starts the transition of a height still hides what follows a 
                 const c = ui.open(.{ .classes = comptime &.{.fromName("c")}, .display = .block });
                 defer ui.close(c);
                 inline for (.{ "first", "second" }) |name| {
-                    const p = ui.openParagraph(.{ .id = .named(name), .display = .block }, .{});
+                    const p = ui.openParagraph(.{ .id = .named(name), .display = .block, .padding = .{ .top = 5 } }, .{});
                     defer ui.closeParagraph(p);
                     ui.write("aa", .{});
                 }
@@ -337,7 +337,7 @@ test "a frame that starts the transition of a height still hides what follows a 
     window.invalidate();
     try window.frame();
     try testing.expect(window.hasFrameTimers());
-    try testing.expectEqual(16, rectOf(&window, 1).h);
+    try testing.expectEqual(21, rectOf(&window, 1).h);
     try testing.expectEqual(0, rectOf(&window, 5).h);
 }
 
