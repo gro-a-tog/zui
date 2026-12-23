@@ -3178,9 +3178,9 @@ pub const Kept = struct {
         }
     }
 
-    /// The width in device pixels that the lines are cut at in a content
-    /// box `width` logical pixels wide.
-    pub fn takeWidth(kept: *Kept, width: f32, scale: f32) f32 {
+    /// `Scratch.takeWidth` of a paragraph that `flow_width` may tell another
+    /// width.
+    fn takeWidth(kept: *Kept, width: f32, scale: f32) f32 {
         const limit = (if (width == kept.flow_width.snapped) kept.flow_width.exact else width) * scale;
         kept.lines.overhang = @max(limit - width * scale, 0);
         return limit;
@@ -3569,6 +3569,12 @@ pub const Scratch = struct {
         if (exact != asked) scratch.has_flow_widths = true;
         kept.limit = std.math.nan(f32);
         return asked;
+    }
+
+    /// The width in device pixels that the lines of paragraph `p` are cut at
+    /// in a content box `width` logical pixels wide.
+    pub fn takeWidth(scratch: *const Scratch, p: u32, width: f32, scale: f32) f32 {
+        return if (scratch.has_flow_widths) scratch.kept.items[p].takeWidth(width, scale) else width * scale;
     }
 
     /// Whether the paragraph at element `node` holds nothing that makes a
