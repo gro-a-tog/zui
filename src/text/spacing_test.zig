@@ -277,9 +277,12 @@ test "an indent longer than any window puts its line's glyphs out of sight, and 
             try testing.expect(@abs(record.rect.x) > 1e8);
             try testing.expect(std.math.sign(record.rect.x) == std.math.sign(@as(f32, length)));
         }
-        // The box around both keeps its near edge.
+        // The box around both keeps its near edge, and so does what the view
+        // draws, which a window cuts away where it is out of sight.
         const root = tape.nodes.items(.rect)[0];
         try testing.expectEqual(Rect{ .w = 100, .h = 32 }, root);
+        const bounds = window.core.scene.segments.items[0].bounds;
+        try testing.expect(bounds.x <= 0 and bounds.x + bounds.w >= 100);
     }
 }
 
