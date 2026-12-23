@@ -82,6 +82,17 @@ test "a first line takes the font, color and background its rules give, and a fi
     try testing.expectEqual(null, letter.look.color);
 }
 
+test "a first letter inherits what its paragraph computed, which is its parent (css-pseudo-4 §2.2)" {
+    var window = try open(
+        \\.lead { float: right; padding: 7px }
+        \\.lead::first-letter { float: inherit; padding: inherit }
+    );
+    defer window.deinit();
+    const letter = firstsOf(&window)[0].letter.?;
+    try testing.expectEqual(.right, letter.float);
+    try testing.expectEqual(geometry.Edges.all(7), letter.padding);
+}
+
 test "a block that starts with a paragraph hands its first line to that paragraph, and one that does not hands it to none" {
     var window = try open(
         \\.outer { display: block }
@@ -101,6 +112,73 @@ test "a block that starts with a paragraph hands its first line to that paragrap
     );
     defer flex.deinit();
     try testing.expectEqual(0, firstsOf(&flex).len);
+}
+
+/// A block that holds a box which the sheet hides, a box which it floats or
+/// not, and then a paragraph.
+const Preceded = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Preceded, ui: *Ui, _: Props) !void {
+        const block = ui.open(.{ .classes = outer });
+        defer ui.close(block);
+        ui.close(ui.open(.{ .display = .none }));
+        ui.close(ui.open(.{ .classes = lead, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } }));
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.write("A paragraph inside a block.", .{});
+    }
+};
+
+test "a block hands its first line past a hidden box and a float, and past no box in its flow" {
+    const sheets = [2][]const u8{
+        ".outer { display: block } .lead { float: left } .outer::first-line { color: #ff0000 }",
+        ".outer { display: block } .outer::first-line { color: #ff0000 }",
+    };
+    for (sheets, [2]usize{ 1, 0 }) |sheet, expected| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Preceded, .{}, .{ .sheet = sheet, .size = .{ .w = 400, .h = 300 } });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(expected, firstsOf(&window).len);
+    }
+}
+
+/// A block whose paragraph sets its own color, in a language, and then one in
+/// a box that a line holds.
+const Nested = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Nested, ui: *Ui, _: Props) !void {
+        const block = ui.open(.{ .classes = outer, .attributes = &.{.{ .name = .named("lang"), .value = "nl-BE" }} });
+        defer ui.close(block);
+        const p = ui.openParagraph(.{ .classes = lead }, .{});
+        defer ui.closeParagraph(p);
+        const atomic = ui.open(.{ .display = .inline_block });
+        defer ui.close(atomic);
+        const inner = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("ijs", .{});
+    }
+};
+
+test "the first line of a block is inside its paragraph, whose own values it goes over, and inside no box on that line (css-pseudo-4 §2.1.3, §2.2.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Nested, .{}, .{ .sheet =
+        \\.outer { display: block }
+        \\.outer::first-line { color: #ff0000 }
+        \\.outer::first-letter { background-color: #00ff00; font-weight: bold }
+        \\.lead { display: block; color: #0000ff }
+        \\.lead::first-letter { font-size: 40px }
+    , .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    const firsts = firstsOf(&window);
+    try testing.expectEqual(1, firsts.len);
+    try testing.expectEqual(Color.rgb(0xff0000), firsts[0].line.?.look.color.?);
+    // The letter of the paragraph is inside the block's, and inherits its font.
+    const letter = firsts[0].letter.?;
+    try testing.expectEqual(.bold, letter.look.weight.?);
+    try testing.expectEqual(40, letter.look.size.?);
+    try testing.expect(letter.has_digraph);
 }
 
 test "a hover on a block's first line restyles it with no body, and a sheet without the pseudo-elements leaves none" {
