@@ -2293,22 +2293,40 @@ noinline fn paintSubstituteDecor(
         const shadow_rect = appendShadow(&segment.records, rect, look, cast, false);
         drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
     };
-    if (try paintSubstitute(gpa, segment, tables, substitute, look, has_look, 0)) |under| {
+    const backgrounds = bare.effect.backgrounds;
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
+    const pieces = tables.pieces.items[substitute.first_piece..substitute.end_piece];
+    // A bottom layer that clips to a shape takes the color with it.
+    var plain = look;
+    if (backgrounds.len != 0 and backgrounds[backgrounds.len - 1].clip.isShape()) plain.background = .transparent;
+    if (try paintSubstitute(gpa, segment, tables, substitute, plain, has_look, 0)) |under| {
         drawn = if (drawn) |inside| hull(inside, under) else under;
     }
-    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
-    for (tables.pieces.items[substitute.first_piece..substitute.end_piece]) |piece| {
-        if (bare.gradient) |gradient| {
-            const stops: [2]style.Stop = .{ .{ .color = gradient.from }, .{ .color = gradient.to } };
-            const layer: style.Background = .{ .image = .{ .linear = .{ .angle = gradient.angle, .stops = &stops } } };
-            _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
-        }
-        var layer = bare.effect.backgrounds.len;
-        while (layer > 0) {
-            layer -= 1;
-            _ = try layers.appendPlaced(gpa, &segment.records, pictures, bare.effect.backgrounds[layer], rect, piece, .{});
-        }
+    if (bare.gradient) |gradient| for (pieces) |piece| {
+        const stops: [2]style.Stop = .{ .{ .color = gradient.from }, .{ .color = gradient.to } };
+        const layer: style.Background = .{ .image = .{ .linear = .{ .angle = gradient.angle, .stops = &stops } } };
+        _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
         drawn = if (drawn) |inside| hull(inside, piece) else piece;
+    };
+    var end = backgrounds.len;
+    while (end > 0) {
+        const layer = backgrounds[end - 1];
+        if (layer.clip.isShape()) {
+            var start = end - 1;
+            while (start > 0 and isSameShape(backgrounds[start - 1].clip, layer.clip)) start -= 1;
+            var colored = look;
+            if (end != backgrounds.len) colored.background = .transparent;
+            // The texts lie in the cells, so the layers need no piece each.
+            const painted = try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, .of(rect, .{}, .{}, .{}), backgrounds[start..end], rect, colored, .solid);
+            if (painted) |inked| drawn = if (drawn) |inside| hull(inside, inked) else inked;
+            end = start;
+            continue;
+        }
+        for (pieces) |piece| {
+            _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
+            drawn = if (drawn) |inside| hull(inside, piece) else piece;
+        }
+        end -= 1;
     }
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + room);
     if (bare.effect.outline) |outline| if (appendOutline(&segment.records, rect, look, outline)) |outer| {
