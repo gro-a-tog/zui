@@ -9,6 +9,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
+const text = @import("../../text.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const classes_compiled = @import("../classes.zig");
@@ -147,6 +148,48 @@ test "custom properties in a cycle are guaranteed-invalid (css-variables-1 examp
     try testing.expectEqual(style.Sizing.auto, a.width);
 }
 
+test "a declaration whose var() holds a `;` or a `!` outside a block is dropped (css-variables-1 §using-variables)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("bang"), .classes = classes(&.{"bang"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("semicolon"), .classes = classes(&.{"semicolon"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("important"), .classes = classes(&.{"important"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("block"), .classes = classes(&.{"block"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("dashes"), .classes = classes(&.{"dashes"}) }, .text = "a" },
+    } };
+    var window = try open(&root,
+        \\.bang { --a: #008000; --a: var(--b,!); color: var(--a) }
+        \\.semicolon { --a: #008000; color: #008000; color: var(--a,;) }
+        \\.important { --a: #008000; --a: var(--b, !important); color: var(--a) }
+        \\.block { --a: #008000; color: #ff0000; color: var(--a, (!) [;]) }
+        \\.dashes { --: #ff0000; color: var(--, #008000) }
+    );
+    defer window.deinit();
+    inline for (.{ "bang", "semicolon", "important", "block", "dashes" }) |name| {
+        errdefer std.debug.print("wrong color: {s}\n", .{name});
+        try testing.expectEqual(Color.rgb(0x008000), textColor(&window, .named(name)));
+    }
+}
+
+test "@supports takes a var() that a declaration may hold, and a custom property of any value (css-variables-1 §using-variables)" {
+    const holds = [_][]const u8{
+        "(color: var(--a,))",         "(color: var(--a, ))",  "(color: var(--a,/**/))", "(color: var(--a,/**/a))",
+        "(color: var(--a,(;)))",      "(color: var(--a , ))", "(--a: )",                "(--a:)",
+        "(--a: var(--b) !important)", "(--a: [!])",
+    };
+    const fails = [_][]const u8{
+        "(color: var(--a);)", "(--a: var(--b,!))", "(--a: var(--b,!important))", "(--a: var(--b) !important !important)",
+        "(--a: var(--b,;))",  "(--a: var(--b);)",  "(--: a)",                    "(color:)",
+    };
+    @setEvalBranchQuota(10_000);
+    inline for (holds ++ fails, 0..) |condition, i| {
+        const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) }, .text = "a" }} };
+        var window = try open(&root, "@supports " ++ condition ++ " { .a { color: #008000 } }");
+        defer window.deinit();
+        errdefer std.debug.print("wrong truth: {s}\n", .{condition});
+        try testing.expectEqual(i < holds.len, std.meta.eql(Color.rgb(0x008000), textColor(&window, .named("a"))));
+    }
+}
+
 test "the name a var() looks up may come from a var() (css-variables-1 example 10)" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } },
@@ -240,4 +283,60 @@ test "a class compiled in the compiler reads var() as css-variables-1's examples
     try testing.expectEqual(Edges.all(10), app.class("result").box.padding.?);
     try testing.expectEqual(Color.rgb(0x0000ff), app.class("header").text.color.?);
     try testing.expectEqual(7, app.class("cyclic").box.gap.?);
+}
+
+test "tokens that var() puts side by side stay apart, and an escaped name is a custom property (css-variables-1 §syntax)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("joined"), .classes = classes(&.{"joined"}) } },
+        .{ .box = .{ .id = .named("escaped"), .classes = classes(&.{"escaped"}) } },
+    } };
+    var window = try open(&root,
+        \\.joined { --a: orange; background-color: #000001; background-color: var(--a)red }
+        \\.escaped { -\2d a: #000002; background-color: var(--a) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Color.transparent, computed(&window, .named("joined")).background);
+    try testing.expectEqual(Color.rgb(0x000002), computed(&window, .named("escaped")).background);
+}
+
+test "a var() that gives only a CSS-wide keyword acts as the keyword (css-variables-1 §substitute-a-var)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inherit"), .classes = classes(&.{"inherit"}) } },
+        .{ .box = .{ .id = .named("initial"), .classes = classes(&.{"initial"}) } },
+        .{ .box = .{ .id = .named("custom"), .classes = classes(&.{"custom"}) } },
+        .{ .box = .{ .id = .named("dropped"), .classes = classes(&.{"dropped"}) } },
+    } };
+    var window = try open(&root,
+        \\.outer { --above: #000001; background-color: #000002 }
+        \\.inherit { background-color: var(--unknown, inherit) }
+        \\.initial { background-color: #000003; background-color: var(--unknown, initial) }
+        \\.custom { --above: var(--unknown, unset); background-color: var(--above, #000004) }
+        \\.dropped { --above: var(--unknown, initial); background-color: var(--above, #000005) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x000002), computed(&window, .named("inherit")).background);
+    try testing.expectEqual(Color.transparent, computed(&window, .named("initial")).background);
+    try testing.expectEqual(Color.rgb(0x000001), computed(&window, .named("custom")).background);
+    try testing.expectEqual(Color.rgb(0x000005), computed(&window, .named("dropped")).background);
+}
+
+test "the window tells its text stack the families and features that a var() names" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = classes(&.{"a"}) } },
+        .{ .box = .{ .classes = classes(&.{"b"}) } },
+    } };
+    var window = try open(&root,
+        \\:root { --family: Lato; --feature: "smcp" }
+        \\.a { font-family: var(--family), serif }
+        \\.b { font: 10px var(--family); font-feature-settings: var(--feature) }
+    );
+    defer window.deinit();
+    const resolver = &window.core.styles.?.resolver;
+    try testing.expect(!resolver.has_new_names);
+    const lists = resolver.named.?.lists.items;
+    try testing.expectEqual(2, lists.len);
+    try testing.expectEqualStrings("Lato", lists[0].entries[0].name);
+    try testing.expectEqual(text.Family.serif, lists[0].entries[1].generic);
+    try testing.expectEqual(1, lists[1].entries.len);
+    try testing.expectEqual(1, resolver.named.?.feature_lists.items.len);
 }

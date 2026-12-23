@@ -710,6 +710,24 @@ noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     try styles.restyleAll(core);
 }
 
+/// Tells the text stack each list of families and of features that a
+/// restyle read from custom properties, and lays out again when it learned
+/// one. Out of line, as it happens once for each list.
+noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const resolver = &core.styles.?.resolver;
+    resolver.has_new_names = false;
+    var has_learned = false;
+    for (resolver.named.?.lists.items) |list| {
+        if (try system.addFamily(core.gpa, list.family, list.entries)) has_learned = true;
+    }
+    for (resolver.named.?.feature_lists.items) |listed| {
+        if (try system.addFeatures(core.gpa, listed.list, listed.entries)) has_learned = true;
+    }
+    if (!has_learned) return;
+    core.relayoutText();
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+}
+
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
 inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
     if (@TypeOf(stages) != void) stages.mark(stage);
@@ -806,6 +824,7 @@ noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void
 /// that a window with no sheet pays only the check before the call.
 noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const styles = core.styles.?;
+    if (styles.resolver.has_new_names) try core.nameFonts(system);
     // The restyle styled such an element with the window's font, so the
     // frame lays out again with the element's own.
     if (styles.fonts.is_wanting) {

@@ -13,6 +13,7 @@ const tokenizer = @import("tokenizer.zig");
 const AtRule = Sheet.AtRule;
 const Range = Sheet.Range;
 const Token = tokenizer.Token;
+const values = @import("values.zig");
 const Tokenizer = tokenizer.Tokenizer;
 
 pub const Error = error{ParseCss};
@@ -220,6 +221,10 @@ const Parser = struct {
     sheet_start: u32 = 0,
     /// The first `!` the current declaration's value holds.
     bang: ?Token = null,
+    /// Whether the current declaration's value holds a `var()`, and the
+    /// first token that the arguments of one may not hold.
+    has_var: bool = false,
+    bad_argument: ?Token = null,
     /// Whether an error drops what the specification drops for it, where a
     /// strict parse fails. `diagnostics` is then the parser's own, and
     /// holds the error on its way to the production that drops for it.
@@ -408,7 +413,26 @@ const Parser = struct {
             .bad_url => return if (p.keeps_stray) {} else p.fail(.bad_url, token.loc),
             else => return,
         };
+        if (token.tag == .function and values.isVar(p.text(token))) return p.varArguments(span);
         try p.blockUntil(close, span);
+    }
+
+    /// The rest of a `var()`, whose arguments hold no `;` and no `!`
+    /// outside a block (css-variables-1 §using-variables).
+    fn varArguments(p: *Parser, span: *Span) Error!void {
+        p.has_var = true;
+        while (true) {
+            const token = try p.peek();
+            switch (token.tag) {
+                .semicolon => p.bad_argument = p.bad_argument orelse token,
+                .delim => if (p.text(token)[0] == '!') {
+                    p.bad_argument = p.bad_argument orelse token;
+                },
+                .r_paren, .eof, .r_brace => return p.blockUntil(.r_paren, span),
+                else => {},
+            }
+            try p.componentValue(span);
+        }
     }
 
     /// The rest of a simple block or a function, up to `close`, sections
@@ -944,6 +968,8 @@ const Parser = struct {
         // value may not hold either (CSS Syntax Level 3, section 7.2).
         var top_bang: ?Token = null;
         p.bang = null;
+        p.has_var = false;
+        p.bad_argument = null;
         while (true) {
             const token = try p.peek();
             switch (token.tag) {
@@ -977,10 +1003,11 @@ const Parser = struct {
         };
         if (!is_custom and has_block and has_other) return false;
         const known = property orelse return p.fail(.unknown_property, name_token.loc);
-        if (!is_custom) {
-            if (p.bang) |bang| return p.fail(.invalid_important, bang.loc);
-            if (range.len() == 0) return p.fail(.empty_value, name_token.loc);
-        } else if (top_bang) |bang| return p.fail(.invalid_important, bang.loc);
+        if (p.bad_argument) |argument| return p.fail(.invalid_substitution, argument.loc);
+        if (!is_custom and range.len() == 0) return p.fail(.empty_value, name_token.loc);
+        // A `var()` leaves the rest of the value to the element, which may
+        // hold a `!` inside a block, as a custom property's may.
+        if (if (is_custom or p.has_var) top_bang else p.bang) |bang| return p.fail(.invalid_important, bang.loc);
         _ = p.storage.declarations.append(.{ .property = known, .name = name_index, .value = range, .important = important });
         return true;
     }
@@ -1172,6 +1199,8 @@ test "text that is not valid CSS" {
     try expectFailure(.unknown_property, 1, 14, "@font-face { color: red }");
     try expectFailure(.invalid_important, 1, 17, ".a { color: red !ie }");
     try expectFailure(.empty_value, 1, 6, ".a { color: ; }");
+    try expectFailure(.invalid_substitution, 1, 21, ".a { color: var(--b,;) }");
+    try expectFailure(.invalid_substitution, 1, 19, ".a { --c: var(--b,!important) }");
     try expectFailure(.expected_selector, 1, 1, "{ color: red }");
     try expectFailure(.unknown_pseudo_class, 1, 3, "a:hovr { }");
     try expectFailure(.unexpected_token, 1, 2, "a'b' { }");

@@ -1841,8 +1841,10 @@ pub const Substitution = struct {
         };
         const first = arguments[0 .. comma orelse arguments.len];
         const name_range = try s.expand(first);
-        const name = customName(s.buffer[name_range.start..][0..name_range.len], s.source) orelse return error.Invalid;
-        return s.property(name) catch |err| switch (err) {
+        // Anything but a name, `--` among it, refers to the
+        // guaranteed-invalid value, which the fallback stands in for.
+        const value: Error!Range = if (customName(s.buffer[name_range.start..][0..name_range.len], s.source)) |name| s.property(name) else error.Invalid;
+        return value catch |err| switch (err) {
             error.Invalid => if (comma) |c| s.expand(trimmed(arguments[c + 1 ..])) else err,
             error.Context => err,
         };
@@ -1999,6 +2001,11 @@ pub const Test = struct {
 /// The arbitrary substitution functions of css-values-5 §substitution
 /// that `Substitution` replaces.
 const SubstitutionFunction = enum { @"var", @"if" };
+
+/// Whether a function token `raw`, its name and `(`, opens a `var()`.
+pub fn isVar(raw: []const u8) bool {
+    return substitutionOf(raw) == .@"var";
+}
 
 /// The substitution function a function token `raw`, its name and `(`,
 /// opens, or null for any other function.

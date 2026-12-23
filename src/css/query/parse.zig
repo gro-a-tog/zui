@@ -483,7 +483,9 @@ fn Parser(comptime Decider: type) type {
             const start = p.at;
             var last = p.end;
             while (last > start and p.tag(last - 1) == .whitespace) last -= 1;
-            if (last == start) return null;
+            // Only a custom property's value may be empty
+            // (css-variables-1 §defining-variables).
+            if (last == start and !std.mem.startsWith(u8, p.text(name), "--")) return null;
             p.at = p.end;
             return p.add(.{ .tag = .known, .data = .{ .known = p.decider.declaration(p.sheet, name, .{ .start = start, .end = last }) } });
         }

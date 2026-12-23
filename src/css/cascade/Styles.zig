@@ -3576,7 +3576,7 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
         // What an element declared itself rolls back to the sheet's
         // declarations below it.
         const is_attached = winner.rank.band == .attached;
-        const keyword = keywordOf(source, own.value.?) orelse {
+        const keyword = Customs.keywordOf(own.value.?, source) orelse {
             i += 1;
             continue;
         };
@@ -3666,13 +3666,6 @@ fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void 
 /// sheet of `rules`.
 fn stepsCustoms(rules: *const Rules, tape: *const Tape) bool {
     return rules.custom_applications.len != 0 or Tape.CustomValues.entriesOf(tape.customs).len != 0;
-}
-
-/// The CSS-wide keyword that `tokens`, which point into `source`, are
-/// alone, or null.
-fn keywordOf(source: []const u8, tokens: []const Token) ?Style.Value {
-    if (tokens.len != 1 or tokens[0].tag != .ident) return null;
-    return Style.Value.keyword(tokens[0].loc.slice(source));
 }
 
 /// Offers the custom properties that `element` declared with

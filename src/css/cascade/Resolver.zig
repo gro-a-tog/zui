@@ -12,6 +12,7 @@ const Sheet = @import("../Sheet.zig");
 const system_colors = @import("../system_colors.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
+const fonts = @import("../fonts.zig");
 const geometry = @import("../../geometry.zig");
 const Weight = @import("../../text.zig").Font.Weight;
 const registered = @import("../registered.zig");
@@ -43,6 +44,11 @@ templates: std.ArrayList(Template) = .empty,
 scratch: ?std.heap.ArenaAllocator = null,
 /// How many values were built from holes.
 filled: u64 = 0,
+/// The lists of families and of features that substituted values name,
+/// which no declaration of the sheet writes out.
+named: ?fonts.Found = null,
+/// Whether `named` may hold a list that the text stack was not told.
+has_new_names: bool = false,
 
 /// What a contextual value compiles into.
 pub const Template = union(enum) {
@@ -115,6 +121,7 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.forgetTemplates(gpa);
     resolver.templates.deinit(gpa);
     if (resolver.scratch) |arena| arena.deinit();
+    if (resolver.named) |*named| named.deinit();
     resolver.* = undefined;
 }
 
@@ -124,6 +131,9 @@ pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
     resolver.forgetTemplates(gpa);
+    if (resolver.named) |*named| named.deinit();
+    resolver.named = null;
+    resolver.has_new_names = false;
 }
 
 fn forgetTemplates(resolver: *Resolver, gpa: Allocator) void {
@@ -194,6 +204,9 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
         // What the custom properties brought may need more.
         needs = Rules.needsOf(tokens, source, contextual.property);
         needs.insert(.customs);
+        // A CSS-wide keyword alone acts as if it had been written
+        // (css-variables-1 §substitute-a-var).
+        if (Customs.keywordOf(tokens, source)) |keyword| return .{ .value = keyword };
     }
     const key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context, weight) };
     if (resolver.memo.get(key)) |outcome| return outcome;
@@ -334,6 +347,14 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
     defer parsed.deinit(gpa);
     var compiled = try classes.compile(gpa, &parsed);
     defer compiled.deinit(gpa);
+    if (has_substituted) switch (contextual.property) {
+        .font_family, .font_feature_settings, .font_variant_alternates => {
+            if (resolver.named == null) resolver.named = .init(gpa);
+            try fonts.find(&parsed, &resolver.named.?);
+            resolver.has_new_names = true;
+        },
+        else => {},
+    };
     const value = valueOf(compiled, contextual.property) orelse {
         if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
         const is_unmapped_value = for (compiled.unmapped) |unmapped| {
@@ -373,6 +394,8 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
 /// Writes `tokens`, which point into `source`, as `write` does the value
 /// of `property`. The color of `light-dark()` that the element's scheme
 /// picks is written in its place, with what it needs in turn put in place.
+/// An empty comment keeps apart two tokens that no source holds side by
+/// side (css-syntax-3 §9).
 fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, weight: Weight) std.Io.Writer.Error!bool {
     const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
     const is_font_percent = property == .font_size or property == .line_height;
@@ -380,6 +403,7 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
     while (i < tokens.len) : (i += 1) {
         const token = tokens[i];
         const raw = token.loc.slice(source);
+        if (i != 0 and tokens[i - 1].loc.end != token.loc.start) try writer.writeAll("/**/");
         switch (token.tag) {
             .dimension => if (css_values.Numeric.fromToken(token, source)) |numeric| {
                 if (numeric.unit.stage() == .restyle) {

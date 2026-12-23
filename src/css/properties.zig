@@ -34,6 +34,7 @@ pub const Name = enum(u16) {
 /// null when CSS defines no such property.
 pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
+    if (raw.len >= 2 and (raw[0] == '\\' or raw[1] == '\\') and isDashed(raw)) return .custom;
     if (raw.len >= 2 and raw[0] == '-') {
         // css-overflow-4 §4.2 keeps `-webkit-line-clamp` for the pages
         // that clamp with it, which zui reads as `line-clamp`.
@@ -57,6 +58,12 @@ pub fn lookup(raw: []const u8) ?Name {
         if (index == comptime indexOf(alias[0])) return @fromBackingInt(@as(u16, comptime indexOf(alias[1])));
     }
     return @fromBackingInt(@intCast(index));
+}
+
+/// Whether `raw` starts with two dashes once its escapes are decoded.
+fn isDashed(raw: []const u8) bool {
+    var it: tokenizer.CodePoints = .{ .raw = raw };
+    return it.next() == '-' and it.next() == '-';
 }
 
 /// The place of `name` in `names`, which holds it.
@@ -648,6 +655,9 @@ test lookup {
     try std.testing.expectEqualStrings("grid-template-areas", lookup("GRID-template-areas").?.text().?);
     try std.testing.expectEqualStrings("color", lookup("c\\6flor").?.text().?);
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
+    try std.testing.expectEqual(Name.custom, lookup("-\\2d accent"));
+    try std.testing.expectEqual(Name.custom, lookup("\\2d\\-accent"));
+    try std.testing.expectEqual(Name.vendor, lookup("-\\61 ccent"));
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
     try std.testing.expectEqual(null, lookup("colour"));
     try std.testing.expectEqualStrings("gap", lookup("grid-gap").?.text().?);

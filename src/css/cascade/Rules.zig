@@ -2543,8 +2543,17 @@ const SupportsDecider = struct {
     pub fn declaration(decider: *SupportsDecider, sheet: *const Sheet, name: u32, value: Sheet.Range) bool {
         const raw = sheet.tokenText(name);
         const property = properties.lookup(raw) orelse return false;
+        // A `;` or a `}` ends a declaration, and the value holds what is
+        // left of the parentheses.
+        var depth: usize = 0;
+        for (sheet.tokens[value.start..value.end]) |token| switch (token.tag) {
+            .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+            .r_paren, .r_bracket, .r_brace => depth = std.math.sub(usize, depth, 1) catch return false,
+            .semicolon => if (depth == 0) return false,
+            else => {},
+        };
         switch (property) {
-            .custom => return true,
+            .custom => return decider.parses(raw, if (value.len() == 0) "" else sheet.rangeText(value)),
             .vendor, .descriptor => return false,
             _ => {},
         }
@@ -2553,6 +2562,8 @@ const SupportsDecider = struct {
         if (properties.mapping(property) == null) return false;
         const tokens = sheet.tokens[value.start..value.end];
         if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
+        // Only an element decides what a `var()` stands for.
+        if (css_values.hasVar(tokens, sheet.source)) return decider.parses(raw, sheet.rangeText(value));
         return decider.compiles(raw, sheet.rangeText(value));
     }
 
@@ -2571,6 +2582,19 @@ const SupportsDecider = struct {
         };
         defer parsed.deinit(decider.gpa);
         return parsed.rules.len != 0 and parsed.rules[parsed.rules.len - 1].kind == .style;
+    }
+
+    /// Whether `name: value` is a declaration, whatever its value means.
+    fn parses(decider: *SupportsDecider, name: []const u8, value: []const u8) bool {
+        if (decider.failure != null) return false;
+        const source = std.mem.concatWithSentinel(decider.gpa, u8, &.{ ".s { ", name, ": ", value, " }" }, 0) catch return decider.fail();
+        defer decider.gpa.free(source);
+        var parsed = Sheet.parse(decider.gpa, source, null) catch |err| return switch (err) {
+            error.OutOfMemory => decider.fail(),
+            error.ParseCss => false,
+        };
+        defer parsed.deinit(decider.gpa);
+        return parsed.declarations.len == 1;
     }
 
     /// Whether `name: value` reads as a class's declaration that zui maps.
