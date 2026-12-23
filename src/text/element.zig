@@ -957,8 +957,9 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
         .text => @round((try system.fontMetrics(gpa, run.font, run.size * scale)).descent),
         .alphabetic => 0,
     };
+    const first = firstLineRun(tape, index, run);
     return .{
-        .over = if (trims_start) try overEdge(system, gpa, firstLineRun(tape, index, run), box.over, scale) else null,
+        .over = if (trims_start) try overEdge(system, gpa, first, box.over, scale) else null,
         .under = if (trims_end) under else null,
         .column_over = if (in_columns and box.trims_start) try overEdge(system, gpa, run, box.over, scale) else null,
         .column_under = if (in_columns and box.trims_end) under else null,
