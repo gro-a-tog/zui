@@ -615,7 +615,6 @@ pub fn run(
     const gpa = scratch.gpa;
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
-    const ends = nodes.items(.end);
     // A context with a `viewport` method, as one with a `baseline` method
     // tells where baselines lie, says what a `fixed` element is placed
     // against in a view mounted in another.
@@ -628,15 +627,7 @@ pub fn run(
     scratch.outs.clearRetainingCapacity();
     scratch.shifts.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
-    const has_rare_layout = tape.rare_layouts.items.len != 0;
-    for (scratch.records.items, 0..) |*record, i| {
-        // An element that makes no box has nothing to place, and is no
-        // containing block (css-display-3 §2.5).
-        if (has_rare_layout and record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
-        scratch.index.items[record.node] = @intCast(i);
-        if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
-        scratch.outs.appendAssumeCapacity(record.node);
-    }
+    indexRecords(scratch, tape);
 
     var size: geometry.Size = undefined;
     if (scratch.is_cut) {
@@ -653,13 +644,12 @@ pub fn run(
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| {
-            // The check is here and not in `placeOut`, whose own slice of the
-            // tape costs a box with nothing inside more than its place does.
-            if (isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
-                placeLeaf(scratch, tape, nodes, n, space)
-            else
-                try placeOut(.in_view, Error, scratch, tape, n, space, context, leafSize);
+        const outs = scratch.outs.items;
+        var at = placeLeaves(scratch, tape, outs, space);
+        while (at < outs.len) {
+            try placeOut(.in_view, Error, scratch, tape, outs[at], space, context, leafSize);
+            at += 1;
+            at += placeLeaves(scratch, tape, outs[at..], space);
         }
         try hideCutAway(scratch, tape);
     }
@@ -672,6 +662,35 @@ pub fn run(
     if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
     if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, kept);
     return size;
+}
+
+/// Writes which record each element has, and gathers into `outs` those out of
+/// flow. Out of line, since `run` holds too much in registers for a loop over
+/// every box to run well in it.
+noinline fn indexRecords(scratch: *Scratch, tape: *const Tape) void {
+    const ends = tape.nodes.items(.end);
+    const index = scratch.index.items;
+    const has_rare_layout = tape.rare_layouts.items.len != 0;
+    for (scratch.records.items, 0..) |*record, i| {
+        // An element that makes no box has nothing to place, and is no
+        // containing block (css-display-3 §2.5).
+        if (has_rare_layout and record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
+        index[record.node] = @intCast(i);
+        if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
+        scratch.outs.appendAssumeCapacity(record.node);
+    }
+}
+
+/// Places the elements of `outs` up to the first that needs a layout, which
+/// `placeOut` gives it, and returns how many it placed. Out of line, as
+/// `indexRecords` is.
+noinline fn placeLeaves(scratch: *const Scratch, tape: *Tape, outs: []const u32, space: layout.Space) usize {
+    const nodes = tape.nodes.slice();
+    for (outs, 0..) |n, placed| {
+        if (!isPlainLeaf(tape, nodes, n) or scratch.recordOf(n).?.position == .anchored) return placed;
+        placeLeaf(scratch, tape, nodes, n, space);
+    }
+    return outs.len;
 }
 
 /// Lays out a tape with columns: what is in flow, which is cut before what is
