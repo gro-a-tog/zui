@@ -1001,7 +1001,9 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leadi
 }
 
 /// Whether the containing block of element `n`, which is out of flow by
-/// `position`, reads from right to left.
+/// `position`, reads from right to left. Only a box with both insets across
+/// asks, since the walk to its containing block costs each box about thirty
+/// instructions.
 inline fn isContainerReversed(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) bool {
     if (tape.inherited.items.len == 0) return tape.isRightToLeft(0);
     return tape.isRightToLeft(containerAround(scratch, tape, n, position) orelse 0);
@@ -1131,7 +1133,7 @@ fn placeOut(
     var static = (if (across_static or down_static) lineStatic(scratch, tape, n, outer.w, space) else null) orelse
         staticPosition(scratch, tape, n, parent, content, outer, across_static, down_static);
     if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
-    const x = cb.x + placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, isContainerReversed(scratch, tape, n, record.position));
+    const x = cb.x + placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
     const y = cb.y + placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
@@ -1346,7 +1348,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
         lineStatic(scratch, tape, n, w, space) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
-    const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, isContainerReversed(scratch, tape, n, record.position));
+    const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
     const y = cb.y + placeAlong(cb.h, top, bottom, h, 0, 0, static.y - cb.y, false, false);
     const scale = space.scale;
     const low_x = @round(x * scale) / scale;
