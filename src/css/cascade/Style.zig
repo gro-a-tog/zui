@@ -42,7 +42,7 @@ const style_size = 368;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(
-        "css.cascade.Style is {d} bytes, and style_size in src/css/cascade/Style.zig records {d}. Keep a group that most elements leave unset out of line (docs/research/css-engine.md, \"How zui stores them\"). If the size must change, set style_size to {d} in the commit that changes it, and say why in its message.",
+        "css.cascade.Style is {d} bytes, and style_size in src/css/cascade/Style.zig records {d}. Keep a group that most elements leave unset out of line, since a feature costs nothing where it is not used (AGENTS.md, \"Speed is the point\"). If the size must change, set style_size to {d} in the commit that changes it, and say why in its message.",
         .{ @sizeOf(Style), style_size, @sizeOf(Style) },
     ));
 }

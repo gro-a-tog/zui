@@ -54,20 +54,17 @@ clock, so a loaded machine takes the same picture as an idle one:
 - The caret does not blink: GTK's `gtk-cursor-blink` is off, so a focused
   field shows it as zui's window does at the time of its first frame.
 
-`.audit/probes/reftest-clock/README.md` names the places WebKit read the
-wall clock before, in WebKitGTK's source, and shows the pages failing
-under load without this.
+Without this, WebKit reads the wall clock, and pages fail under load.
 
 `ZUI_REFTEST_LAG=<ms>` in the environment makes the harness as slow as a
 busy machine on purpose: it sends the release of a click or of a key that
 long of the wall clock after the press, and begins each `wait` half that
-long after the step before has ended. The pictures stay the same, which
-`.audit/probes/reftest-clock/same-pictures.sh` checks.
+long after the step before has ended. The pictures stay the same.
 
 The view sits in an offscreen window, but GTK still needs a display. The
-script runs only as a client of the isolated compositor of the `verify-zui`
-skill, and refuses any other display, so that it never reaches the owner's
-desktop.
+script runs only as a client of the isolated compositor of
+`tools/compositor/`, and refuses any other display, so that it never
+reaches the user's desktop.
 """
 
 import os
@@ -195,7 +192,7 @@ def refuse_foreign_display():
     if not isolated or not os.path.exists(socket):
         sys.exit(
             "reference.py: refusing to run outside the isolated compositor; "
-            "start it with .claude/skills/verify-zui/scripts/compositor.sh "
+            "start it with tools/compositor/compositor.sh "
             "or run `zig build reftest`"
         )
 

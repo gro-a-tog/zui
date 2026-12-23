@@ -136,7 +136,7 @@ cd bench/web/electron && npm ci
 
 npm 11.20 installed the package without running its install script, so the Electron binary was missing. If `node_modules/electron/dist/electron` does not exist after `npm ci`, run `node node_modules/electron/install.js` there.
 
-Tauri needs Rust 1.92 or newer and the WebKitGTK 4.1 development files. It was built with Rust 1.100.0 and WebKitGTK 2.54. On the owner's machine Rust 1.100.0 lives in `~/opt/rust-1.100.0/toolchain/bin`, and `run-web.sh` puts that directory first on `PATH`. `RUST_BIN` names another. `run-web.sh` builds it with `cargo build --release` before the rounds, because the app holds the pages in its binary and an old build would time old pages.
+Tauri needs Rust 1.92 or newer and the WebKitGTK 4.1 development files. It was built with Rust 1.100.0 and WebKitGTK 2.54. On the maintainer's machine Rust 1.100.0 lives in `~/opt/rust-1.100.0/toolchain/bin`, and `run-web.sh` puts that directory first on `PATH`. `RUST_BIN` names another. `run-web.sh` builds it with `cargo build --release` before the rounds, because the app holds the pages in its binary and an old build would time old pages.
 
 ### Run
 
@@ -147,7 +147,7 @@ bench/web/summarize.py <runs.jsonl
 
 `run-web.sh [rounds] [frames|startup|idle|all]` takes 5 rounds and `all` by default. `frames` runs every configuration of `scenes.md` and the table once per round on each side, zui's with `zui-bench` as `run.sh` does, and reverses the order of the sides each round. The grid also runs on a fourth side, `tauri-ipc`, which the next section but one describes. `startup` opens the grid pages and the table on each web side, and zui's and gpui's window of each of those scenes, once per round, and measures the time from the launch to the first frame of the scene on screen and the memory of the app's processes once the scene is up. `idle` opens the same apps, all of a round at once, each in a compositor of its own, and counts the wakeups and the CPU time of their threads over one minute in which nothing changes. It prints `uptime` on stderr before and after, and one JSON line per run on stdout.
 
-Every window opens inside the isolated compositor of the `verify-zui` skill, one compositor to a run. What each session left, the compositor's log, what the app printed, and a screenshot of each startup scene, is under `WEB_BENCH_STATE`, `.verify/web-bench/<time>` by default.
+Every window opens inside an isolated compositor, `tools/compositor/compositor.sh`, one compositor to a run. What each session left, the compositor's log, what the app printed, and a screenshot of each startup scene, is under `WEB_BENCH_STATE`, `.verify/web-bench/<time>` by default.
 
 `bench/summarize.py` reads the lines of `run.sh` only. `web/summarize.py` reads those of `run-web.sh`: a table of the frames with the ratio of each web side to zui, where a value above 1 means zui is faster, a table of the start-up time, the memory and the idle cost of each app, and a table of the ratio of each other app's median to zui's on each of those measures.
 
