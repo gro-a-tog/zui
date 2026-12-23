@@ -1437,6 +1437,23 @@ const Walk = struct {
         }
     }
 
+    /// How far the margin of a box inside `previous` moved `c`, where that box
+    /// is in a later column than `column`, in which `previous` ends. It is in
+    /// a parallel flow, which `c` does not follow (css-break-3 §3).
+    fn tailLift(walk: *const Walk, c: u32, previous: ?u32, column: u32) f32 {
+        const last = previous orelse return 0;
+        const gap = walk.rects[c].y - walk.rects[last].y - walk.rects[last].h;
+        const own = @max(walk.marginOf(last, .bottom), walk.topMargin(c));
+        if (gap <= own + tolerance) return 0;
+        var at = last;
+        while (walk.edgeChild(at, .last)) |child| {
+            if (walk.cutOf().places.items[child].first > column) return gap - own;
+            if (walk.kinds[child] != .box) break;
+            at = child;
+        }
+        return 0;
+    }
+
     /// Whether the first thing in the flow of `c` is an element that spans the
     /// columns, so that none of `c` stands above it.
     fn startsWithSpan(walk: *const Walk, c: u32) bool {
@@ -1523,7 +1540,7 @@ const Walk = struct {
                 };
             }
             var top = rect.y + cursor.shift;
-            if (!walk.state.is_whole) top -= walk.spanLift(c, previous);
+            if (!walk.state.is_whole) top -= walk.spanLift(c, previous) + walk.tailLift(c, previous, cursor.column);
             var column = cursor.column;
             var is_fresh = false;
             if (walk.state.is_after_span and cursor.has_content and cursor.natural + cursor.shift <= walk.startOf(column) + tolerance) {
@@ -3594,6 +3611,13 @@ test "a box out of flow whose containing block is around the columns stands whol
     try expectCut(&.{ &.{.{ 0, 0, 200, 10 }}, &.{.{ 0, 10, 50, 100 }}, &.{.{ 0, 10, 100, 20 }} }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{ wide, out, .high(20) }));
 }
 
+test "nothing between a box that spans the columns and their container contains what is out of flow in it, css-multicol-1 §6.1" {
+    const out: Tree = .{ .box = .{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } }, .width = .{ .fixed = 30 }, .height = .{ .fixed = 5 } } };
+    const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{out});
+    const around: Tree = .{ .box = .{ .display = .block, .position = .relative }, .of = &.{wide} };
+    try expectCut(&.{ &.{ .{ 0, 0, 100, 10 }, .{ 100, 0, 100, 10 } }, &.{ .{ 100, 10, 100, 0 }, .{ 0, 20, 100, 0 } }, &.{.{ 0, 10, 200, 10 }}, &.{.{ 0, 0, 30, 5 }} }, .block(.{}, &two, &.{ .high(20), around }));
+}
+
 test "balanced columns grow until what is out of flow ends in one of them" {
     const out: Tree = .{ .box = .{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 } }, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
     const around: Tree = .{ .box = .{ .display = .block, .position = .relative }, .of = &.{out} };
@@ -3620,6 +3644,25 @@ test "a box inside a scroll container spans no columns outside it, css-multicol-
     const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{});
     const clipping: Tree = .{ .box = .{ .display = .block, .clip = true }, .of = &.{wide} };
     try expectCut(&.{ &.{.{ 0, 0, 100, 10 }}, &.{.{ 0, 0, 100, 10 }} }, .block(.{}, &two, &.{clipping}));
+}
+
+test "a margin in what goes past the end of a box does not move the box under it" {
+    const last: Tree = .{ .box = .{ .display = .flow_root, .margin = .{ .bottom = .{ .fixed = 30 } } } };
+    const none_high: Tree = .{ .box = .{ .display = .block, .max_height = .{ .fixed = 0 } }, .of = &.{ .high(50), last } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 0 }},
+        &.{ .{ 0, 0, 100, 40 }, .{ 100, 0, 100, 10 } },
+        &.{.{ 100, 10, 100, 0 }},
+        &.{ .{ 0, 0, 100, 40 }, .{ 100, 0, 100, 20 } },
+    }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{ none_high, .high(60) }));
+}
+
+test "no margin goes through a box that spans the columns, css-multicol-1 §6.1" {
+    const inner: Tree = .{ .box = .{ .display = .block, .height = .{ .fixed = 10 }, .margin = .{ .top = .{ .fixed = 5 }, .bottom = .{ .fixed = 5 } } } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 200, 20 }},
+        &.{.{ 0, 5, 200, 10 }},
+    }, .block(.{}, &two, &.{.block(.{}, &spanning, &.{inner})}));
 }
 
 test "a first child breaks from the top of its box only under a float that it clears, css-break-3 §4.1" {
@@ -3889,7 +3932,8 @@ test "the marker of a list item stands in the column of the item's first line, c
         if (Tape.generatedOf(nodes, @intCast(n)) == .marker) break @intCast(n);
     } else return error.TestUnexpectedResult;
     const rects = nodes.items(.rect);
-    try testing.expectEqual(Point{ .x = 0, .y = 45 }, Point{ .x = rects[nodes.items(.parent)[marker]].x, .y = rects[nodes.items(.parent)[marker]].y });
+    // The first box in the item stands in the first column.
+    try testing.expectEqual(Point{ .x = 0, .y = 45 }, Point{ .x = rects[marker + 2].x, .y = rects[marker + 2].y });
     try testing.expectEqual(Point{ .x = 100, .y = 0 }, Point{ .x = rects[marker].x + rects[marker].w, .y = rects[marker].y });
     // The bullet is painted before the item's content there as well.
     const run = tape.texts.items[nodes.items(.payload)[marker + 1]];

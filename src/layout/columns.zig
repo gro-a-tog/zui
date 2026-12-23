@@ -107,6 +107,9 @@ const Role = struct {
     container: u32 = none,
     /// The container whose columns it spans.
     spanned: u32 = none,
+    /// What its record says for as long as layout does not run, where it
+    /// spans columns.
+    declared: struct { clear: style.Clear = .none, display: style.Display = .block } = .{},
 };
 
 /// How much further down a float goes than the flow puts it, so that what is
@@ -196,6 +199,12 @@ pub const Scratch = struct {
     pub fn spannedBy(scratch: *const Scratch, record: *const Tape.RareLayout) ?u32 {
         const spanned = scratch.roleOf(record).spanned;
         return if (spanned == none) null else spanned;
+    }
+
+    /// Whether the element of `record` is the container `spanned`, which
+    /// `spannedBy` gave.
+    pub fn isSpanned(scratch: *const Scratch, record: *const Tape.RareLayout, spanned: u32) bool {
+        return scratch.roleOf(record).container == spanned;
     }
 
     /// The width that the element of `record`, whose content box starts at
@@ -354,9 +363,13 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
             const around = &tape.rare_layouts.items[i];
             const found = scratch.roleOf(around).container;
             if (found != none) {
-                scratch.roles.items[record.lengths].spanned = found;
-                // No float of the columns above it is beside it.
+                const role = &scratch.roles.items[record.lengths];
+                role.spanned = found;
+                role.declared = .{ .clear = record.clear, .display = record.display };
+                // No float of the columns above it is beside it, and it
+                // starts a block formatting context (css-multicol-1 §6.1).
                 record.clear = .both;
+                if (record.display == .block) record.display = .flow_root;
                 break;
             }
             if (around.display == .contents) continue;
@@ -370,6 +383,18 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         }
     }
     return scratch;
+}
+
+/// Gives each element that spans columns the record that it had before
+/// `prepare`.
+pub fn restore(tape: *Tape) void {
+    const scratch = tape.columnScratch().?;
+    for (tape.rare_layouts.items) |*record| {
+        if (scratch.spannedBy(record) == null) continue;
+        const declared = scratch.roleOf(record).declared;
+        record.clear = declared.clear;
+        record.display = declared.display;
+    }
 }
 
 /// What element `n` declares of its position, from the records alone, which

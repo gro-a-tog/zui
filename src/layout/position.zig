@@ -401,6 +401,7 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 /// css-transforms-1 §2). Null for the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     const parents = tape.nodes.items(.parent);
+    if (tape.columnScratch() != null) return containerPastSpans(scratch, tape, n, position);
     if (tape.declaredTransforms().len == 0) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
     if (n == 0) return null;
     var at = parents[n];
@@ -408,6 +409,26 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
         if (position == .absolute and scratch.positionOf(at) != .static) return at;
         if (isTransformContainer(tape, at)) return at;
         if (at == 0) return null;
+    }
+}
+
+/// `containerAround` in a tape with columns. The containing block of an
+/// element that spans the columns is their container (css-multicol-1 §6.1),
+/// so what stands between the two contains nothing of the element.
+noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
+    if (n == 0) return null;
+    const columns = tape.columnScratch().?;
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (true) {
+        if (position == .absolute and scratch.positionOf(at) != .static) return at;
+        if (isTransformContainer(tape, at)) return at;
+        if (at == 0) return null;
+        const spanned = columns.spannedBy(&rareLayoutOf(tape, at));
+        at = parents[at];
+        if (spanned) |container| while (!columns.isSpanned(&rareLayoutOf(tape, at), container)) {
+            at = parents[at];
+        };
     }
 }
 

@@ -329,6 +329,7 @@ fn runColumns(
         if (tape.declaredPositions().len == 0) try css_fragments.cutFlow(tape, space.scale, &.{});
         if (columns.is_changed and !columns.is_last) continue;
         try css_fragments.finish(tape, space.scale);
+        css_columns.restore(tape);
         return size;
     }
 }
