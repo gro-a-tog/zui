@@ -5,28 +5,28 @@
     .minimum_zig_version = "0.18.0-dev.1300+5f414f449",
     .dependencies = .{
         .glslang_zig = .{
-            .url = "git+https://github.com/gro-a-tog/glslang_zig#7b34bef0061459bdae5ad1f62bd618ba21c40de5",
+            .url = "git+https://github.com/gro-a-tog/glslang_zig#aaf4380f66a57646792fd85ebfa31cf67241d5fc",
             .hash = "glslang-1.0.1+1.4.309-bXcqxn7aKwBba4vxlh7jsj9apCpiMsag-OdZcz9BdpHy",
         },
         .inter = .{
-            .url = "git+https://github.com/gro-a-tog/inter#1a9dadce88ab9c10742cdd0581982bb763840d94",
+            .url = "git+https://github.com/gro-a-tog/inter#0dd02d6392c6eba8956b6c15ae43dbeb4974962a",
             .hash = "inter-4.1.0-blojAzpiGwDdrRru-iH_Xyawvox5RgKAISpGdsxCYNtK",
         },
         .uucode = .{
-            .url = "git+https://github.com/gro-a-tog/uucode#427088f7497a9fcac4d9352e26c7f33d8bdaf04a",
-            .hash = "uucode-0.2.0-ZZjBPoiFVgBK_fCvAJopMms43H3ZtDsI4wxHxt3m08Xi",
+            .url = "git+https://github.com/gro-a-tog/uucode#841d44f27185d05e82efc6f404b449c34849fdfa",
+            .hash = "uucode-0.2.0-ZZjBPriHVgDqPj0kIZ9kZP5jkPZP5SrSl7U1NRnJCRgv",
         },
         .wayland = .{
-            .url = "git+https://github.com/gro-a-tog/zig-wayland#5e258c18f2e85d761a4a3aaf8b50d93ea803088d",
+            .url = "git+https://github.com/gro-a-tog/zig-wayland#d0d8379283a713c5bd61b37f2276280f5e61f54a",
             .hash = "wayland-0.5.0-dev-lQa1knnQAQCrfmVHfLzTR-vjub_NAvdLUeO9Q3UXhR58",
         },
         .xkbcommon = .{
-            .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#b79704d117841978baa52ebec60e56a32a803565",
+            .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#623cb739124cbdbef40ba1a7a352dc2b4cf0674d",
             .hash = "xkbcommon-0.4.0-dev-VDqIe0LJAQBTA3CDit2OyPrJtR2pMhHo2qcMYKZTFY1A",
         },
         .zigimg = .{
-            .url = "git+https://github.com/gro-a-tog/zigimg#44ef7728348d8ad62bad0cb05b614871d8e6e71d",
-            .hash = "zigimg-0.1.0-8_eo2vpuQgDkfFceTDQ7ENRRNz_82b5rFdrTe-VysIIj",
+            .url = "git+https://github.com/gro-a-tog/zigimg#513eec5cacc359988dbf949e0e35b0af100ee759",
+            .hash = "zigimg-0.1.0-8_eo2sRyQgCOZYEgpT1PaNn_occF-y-HGsdyiHIye0o3",
         },
         // Tracy's profiler client, built in with `-Dtracy` and fetched only
         // then. The owner's engine takes the same release, so that one
@@ -42,35 +42,35 @@
         // of a package in a build, so this is the commit that zig-ffmpeg
         // and matrix-sdk's SQLite bindings fetch too.
         .translate_c = .{
-            .url = "git+https://github.com/gro-a-tog/translate-c#bf824603bc25a9879913ab1d2571c3dd8053bad0",
-            .hash = "translate_c-3.0.0-dev.2-Q_BUWqN_BwAf71eh0P1I1HW7KAgvCTwTjwbl4-oKQLdc",
+            .url = "git+https://github.com/gro-a-tog/translate-c#b31e8bf4a8a96f1d94f381afbaaf9bc89d6881d1",
+            .hash = "translate_c-3.0.0-dev.2-Q_BUWl-EBwC8c2qv2dhavG4I-HFa1OGyd5DH_C2dTTPY",
         },
         .svg2tvg = .{
-            .url = "git+https://github.com/gro-a-tog/svg2tvg#cf3eb4ebb8502c3b8cd55c0bfb20c27ed1af5798",
-            .hash = "svg2tvg-0.0.0-3iq7BWouBwDOJossaTIT5-dthEL6ecOFQnixl0LsTmbK",
+            .url = "git+https://github.com/gro-a-tog/svg2tvg#b742130396d778da72c729476ec1a293eb93501c",
+            .hash = "svg2tvg-0.0.0-3iq7BWYuBwDQs-c6ZlYqP6fqAsA5OrxK6LwO982wu57H",
         },
         // The XML reader of the CSS reference tests' XHTML pages, which
         // only `zig build wpt` takes. The head of the fork's branch
         // zig-master, which builds with 0.18.0-dev.1727.
         .xml = .{
-            .url = "git+https://github.com/gro-a-tog/xml#ae69935186a5a3128e61be92fb8575f8969123b3",
-            .hash = "xml-0.2.0-cafefOs6AgCRo90etN3KjOpHekhM4Sw7GUZU7FCtTtrV",
+            .url = "git+https://github.com/gro-a-tog/xml#b109b94ddb62bd4ee2e840671827d0f27e73c407",
+            .hash = "xml-0.2.0-cafefIA8AgCLSScsUy7GiwVj6q0sb5atzmtiad0VD0pu",
             .lazy = true,
         },
         // The Zig bindings of FFmpeg, which fetch the build of FFmpeg and
         // decode what `zui.video` plays. Only `-Dvideo` fetches them, so a
         // program that plays no video fetches and links nothing of FFmpeg.
         .ffmpeg = .{
-            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#9e7fe3b961506c2f51bd934b7c717a64a2402def",
-            .hash = "zig_ffmpeg-0.1.0-ewpkJS2xAgBhTx8qf1ENUq_wg-0JF74nNle2NVApTnDb",
+            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#0b47c566db239c9ba0d4d2d3335f5193d8ff26e4",
+            .hash = "zig_ffmpeg-0.1.0-ewpkJSqpAgDZpr7YQCRJLxUDZywGlEmRdbQoP9ade5r0",
             .lazy = true,
         },
         // The hyphenation patterns that `hyphens: auto` breaks words by.
         // `-Dhyphenation` names the languages a program embeds, and a
         // program that names none fetches and links nothing of it.
         .hyphenz = .{
-            .url = "git+https://github.com/gro-a-tog/hyphenz#28fba554936fde92b18cd6a96a1f22d050129570",
-            .hash = "hyphenz-0.1.0-txp5TozQaQCyC0PVbtYu7qUdFLKi8PAyOsvBYgXHBL2z",
+            .url = "git+https://github.com/gro-a-tog/hyphenz#98acdb674f973580b5722189216156d19a573fde",
+            .hash = "hyphenz-0.1.0-txp5Ti_eaQD8pRk11bWAmnU4NgoISd9d_MuMr85eQ-c6",
             .lazy = true,
         },
     },
