@@ -342,7 +342,8 @@ pub const Table = struct {
     border_spacing: style.BorderSpacing = .{},
     caption_side: ?style.CaptionSide = null,
     empty_cells: ?style.EmptyCells = null,
-    /// The columns and the breaks, which few elements set, out of line.
+    /// The columns and the breaks, which few elements set, out of line. A
+    /// style that has them has `lengths` too, which every element looks for.
     columns: ?*const Columns = null,
 };
 
@@ -487,6 +488,7 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
         made.* = group;
         break :made made;
     };
+    if (name == .columns and made != null and s.lengths == null) s.lengths = &.{};
     if (comptime parentOf(name)) |parent| {
         if (made == null and !s.hasRare(parent)) return;
         var holder = s.rare(parent).*;
@@ -1345,6 +1347,7 @@ pub const agent: Style = .{};
 /// zui's default in place of `inline`.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show, .columns = &.{ .orphans = 2, .widows = 2 } },
+    .lengths = &.{},
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .scrollbars = &.{ .scrollbar_color = .{} } },
     .text_spacing = &Spacing.initial,
     .direction = .row,
@@ -2201,10 +2204,10 @@ pub noinline fn markCalcSize(s: *Style, arena: Allocator, property: Property) Al
 }
 
 /// Gives this style `lengths`, written into `arena`, or none when every
-/// part of it is zero.
+/// part of it is zero and the style has no columns.
 fn setLengths(s: *Style, arena: Allocator, lengths: style.Lengths) Allocator.Error!void {
     if (std.meta.eql(lengths, style.Lengths{})) {
-        s.lengths = null;
+        s.lengths = if (s.hasRare(.columns)) &.{} else null;
         return;
     }
     if (s.lengths) |found| if (std.meta.eql(found.*, lengths)) return;
@@ -2481,11 +2484,12 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// fields, with the insets of `placement`, or null for none.
 fn recordLengths(s: *const Style, placement: *const Placement) ?style.Lengths {
     const inset = placement.offsets();
-    const columns = if (s.table) |table| table.columns else null;
-    if (s.lengths == null and columns == null and std.meta.eql(inset, geometry.Edges{})) return null;
+    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{})) return null;
     var result: style.Lengths = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
-    if (columns) |found| result.columns = found.declared(s.column_gap, s.row_gap);
+    if (s.table) |table| if (table.columns) |columns| {
+        result.columns = columns.declared(s.column_gap, s.row_gap);
+    };
     return result;
 }
 
@@ -2525,7 +2529,7 @@ pub fn nextRecords(
     if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
         gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
-    var flexbox: Tape.RareLayout = .{
+    const flexbox: Tape.RareLayout = .{
         .node = node,
         .display = s.display.box(),
         .reverse = s.reverse,
@@ -2560,13 +2564,13 @@ pub fn nextRecords(
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
     const lengths = s.recordLengths(placement);
-    // A container of columns starts a formatting context, as `Tape` has it.
-    if (lengths) |found| if (flexbox.display == .block and found.columns.isContainer()) {
-        flexbox.display = .flow_root;
-    };
     if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node })) {
         result.flexbox = flexbox;
-        if (lengths) |found| result.lengths = try Records.copyOne(arena, found);
+        if (lengths) |found| {
+            result.lengths = try Records.copyOne(arena, found);
+            // A container of columns starts a formatting context, as `Tape` has it.
+            if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
+        }
     }
 
     var record: Tape.Grid = .{
