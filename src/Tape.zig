@@ -1877,11 +1877,9 @@ pub const LayoutScratch = struct {
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
     /// looks only on a tape that has one.
     has_natural_width: bool = false,
-    /// Whether a rare layout record lays its content out in columns.
-    has_columns: bool = false,
-    /// Written by layout: 1 while the passes lay a tape with columns out, and
-    /// 0 otherwise.
-    columns_running: u32 = 0,
+    /// Whether a rare layout record lays its content out in columns, and
+    /// whether the passes lay the tape out now, which layout writes.
+    columns_use: ColumnsUse = .none,
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
@@ -1924,6 +1922,10 @@ pub const LayoutScratch = struct {
 
     /// A flex item and its largest main size.
     pub const ContentMaximum = struct { node: u32, size: f32 };
+
+    /// What a tape does with columns. A number, so that layout asks for grids
+    /// and columns in one test.
+    pub const ColumnsUse = enum(u32) { none, declared, running };
 
     /// The rare layout record of a picture, and what it and its element
     /// declared.
@@ -2018,7 +2020,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
-        scratch.has_columns = false;
+        scratch.columns_use = .none;
     }
     // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
@@ -2050,14 +2052,14 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
 noinline fn markColumns(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator.Error!void {
     if (record.display == .block) record.display = .flow_root;
     try tape.markTable(gpa);
-    tape.layout_scratch.?.has_columns = true;
+    tape.layout_scratch.?.columns_use = .declared;
 }
 
 /// What layout and paint keep for the columns of the tape, or null for a
 /// tape that has none.
 pub fn columnScratch(tape: *const Tape) ?*css_columns.Scratch {
     const scratch = tape.layout_scratch orelse return null;
-    if (!scratch.has_columns or tape.rare_layouts.items.len == 0) return null;
+    if (scratch.columns_use == .none or tape.rare_layouts.items.len == 0) return null;
     return scratch.columns;
 }
 

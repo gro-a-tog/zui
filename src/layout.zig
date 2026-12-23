@@ -272,9 +272,13 @@ inline fn runWith(
     // lays out by passes that look for them. Any other tape pays one test here
     // and runs passes that never look.
     if (tape.layout_scratch) |scratch| {
-        if (positioned and scratch.has_columns and tape.rare_layouts.items.len != 0) {
+        // Grids and columns share a test, so that the others pay for one.
+        if ((tape.grids.items.len | @backingInt(scratch.columns_use)) != 0) {
             @branchHint(.unlikely);
-            return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
+            if (positioned and scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
+            if (tape.declaredParagraphs().len != 0) return @call(.never_inline, runParagraphs, .{ positioned, Error, tape, space, context, leafSize });
+            if (positioned and tape.declaredPositions().len != 0) return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
+            if (isGridded(tape)) return runScratch(positioned, true, Error, tape, space, context, leafSize);
         }
         if (tape.declaredParagraphs().len != 0) {
             @branchHint(.unlikely);
@@ -283,10 +287,6 @@ inline fn runWith(
         if (positioned and tape.declaredPositions().len != 0) {
             @branchHint(.unlikely);
             return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
-        }
-        if (isGridded(tape)) {
-            @branchHint(.unlikely);
-            return runScratch(positioned, true, Error, tape, space, context, leafSize);
         }
         if (tape.rare_layouts.items.len != 0) {
             @branchHint(.unlikely);
@@ -307,7 +307,7 @@ inline fn runWith(
 /// Whether the passes of `tape`, which has scratch, are those that look for
 /// grids. They alone look for columns too, so that the others pay for neither.
 inline fn isGridded(tape: *const Tape) bool {
-    return (tape.grids.items.len | tape.layout_scratch.?.columns_running) != 0;
+    return tape.grids.items.len != 0 or tape.layout_scratch.?.columns_use == .running;
 }
 
 /// `run` for a tape that lays an element's content out in columns: as one
@@ -324,10 +324,10 @@ fn runColumns(
     defer css_columns.restore(tape);
     const scratch = tape.layout_scratch.?;
     columns.is_running = true;
-    scratch.columns_running = 1;
+    scratch.columns_use = .running;
     defer {
         columns.is_running = false;
-        scratch.columns_running = 0;
+        scratch.columns_use = .declared;
     }
     var rounds: u32 = 0;
     while (true) : (rounds += 1) {
@@ -475,7 +475,7 @@ fn runAs(
         .tables = if (flexible) null else {},
         .has_padding_share = if (flexible) has_share else {},
         .has_contain = if (flexible) has_contain else {},
-        .corner_column = if (corners == .column) try context.corners() else {},
+        .corner_column = if (corners == .column) (try context.corners()).ptr else {},
     };
     if (flexible and scratch.has_natural_width) {
         @branchHint(.unlikely);
@@ -815,9 +815,9 @@ const no_lengths: style.Lengths = .{};
 /// Modelled on `std.mem.TokenIterator`: `next` returns the next child or
 /// null, and the state is a few indices.
 const Items = struct {
-    end: []const u32,
-    flexbox: []const u32,
-    rare_layouts: []const Tape.RareLayout,
+    end: [*]const u32,
+    flexbox: [*]const u32,
+    rare_layouts: [*]const Tape.RareLayout,
     first: u32,
     last: u32,
     at: u32,
@@ -835,14 +835,14 @@ const Items = struct {
         var highest: i32 = std.math.minInt(i32);
         var c = first;
         while (c < last) : (c = columns.end[c]) {
-            const order = orderOf(columns.flexbox, columns.rare_layouts, c);
+            const order = orderOf(columns.flexbox.ptr, columns.rare_layouts.ptr, c);
             lowest = @min(lowest, order);
             highest = @max(highest, order);
         }
         return .{
-            .end = columns.end,
-            .flexbox = columns.flexbox,
-            .rare_layouts = columns.rare_layouts,
+            .end = columns.end.ptr,
+            .flexbox = columns.flexbox.ptr,
+            .rare_layouts = columns.rare_layouts.ptr,
             .first = first,
             .last = last,
             .at = first,
@@ -851,7 +851,7 @@ const Items = struct {
         };
     }
 
-    fn orderOf(flexbox: []const u32, rare_layouts: []const Tape.RareLayout, c: u32) i32 {
+    fn orderOf(flexbox: [*]const u32, rare_layouts: [*]const Tape.RareLayout, c: u32) i32 {
         const index = flexbox[c];
         return if (index == Tape.RareLayout.none) 0 else rare_layouts[index].order;
     }
@@ -1232,9 +1232,14 @@ fn Pass(
         /// none, which is most, asks no element.
         has_contain: if (flexible) bool else void,
         /// Where each leaf's corner goes, by its node, in passes that
-        /// write them into the context's column.
-        corner_column: if (corners == .column) []LineCache.Corner else void = if (corners == .column) undefined else {},
+        /// write them into the context's column, which has one for each node.
+        corner_column: if (corners == .column) [*]LineCache.Corner else void = if (corners == .column) undefined else {},
 
+        // A method that is called out of line takes the pass by pointer, since
+        // a call by value copies all of it, some 250 bytes. The loops over
+        // the items of a line and what they inline take it by value, which
+        // lets LLVM keep the columns in registers as long as nothing takes
+        // the copy's address, as a call by pointer does.
         const Self = @This();
 
         /// The pass going up, over the elements from `begin` up to `end`,
@@ -1506,7 +1511,7 @@ fn Pass(
         /// by its content: along the direction, every child on one line;
         /// across it, the lines that the pass along the direction made, or
         /// the largest child where that pass has not run yet.
-        fn flexContent(pass: Self, comptime axis: Axis, n: usize) f32 {
+        fn flexContent(noalias pass: *const Self, comptime axis: Axis, n: usize) f32 {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const flexbox = columns.rareLayoutOf(n);
@@ -1530,7 +1535,7 @@ fn Pass(
         /// What the children of element `n`, which declared a flexbox
         /// record, need along `axis`: as blocks when it stacks them, and as
         /// flex items otherwise.
-        fn ownContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
+        fn ownContent(noalias pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
             return if (pass.columns.isBlock(n)) try pass.blockContent(axis, n) else pass.flexContent(axis, n);
         }
 
@@ -1569,7 +1574,7 @@ fn Pass(
         /// Level 3 gives a block container its max-content width. Down, the
         /// children stacked with their margins collapsed, as `blockHeight`
         /// stacks them.
-        fn blockContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
+        inline fn blockContent(pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
             const columns = pass.columns;
             if (axis == .vertical) return try pass.blockHeight(n);
             if (pass.floatScratch() != null) return pass.floatsContent(n);
@@ -1591,7 +1596,7 @@ fn Pass(
         /// which a `flow_root` and a scroll container do.
         const Joins = struct { top: bool, bottom: bool, through: bool, has_ratio: bool = false };
 
-        fn blockJoins(pass: Self, n: usize) Joins {
+        fn blockJoins(noalias pass: *const Self, n: usize) Joins {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const flexbox = columns.rareLayoutOf(n);
@@ -1627,7 +1632,7 @@ fn Pass(
         /// with its own margins, and the height of each child whose height
         /// is a percent, which is of the height of `n` where that is fixed
         /// and is its content otherwise, as CSS 2.2 section 10.5 has it.
-        fn blockHeight(pass: Self, n: usize) Error!f32 {
+        fn blockHeight(noalias pass: *const Self, n: usize) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const padding = layout.padding.top + layout.padding.bottom;
@@ -1830,7 +1835,7 @@ fn Pass(
         /// 10.3.3 and 10.4 give it in the width of the content box. Down,
         /// each goes under the one before it, after the margins that
         /// collapse between them, as `blockHeight` stacked them.
-        fn blockArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
+        fn blockArrange(noalias pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             if (pass.floatScratch()) |floats| return pass.floatsArrange(axis, n, start, inner, floats);
             switch (axis) {
@@ -1918,7 +1923,7 @@ fn Pass(
         /// looks for its lengths only when it is a percent, and an aspect
         /// ratio's work is out of line behind one test, since every block
         /// of a block container comes here in every layout.
-        fn declaredAcross(pass: Self, c: usize, inner: f32) Error!block.Declared {
+        fn declaredAcross(pass: *const Self, c: usize, inner: f32) Error!block.Declared {
             const columns = pass.columns;
             const layout = &columns.layout[c];
             const flexbox = columns.rareLayoutOf(c);
@@ -2116,7 +2121,7 @@ fn Pass(
         /// and goes to its side of the content box, until the walk of its
         /// block formatting context moves it beside the floats before it.
         /// Down, each child goes where that walk put it.
-        fn floatsArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32, floats: *css_float.Scratch) Error!void {
+        fn floatsArrange(pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32, floats: *css_float.Scratch) Error!void {
             const columns = pass.columns;
             switch (axis) {
                 .horizontal => {
@@ -2203,7 +2208,7 @@ fn Pass(
         /// beside, which it lays out again, and each block in flow, whose
         /// content it stacks again. It leaves where it put each child in the
         /// float scratch, which the pass going down reads.
-        fn walkFloats(pass: Self, root: usize, floats: *css_float.Scratch) Error!f32 {
+        fn walkFloats(pass: *const Self, root: usize, floats: *css_float.Scratch) Error!f32 {
             // A walk that starts inside another keeps the floats of the
             // other after its own.
             const outer = floats.first;
@@ -2588,7 +2593,7 @@ fn Pass(
         /// What child `c` adds along the direction to a parent that fits
         /// its content: its basis where that is a length, else its extent,
         /// between its limits, and its margins.
-        fn mainContribution(pass: Self, comptime axis: Axis, c: usize, basis: ?f32) f32 {
+        inline fn mainContribution(pass: *const Self, comptime axis: Axis, c: usize, basis: ?f32) f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const padding = columns.layout[c].padding;
@@ -2636,7 +2641,7 @@ fn Pass(
         /// Adds child `c` of `n` to `line`, with the size across that it
         /// has before any stretch. `inner` is the content box of `n` across,
         /// or null while it is not known.
-        fn addToLine(pass: Self, comptime axis: Axis, n: usize, c: usize, basis: ?f32, inner: ?f32, mirror: bool, line: *LineCross) void {
+        fn addToLine(noalias pass: *const Self, comptime axis: Axis, n: usize, c: usize, basis: ?f32, inner: ?f32, mirror: bool, line: *LineCross) void {
             const columns = pass.columns;
             line.count += 1;
             const size = pass.crossSize(axis, c, inner);
@@ -4347,7 +4352,7 @@ fn Pass(
         /// aligns them. A column that wraps has no lines yet when its
         /// children are placed across, so they go to the start at their
         /// own width, and `alignColumns` places them once it has lines.
-        fn flexCross(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
+        fn flexCross(noalias pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(n);
             const basis = pass.marginBasis(axis, n, inner);
