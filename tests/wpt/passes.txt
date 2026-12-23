@@ -4537,6 +4537,7 @@ css/css-break/abspos-in-opacity-002.html
 css/css-break/abspos-in-opacity-003.html
 css/css-break/abspos-inside-relpos-inside-monolithic.html
 css/css-break/avoid-border-break.html
+css/css-break/background-image-000.html
 css/css-break/background-image-003.html
 css/css-break/background-image-004.html
 css/css-break/background-image-005.html
@@ -6344,6 +6345,7 @@ css/css-flexbox/flex-flow-009.html
 css/css-flexbox/flex-flow-010.html
 css/css-flexbox/flex-flow-011.html
 css/css-flexbox/flex-flow-012.html
+css/css-flexbox/flex-grow-001.xht
 css/css-flexbox/flex-grow-002.html
 css/css-flexbox/flex-grow-003.html
 css/css-flexbox/flex-grow-004.html
@@ -8780,7 +8782,10 @@ css/css-sizing/border-box-and-max-content-001.html
 css/css-sizing/border-box-and-max-content-003.html
 css/css-sizing/box-sizing-border-box-001.xht
 css/css-sizing/box-sizing-border-box-002.xht
+css/css-sizing/box-sizing-border-box-003.xht
 css/css-sizing/box-sizing-border-box-004.xht
+css/css-sizing/box-sizing-content-box-001.xht
+css/css-sizing/box-sizing-content-box-002.xht
 css/css-sizing/box-sizing-content-box-003.xht
 css/css-sizing/calc-margins-block.html
 css/css-sizing/calc-margins-flex.html
