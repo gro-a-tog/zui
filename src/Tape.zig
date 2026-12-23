@@ -283,10 +283,10 @@ pub const RareLayout = struct {
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
-    /// Written by layout: what the shares of its padding added to the padding in
-    /// its `Layout`, which layout and the cascade take away to read what the body
-    /// declared. It lives in the record since a copy of a tape shares its
-    /// `LayoutScratch`.
+    /// Written by layout: what the shares of its padding, and the borders of a
+    /// table that collapse, added to the padding in its `Layout`, which layout
+    /// and the cascade take away to read what the body declared. It lives in the
+    /// record since a copy of a tape shares its `LayoutScratch`.
     padding_added: geometry.Edges = .{},
     /// The fractions of its content box that its gaps add, as
     /// `style.Box.gap_percent` and `line_gap_percent` say.
@@ -306,6 +306,28 @@ pub const RareLayout = struct {
     /// The `flexbox` of an element that declared none of it, and the
     /// `lengths` of a record that holds none.
     pub const none = std.math.maxInt(u32);
+
+    /// Whether layout may have added to the padding of the element.
+    pub fn hasAddedPadding(record: *const RareLayout) bool {
+        return record.has_padding_share or !std.meta.eql(record.padding_added, .{});
+    }
+
+    /// `padding`, which the `Layout` of the element holds, as the body
+    /// declared it.
+    pub fn declaredPadding(record: *const RareLayout, padding: geometry.Edges) geometry.Edges {
+        var declared = padding;
+        inline for (@typeInfo(geometry.Edges).@"struct".field_names) |side| @field(declared, side) -= @field(record.padding_added, side);
+        return declared;
+    }
+
+    /// Makes `used` of the padding in `layout`, of which the body declared
+    /// `declared`, and notes what that adds.
+    pub fn addPadding(record: *RareLayout, layout: *Layout, used: geometry.Edges, declared: geometry.Edges) void {
+        inline for (@typeInfo(geometry.Edges).@"struct".field_names) |side| {
+            @field(record.padding_added, side) = @field(used, side) - @field(declared, side);
+            @field(layout.padding, side) = @field(declared, side) + @field(record.padding_added, side);
+        }
+    }
 
     pub const Context = enum(u2) {
         /// The one around it.
@@ -1595,7 +1617,7 @@ fn eqlSharedLayouts(layouts: []const Layout, kept: []const Layout, records: []co
     for (layouts, kept, 0..) |layout, held, n| {
         var declared = layout;
         while (next < records.len and records[next].node < n) next += 1;
-        if (next < records.len and records[next].node == n and records[next].has_padding_share) {
+        if (next < records.len and records[next].node == n and records[next].hasAddedPadding()) {
             const added = records[next].padding_added;
             declared.padding = .{
                 .top = declared.padding.top + added.top,
@@ -2576,10 +2598,34 @@ pub const Sources = union(enum) {
 };
 
 /// Gives each element of `copy`, which layout runs in the place of `tape`
-/// or of a part of it, the direction its source reads in.
+/// or of a part of it, the direction its source reads in, and the parts of
+/// a table what else a table reads of them.
 pub inline fn copyDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
     copy.inherited.clearRetainingCapacity();
     if (tape.hasRightToLeft()) try copy.gatherDirections(gpa, tape, sources);
+    // A tape with a table has a list of transforms, as `markTable` says.
+    if (tape.transforms != null) try copy.gatherTableParts(gpa, tape, sources);
+}
+
+/// Gives the parts of a table in `copy` the visibility their sources have,
+/// where one is `collapse`, and the borders of theirs that do not draw.
+noinline fn gatherTableParts(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
+    const visibilityOf = @import("visibility.zig").visibilityOf;
+    copy.decors.clearRetainingCapacity();
+    const has_collapse = for (tape.inherited.items) |record| {
+        if (record.visibility == .collapse) break true;
+    } else false;
+    if (!has_collapse and tape.decors.items.len == 0) return;
+    for (copy.rare_layouts.items) |record| {
+        if (!record.display.isTableKind()) continue;
+        const source = sources.of(record.node);
+        if (has_collapse) try copy.declareVisibility(gpa, record.node, visibilityOf(tape, source));
+        const decor = tape.decors.items[tape.decorOf(source) orelse continue];
+        const styles = decor.effect.border_styles;
+        if (!styles.top.isNone() and !styles.right.isNone() and !styles.bottom.isNone() and !styles.left.isNone()) continue;
+        const at = std.sort.lowerBound(Decor, copy.decors.items, record.node, orderDecor);
+        try copy.decors.insert(gpa, at, .{ .node = record.node, .shadow = null, .gradient = null, .opacity = 1, .effect = .{ .border_styles = styles } });
+    }
 }
 
 noinline fn gatherDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {

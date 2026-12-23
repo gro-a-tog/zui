@@ -1053,20 +1053,25 @@ fn resetPadding(tape: *Tape, width: f32) void {
 
 /// Gives each element of `tape` the padding that layout resolved for its
 /// copy in `copy`, whose element `i` is element `map[i]` of `tape`, and
-/// what its shares added, as `resolvePadding` left them in the copy, so
-/// that paint and the cascade find them on the tape. Only a layout that
-/// found a share calls it. A tape's records need not follow its elements,
-/// so each finds its own by a search, which only an element with a share
-/// makes.
+/// what layout added to it, as it left them in the copy, so that paint and
+/// the cascade find them on the tape. Only a layout that added to a padding
+/// calls it. A tape's records need not follow its elements, so each finds its
+/// own by a search from the one before.
 pub fn copyPadding(tape: *Tape, copy: *const Tape, map: []const u32) void {
     const layouts = tape.nodes.items(.layout);
     const copied = copy.nodes.items(.layout);
-    for (copy.rare_layouts.items) |record| {
-        if (!record.has_padding_share) continue;
+    const records = tape.rare_layouts.items;
+    var next: usize = 0;
+    for (copy.rare_layouts.items) |*record| {
+        if (!record.hasAddedPadding()) continue;
         const n = map[record.node];
         layouts[n].padding = copied[record.node].padding;
-        for (tape.rare_layouts.items) |*own| {
-            if (own.node == n) own.padding_added = record.padding_added;
+        for (0..records.len) |_| {
+            const own = &records[next];
+            next = if (next + 1 == records.len) 0 else next + 1;
+            if (own.node != n) continue;
+            own.padding_added = record.padding_added;
+            break;
         }
     }
 }
@@ -1872,10 +1877,10 @@ fn Pass(
                 .fit => |fit| {
                     declared.least = @max(declared.least, fit.min);
                     declared.most = @min(declared.most, fit.max);
-                    if (flexible and pass.tables != null) pass.shrinkTable(c, inner, &declared);
                 },
                 .grow, .fixed, .percent, .min_content, .max_content, .fit_content => {},
             }
+            if (flexible and pass.tables != null) pass.boundTable(c, inner, &declared);
             if (flexbox.aspect_ratio > 0) try pass.ratioAcross(c, &declared);
             return declared;
         }
@@ -2989,7 +2994,7 @@ fn Pass(
                 const added = sharesOf(columns.lengthsOf(flexbox).padding, inner);
                 const layout = &columns.layout[c];
                 layout.padding = addEdges(layout.padding, added);
-                flexbox.padding_added = added;
+                flexbox.padding_added = addEdges(flexbox.padding_added, added);
                 switch (layout.width) {
                     .fit, .grow, .min_content, .max_content, .fit_content => columns.rect[c].w += added.left + added.right,
                     .fixed, .percent => {},
@@ -3344,7 +3349,10 @@ fn Pass(
                     .fit_content => |limit| if (isFixedLimit(limit)) columns.rect[i].w else padded,
                 };
                 const sized = if (flexible and flexbox.aspect_ratio > 0) pass.ratioContribution(i, own) else own;
-                columns.rect[i].x = columns.clampLimits(.horizontal, flexbox, extra, null, sized);
+                const held = columns.clampLimits(.horizontal, flexbox, extra, null, sized);
+                // A table is never narrower than its columns, whatever it
+                // declares (CSS 2.2 §17.5.2).
+                columns.rect[i].x = if (flexible and pass.isTableBox(i) and pass.tables.?.placeOf(i).role == .table) @max(held, padded) else held;
             }
             unreachable;
         }
@@ -3693,45 +3701,37 @@ fn Pass(
             return role == .table or role == .host;
         }
 
-        /// What the table of element `n` takes inside its edge on each
-        /// side: in the collapsing model, the halves of its outer borders
-        /// that lie inside it and no padding (section 17.6.2), and what it
-        /// declared otherwise.
-        fn tableInsets(pass: Self, table: *const css_table.Table, n: usize) geometry.Edges {
-            return if (table.options.is_collapsed and !table.is_anonymous) table.used else pass.columns.layout[n].padding;
-        }
-
-        /// What the table of element `n` needs along `axis` inside what
-        /// `n` declared of its border and padding, which the pass going up
-        /// adds: across, its columns at their largest widths, and down, its
+        /// What the table of element `n` needs along `axis` inside its
+        /// border and padding, which the pass going up adds: across, its columns at their largest widths, and down, its
         /// captions and its rows at the widths the pass across gave them.
         fn tableContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
             const table = pass.tables.?.tableOf(n);
-            const declared = pass.columns.layout[n].padding;
-            const used = pass.tableInsets(table, n);
             switch (axis) {
                 .horizontal => {
                     try pass.measureCells(table);
                     table.measure();
-                    return table.max + (used.left + used.right) - (declared.left + declared.right);
+                    return @max(table.max, table.caption_min - pass.insetsAcross(n));
                 },
                 .vertical => {
                     try pass.measureRows(table);
                     table.sizeRows();
-                    return pass.captionsHeight(table) + table.height + (used.top + used.bottom) - (declared.top + declared.bottom);
+                    return pass.captionsHeight(table) + table.height;
                 },
             }
         }
 
-        /// The least width the table of element `n` takes, inside what `n`
-        /// declared, as `minContent` reads it: its columns at their least.
+        fn insetsAcross(pass: Self, n: usize) f32 {
+            const padding = pass.columns.layout[n].padding;
+            return padding.left + padding.right;
+        }
+
+        /// The least width the table of element `n` takes inside its border
+        /// and padding, as `minContent` reads it: its columns at their least.
         fn tableMinContent(pass: Self, n: usize) Error!f32 {
             const table = pass.tables.?.tableOf(n);
-            const declared = pass.columns.layout[n].padding;
-            const used = pass.tableInsets(table, n);
             try pass.measureCells(table);
             table.measure();
-            return table.min + (used.left + used.right) - (declared.left + declared.right);
+            return @max(table.min, table.caption_min - pass.insetsAcross(n));
         }
 
         /// The extent of element `i` from `extent`, which its own size
@@ -3742,9 +3742,9 @@ fn Pass(
             const tables = pass.tables.?;
             if (tables.placeOf(i).role != .table) return extent;
             const table = tables.tableOf(i);
-            const used = pass.tableInsets(table, i);
+            const used = pass.columns.layout[i].padding;
             return switch (axis) {
-                .horizontal => @max(extent, table.min + used.left + used.right),
+                .horizontal => @max(extent, table.leastWidth(used)),
                 .vertical => blk: {
                     const captions = pass.captionsHeight(table);
                     const grid = table.height + used.top + used.bottom;
@@ -3756,27 +3756,30 @@ fn Pass(
             };
         }
 
-        /// Gives a table with no width of its own among blocks the width
-        /// that shrinks to fit its columns in `inner`, never below their
-        /// least and never past their largest (CSS 2.2 section 17.5.2).
-        fn shrinkTable(pass: Self, c: usize, inner: f32, declared: *block.Declared) void {
+        /// Holds a table among blocks to its least width, and gives one with
+        /// no width of its own the width that shrinks to fit its columns in
+        /// `inner`, never past their largest (CSS 2.2 section 17.5.2).
+        fn boundTable(pass: Self, c: usize, inner: f32, declared: *block.Declared) void {
             const tables = pass.tables.?;
             if (tables.placeOf(c).role != .table) return;
-            const table = tables.tableOf(c);
-            const used = pass.tableInsets(table, c);
+            const least = tables.tableOf(c).leastWidth(pass.columns.layout[c].padding);
+            declared.least = @max(declared.least, least);
+            if (pass.columns.layout[c].width != .fit) return;
             const around = (declared.margin_left orelse 0) + (declared.margin_right orelse 0);
-            const most = pass.columns.rect[c].w;
-            declared.width = @max(@min(inner - around, most), table.min + used.left + used.right);
+            declared.width = @max(@min(inner - around, pass.columns.rect[c].w), least);
         }
 
         /// Fills in the least and the largest width of each cell of
         /// `table`, from the content of the cell's element, or of the boxes
-        /// a cell that CSS makes holds, with the halves of collapsed
-        /// borders in place of what the cell declared. A cell's own width
+        /// a cell that CSS makes holds. A cell's own width
         /// is the most it takes where its content needs less, as
         /// css-tables-3 §computing-cell-measures has it.
         fn measureCells(pass: Self, table: *css_table.Table) Error!void {
             const columns = pass.columns;
+            table.caption_min = 0;
+            for (table.captions.items) |caption| {
+                table.caption_min = @max(table.caption_min, try pass.minContribution(caption.node));
+            }
             for (table.cells.items) |*cell| {
                 if (cell.node == css_table.none) {
                     var least: f32 = 0;
@@ -3796,9 +3799,8 @@ fn Pass(
                     continue;
                 }
                 const c = cell.node;
-                const adjust = (cell.used.left + cell.used.right) - (cell.insets.left + cell.insets.right);
-                const least = try pass.minContent(c) + adjust;
-                const most = try pass.contentOf(.horizontal, c) + adjust;
+                const least = @max(try pass.minContent(c), cell.min_width);
+                const most = @min(try pass.contentOf(.horizontal, c), cell.max_width);
                 cell.min = least;
                 switch (cell.width) {
                     .fixed => |width| cell.max = @max(least, width),
@@ -3807,10 +3809,23 @@ fn Pass(
             }
         }
 
+        /// The least width that caption `c` takes with its margins: its own
+        /// where it declares one, and otherwise its content's.
+        fn minContribution(pass: Self, c: usize) Error!f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            const extra = pass.extraAcross(c);
+            const own = switch (columns.layout[c].width) {
+                .fixed => |length| @max(length, 0) + extra,
+                .percent => pass.insetsAcross(c),
+                .max_content => columns.rect[c].w,
+                .fit, .grow, .min_content, .fit_content => try pass.minContent(c),
+            };
+            return columns.clampLimits(.horizontal, flexbox, extra, null, own) + pass.margins(.horizontal, c, null);
+        }
+
         /// Fills in the height of each cell's content at the width the pass
-        /// across gave it, and how far its first baseline is below its top,
-        /// with the halves of collapsed borders in place of what the cell
-        /// declared.
+        /// across gave it, and how far its first baseline is below its top.
         fn measureRows(pass: Self, table: *css_table.Table) Error!void {
             const columns = pass.columns;
             for (table.cells.items) |*cell| {
@@ -3824,10 +3839,8 @@ fn Pass(
                     continue;
                 }
                 const c = cell.node;
-                const adjust = (cell.used.top + cell.used.bottom) - (cell.insets.top + cell.insets.bottom);
-                const content = try pass.contentOf(.vertical, c);
-                cell.content = content + adjust;
-                cell.ascent = if (columns.end[c] > c + 1) pass.cellAscent(c, content) + (cell.used.top - cell.insets.top) else null;
+                cell.content = try pass.contentOf(.vertical, c);
+                cell.ascent = if (columns.end[c] > c + 1) pass.cellAscent(c, cell.content) else null;
             }
         }
 
@@ -3876,7 +3889,7 @@ fn Pass(
             const columns = pass.columns;
             const table = pass.tables.?.tableOf(n);
             const rect = &columns.rect[n];
-            const insets = pass.tableInsets(table, n);
+            const insets = columns.layout[n].padding;
             switch (axis) {
                 .horizontal => {
                     const left = rect.x + insets.left;
@@ -3985,21 +3998,20 @@ fn Pass(
             }
         }
 
-        /// Places the children of cell `n` as blocks in its content box,
-        /// inside the halves of its collapsed borders where they collapse,
-        /// and down the page where its `vertical_align` puts them in its
+        /// Places the children of cell `n` as blocks in its content box, and
+        /// down the page where its `vertical_align` puts them in its
         /// rows (CSS 2.2 section 17.5.3).
         fn cellArrange(pass: Self, comptime axis: Axis, n: usize) Error!void {
             const tables = pass.tables.?;
             const at = tables.placeOf(n);
             const table = &tables.tables.items[at.table];
-            const cell = table.cells.items[at.index];
+            const insets = pass.columns.layout[n].padding;
             const rect = pass.columns.rect[n];
             switch (axis) {
-                .horizontal => try pass.blockArrange(.horizontal, n, rect.x + cell.used.left, @max(rect.w - cell.used.left - cell.used.right, 0)),
+                .horizontal => try pass.blockArrange(.horizontal, n, rect.x + insets.left, @max(rect.w - insets.left - insets.right, 0)),
                 .vertical => {
                     const shift = table.cellShift(at.index);
-                    try pass.blockArrange(.vertical, n, rect.y + cell.used.top + shift, @max(rect.h - cell.used.top - cell.used.bottom - shift, 0));
+                    try pass.blockArrange(.vertical, n, rect.y + insets.top + shift, @max(rect.h - insets.top - insets.bottom - shift, 0));
                 },
             }
         }
@@ -5640,8 +5652,9 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
 }
 
 /// Finds the tables of the tape and builds each, in the tape's table
-/// scratch, which it makes the first time. Returns the scratch, or null
-/// when the tape has no table after all.
+/// scratch, which it makes the first time, and gives those whose borders
+/// collapse the padding they lay out with. Returns the scratch, or null when
+/// the tape has no table after all.
 noinline fn prepareTables(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Columns, scale: f32) Allocator.Error!?*css_table.Scratch {
     const gpa = scratch.gpa;
     const tables = scratch.tables orelse made: {
@@ -5650,6 +5663,13 @@ noinline fn prepareTables(scratch: *Tape.LayoutScratch, tape: *const Tape, colum
         scratch.tables = made;
         break :made made;
     };
+    for (columns.rare_layouts) |*record| {
+        const layout = &columns.layout[record.node];
+        if (!record.has_padding_share and record.hasAddedPadding()) {
+            layout.padding = record.declaredPadding(layout.padding);
+            record.padding_added = .{};
+        }
+    }
     const has_table = try css_table.gather(tables, .{
         .kinds = columns.kind,
         .ends = columns.end,
@@ -5661,7 +5681,9 @@ noinline fn prepareTables(scratch: *Tape.LayoutScratch, tape: *const Tape, colum
         .scale = scale,
         .tape = tape,
     });
-    return if (has_table) tables else null;
+    if (!has_table) return null;
+    if (tables.useInsets(columns.layout, columns.flexbox, columns.rare_layouts)) scratch.has_padding_share = true;
+    return tables;
 }
 
 /// Finds which elements lay out a grid of their own and which are subgrids
