@@ -4480,16 +4480,16 @@ test "§subgrid-implicit: a subgrid has no implicit tracks along the axis it tak
 test "§subgrid-implicit: an item past the end of a subgrid takes its last track before the automatic placement" {
     const parent: Template = .{ .columns = trackList(&.{ .fixed(10), .fixed(20) }) };
     const subgrid: Subgrid = .{ .columns = true, .count = 3 };
-    const items = [_]Item{ .{ .column = .lines(1, 3), .subgrid = &subgrid }, .{ .column = .at(3) }, .{}, .{} };
+    const items = [_]Item{ .{ .column = .lines(1, 3), .subgrid = &subgrid }, .{ .column = .at(3), .row = .at(1) }, .{}, .{} };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
     _ = try layout.place(testing.allocator, &parent, &items, fitting);
     // `grid-column: 3` takes the second of two columns, so the items after
-    // it find one free cell in that row.
+    // it find one free cell in its row.
     try expectRun(&layout, .horizontal, 1, 1, 2);
     try expectRun(&layout, .horizontal, 2, 0, 1);
-    try expectRun(&layout, .vertical, 2, 1, 2);
-    try expectRun(&layout, .horizontal, 3, 1, 2);
+    try expectRun(&layout, .vertical, 2, 0, 1);
+    try expectRun(&layout, .horizontal, 3, 0, 1);
     try expectRun(&layout, .vertical, 3, 1, 2);
 }
 
