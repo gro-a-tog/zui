@@ -390,12 +390,12 @@ pub fn clipMarginOf(tape: *const Tape, n: u32) style.ClipMargin {
 }
 
 /// Whether the lines of element `n` of `tape` are of another formatting
-/// context than those around it.
+/// context than those around it, or give it no height.
 pub fn hasOwnLines(tape: *const Tape, n: u32) bool {
     if (tape.nodes.items(.kind)[n] != .box) return false;
     const record = rareLayoutOf(tape, n);
     if (record.display == .contents) return false;
-    if (record.context != .around or record.float != .none or tape.nodes.items(.layout)[n].scroll != .none) return true;
+    if (record.context != .around or record.float != .none or record.contain.size == .size or tape.nodes.items(.layout)[n].scroll != .none) return true;
     if (inline_layout.isOutOfFlow(tape, n)) return true;
     return switch (record.display) {
         .block, .@"inline" => isGrid(tape, n),

@@ -4709,13 +4709,13 @@ inline fn sliceOf(look: Tape.Paint, has_left: bool, has_right: bool) Tape.Paint 
 }
 
 /// The fragments of element `n` of `tape` when it is an inline box that
-/// reaches more than one line, or null. Out of line, as few elements with a
+/// reaches more than one line, or past the last one, or null. Out of line, as few elements with a
 /// decor are inline boxes.
 noinline fn brokenAt(tape: *const Tape, n: usize) ?inline_layout.Fragments {
     if (tape.nodes.items(.kind)[n] != .box) return null;
     const paragraphs = tape.paragraphScratch() orelse return null;
     const fragments = paragraphs.fragmentsOf(tape, @intCast(n)) orelse return null;
-    return if (fragments.count() > 1) fragments else null;
+    return if (fragments.count() > 1 or fragments.is_open) fragments else null;
 }
 
 /// `paintDecorated` for an element that `paintOwn` paints, whether or not it
@@ -4768,7 +4768,7 @@ noinline fn paintBrokenDecorated(
         if (fragment.box != fragments.box) continue;
         const is_first = seen == 0;
         seen += 1;
-        const is_last = seen == count;
+        const is_last = seen == count and !fragments.is_open;
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, fragments.at, scene.scale);
         const has_left, const has_right = inline_layout.sidesOf(fragments.direction, is_first, is_last);
         const look = sliceOf(nodes.items(.paint)[n], has_left, has_right);
@@ -4823,6 +4823,7 @@ noinline fn paintInlineBox(
 
     var count: usize = 0;
     for (kept.lines.fragments.items) |fragment| count += @intFromBool(fragment.box == b);
+    const is_open = kept.isOpen(boxes[b]);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + count + nodes.len - n + tape.decors.items.len);
     // Where each quad goes, for `orderLines`.
     try kept.fragment_records.resize(paragraphs.gpa, kept.lines.fragments.items.len);
@@ -4832,7 +4833,7 @@ noinline fn paintInlineBox(
         if (fragment.box != b) continue;
         const is_first = seen == 0;
         seen += 1;
-        const is_last = seen == count;
+        const is_last = seen == count and !is_open;
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);

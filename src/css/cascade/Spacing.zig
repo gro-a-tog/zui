@@ -174,7 +174,7 @@ pub fn scope(group: Spacing, made: text_spacing.TextBox, node: u32) text_spacing
 
 /// The variant of a font that this group's font properties put over
 /// `inherited`, each property whole, as each is inherited on its own.
-fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
+pub fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     var variant = inherited;
     var features = &variant.features;
     if (spacing.font_style) |slant| variant.oblique = slant.oblique;

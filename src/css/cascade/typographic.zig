@@ -17,6 +17,7 @@ const inherit = @import("../../inherit.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
+const text = @import("../../text.zig");
 const Core = @import("../../Window.zig");
 
 /// What restyling keeps between the elements of a view: the blocks whose
@@ -243,18 +244,20 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     scratch.entries.clearRetainingCapacity();
     try styles.matched.matchPseudo(core.gpa, core, index, element, .first_line, &scratch.entries);
     var line_around = around;
+    var variant = core.groups.spacingOf(around.spacing).variant;
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, around, customs, &styled.follows);
-        const line: inline_layout.FirstLine = .{ .look = lookOf(core, element, &computed), .background = computed.background };
+        const line: inline_layout.FirstLine = .{ .look = lookOf(core, element, &computed, variant), .background = computed.background };
         styled.line = line;
         line_around = withLook(around, line.look);
+        variant = line.look.variant orelse variant;
     }
     scratch.entries.clearRetainingCapacity();
     try styles.matched.matchPseudo(core.gpa, core, index, element, .first_letter, &scratch.entries);
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, line_around, customs, &styled.follows);
         styled.letter = .{
-            .look = lookOf(core, element, &computed),
+            .look = lookOf(core, element, &computed, variant),
             .background = computed.background,
             .border_color = computed.border_color,
             .border_widths = computed.border_widths,
@@ -311,20 +314,24 @@ fn cascadeOf(
 }
 
 /// The font, the color, and the spacing and the case of text that
-/// `computed`, a pseudo-element of `element`, sets. A transform follows the
+/// `computed`, a pseudo-element of `element`, sets where it inherits the font
+/// variant `variant`. A transform follows the
 /// case rules of the element's language.
-fn lookOf(core: *const Core, element: tree.Element, computed: *const Style) inline_layout.FirstLook {
+fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, variant: text.Variant) inline_layout.FirstLook {
     const text_group = computed.rare(.text_spacing);
     var transform = text_group.text_transform;
     if (transform) |*found| {
         if (found.case != .none) found.language = Style.Spacing.languageOf(core, element);
     }
+    const own_variant = text_group.variantOver(variant);
     return .{
         .size = computed.font_size,
         .weight = computed.font_weight,
         .line_height = computed.line_height,
         .color = computed.color,
         .family = text_group.font_family,
+        .italic = if (text_group.font_style) |slant| slant.italic else null,
+        .variant = if (std.meta.eql(own_variant, variant)) null else own_variant,
         .letter_spacing = text_group.letter_spacing,
         .word_spacing = text_group.word_spacing,
         .text_transform = transform,
@@ -337,6 +344,7 @@ fn lookOf(core: *const Core, element: tree.Element, computed: *const Style) inli
 fn withLook(around: style.Inherited.Resolved, look: inline_layout.FirstLook) style.Inherited.Resolved {
     var font = around.font;
     if (look.family) |family| font.family = family;
+    if (look.italic) |italic| font.italic = italic;
     return around.with(.{ .font = font, .size = look.size, .weight = look.weight, .line_height = look.line_height, .color = look.color });
 }
 

@@ -278,6 +278,33 @@ test "only the rows of a text that a fallback face draws in grow (CSS 2.2 §10.8
     try testing.expectEqualSlices(f32, &.{ 16, 16, 16, 16, 36, 36, 36, 36, 36, 36 }, bottoms.items);
 }
 
+/// A paragraph of "a" and an inline box that holds "W", whose text has
+/// `line_height`.
+const Beside = struct {
+    pub const Props = struct { outer: f32, inner: f32 };
+
+    pub fn render(_: *Beside, ui: *Ui, props: Props) !void {
+        const outer = ui.open(.{ .display = .block });
+        defer ui.close(outer);
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("a", .{ .size = 16, .line_height = props.outer });
+        const inside = ui.open(.{});
+        defer ui.close(inside);
+        ui.write("W", .{ .size = 16, .line_height = props.inner });
+    }
+};
+
+test "a line grows to a fallback face only where the text it draws has the line height of its font (CSS 2.2 §10.8)" {
+    const tiny = style.line_height.times(0.01);
+    for ([_][3]f32{ .{ 0, 0, 24 }, .{ 0, tiny, 16 }, .{ 16, 0, 24 } }) |case| {
+        var window: Core.Window(FallbackBackend) = try .init(testing.allocator, testing.io, Beside, .{ .outer = case[0], .inner = case[1] }, .{});
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(case[2], window.core.views.items(.tape)[Core.root].nodes.items(.rect)[1].h);
+    }
+}
+
 /// A paragraph 160 wide that a float 100 wide and 8 tall starts, then
 /// "aaaaaaaaaaaa bb", whose first word is 96 wide: too wide for the 60
 /// beside the float. The paragraph is element 1, the float element 2.

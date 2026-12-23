@@ -169,6 +169,9 @@ pub const FirstLook = struct {
     line_height: ?f32 = null,
     color: ?geometry.Color = null,
     family: ?text.Family = null,
+    italic: ?bool = null,
+    /// What the font asks of a face and of its shaping past those, whole.
+    variant: ?text.Variant = null,
     /// The spacing and the case of the text, in logical pixels, as
     /// `style.TextSpacing` holds them.
     letter_spacing: ?style.Distance = null,
@@ -205,6 +208,7 @@ pub const FirstLook = struct {
         if (look.line_height) |line_height| made.line_height = line_height;
         if (look.color) |color| made.color = color;
         if (look.family) |family| made.font.family = family;
+        if (look.italic) |italic| made.font.italic = italic;
         return made;
     }
 
@@ -214,6 +218,7 @@ pub const FirstLook = struct {
         if (look.letter_spacing) |letter| made = made.withLetterSpacing(letter);
         if (look.word_spacing) |word| made.word_spacing = word;
         if (look.text_transform) |transform| made.text_transform = transform;
+        if (look.variant) |variant| made.variant = variant;
         return made;
     }
 };
@@ -699,6 +704,8 @@ pub const Lines = struct {
     /// Whether the walk of a block formatting context with a float set
     /// `around` in the layout running now.
     is_asked: bool = false,
+    /// Whether lines that `text-wrap-style` balances wait for the clamp point.
+    is_unbalanced: bool = false,
     /// The height of the line boxes of a paragraph that places floats of its
     /// own, which `size` holds too unless a walk `is_asked`.
     flow_height: f32 = 0,
@@ -983,8 +990,9 @@ pub const Lines = struct {
         const hyphen: Hyphen = .of(lines, content);
         try cutWrapped(gpa, content.breaks, rooms, uses_emergency, hyphen, .{}, &lines.lines);
         if (wrapping.style == .pretty) prettyLines(content.breaks, rooms.of(false, false), lines.lines.items);
+        const intrinsic = if (wrapping.isClamped() and (limit <= 0 or std.math.isInf(limit))) lines.widestCut() else null;
         const is_clamped = lines.clamp();
-        if (wrapping.style == .balance) try lines.balance(gpa, content, rooms, uses_emergency, hyphen, is_clamped);
+        if (wrapping.style == .balance and !lines.is_unbalanced) try lines.balance(gpa, content, rooms, uses_emergency, hyphen, is_clamped);
         if (lines.lines.items.len == 0) {
             lines.size = .{};
             return;
@@ -1013,7 +1021,16 @@ pub const Lines = struct {
             top += line.height;
             widest = @max(widest, by + line.width);
         }
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+        lines.size = .{ .w = @ceil((intrinsic orelse widest) - wrap.tolerance), .h = top };
+    }
+
+    /// The width of the widest line that the cut made, before a clamp drops any
+    /// or an ellipsis joins one, which change no intrinsic size of the block
+    /// (css-overflow-4 §4.2, §5.3.2).
+    noinline fn widestCut(lines: *const Lines) f32 {
+        var widest: f32 = 0;
+        for (lines.lines.items) |line| widest = @max(widest, line.width);
+        return widest;
     }
 
     /// Shortens `line` to end in what `text-overflow` shows within `room`
@@ -1092,10 +1109,11 @@ pub const Lines = struct {
             const has_ellipsis = lines.wrapping.clamp.has_ellipsis;
             const room = rooms.of(false, !lines.lines.items[count - 2].is_soft);
             var end = if (has_ellipsis) lines.blockEllipsisEnd(content, last, room) else breaks[std.sort.partitionPoint(wrap.Break, breaks, last.end, isBreakBefore)];
+            const hyphen_room = if (has_ellipsis) hyphen.after(end) else 0;
             end.mandatory = true;
             end.kind = .soft;
             breaks = breaks[0 .. std.sort.partitionPoint(wrap.Break, breaks, end.glyph, isBreakBefore) + 1];
-            ending = .{ .last = end, .room = if (has_ellipsis) lines.ellipsis_width else 0 };
+            ending = .{ .last = end, .room = if (has_ellipsis) lines.ellipsis_width + hyphen_room else 0 };
         }
         var low: f32 = 0;
         var high: f32 = rooms.limit;
@@ -1239,7 +1257,9 @@ pub const Lines = struct {
 
     /// Ends `line` where `at` ends the content before it, and in `mark` after
     /// it.
-    fn endAt(lines: *const Lines, content: Content, line: *Line, at: wrap.Break, mark: Marks.Kind) void {
+    fn endAt(lines: *const Lines, content: Content, line: *Line, at: wrap.Break, asked: Marks.Kind) void {
+        const shows_hyphen = asked == .ellipsis and Hyphen.of(lines, content).after(at) != 0;
+        const mark: Marks.Kind = if (shows_hyphen) .hyphen_ellipsis else asked;
         var shown = line.*;
         shown.end = at.glyph;
         line.end = if (mark == .overflow) at.glyph else contentEnd(content, shown);
@@ -1253,6 +1273,7 @@ pub const Lines = struct {
             .none => 0,
             .hyphen => lines.hyphen_width,
             .ellipsis => lines.ellipsis_width,
+            .hyphen_ellipsis => lines.hyphen_width + lines.ellipsis_width,
             .overflow => lines.overflow_width,
         };
     }
@@ -1260,19 +1281,26 @@ pub const Lines = struct {
     /// Where `line`, the last that a clamp shows, ends before the block ellipsis
     /// of `line-clamp` within `limit` (css-overflow-4 §4.2): at its own end where
     /// the ellipsis fits, else at its last soft wrap opportunity that leaves
-    /// room, not counting those only `overflow-wrap` gives, else at the clusters
-    /// that leave room.
+    /// room, for the hyphen of the word it breaks too, not counting those only
+    /// `overflow-wrap` gives, else at the clusters that leave room.
     fn blockEllipsisEnd(lines: *const Lines, content: Content, line: Line, limit: f32) wrap.Break {
         const room = limit - lines.ellipsis_width;
-        const width = line.width - if (line.mark == .hyphen) lines.hyphen_width else 0;
-        if (width <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = true };
+        const hyphen: Hyphen = .of(lines, content);
+        const has_hyphen = line.mark == .hyphen;
+        const width = line.width - if (has_hyphen) lines.hyphen_width else 0;
+        if (line.width <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
         for (content.breaks[from..]) |b| {
             if (b.glyph >= line.end or b.content_end - line.x > room + wrap.tolerance) break;
-            if (!b.mandatory and b.kind != .emergency and b.glyph > line.first) kept = b;
+            if (b.mandatory or b.kind == .emergency or b.glyph == line.first) continue;
+            if (b.content_end - line.x + hyphen.after(b) <= room + wrap.tolerance) kept = b;
         }
-        return kept orelse clusterEnd(content, line, room, false);
+        if (kept) |found| return found;
+        // A word cut at a cluster shows no hyphen.
+        var end = clusterEnd(content, line, room, false);
+        end.mandatory = true;
+        return end;
     }
 
     /// `layOut` for a paragraph with levels, whose lines go into visual order
@@ -2740,6 +2768,7 @@ pub const Shaped = struct {
     /// is cut again once a tab on it is set, since what fits may change.
     /// Out of line, as few paragraphs preserve a tab.
     pub noinline fn settleTabs(shaped: *Shaped, lines: *const Lines, limit: f32) void {
+        for (shaped.tabs.items) |tab| shaped.advanceGlyph(tab.glyph, 0);
         const wraps: Wraps = .of(lines, shaped.content(), limit);
         var cutter: Cutter = .{ .breaks = shaped.breaks.items };
         var next_tab: usize = 0;
@@ -2757,6 +2786,15 @@ pub const Shaped = struct {
             }
             const glyph = shaped.glyphs.items[tab.glyph];
             shaped.advanceGlyph(tab.glyph, tab.advanceFrom(glyph.x - line.x + indent));
+            cutter = before;
+            const again = wraps.next(&cutter, limit - indent).?;
+            if (tab.glyph >= again.end) {
+                // It goes to the next line, and to a stop of that one.
+                shaped.advanceGlyph(tab.glyph, 0);
+                is_first = false;
+                is_after_break = !again.is_soft;
+                continue;
+            }
             next_tab += 1;
             cutter = before;
         }
@@ -3063,8 +3101,18 @@ pub const Marks = struct {
         hyphen,
         /// The ellipsis of `line-clamp`.
         ellipsis,
+        /// That ellipsis after the hyphen of the word it cuts.
+        hyphen_ellipsis,
         /// The ellipsis or the string of `text-overflow`.
         overflow,
+
+        pub fn hasHyphen(kind: Kind) bool {
+            return kind == .hyphen or kind == .hyphen_ellipsis;
+        }
+
+        pub fn hasEllipsis(kind: Kind) bool {
+            return kind == .ellipsis or kind == .hyphen_ellipsis;
+        }
     };
 
     /// The glyphs of a mark in `glyphs`, and the sum of their advances.
@@ -3095,7 +3143,7 @@ pub const Marks = struct {
         return switch (kind) {
             .none => null,
             .hyphen => marks.hyphen,
-            .ellipsis => marks.ellipsis,
+            .ellipsis, .hyphen_ellipsis => marks.ellipsis,
             .overflow => marks.overflow,
         };
     }
@@ -3312,6 +3360,13 @@ pub const Kept = struct {
             rect.w = unit.hang;
             return;
         }
+    }
+
+    /// Whether `box` holds more than white space past the end of the last line.
+    pub fn isOpen(kept: *const Kept, box: Box) bool {
+        const last = kept.lines.lines.getLastOrNull() orelse return false;
+        if (box.end <= last.end) return false;
+        return hangStart(kept.shaped.text.items, kept.shaped.glyphs.items, last.first, box.end) > last.end;
     }
 
     /// The width in device pixels that the lines are cut at in a content
@@ -3847,7 +3902,15 @@ pub const Scratch = struct {
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
             if (box.element != element) continue;
             const records: []const u32 = if (kept.line_paint == .done) kept.fragment_records.items else &.{};
-            return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .direction = box.direction, .paragraph = paragraph, .at = kept.corner.offset(), .records = records };
+            return .{
+                .all = kept.lines.fragments.items,
+                .box = @intCast(b),
+                .direction = box.direction,
+                .paragraph = paragraph,
+                .at = kept.corner.offset(),
+                .records = records,
+                .is_open = kept.isOpen(box),
+            };
         }
         return null;
     }
@@ -4098,6 +4161,9 @@ pub const Fragments = struct {
     /// by line and the box's quads are apart. Empty when paint drew them
     /// one after another from the record of the box's look.
     records: []const u32 = &.{},
+    /// Whether the box goes on past the last line, where a clamp cut it or a
+    /// mark took its end, so that no fragment has its end edge.
+    is_open: bool = false,
 
     /// The record of the box's first fragment when the last paint drew the
     /// paragraph line by line, or null.

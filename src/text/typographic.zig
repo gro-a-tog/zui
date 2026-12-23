@@ -131,6 +131,9 @@ pub fn lineRun(look: inline_layout.FirstLook, anchor: Tape.Text, paragraph: u32,
     if (look.family) |family| {
         if (!run.own.font and run.font.family == anchor.font.family) made.font.family = family;
     }
+    if (look.italic) |italic| {
+        if (!run.own.font and run.font.italic == anchor.font.italic) made.font.italic = italic;
+    }
     return made;
 }
 
@@ -147,6 +150,9 @@ fn lineSpacing(look: inline_layout.FirstLook, anchor: style.TextSpacing, run: st
     }
     if (look.text_transform) |case| {
         if (std.meta.eql(run.text_transform, anchor.text_transform)) made.text_transform = case;
+    }
+    if (look.variant) |variant| {
+        if (std.meta.eql(run.variant, anchor.variant)) made.variant = variant;
     }
     return made;
 }
@@ -733,6 +739,8 @@ fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
             (@as(u32, @intFromBool(transform_of.full_size_kana)) << 9) | (@as(u32, @intFromBool(transform_of.math_auto)) << 10),
         @backingInt(transform_of.language),
     });
+    sinkValue(sink, look.variant orelse text.Variant.none);
+    sinkValue(sink, [2]u8{ @intFromBool(look.variant != null), if (look.italic) |italic| @intFromBool(italic) else 2 });
 }
 
 fn sinkValue(sink: anytype, value: anytype) void {

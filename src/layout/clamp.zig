@@ -40,6 +40,9 @@ pub const Scratch = struct {
     is_applied: bool = false,
     /// Whether the tape was laid out since the last `settle`.
     is_fresh: bool = true,
+    /// Whether the next layout balances lines before an `auto` point, which may
+    /// then no longer fit.
+    is_rebalanced: bool = false,
 
     const Change = struct { node: u32, display: style.Display };
     const Width = struct { node: u32, declared: style.Sizing };
@@ -58,6 +61,7 @@ pub const Scratch = struct {
         if (scratch.is_applied) return;
         scratch.points.clearRetainingCapacity();
         scratch.is_fresh = true;
+        scratch.is_rebalanced = false;
     }
 
     /// The point of block `owner`, or null where it shows all of its content.
@@ -70,6 +74,17 @@ pub const Scratch = struct {
         return std.math.order(owner, point.owner);
     }
 };
+
+/// Whether the layout of `tape` running now is of all its content, before
+/// `settle` finds its clamp points. Its lines are balanced only after that
+/// (css-overflow-4 §5.3).
+pub fn isUnsettled(tape: *const Tape) bool {
+    for (tape.rare_layouts.items) |record| {
+        if (record.clamp.is_set) break;
+    } else return false;
+    const scratch = tape.layout_scratch.?.clamp orelse return true;
+    return scratch.is_fresh;
+}
 
 /// Finds the clamp point of each block of `tape`, which was laid out at
 /// `scale` with all of its content, and returns whether it has to be laid out
@@ -85,6 +100,7 @@ pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u
         layout_scratch.clamp = made;
         break :made made;
     };
+    if (scratch.is_rebalanced) return lower(system, gpa, tape, scale, frame);
     if (!scratch.is_fresh) return false;
     scratch.is_fresh = false;
     scratch.changes.clearRetainingCapacity();
@@ -92,9 +108,11 @@ pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u
     const owned = layout_scratch.gpa;
     const ends = tape.nodes.items(.end);
     var is_changed = false;
+    var has_auto = false;
     for (tape.rare_layouts.items) |record| {
         if (!record.clamp.is_set or !position.isBlockContainer(tape, record.node)) continue;
         var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, record.clamp, scale, frame);
+        has_auto = has_auto or record.clamp.is_auto;
         const point = try walk.find() orelse continue;
         try scratch.points.append(owned, point);
         is_changed = is_changed or record.clamp.is_auto;
@@ -102,9 +120,55 @@ pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u
         if (scratch.changes.items.len != 0 and record.node < ends[scratch.changes.last().?.node]) continue;
         try hideAfter(scratch, owned, tape, point);
     }
-    if (scratch.changes.items.len == 0 and !is_changed) return false;
+    const is_unbalanced = holdsUnbalanced(tape);
+    if (scratch.changes.items.len == 0 and !is_changed and !is_unbalanced) return false;
+    scratch.is_rebalanced = has_auto and is_unbalanced;
     try apply(scratch, owned, tape);
     return true;
+}
+
+/// Moves each `auto` point of `tape` up to where the content before it fits,
+/// now that its lines are balanced, and returns whether one moved. It applies
+/// them as `settle` does.
+noinline fn lower(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
+    const layout_scratch = tape.layout_scratch.?;
+    const scratch = layout_scratch.clamp.?;
+    var is_changed = false;
+    for (tape.rare_layouts.items) |record| {
+        if (!record.clamp.is_auto or !position.isBlockContainer(tape, record.node)) continue;
+        const at = std.sort.lowerBound(Point, scratch.points.items, record.node, Scratch.orderPoint);
+        const is_known = at < scratch.points.items.len and scratch.points.items[at].owner == record.node;
+        var clamp = record.clamp;
+        if (is_known) clamp.lines = @intCast(scratch.points.items[at].lines);
+        var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, clamp, scale, frame);
+        const point = try walk.find() orelse continue;
+        if (!is_known) {
+            try scratch.points.insert(layout_scratch.gpa, at, point);
+        } else if (point.lines < scratch.points.items[at].lines) {
+            scratch.points.items[at] = point;
+        } else continue;
+        is_changed = true;
+    }
+    scratch.is_rebalanced = is_changed;
+    if (!is_changed) return false;
+    restore(tape);
+    scratch.changes.clearRetainingCapacity();
+    const ends = tape.nodes.items(.end);
+    for (scratch.points.items) |point| {
+        if (scratch.changes.items.len != 0 and point.owner < ends[scratch.changes.last().?.node]) continue;
+        try hideAfter(scratch, layout_scratch.gpa, tape, point);
+    }
+    try apply(scratch, layout_scratch.gpa, tape);
+    return true;
+}
+
+/// Whether a paragraph of `tape` waits for its clamp point to be balanced.
+fn holdsUnbalanced(tape: *const Tape) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    for (paragraphs.kept.items[0..tape.declaredParagraphs().len]) |*kept| {
+        if (kept.lines.is_unbalanced) return true;
+    }
+    return false;
 }
 
 /// The edge below which float `n` of `tape` does not show, in the view's

@@ -815,6 +815,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (!animation.measure(core)) return;
     _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    if (core.styles) |styles| if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
 }
 
 /// Measures the fonts that a restyle met where `cap` or `lh` measure them,
@@ -843,16 +844,18 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// lays out again each view whose clamps hide boxes, without those.
 noinline fn settleClamps(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     try core.settleRows(system);
-    var is_settled = true;
     defer for (core.views.items(.tape)) |*tape| css_clamp.restore(tape);
-    for (core.views.items(.tape), 0..) |*tape, row| {
-        if (!try css_clamp.settle(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
-        inherit.markLayout(core, @intCast(row));
-        is_settled = false;
+    while (true) {
+        var is_settled = true;
+        for (core.views.items(.tape), 0..) |*tape, row| {
+            if (!try css_clamp.settle(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
+            inherit.markLayout(core, @intCast(row));
+            is_settled = false;
+        }
+        if (is_settled) return;
+        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        try core.settleRows(system);
     }
-    if (is_settled) return;
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-    try core.settleRows(system);
 }
 
 fn settleRows(core: *Self, system: anytype) @TypeOf(system.*).Error!void {

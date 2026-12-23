@@ -115,6 +115,18 @@ test "a tab whose size is 0 takes no room, and one closer than half a digit to i
     try testing.expectEqual(20, penOf(&close, 2).x);
 }
 
+test "a tab goes to a stop of the line it stands on, and to the next line where it does not fit (css-text-3 §4.2)" {
+    // The tab of "a a" is one space wide on the second line, and would be four
+    // where the paragraph stands on one line.
+    var window = try open(&.{ .{ .text = "aaaa a a" }, .{ .open = "tab" }, .{ .text = "\t" }, .close }, ".p { width: 32px; white-space: normal; tab-size: 4 } .tab { white-space: pre }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "aaaa ", "a a\t" });
+    var next = try open(&.{ .{ .text = "aa aa" }, .{ .open = "tab" }, .{ .text = "\tb" }, .close }, ".p { width: 48px; white-space: normal; tab-size: 4 } .tab { white-space: pre }");
+    defer next.deinit();
+    try expectLines(&next, &.{ "aa ", "aa\tb" });
+    try testing.expectEqual(32, penOf(&next, 6).x);
+}
+
 test "a collapsible space that goes at the end of a line leaves its inline box no room for it" {
     var window = try open(&.{ .{ .open = "b" }, .{ .text = "aaa " }, .close, .{ .text = "bbb" } }, ".p { width: 40px; white-space: normal }");
     defer window.deinit();
