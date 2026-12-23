@@ -1554,8 +1554,9 @@ fn transformShown(table: *const Table, tape: *const Tape, declared: Tape.Transfo
 /// Takes in what the paint of the view whose segment is `index` found it
 /// declaring: keeps, starts or retargets each transition of `transform`,
 /// gives each animation of a transform its plane, and drops the transitions
-/// the tape no longer declares. `scene.paint` calls it.
-pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32) Allocator.Error!void {
+/// the tape no longer declares. `scene.paint` calls it. Inline, as
+/// `scene.placePlanes` is.
+pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32) Allocator.Error!void {
     const table = &drawn.animations;
     const stamp = drawn.segments.items[index].generation;
     const keys = tape.nodes.items(.key);
