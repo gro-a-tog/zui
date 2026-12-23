@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui {
+  * { box-sizing: border-box }
+  p { margin: 0 }
+}
+</style>
+<style id="sheet">
+/* Columns inside columns: each inner container balances its own in the column it
+   stands in, and draws its own rules (css-multicol-1 §7.1 and §8.2). */
+.page { width: 400px; padding: 10px; line-height: 18px; orphans: 2; widows: 2 }
+.page, .page * { display: block }
+.outer { height: 180px; columns: 2; column-gap: 24px; column-fill: auto; column-rule: 2px solid #334155; background: #f1f5f9 }
+.inner { columns: 2; column-gap: 10px; column-rule: 2px solid #dc2626; background: #fde68a }
+.next { break-before: column; columns: 3; background: #bbf7d0 }
+.top { height: 36px; background: #93c5fd }
+</style>
+<div class="page">
+  <div class="outer">
+    <div class="top"></div>
+    <p class="inner">A column ends where its height does, and the next line starts again at the top of the column afte</p>
+    <div class="inner next">
+      <div class="top"></div>
+      <div class="top"></div>
+      <div class="top"></div>
+    </div>
+    <p class="inner">A column ends where its height does, and the next line starts again at the top of the column afte</p>
+  </div>
+</div>

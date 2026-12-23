@@ -2383,8 +2383,7 @@ fn paintStacked(
                 try out.clips.ensureUnusedCapacity(gpa, reserve.runs);
                 try out.stacking.sources.ensureUnusedCapacity(gpa, reserve.runs);
                 break :drawn drawn;
-            } else
-                try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
+            } else try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
                 const rect = if (curves) try openCurvedClip(scene, gpa, tape, out, clip) else openClip(scene, tape, out, clip);

@@ -70,7 +70,9 @@ fn paintPart(
     const fragments = cut.fragmentsOf(n);
     const first = segment.records.items.len;
     const shown = if (k) |column| fragments[@min(column -| cut.places.items[n].first, fragments.len)..@min(column -| cut.places.items[n].first + 1, fragments.len)] else fragments;
-    const drawn = if (fragments.len != 0)
+    // A row of a table paints under its cells, each where it is broken.
+    const is_under_cells = scene.tablePieces(tape, n) != null;
+    const drawn = if (fragments.len != 0 and !is_under_cells)
         try paintBroken(target, gpa, system, frame, tape, segment, segments, n, alpha, shown)
     else
         try scene.paintOwn(target, gpa, system, frame, tape, segment, segments, n, alpha);
@@ -153,7 +155,7 @@ fn paintBroken(
     segments: []const u32,
     n: u32,
     alpha: f32,
-    fragments: []const Fragment,
+    fragments: []Fragment,
 ) @TypeOf(system.*).Error!?Rect {
     const nodes = tape.nodes.slice();
     const rect = &nodes.items(.rect)[n];
@@ -162,26 +164,79 @@ fn paintBroken(
     const look = nodes.items(.paint)[n];
     const is_clone = isCloned(tape, n);
     const is_plain = tape.decorOf(n) == null;
+    const pointed: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
+    const has_look = if (pointed) |found| found.flags.hasAny(.looks) else false;
     var drawn: ?Rect = null;
-    for (fragments) |fragment| {
-        if (is_clone) {
-            rect.* = fragment.rect;
-        } else if (is_plain and fitsRadii(look, fragment)) {
-            if (try paintSlice(target, gpa, tape, segment, look, fragment)) |part| {
-                if (alpha != 1) segment.records.items[segment.records.items.len - 1] = segment.records.items[segment.records.items.len - 1].faded(alpha);
+    for (fragments) |*fragment| {
+        fragment.record = css_columns.none;
+        fragment.is_slice = !is_clone and is_plain and fitsRadii(look, fragment.*);
+        if (fragment.is_slice) {
+            const record: u32 = @intCast(segment.records.items.len);
+            if (try paintSlice(gpa, tape, segment, look, fragment.*, has_look)) |part| {
+                segment.records.items[record] = segment.records.items[record].faded(alpha);
+                fragment.record = record;
+                if (has_look) {
+                    pointed.?.record = record;
+                    pointed.?.alpha = alpha;
+                }
                 drawn = if (drawn) |inside| scene.hull(inside, part) else part;
             }
             continue;
-        } else rect.* = .{ .x = fragment.rect.x, .y = fragment.rect.y - fragment.offset, .w = fragment.rect.w, .h = fragment.whole };
+        }
+        rect.* = paintedRect(fragment.*, is_clone);
         const run = segment.clips.items.len;
-        if (!is_clone) try openCut(gpa, tape, segment, bandOf(fragment));
+        if (!is_clone) try openCut(gpa, tape, segment, bandOf(fragment.*));
         if (try scene.paintOwn(target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
-            const shown = if (is_clone) part else cutTo(part, bandOf(fragment));
+            const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*));
             drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
         }
+        if (has_look) fragment.record = pointed.?.record;
         if (!is_clone) closeCut(segment, run);
     }
     return drawn;
+}
+
+/// The box that paint draws for `fragment`: itself where the box is cloned,
+/// and the whole box, of which the fragment shows its part, where not.
+fn paintedRect(fragment: Fragment, is_clone: bool) Rect {
+    if (is_clone) return fragment.rect;
+    return .{ .x = fragment.rect.x, .y = fragment.rect.y - fragment.offset, .w = fragment.rect.w, .h = fragment.whole };
+}
+
+/// `scene.repaint` for element `n` of `tape`, an element with a look that
+/// columns break: gives the records of each of its fragments what it paints
+/// now, and returns whether one changed. Null for any other element.
+pub noinline fn repaint(
+    tape: *const Tape,
+    segment: *Segment,
+    n: u32,
+    look: Tape.Paint,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    alpha: f32,
+) ?bool {
+    const columns = tape.columnScratch() orelse return null;
+    const fragments = columns.cut.fragmentsOf(n);
+    if (fragments.len == 0 or scene.tablePieces(tape, n) != null) return null;
+    const is_clone = isCloned(tape, n);
+    var is_changed = false;
+    for (fragments) |fragment| {
+        if (fragment.record >= segment.records.items.len) continue;
+        if (!fragment.is_slice) {
+            is_changed = scene.repaint(segment, fragment.record, paintedRect(fragment, is_clone), look, shadow, gradient, alpha) or is_changed;
+            continue;
+        }
+        const record = &segment.records.items[fragment.record];
+        var painted = record.*;
+        painted.color = look.background;
+        painted.border_color = look.border_color;
+        painted = painted.faded(alpha);
+        if (std.meta.eql(record.*, painted)) continue;
+        record.* = painted;
+        segment.generation +%= 1;
+        is_changed = true;
+    }
+    return is_changed;
 }
 
 fn isCloned(tape: *const Tape, n: u32) bool {
@@ -207,10 +262,10 @@ fn fitsRadii(look: Tape.Paint, fragment: Fragment) bool {
 }
 
 /// Appends the quad of `fragment`, with the edges of the box where it has
-/// them. Returns its rectangle, or null when it shows nothing.
-fn paintSlice(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.Paint, fragment: Fragment) Allocator.Error!?Rect {
-    _ = target;
-    if (look.background.a == 0 and (look.border_color.a == 0 or !scene.hasBorder(look.border_widths))) return null;
+/// them. Returns its rectangle, or null when it shows nothing and has no
+/// look that may.
+fn paintSlice(gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.Paint, fragment: Fragment, has_look: bool) Allocator.Error!?Rect {
+    if (!has_look and look.background.a == 0 and (look.border_color.a == 0 or !scene.hasBorder(look.border_widths))) return null;
     var widths = look.border_widths;
     var radii = look.radius;
     if (!fragment.is_first) {
@@ -354,4 +409,75 @@ fn pieceOf(pieces: []const Piece, line: u32) *const Piece {
         if (line < piece.end) return piece;
     }
     return &pieces[pieces.len - 1];
+}
+
+const testing = std.testing;
+const Harness = @import("../testing.zig").Harness;
+const Ui = @import("../Ui.zig");
+
+/// A box 100 tall that turns under the pointer, in two columns 90 wide and
+/// 60 tall with a rule in the gap of 20 between them.
+const Broken = struct {
+    pub const Props = struct { gradient: ?style.Gradient = null };
+
+    const lengths: style.Lengths = .{ .columns = .{
+        .column_count = 2,
+        .column_fill = .auto,
+        .gap = .{ .px = 20 },
+        .column_rule_width = 2,
+        .column_rule_style = .solid,
+        .column_rule_color = black,
+    } };
+
+    pub fn render(_: *Broken, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &lengths });
+        defer ui.close(page);
+        ui.close(ui.open(.{
+            .display = .block,
+            .height = .{ .fixed = 100 },
+            .border = .{ .color = black, .widths = .all(4) },
+            .background = at_rest,
+            .gradient = props.gradient,
+            .hover = .{ .background = pointed_at, .border_color = pointed_at },
+        }));
+    }
+};
+
+const black: geometry.Color = .rgb(0x000000);
+const at_rest: geometry.Color = .rgb(0xff0000);
+const pointed_at: geometry.Color = .rgb(0x0000ff);
+
+fn edgesOf(record: Record) [4]f32 {
+    return .{ Record.lengthOf(record.b[0]), Record.lengthOf(record.b[1]), Record.lengthOf(record.b[2]), Record.lengthOf(record.b[3]) };
+}
+
+test "a broken box draws each fragment with the edges it has there, and a rule stands between the columns (css-break-3 §5.4)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Broken, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(3, records.len);
+    try testing.expectEqual(Rect{ .x = 99, .y = 0, .w = 2, .h = 60 }, records[0].rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 90, .h = 60 }, records[1].rect);
+    try testing.expectEqual([4]f32{ 4, 4, 0, 4 }, edgesOf(records[1]));
+    try testing.expectEqual(Rect{ .x = 110, .y = 0, .w = 90, .h = 40 }, records[2].rect);
+    try testing.expectEqual([4]f32{ 0, 4, 4, 4 }, edgesOf(records[2]));
+}
+
+test "the hover look of a broken box shows on every fragment, and runs no body" {
+    inline for (.{ null, style.Gradient{ .from = at_rest, .to = at_rest } }) |gradient| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Broken, .{ .gradient = gradient }, .{ .size = .{ .w = 300, .h = 200 } });
+        try driver.act(&.{.{ .pointer_move = .{ .x = 150, .y = 20 } }});
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var shown: usize = 0;
+        for (records) |record| {
+            if (std.meta.eql(record.border_color, pointed_at)) shown += 1;
+        }
+        try testing.expectEqual(2, shown);
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    }
 }
