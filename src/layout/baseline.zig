@@ -23,17 +23,18 @@ fn isGrid(tape: *const Tape, n: u32) bool {
 }
 
 /// The item of `container`, which `hasItems`, of laid-out `tape` that has its
-/// first baseline, or its last where `is_first` is false: of the top line or
-/// the bottom one, an item that aligns by a baseline, or else the one the
-/// line starts or ends with, of a column the item at its top or its bottom,
-/// and of a grid the first or the last. Null when none is in flow. `rects`
+/// first baseline, or its last where `is_first` is false: of the line at the
+/// start or the one at the end, an item of a row that aligns by a baseline,
+/// or else the item the line starts or ends with, and of a grid the first or
+/// the last. Null when none is in flow. `rects`
 /// holds where the elements from `base` on lie. Out of line, since only a
 /// box that a line or a row aligns by its baseline asks.
 pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: u32, container: u32, is_first: bool) ?u32 {
     const layout = tape.nodes.items(.layout)[container];
     const parent = css_position.rareLayoutOf(tape, container);
-    const is_lined = layout.direction == .row and !isGrid(tape, container);
-    const is_leftward = parent.reverse != parent.is_rtl;
+    const is_row = layout.direction == .row;
+    const is_grid = isGrid(tape, container);
+    const is_backward = if (is_row) parent.reverse != parent.is_rtl else parent.reverse;
     const takes_first_line = is_first != (parent.wrap == .wrap_reverse);
     const takes_first = is_first != parent.reverse;
     const wanted: style.AlignCross = if (is_first) .baseline else .last_baseline;
@@ -43,18 +44,19 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
     var edge: ?u32 = null;
     var aligned: ?u32 = null;
     while (children.next()) |c| : (previous = c) {
-        if (!is_lined) {
+        if (is_grid) {
             if (takes_first) return c;
             edge = c;
             continue;
         }
-        const is_back = if (previous) |p| isBack(rects[p - base], rects[c - base], is_leftward) else false;
+        const is_back = if (previous) |p| isBack(rects[p - base], rects[c - base], is_row, is_backward) else false;
         if (is_back and parent.wrap != .nowrap) {
             if (takes_first_line) break;
             edge = null;
             aligned = null;
         }
         if (edge == null or !takes_first) edge = c;
+        if (!is_row) continue;
         const alignment = css_position.rareLayoutOf(tape, c).align_self.over(layout.align_cross);
         // The baseline that is asked for goes before the other one.
         if (alignment == wanted or (aligned == null and (alignment == .baseline or alignment == .last_baseline))) aligned = c;
@@ -64,9 +66,10 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
 
 /// Whether an item at `rect` starts a line after one at `previous`: it does
 /// not lie further along, as an item with no size need not.
-fn isBack(previous: geometry.Rect, rect: geometry.Rect, is_leftward: bool) bool {
-    if (previous.w == 0) return false;
-    return if (is_leftward) rect.x + rect.w >= previous.x + previous.w else rect.x <= previous.x;
+fn isBack(previous: geometry.Rect, rect: geometry.Rect, is_row: bool, is_backward: bool) bool {
+    const before, const before_size, const start, const size = if (is_row) .{ previous.x, previous.w, rect.x, rect.w } else .{ previous.y, previous.h, rect.y, rect.h };
+    if (before_size == 0) return false;
+    return if (is_backward) start + size >= before + before_size else start <= before;
 }
 
 /// The children of an element that are in flow, in order-modified document

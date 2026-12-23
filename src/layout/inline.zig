@@ -3959,6 +3959,28 @@ test "an inline-flex stands on the baseline of its first item in order, whose bo
     try testing.expectEqual(0, glyphs[2].y);
 }
 
+fn declareFlexColumns(ui: *Ui, props: TestProps) void {
+    ui.write("ab", .{});
+    const flex = ui.open(.{ .display = .inline_flex, .direction = .column, .height = .{ .fixed = 40 }, .wrap = if (props.second == .bold) .wrap_reverse else .wrap });
+    for ([_]f32{ 30, 20, 20 }) |height| {
+        const item = ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = height } });
+        ui.close(item);
+    }
+    ui.close(flex);
+}
+
+test "an inline-flex column that wraps stands on the baseline of its line at the start, which wrap-reverse makes its last (css-flexbox-1 §8.5)" {
+    for ([_]f32{ 30, 20 }, [_]text.Font.Weight{ .regular, .bold }) |bottom, second| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareFlexColumns), .{ .width = 200, .second = second }, .{});
+        defer window.deinit();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        // "ab" stands on the bottom edge of the item, 12 above it.
+        try testing.expectEqual(bottom - 12, glyphs[0].y);
+    }
+}
+
 fn declareNestedAtomic(ui: *Ui, _: TestProps) void {
     ui.write("ab", .{});
     const inner = ui.openParagraph(.{ .display = .inline_block }, .{});
