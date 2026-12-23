@@ -209,14 +209,14 @@ test "initial is CSS's initial value and revert is zui's default" {
     defer window.deinit();
     const initial = computed(&window, .named("initial"));
     try testing.expectEqual(style.Direction.row, initial.direction);
-    try testing.expectEqual(style.AlignCross.stretch, initial.align_cross);
+    try testing.expectEqual(style.AlignCross.fill, initial.align_cross);
     const reverted = computed(&window, .named("revert"));
     try testing.expectEqual(style.Direction.column, reverted.direction);
     // Reverting the author origin reverts the element's own fields too.
     try testing.expectEqual(Edges.all(0), reverted.padding);
     const unset = computed(&window, .named("unset"));
     try testing.expectEqual(style.Direction.row, unset.direction);
-    try testing.expectEqual(style.AlignCross.stretch, unset.align_cross);
+    try testing.expectEqual(style.AlignCross.fill, unset.align_cross);
 }
 
 test "inherit takes the parent's computed value" {

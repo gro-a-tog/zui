@@ -1806,12 +1806,16 @@ pub const LayoutScratch = struct {
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
-    /// Written by layout: whether `parents` holds the parents of the tape
-    /// being laid out, which it does once the tape has a block container.
-    has_parents: bool = false,
-    /// Written by layout: each element's parent, where `has_parents` says so.
-    /// Past the layout that wrote it, it names memory the tape may have moved.
+    /// Written by layout: whether `block.entries` holds an entry for each
+    /// element of the tape being laid out, which it does once the tape has a
+    /// block container.
+    has_block_entries: bool = false,
+    /// Written by layout: each element's parent. Past the layout that wrote
+    /// it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
+    /// Written by layout: the height of the space being laid out in, which a
+    /// share of the first element's containing block is of.
+    room_height: f32 = std.math.inf(f32),
     /// Written by the positioned layout: the width a share of the root's
     /// padding is of while it lays out an element out of flow (CSS 2.2 §8.4),
     /// or null where it is the space's width. Kept here, not in `layout.Space`,

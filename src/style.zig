@@ -52,7 +52,10 @@ pub const Sizing = union(enum) {
     grow: f32,
     /// A length in logical pixels.
     fixed: f32,
-    /// A fraction of the parent's content box, from 0 to 1.
+    /// A fraction of the parent's content box, from 0 to 1. It counts as
+    /// the content's size in what the parent fits, and where a flexbox or
+    /// a sheet lays the element out, a share of a height that nothing makes
+    /// definite is that size too, as in CSS.
     percent: f32,
     /// Its min-content size: the least its content and padding can take
     /// without the content running out, as css-sizing-3 §2.1 defines it,
@@ -350,7 +353,8 @@ pub const AlignMain = enum(u8) {
 
 /// Where a child goes across the direction: CSS's `align-items`. `stretch`
 /// gives a child that fits its content the whole of its line, and never
-/// makes it smaller than its content. `unsafe` is as `AlignMain` says.
+/// makes it smaller than its content. `unsafe` is as `AlignMain` says. CSS's
+/// own `stretch` is `fill`.
 pub const AlignCross = enum(u8) {
     start,
     center,
@@ -358,6 +362,9 @@ pub const AlignCross = enum(u8) {
     stretch,
     center_unsafe,
     end_unsafe,
+    /// As `stretch`, and in a line smaller than the child's content the child
+    /// is as small as the line.
+    fill,
     /// The first baselines of the children that ask for it line up. Only a
     /// row has baselines across it, so in a column this is `self_start`.
     baseline,
@@ -379,7 +386,12 @@ pub const AlignCross = enum(u8) {
 
     /// Whether only an element with a rare layout resolves it.
     pub fn isRare(alignment: AlignCross) bool {
-        return @backingInt(alignment) >= @backingInt(AlignCross.baseline);
+        return @backingInt(alignment) >= @backingInt(AlignCross.fill);
+    }
+
+    /// Whether a child that fits its content takes the whole of its line.
+    pub inline fn isStretch(alignment: AlignCross) bool {
+        return alignment == .stretch or alignment == .fill;
     }
 };
 
@@ -394,6 +406,7 @@ pub const AlignSelf = enum(u8) {
     stretch,
     center_unsafe,
     end_unsafe,
+    fill,
     baseline,
     last_baseline,
     start_safe,
@@ -404,6 +417,11 @@ pub const AlignSelf = enum(u8) {
     self_start_unsafe,
     self_end,
     self_end_unsafe,
+
+    /// Whether the child takes the whole of its line whatever its parent says.
+    pub inline fn isStretch(alignment: AlignSelf) bool {
+        return alignment == .stretch or alignment == .fill;
+    }
 
     /// The `align_cross` of a child of a container whose own is `outer`.
     pub inline fn over(alignment: AlignSelf, outer: AlignCross) AlignCross {

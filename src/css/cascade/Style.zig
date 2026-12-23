@@ -1277,7 +1277,7 @@ pub const initial: Style = .{
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
-    .align_cross = .stretch,
+    .align_cross = .fill,
     .color = .rgb(0x000000),
     .font_size = 16,
     .font_weight = .regular,
@@ -1944,10 +1944,11 @@ fn inlineAlignOf(vertical_align: style.VerticalAlign) inline_layout.VerticalAlig
     };
 }
 
-/// A grid's gutter as a gap of a style: a length or a share.
+/// A grid's gutter as a gap of a style: a length or a share. One of zero is
+/// the negative zero that tells it from `normal`.
 fn distanceOf(length: grid.Length) style.Distance {
     return switch (length) {
-        .fixed => |pixels| .pixels(pixels),
+        .fixed => |pixels| .pixels(if (pixels == 0) -0.0 else pixels),
         .percent => |fraction| .share(fraction),
         .mixed => |mixed| .{ .px = mixed.px, .percent = mixed.percent },
         .auto, .min_content, .max_content, .fit_content => .{},
@@ -2429,6 +2430,15 @@ fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*c
     return offset;
 }
 
+/// Whether `overflow` makes a scroll container, which `clip` does not
+/// (css-overflow-3 §3.1).
+fn isScrollContainer(overflow: classes.Overflow) bool {
+    return switch (overflow) {
+        .visible, .clip => false,
+        .hidden, .scroll, .auto => true,
+    };
+}
+
 /// The records an element of this style keeps, over `declared_records`, what
 /// its body declared, and `current`, what the tape holds now, whose fields
 /// that layout and paint write it keeps. A declared record stays, at its
@@ -2478,7 +2488,7 @@ pub fn nextRecords(
         .float = s.float,
         .clear = s.clear,
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
-        .is_clipping = s.overflow_x != .visible or s.overflow_y != .visible,
+        .is_clipping = isScrollContainer(s.overflow_x) or isScrollContainer(s.overflow_y),
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,
@@ -3395,6 +3405,32 @@ const SheetList = struct {
         for (0..5) |i| ui.close(ui.open(.{ .id = .index(i), .classes = &.{.named("row")} }));
     }
 };
+
+const SheetClips = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SheetClips, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .classes = &.{.named("row")} });
+        defer ui.close(root);
+        inline for (.{ "clip", "hide" }) |name| {
+            const item = ui.open(.{ .id = .named(name), .classes = &.{.named(name)} });
+            defer ui.close(item);
+            ui.close(ui.open(.{ .classes = &.{.named("wide")} }));
+        }
+    }
+};
+
+test "an item with overflow: clip keeps its automatic minimum size, and one that hides its content has none (css-overflow-3 §3.1, css-flexbox-1 §4.5)" {
+    const Harness = @import("../../testing/Harness.zig");
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const window = try harness.openWindow(SheetClips, .{}, .{
+        .size = .{ .w = 100, .h = 100 },
+        .sheet = ".row { display: flex; flex-direction: row; width: 50px } .clip { overflow: clip; flex-shrink: 1 } .hide { overflow: hidden; flex-shrink: 1 } .wide { width: 80px; height: 10px; flex-shrink: 0 }",
+    });
+    try testing.expectEqual(80, (try window.find(.{ .id = .named("clip") })).rect.w);
+    try testing.expectEqual(0, (try window.find(.{ .id = .named("hide") })).rect.w);
+}
 
 test "a sheet's overflow makes a scroll container that the wheel scrolls, and its cursor shapes the pointer over it" {
     const Harness = @import("../../testing/Harness.zig");

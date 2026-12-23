@@ -206,7 +206,7 @@ pub const Class = struct {
 /// (css-flexbox-1 §flex-direction-property, §align-items-property,
 /// §flex-shrink-property, css-sizing-3 §box-sizing), which a class gives a
 /// property whose `var()` fails.
-const initial_box: style.Box = .{ .direction = .row, .align_cross = .stretch, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
+const initial_box: style.Box = .{ .direction = .row, .align_cross = .fill, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
 
 /// The initial value of longhand `name`, or null for one that keeps no
 /// value of its own here, such as a grid's template, which the class then
@@ -936,11 +936,17 @@ pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
     return each;
 }
 
-/// A grid's gutter from a gap: its share of the content box where it has
-/// one and no length, else its length, since a grid's gutter is one or the
-/// other.
+/// Whether `gap` is `normal`, which `Values.gapLength` tells from a length of
+/// zero by its sign.
+fn isNormalGap(gap: style.Distance) bool {
+    return gap.percent == 0 and @as(u32, @bitCast(gap.px)) == 0;
+}
+
+/// A grid's gutter from a gap: its length, its share of the content box, or
+/// both, and `auto` for `normal`.
 fn gridGap(gap: style.Distance) grid.Length {
-    return if (gap.percent != 0 and gap.px == 0) .{ .percent = gap.percent } else .{ .fixed = gap.px };
+    if (gap.percent == 0) return if (isNormalGap(gap)) .auto else .{ .fixed = gap.px };
+    return if (gap.px == 0) .{ .percent = gap.percent } else .{ .mixed = .{ .percent = gap.percent, .px = gap.px } };
 }
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
@@ -3918,7 +3924,7 @@ fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: 
     const own = alignSelf(alignment) orelse return null;
     return switch (alignment.keyword) {
         .auto => null,
-        .normal => .{ .flex = .stretch, .grid = .normal },
+        .normal => .{ .flex = .fill, .grid = .normal },
         else => .{ .flex = own.over(.start), .grid = css_alignment.inGrid(own) },
     };
 }
@@ -3947,7 +3953,7 @@ fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
 fn alignSelf(alignment: Alignment) ?style.AlignSelf {
     return switch (alignment.keyword) {
         .auto => .auto,
-        .normal, .stretch => .stretch,
+        .normal, .stretch => .fill,
         .start => .flow_start,
         .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
         .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
@@ -6532,6 +6538,7 @@ const Values = struct {
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
         const gap = v.mixedDistance() orelse return null;
+        if (gap.px == 0 and gap.percent == 0) return .{ .px = -0.0 };
         return if (gap.px < 0 or gap.percent < 0) null else gap;
     }
 
@@ -8031,11 +8038,11 @@ test "display maps each box zui lays out, the inline kinds among them and a list
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("s").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("s").box.grid.?.?.*);
     // `grid` is a flex box with a template, and a later display takes the
     // template away from a class under it.
     try expectSome(style.Display, .flex, app.class("m").box.display);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("m").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("m").box.grid.?.?.*);
     try std.testing.expectEqual(@as(?*const grid.Template, null), app.class("n").box.grid.?);
 }
 
@@ -8074,11 +8081,11 @@ test "order and the alignment of one item, of the lines and of the content" {
     // `normal` is what each container makes of it: a flex container
     // stretches its items and lines and starts its content.
     const b = app.class("b").box;
-    try expectSome(style.AlignSelf, .stretch, b.align_self);
+    try expectSome(style.AlignSelf, .fill, b.align_self);
     try expectSome(grid.SelfAlignment, .left_unsafe, b.justify_self);
     try expectSome(style.AlignContent, .stretch, b.align_content);
     try expectSome(style.AlignMain, .start, b.align_main);
-    try expectSome(style.AlignCross, .stretch, b.align_cross);
+    try expectSome(style.AlignCross, .fill, b.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.normal, app.classes[1].longhands.grid_align_items.?);
     try std.testing.expectEqual(grid.ContentAlignment.normal, app.classes[1].longhands.grid_justify_content.?);
     const c = app.class("c").box;
@@ -8319,6 +8326,26 @@ test "a grid's templates, auto tracks and gutters compose into its template" {
     try expectReasons(app, &.{});
 }
 
+test "a grid tells normal from a gap of zero, and keeps a length beside a share (css-align-3 §8.1, css-grid-2 §9)" {
+    const app = comptime sheet(
+        \\.normal { display: grid }
+        \\.zero { display: grid; gap: 0 }
+        \\.share { display: grid; gap: 10% }
+        \\.mixed { display: grid; gap: calc(10% + 5px) }
+    );
+    const expected = [_]struct { []const u8, grid.Length }{
+        .{ "normal", .auto },
+        .{ "zero", .zero },
+        .{ "share", .{ .percent = 0.1 } },
+        .{ "mixed", .{ .mixed = .{ .percent = 0.1, .px = 5 } } },
+    };
+    inline for (expected) |case| {
+        const template = app.class(case[0]).box.grid.?.?;
+        try std.testing.expectEqual(case[1], template.column_gap);
+        try std.testing.expectEqual(case[1], template.row_gap);
+    }
+}
+
 test "grid-template and grid set what their longhands set" {
     const app = comptime sheet(
         \\.long { display: grid; grid-template-rows: [top] 30px [mid] auto [bottom]; grid-template-columns: 1fr 2fr; grid-template-areas: "a b" "c d" }
@@ -8333,7 +8360,7 @@ test "grid-template and grid set what their longhands set" {
     const split = app.class("split").box.grid.?.?;
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .track = .fixed(10) }, .{ .track = .fixed(20) } }, split.rows);
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{.{ .track = .fr(1) }}, split.columns);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("none").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("none").box.grid.?.?.*);
     const whole = app.class("whole").box.grid.?.?;
     try std.testing.expectEqual(grid.Flow.column, whole.flow);
     try std.testing.expect(whole.is_dense);

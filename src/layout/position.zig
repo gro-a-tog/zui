@@ -15,6 +15,7 @@ const LineCache = @import("../text/LineCache.zig");
 const layout = @import("../layout.zig");
 const alignment = @import("alignment.zig");
 const grid_area = @import("grid_area.zig");
+const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -1003,6 +1004,14 @@ fn placeOut(
     const start: Point = .{ .x = content.x - cb.x, .y = content.y - cb.y };
 
     const root = &scratch.part.nodes.items(.layout)[0];
+    keepRigid(scratch);
+    if (!is_top and flexbox.aspect_ratio > 0) {
+        const room: geometry.Size = .{
+            .w = cb.w - (left orelse 0) - (right orelse 0) - (margin_left orelse 0) - (margin_right orelse 0),
+            .h = cb.h - (top orelse 0) - (bottom orelse 0) - (margin_top orelse 0) - (margin_bottom orelse 0),
+        };
+        ratio.holdOut(root, &scratch.part.rare_layouts.items[0], lengthsOf(tape, &flexbox), room, cb.h, .{ left != null and right != null, top != null and bottom != null });
+    }
     const declared_width = root.width;
     const declared_height = root.height;
     const lead_across = left orelse if (right == null) start.x else 0;
@@ -1049,6 +1058,14 @@ fn placeOut(
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
+/// Takes the `flex` of the element whose part `gather` made last: a box out
+/// of flow is no flex item (css-flexbox-1 §4.1), and the root of a tape
+/// grows and shrinks as one.
+fn keepRigid(scratch: *Scratch) void {
+    const records = scratch.part.rare_layouts.items;
+    if (records.len > 0 and records[0].node == 0) records[0].flex = .{};
+}
+
 /// Lays out element `n`, which is anchored and stands against the window,
 /// as `placeOut` lays out a `fixed` element, with a modal dialog's look
 /// where it left its fields as they come. Out of line, so that what `run`
@@ -1090,6 +1107,7 @@ fn placeAnchored(
     const rects = nodes.items(.rect);
     const bounds = initialBlock(space, rects[0]);
     const root = &scratch.part.nodes.items(.layout)[0];
+    keepRigid(scratch);
     if (root.width == .grow) root.width = .{ .grow = 1 };
     if (root.height == .grow) root.height = .{ .grow = 1 };
     // A size that fits the content takes as much as the content needs:
@@ -3891,4 +3909,42 @@ test "a share of the padding of an absolutely positioned element with both inset
     try testing.expectEqual(Rect{ .x = 10, .w = 160, .h = 10 }, out);
     const child = (try driver.find(.{ .id = .named("inside") })).rect;
     try testing.expectEqual(Rect{ .x = 30, .w = 140, .h = 10 }, child);
+}
+
+/// Absolute boxes of a containing block 200 wide and 100 high, or of one with
+/// no height.
+const OutOfFlowSizes = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutOfFlowSizes, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const flat = ui.open(sized(200, 0, gray, .{ .position = .relative }));
+            defer ui.close(flat);
+            declare(ui, .{ .id = .named("rigid"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 50 }, .min_height = .zero, .flex = .initial, .position = .absolute, .background = red });
+        }
+        const block = ui.open(sized(200, 100, gray, .{ .position = .relative }));
+        defer ui.close(block);
+        const edges: *const style.Inset = &.{ .left = fixed(10), .right = fixed(10), .top = fixed(0), .bottom = fixed(0) };
+        declare(ui, .{ .id = .named("wide"), .aspect_ratio = 3, .position = .absolute, .inset = edges, .background = red });
+        declare(ui, .{ .id = .named("high"), .aspect_ratio = 1.5, .align_self = .stretch, .position = .absolute, .inset = edges, .background = red });
+        declare(ui, .{ .id = .named("held"), .aspect_ratio = 2, .max_height = .{ .fixed = 40 }, .position = .absolute, .inset = edges, .background = red });
+    }
+};
+
+test "a box out of flow is no flex item, and shrinks to no containing block (css-flexbox-1 §4.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(OutOfFlowSizes, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try testing.expectEqual(Rect{ .w = 20, .h = 50 }, (try driver.find(.{ .id = .named("rigid") })).rect);
+}
+
+test "an aspect ratio gives a box out of flow its height between its insets, unless it stretches down (css-position-3 §4.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(OutOfFlowSizes, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try testing.expectEqual(Rect{ .x = 10, .w = 180, .h = 60 }, (try driver.find(.{ .id = .named("wide") })).rect);
+    try testing.expectEqual(Rect{ .x = 10, .w = 150, .h = 100 }, (try driver.find(.{ .id = .named("high") })).rect);
+    try testing.expectEqual(Rect{ .x = 10, .w = 80, .h = 40 }, (try driver.find(.{ .id = .named("held") })).rect);
 }

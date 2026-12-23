@@ -86,7 +86,7 @@ pub fn ofMain(alignment: style.AlignMain, way: Way) Shares {
 /// falls back to (css-align-3 §4.2).
 pub fn ofCross(alignment: style.AlignCross, way: Way) Shares {
     return switch (alignment) {
-        .start, .stretch => .{},
+        .start, .stretch, .fill => .{},
         .start_safe => .safe(0, way),
         .center => .safe(0.5, way),
         .center_unsafe => .unsafe(0.5),
@@ -122,7 +122,7 @@ pub fn ofLines(alignment: style.AlignContent, way: Way) Shares {
 pub fn inGrid(alignment: style.AlignSelf) grid.SelfAlignment {
     return switch (alignment) {
         .auto => .auto,
-        .stretch => .stretch,
+        .stretch, .fill => .stretch,
         .start, .start_safe, .flow_start => .start,
         .center => .center_safe,
         .center_unsafe => .center,
