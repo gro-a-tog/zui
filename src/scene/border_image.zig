@@ -60,7 +60,8 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
     // How much each side's slice scales across the side: the top's and
     // the bottom's by their heights, the left's and the right's by their
     // widths. The middle takes the top's, or the bottom's when the top's
-    // is none, and the left's, or the right's.
+    // is none, and the left's, or the right's, and keeps its size when
+    // neither has one.
     const top = ratio(widths[0], slices[0]);
     const bottom = ratio(widths[2], slices[2]);
     const left = ratio(widths[3], slices[3]);
@@ -82,12 +83,12 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
                 0 => scaled(slice.w, top),
                 2 => scaled(slice.w, bottom),
                 else => scaled(slice.w, across_middle),
-            } orelse region.w;
+            } orelse slice.w;
             const tile_h = if (row != 1) region.h else switch (column) {
                 0 => scaled(slice.h, left),
                 2 => scaled(slice.h, right),
                 else => scaled(slice.h, down_middle),
-            } orelse region.h;
+            } orelse slice.h;
             const across = if (column == 1) tilesAlong(border.repeat_x, region.x, region.w, tile_w) else Tiles.one(region.x, region.w);
             const down = if (row == 1) tilesAlong(border.repeat_y, region.y, region.h, tile_h) else Tiles.one(region.y, region.h);
             if (across.count == 0 or down.count == 0) continue;
