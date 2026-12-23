@@ -542,7 +542,7 @@ fn isContainerDefinite(comptime gridded: bool, columns: Columns, parents: []cons
             if (height.isIntrinsic() or columns.isBlock(parent)) return false;
             // A flex item that a line stretches, or that a definite column
             // flexes, has a definite height (css-flexbox-1 §9.8).
-            if (columns.layout[parent].direction == .row) return height == .grow or columns.alignOf(parent, n) == .stretch;
+            if (columns.layout[parent].direction == .row) return height == .grow or columns.alignOf(parent, columns.rareLayoutOf(n)) == .stretch;
         }
         n = parent;
     }
@@ -725,9 +725,10 @@ const Columns = struct {
         return record == null or record.?.template == null;
     }
 
-    /// How child `c` aligns across the direction of `n`.
-    fn alignOf(columns: Columns, n: usize, c: usize) style.AlignCross {
-        return switch (columns.rareLayoutOf(c).align_self) {
+    /// How a child of `n` whose record is `flexbox` aligns across the
+    /// direction of `n`.
+    fn alignOf(columns: Columns, n: usize, flexbox: *const Tape.RareLayout) style.AlignCross {
+        return switch (flexbox.align_self) {
             .auto => columns.layout[n].align_cross,
             .start => .start,
             .center => .center,
@@ -2701,7 +2702,7 @@ fn Pass(
             const before = if (mirror) trailing else leading;
             const outer = size + leading + trailing;
             const has_auto = before_length == .auto or after_length == .auto;
-            if (axis == .vertical and !has_auto) switch (columns.alignOf(n, c)) {
+            if (axis == .vertical and !has_auto) switch (columns.alignOf(n, flexbox)) {
                 .baseline => {
                     const ascent = before + if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c);
                     line.ascent = @max(line.ascent, ascent);
@@ -2755,7 +2756,7 @@ fn Pass(
                 if (layout.direction == .row) {
                     const inner = columns.rect[e].h - layout.padding.top - layout.padding.bottom;
                     const free = @max(inner - columns.rect[first].h - top - columns.marginOn(flexbox, .bottom, null, 0), 0);
-                    offset += switch (columns.alignOf(e, first)) {
+                    offset += switch (columns.alignOf(e, flexbox)) {
                         .center => free / 2,
                         .end, .last_baseline => free,
                         .start, .stretch, .baseline => 0,
@@ -2805,7 +2806,7 @@ fn Pass(
                 if (layout.direction == .row) {
                     const inner = columns.rect[e].h - layout.padding.top - layout.padding.bottom;
                     const free = @max(inner - columns.rect[last].h - bottom - columns.marginOn(flexbox, .top, null, 0), 0);
-                    offset += switch (columns.alignOf(e, last)) {
+                    offset += switch (columns.alignOf(e, flexbox)) {
                         .center => free / 2,
                         .start, .stretch, .baseline => free,
                         .end, .last_baseline => 0,
@@ -3356,7 +3357,7 @@ fn Pass(
             const layout = &columns.layout[c];
             const flexbox = columns.rareLayoutOf(c);
             if (container.height != .fixed or columns.rareLayoutOf(n).wrap != .nowrap) return null;
-            if (layout.height != .fit or columns.alignOf(n, c) != .stretch) return null;
+            if (layout.height != .fit or columns.alignOf(n, flexbox) != .stretch) return null;
             if (flexbox.margin.top == .auto or flexbox.margin.bottom == .auto) return null;
             const inner = @max(pass.ownExtent(.vertical, n, @max(container.height.fixed, 0)) - container.padding.top - container.padding.bottom, 0);
             const padding = layout.padding.top + layout.padding.bottom;
@@ -4498,7 +4499,7 @@ fn Pass(
                 const rect = &columns.rect[c];
                 const layout = &columns.layout[c];
                 const flexbox = columns.rareLayoutOf(c);
-                const alignment = columns.alignOf(n, c);
+                const alignment = columns.alignOf(n, flexbox);
                 const before_length = if (mirror) axis.marginTrailing(flexbox.margin) else axis.marginLeading(flexbox.margin);
                 const after_length = if (mirror) axis.marginLeading(flexbox.margin) else axis.marginTrailing(flexbox.margin);
                 const has_auto = before_length == .auto or after_length == .auto;
