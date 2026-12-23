@@ -419,21 +419,27 @@ const Walk = struct {
     }
 
     /// Declares the children of flex, grid or table container `node`: each
-    /// element an item, and each text that is not white space an anonymous
-    /// paragraph.
+    /// element an item, and an anonymous paragraph around each run of texts
+    /// that is not white space alone, which an element that makes no box
+    /// does not end (css-flexbox-1 §4).
     fn items(walk: *Walk, node: Document.Index) void {
+        var run_start: ?Document.Index = null;
+        var run_has_text = false;
         var children = walk.document.children(node);
         while (children.next()) |child| {
-            if (walk.document.kind(child) == .element) {
+            const is_text = walk.document.kind(child) == .text;
+            const makes_box = !is_text and walk.plan.displays[child].outer != .none and !walk.isHidden(child);
+            if (makes_box) {
+                if (run_start) |start| walk.run(start, child, run_has_text);
+                run_start = null;
+                run_has_text = false;
                 walk.block(child);
                 continue;
             }
-            const text = walk.document.text(child);
-            if (isSpace(text)) continue;
-            const opened = walk.ui.openParagraph(anonymous, .{});
-            defer walk.ui.closeParagraph(opened);
-            walk.ui.write(text, .{});
+            if (run_start == null) run_start = child;
+            if (is_text and !isSpace(walk.document.text(child))) run_has_text = true;
         }
+        if (run_start) |start| walk.run(start, walk.document.end(node), run_has_text);
     }
 
     /// Declares `node` inside a paragraph.
