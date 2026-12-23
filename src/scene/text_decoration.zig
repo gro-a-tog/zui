@@ -528,7 +528,7 @@ const Painter = struct {
                     }
                 }
             }
-            const corner = lineOrigin(tape, paragraph, n);
+            const corner = lineOrigin(tape, nodes, paragraph, n);
             const origin: geometry.Point = .{ .x = corner.x * painter.scale, .y = corner.y * painter.scale };
             // The lines stand where the glyphs do, which round from where
             // the paragraph stood before layout put it on a device pixel.

@@ -204,9 +204,9 @@ pub const Shift = struct {
 
 /// Where the lines of paragraph box `paragraph` of `tape` start for element
 /// `n` among its runs: at the corner of the content box, moved with each
-/// `relative` inline box around `n` (CSS 2.2 §9.4.3).
-pub inline fn lineOrigin(tape: *const Tape, paragraph: u32, n: u32) Point {
-    const nodes = tape.nodes.slice();
+/// `relative` inline box around `n` (CSS 2.2 §9.4.3). `nodes` is the slice of
+/// the tape's columns that the caller made.
+pub inline fn lineOrigin(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, paragraph: u32, n: u32) Point {
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
@@ -585,10 +585,11 @@ pub fn run(
     scratch.outs.clearRetainingCapacity();
     scratch.shifts.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
+    const has_rare_layout = tape.rare_layouts.items.len != 0;
     for (scratch.records.items, 0..) |*record, i| {
         // An element that makes no box has nothing to place, and is no
         // containing block (css-display-3 §2.5).
-        if (record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
+        if (has_rare_layout and record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
         scratch.index.items[record.node] = @intCast(i);
         if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
         scratch.outs.appendAssumeCapacity(record.node);
@@ -606,7 +607,14 @@ pub fn run(
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
+        for (scratch.outs.items) |n| {
+            // The check is here and not in `placeOut`, whose own slice of the
+            // tape costs a box with nothing inside more than its place does.
+            if (isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
+                placeLeaf(scratch, tape, nodes, n, space)
+            else
+                try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
+        }
         try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
@@ -1058,10 +1066,6 @@ fn placeOut(
         else => {},
     };
     const nodes = tape.nodes.slice();
-    // An element of the top layer takes no shortcut, even with nothing inside
-    // it, as a modal's backdrop: `placeLeaf` would size it against its view's
-    // space and not the window, and leave out a modal dialog's look.
-    if (!is_top and isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
     const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
@@ -1549,13 +1553,11 @@ fn moveRelative(scratch: *Scratch, tape: *Tape, begin: u32, end: u32, space: lay
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     const records = scratch.records.items;
-    var at = std.sort.lowerBound(Tape.Position, records, begin, orderRecord);
-    while (at < records.len and records[at].node < end) : (at += 1) {
-        const record = records[at];
-        if (record.position != .relative) continue;
+    for (records[std.sort.lowerBound(Tape.Position, records, begin, orderRecord)..]) |*record| {
         const n = record.node;
-        if (scratch.isHidden(ends, n)) continue;
-        const shift = relativeShift(scratch, tape, &record, space);
+        if (n >= end) break;
+        if (record.position != .relative or scratch.isHidden(ends, n)) continue;
+        const shift = relativeShift(scratch, tape, record, space);
         if (shift.x == 0 and shift.y == 0) continue;
         if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{ .node = n, .by = shift });
         for (rects[n..ends[n]]) |*rect| {

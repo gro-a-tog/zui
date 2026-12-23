@@ -4558,7 +4558,7 @@ noinline fn paintInlineText(
         anchor.end_record = anchor.first_record;
         return rect;
     }
-    const origin = position.lineOrigin(tape, paragraph, @intCast(n));
+    const origin = position.lineOrigin(tape, nodes, paragraph, @intCast(n));
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller keeps LLVM from inlining it there.
@@ -4618,7 +4618,7 @@ noinline fn paintInlineBox(
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
     if (b == boxes.len or !kept.is_shaped) return null;
-    const origin = position.lineOrigin(tape, paragraph, @intCast(n));
+    const origin = position.lineOrigin(tape, nodes, paragraph, @intCast(n));
     const at = kept.corner.offset();
     const scale = scene.scale;
 

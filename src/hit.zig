@@ -313,7 +313,7 @@ noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u3
 fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     const paragraphs = tape.paragraphScratch() orelse return false;
     const fragments = paragraphs.fragmentsOf(tape, n) orelse return false;
-    return fragments.holds(position.lineOrigin(tape, fragments.paragraph, n), scale, point);
+    return fragments.holds(position.lineOrigin(tape, tape.nodes.slice(), fragments.paragraph, n), scale, point);
 }
 
 /// `findIn` for a view that hides elements, or whose slot hands it a hidden
