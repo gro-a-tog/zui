@@ -860,6 +860,66 @@ test "a look's color reaches the texts and icons that take their color from arou
     try testing.expectEqual(3, runs);
 }
 
+/// A view that hands the view around it a bar of three tools, which holds
+/// an open menu with an item that looks different under the pointer.
+const Barred = struct {
+    pub const Props = struct {};
+
+    const tool: Color = .rgb(0x00ff00);
+    const item: Color = .rgb(0x0000ff);
+    const lit: Color = .rgb(0xff0000);
+    const ink: Color = .rgb(0x101010);
+
+    pub fn render(_: *Barred, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Message, .{}, .{ .width = .fill });
+    }
+
+    const Message = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Message, ui: *Ui, _: Message.Props) !void {
+            const row = ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .background = .rgb(0x808080) });
+            defer ui.close(row);
+            ui.styleText(.{ .color = ink, .size = 10 });
+            const bar = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } }, .direction = .row });
+            defer ui.close(bar);
+            var last: Ui.Node = undefined;
+            for (0..3) |index| {
+                last = ui.open(.{ .id = .index(index), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = tool });
+                ui.close(last);
+            }
+            const menu = ui.open(.{ .position = .{ .anchored = .{ .to = last } }, .background = .rgb(0xffffff) });
+            defer ui.close(menu);
+            const reply = ui.open(.{ .id = .named("item"), .background = item, .hover = .{ .background = lit, .color = item }, .clickable = true });
+            defer ui.close(reply);
+            ui.write("ok", .{});
+        }
+    };
+
+    fn count(records: []const scene.Record, color: Color) usize {
+        var found: usize = 0;
+        for (records) |record| found += @intFromBool(record.kind == .quad and record.rect.w > 0 and std.meta.eql(record.color, color));
+        return found;
+    }
+};
+
+test "a look of an item in a menu that a positioned bar holds changes the item and nothing of the bar" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Barred, .{}, .{ .size = .{ .w = 200, .h = 120 } });
+    var buffer: [8]Color = undefined;
+    try testing.expectEqualSlices(Color, &.{ Barred.ink, Barred.ink }, try glyphColors(driver, &buffer));
+    try driver.hover(.{ .id = .named("item") });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(3, Barred.count(records, Barred.tool));
+    try testing.expectEqual(1, Barred.count(records, Barred.lit));
+    try testing.expectEqual(0, Barred.count(records, Barred.item));
+    try testing.expectEqualSlices(Color, &.{ Barred.item, Barred.item }, try glyphColors(driver, &buffer));
+}
+
 /// A button whose look colors a label in a view it mounts, beside a view
 /// that sets a text color of its own.
 const Mounting = struct {

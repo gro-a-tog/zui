@@ -108,8 +108,8 @@ test "a video shows its first picture until it plays, and then each picture at i
     try testing.expect(!try frameAt(&window, at(1000)));
     for (1..6) |turn| {
         const index: u32 = @intCast(turn);
-        try testing.expectEqual(@as(?Io.Timestamp, at(1000 + 40 * @as(i64, index))), window.nextDeadline());
         player.waitQueued(1);
+        try testing.expectEqual(@as(?Io.Timestamp, at(1000 + 40 * @as(i64, index))), window.nextDeadline());
         try testing.expect(try frameAt(&window, at(1000 + 40 * @as(i64, index))));
         try testing.expectEqual(left(index), pixelAt(&window.renderer, 5, 5));
         try testing.expectEqual(0, window.core.stats.views_rendered);
