@@ -688,7 +688,8 @@ const Walk = struct {
         switch (plan.phase) {
             // A row that nothing filled is as high as its content.
             .settled => if (plan.is_filled and k == row.first and c.columns.items.len == k + 1) {
-                row.height = std.math.clamp(last_bottom - c.columns.items[k].start, 0, row.height);
+                const floor = if (c.floor_row == r) c.floor else 0;
+                row.height = std.math.clamp(@max(last_bottom - c.columns.items[k].start, floor), 0, row.height);
             },
             .trying => {
                 // Higher columns may keep the rules that a break did not.
@@ -3019,7 +3020,8 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
     // Balanced columns are as high as it takes for what is out of flow to
     // end in one of them.
     const is_last = r + 1 == marks[0][1];
-    if (is_last and (c.declared.column_fill != .balance or c.columns.items.len - row.first <= c.count)) return;
+    if (is_last and c.declared.column_fill != .balance) return growFilled(walk, flow, if (depth > 1) marks[1][1] - 1 else 0, end.bottom);
+    if (is_last and c.columns.items.len - row.first <= c.count) return;
     const count: f32 = @floatFromInt(c.count);
     const first = c.columns.items[row.first];
     const past = end.bottom - first.start - count * @max(row.height, least_height);
@@ -3036,6 +3038,27 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
         const held = holder.rows.items[mark[1] - 1];
         if (held.height + tolerance < held.limit) return growTo(walk, holder, mark[1] - 1, held.height + step);
     }
+}
+
+/// Has the last row of columns of container `flow`, which fill one after the
+/// other, stand as high as they may where what is out of flow goes on past
+/// the first of them, down to `bottom`. Columns around them that are balanced,
+/// in whose row `outer` they are, grow until they hold it.
+fn growFilled(walk: *Walk, flow: u32, outer: usize, bottom: f32) void {
+    const all = walk.scratch.all();
+    const c = &all[flow];
+    const r = c.rows.items.len - 1;
+    const row = c.rows.items[r];
+    const plan = c.plan.items[r];
+    if (!plan.is_filled or plan.height == inf) return;
+    if (c.columns.items.len > row.first + 1 and row.height + tolerance < plan.height) return growTo(walk, c, r, plan.height);
+    const around = walk.cutOf().places.items[c.node].flow;
+    if (around == none) return;
+    const holder = &all[around];
+    const held = holder.rows.items[outer];
+    if (holder.declared.column_fill != .balance or holder.columns.items.len - held.first <= holder.count) return;
+    const needed = (bottom - c.columns.items[0].start) / @as(f32, @floatFromInt(c.count * holder.count));
+    if (needed > held.height + tolerance and held.height + tolerance < held.limit) growTo(walk, holder, outer, needed);
 }
 
 /// The row of columns of `c`, the container `flow`, that holds what is out of
@@ -3633,6 +3656,16 @@ test "balanced columns grow until what is out of flow ends in one of them" {
         &.{.{ 0, 200, 100, 0 }},
         &.{.{ 100, 0, 50, 100 }},
     }, .block(.{}, &one, &.{inner}));
+}
+
+test "columns that fill in columns that are balanced hold what is out of flow in them" {
+    const out: Tree = .{ .box = .{ .display = .block, .position = .absolute, .width = .{ .fixed = 20 }, .height = .{ .fixed = 160 } } };
+    const inner: Tree = .block(.{}, &two_filled, &.{.{ .box = .{ .display = .block, .position = .relative }, .of = &.{out} }});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 0 }},
+        &.{.{ 0, 0, 50, 0 }},
+        &.{ .{ 0, 0, 20, 40 }, .{ 50, 0, 20, 40 }, .{ 100, 0, 20, 40 }, .{ 150, 0, 20, 40 } },
+    }, .block(.{}, &two, &.{inner}));
 }
 
 test "a relative offset moves each fragment after the break, css-break-3 §5.1" {
