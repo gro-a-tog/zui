@@ -23,21 +23,21 @@ pub fn declare(ui: *zui.Ui) void {
             {
                 const tall_box = ui.openParagraph(.{ .classes = classes(&.{"tall"}) }, .{});
                 defer ui.closeParagraph(tall_box);
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"side"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"side"}) }));
                 ui.write("Text ", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"half"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"half"}) }));
                 ui.write(" and ", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"least"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"least"}) }));
                 ui.write(" more", .{});
             }
             {
                 const share_box = ui.openParagraph(.{ .classes = classes(&.{"share"}) }, .{});
                 defer ui.closeParagraph(share_box);
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"side"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"side"}) }));
                 ui.write("Text ", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"half"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"half"}) }));
                 ui.write(" and ", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"least"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"least"}) }));
                 ui.write(" more", .{});
             }
         }
@@ -47,11 +47,11 @@ pub fn declare(ui: *zui.Ui) void {
             {
                 const free_box = ui.openParagraph(.{ .classes = classes(&.{"free"}) }, .{});
                 defer ui.closeParagraph(free_box);
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"side"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"side"}) }));
                 ui.write("Text ", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"half"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"half"}) }));
                 ui.write(" and ", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"least"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"least"}) }));
                 ui.write(" more", .{});
             }
         }
@@ -61,25 +61,29 @@ pub fn declare(ui: *zui.Ui) void {
             {
                 const broken_box = ui.openParagraph(.{ .classes = classes(&.{"broken"}) }, .{});
                 defer ui.closeParagraph(broken_box);
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"dot"}) }));
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"bar"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"dot"}) }));
+                ui.write("\n", .{});
+                ui.close(ui.open(.{ .classes = classes(&.{"bar"}) }));
                 ui.write("\nText", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"dot"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"dot"}) }));
                 ui.write("\nmore", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"bar"}) }));
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"dot"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"bar"}) }));
+                ui.write("\n", .{});
+                ui.close(ui.open(.{ .classes = classes(&.{"dot"}) }));
                 ui.write("words", .{});
             }
             {
                 const broken_box = ui.openParagraph(.{ .classes = classes(&.{ "broken", "turned" }) }, .{});
                 defer ui.closeParagraph(broken_box);
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"dot"}) }));
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"bar"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"dot"}) }));
+                ui.write("\n", .{});
+                ui.close(ui.open(.{ .classes = classes(&.{"bar"}) }));
                 ui.write("\nText", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"dot"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"dot"}) }));
                 ui.write("\nmore", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"bar"}) }));
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"dot"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"bar"}) }));
+                ui.write("\n", .{});
+                ui.close(ui.open(.{ .classes = classes(&.{"dot"}) }));
                 ui.write("words", .{});
             }
         }

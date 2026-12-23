@@ -64,7 +64,7 @@ pub fn declare(ui: *zui.Ui) void {
                 const lines_box = ui.openParagraph(.{ .classes = classes(&.{"lines"}) }, .{});
                 defer ui.closeParagraph(lines_box);
                 ui.write("Text and ", .{});
-                ui.close(ui.open(.{ .display = .@"inline", .classes = classes(&.{"chip"}) }));
+                ui.close(ui.open(.{ .classes = classes(&.{"chip"}) }));
                 ui.write(" a chip", .{});
             }
             ui.close(ui.open(.{ .classes = classes(&.{"edge"}) }));

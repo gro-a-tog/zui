@@ -74,7 +74,6 @@ pub fn declare(ui: *zui.Ui) void {
                     ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
                 }
                 ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
-                ui.close(ui.open(.{ .classes = classes(&.{"empty"}) }));
             }
             ui.close(ui.open(.{ .classes = classes(&.{"line"}) }));
         }
@@ -105,7 +104,6 @@ pub fn declare(ui: *zui.Ui) void {
                     ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
                 }
                 ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
-                ui.close(ui.open(.{ .classes = classes(&.{"empty"}) }));
             }
             ui.close(ui.open(.{ .classes = classes(&.{"line"}) }));
         }
@@ -130,13 +128,13 @@ pub fn declare(ui: *zui.Ui) void {
                 const box_box = ui.open(.{ .classes = classes(&.{ "box", "both", "edged" }) });
                 defer ui.close(box_box);
                 ui.close(ui.open(.{ .classes = classes(&.{"float"}) }));
-                ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
                 {
                     const nest_box = ui.open(.{ .classes = classes(&.{"nest"}) });
                     defer ui.close(nest_box);
                     ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
                     ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
                 }
+                ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
             }
             ui.close(ui.open(.{ .classes = classes(&.{"line"}) }));
         }
