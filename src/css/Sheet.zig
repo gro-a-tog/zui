@@ -96,6 +96,10 @@ pub const AtRule = enum(u8) {
     scope,
     starting_style,
     document,
+    /// `@-zui-sheet`, which holds the text of a whole sheet inside another,
+    /// as an import's, with `@namespace` rules of its own. Its `block` is
+    /// the tokens of that sheet, whose rules follow it as its siblings.
+    sheet,
     font_face,
     font_feature_values,
     font_palette_values,

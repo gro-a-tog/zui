@@ -2561,6 +2561,7 @@ const SupportsDecider = struct {
         if (text.len == 0) return false;
         var source: std.Io.Writer.Allocating = .init(decider.gpa);
         defer source.deinit();
+        @import("../match/namespaces.zig").write(sheet, tokens.start, &source.writer) catch return decider.fail();
         source.writer.print("{s} {{}}", .{text}) catch return decider.fail();
         const owned = source.toOwnedSliceSentinel(0) catch return decider.fail();
         defer decider.gpa.free(owned);
@@ -2569,7 +2570,7 @@ const SupportsDecider = struct {
             error.ParseCss => false,
         };
         defer parsed.deinit(decider.gpa);
-        return parsed.rules.len == 1 and parsed.rules[0].kind == .style;
+        return parsed.rules.len != 0 and parsed.rules[parsed.rules.len - 1].kind == .style;
     }
 
     /// Whether `name: value` reads as a class's declaration that zui maps.

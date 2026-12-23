@@ -1,13 +1,15 @@
 //! `@import` (css-cascade-5 §at-import): a sheet with each import in its
 //! head replaced by the text it names, inside the rules its conditions and
-//! layer call for, so the cascade reads one sheet. An imported sheet's
-//! `@charset` and `@namespace` rules go, `writeClosing` closes what its end
-//! cuts off, and an escape in an import's URL is not decoded.
+//! layer call for, so the cascade reads one sheet. A sheet that declares
+//! namespaces stands in an `@-zui-sheet` rule, which keeps them to it, an
+//! imported sheet's `@charset` goes, `writeClosing` closes what its end cuts
+//! off, and an escape in an import's URL is not decoded.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const parser = @import("parser.zig");
+const selector = @import("selector.zig");
 const tokenizer = @import("tokenizer.zig");
 const Token = tokenizer.Token;
 const Tokenizer = tokenizer.Tokenizer;
@@ -18,6 +20,11 @@ pub const max_depth = 32;
 
 /// How large a sheet `load` reads.
 pub const max_bytes = 64 << 20;
+
+/// The text that opens the rule around a sheet with namespaces of its own,
+/// and that closes it.
+pub const sheet_opening = "@-zui-sheet {\n";
+pub const sheet_closing = "\n}\n";
 
 /// One item of a sheet's head, the part before its first rule that is no
 /// `@charset`, `@import`, `@namespace` or `@layer` statement.
@@ -104,27 +111,56 @@ pub const Head = struct {
             },
             .whitespace, .cdo, .cdc => return head.take(start, token.loc.end, .text),
             .at_keyword => {
-                const name = head.source[token.loc.start + 1 .. token.loc.end];
-                const prelude = head.tokens;
-                if (head.statementEnd()) |end| {
-                    if (std.ascii.eqlIgnoreCase(name, "charset")) return head.take(start, end, .charset);
-                    if (std.ascii.eqlIgnoreCase(name, "namespace")) return head.take(start, end, .namespace);
-                    if (std.ascii.eqlIgnoreCase(name, "layer")) return head.take(start, end, .text);
-                    if (std.ascii.eqlIgnoreCase(name, "import")) {
-                        var reading = prelude;
-                        // An import that names no URL is dropped by the
-                        // parser, and the head goes on after it.
+                const at = parser.lookupAtRule(head.source[token.loc.start..token.loc.end]);
+                var reading = head.tokens;
+                const end, const has_block = head.ruleEnd(true);
+                // The parser drops a rule that is not valid, such as an
+                // import that names no URL, one that wants a block and has
+                // none, or one that CSS does not define, and the head goes
+                // on after it.
+                if (has_block) return switch (at orelse .import) {
+                    .charset, .import, .namespace => head.take(start, end, .text),
+                    else => head.bodyFrom(start, before),
+                };
+                return switch (at orelse .layer) {
+                    .charset => head.take(start, end, .charset),
+                    .namespace => head.take(start, end, .namespace),
+                    .import => {
                         const import = importOf(head.source, &reading) orelse return head.take(start, end, .text);
                         head.at = end;
                         return .{ .import = import };
-                    }
-                    // So is a statement CSS does not define.
-                    if (parser.lookupAtRule(head.source[token.loc.start..token.loc.end]) == null) return head.take(start, end, .text);
-                }
-                return head.bodyFrom(start, before);
+                    },
+                    else => head.take(start, end, .text),
+                };
             },
-            else => return head.bodyFrom(start, before),
+            else => {
+                head.tokens = before;
+                const end, const has_block = head.ruleEnd(false);
+                if (!has_block or head.isStyleRule(start)) return head.bodyFrom(start, before);
+                return head.take(start, end, .text);
+            },
         }
+    }
+
+    /// Whether the qualified rule at `start` has a selector list that CSS
+    /// reads, without which it is no valid rule.
+    fn isStyleRule(head: *const Head, start: u32) bool {
+        var tokens = head.tokens;
+        tokens.index = start;
+        var depth: u32 = 0;
+        const open: u32 = while (true) {
+            const token = tokens.next();
+            switch (token.tag) {
+                .eof => return true,
+                .function, .l_paren, .l_bracket => depth += 1,
+                .r_paren, .r_bracket => depth -|= 1,
+                .l_brace => if (depth == 0) break token.loc.start else return false,
+                else => {},
+            }
+        };
+        var parts: selector.Buffer(selector.Part) = .{ .items = &.{} };
+        _ = selector.parseList(head.source, .{ .start = start, .end = open }, .complex, &parts, null) catch return false;
+        return true;
     }
 
     fn take(head: *Head, start: u32, end: u32, comptime tag: std.meta.Tag(Item)) Item {
@@ -138,22 +174,28 @@ pub const Head = struct {
         return .{ .body = .{ .start = start, .end = @intCast(head.source.len) } };
     }
 
-    /// Reads to the `;` that ends the rule whose name was just read, or to
-    /// the end of the sheet, which ends it too, and returns where the rule
-    /// ends, or null when it has a block.
-    fn statementEnd(head: *Head) ?u32 {
+    /// Reads to the end of the rule whose first token was just read: past
+    /// the block that ends it, past the `;` that ends an at-rule, as
+    /// `is_at_rule` says it is, or to the end of the sheet. Returns where it
+    /// ends and whether it has a block.
+    fn ruleEnd(head: *Head, is_at_rule: bool) struct { u32, bool } {
         var depth: u32 = 0;
+        var has_block = false;
         while (true) {
             const token = head.tokens.next();
             switch (token.tag) {
-                .eof => return @intCast(head.source.len),
+                .eof => return .{ @intCast(head.source.len), has_block },
                 .function, .l_paren, .l_bracket => depth += 1,
                 .r_paren, .r_bracket => depth -|= 1,
-                .l_brace => if (depth == 0) return null else {
+                .l_brace => {
+                    if (depth == 0) has_block = true;
                     depth += 1;
                 },
-                .r_brace => depth -|= 1,
-                .semicolon => if (depth == 0) return token.loc.end,
+                .r_brace => {
+                    depth -|= 1;
+                    if (depth == 0 and has_block) return .{ token.loc.end, true };
+                },
+                .semicolon => if (depth == 0 and is_at_rule) return .{ token.loc.end, false },
                 else => {},
             }
         }
@@ -479,24 +521,32 @@ const Loader = struct {
 
     fn write(loader: *Loader, path: []const u8, source: [:0]const u8, is_imported: bool) Allocator.Error!void {
         const gpa = loader.gpa;
-        if (!is_imported) {
-            var namespaces: Head = .init(source);
-            while (namespaces.next()) |item| if (item == .namespace) {
-                try loader.out.appendSlice(gpa, item.namespace.slice(source));
-                try loader.out.append(gpa, '\n');
-            };
-        }
         loader.stack[loader.depth] = path;
         loader.depth += 1;
         defer loader.depth -= 1;
+        // A sheet alone in the text keeps its namespaces with no rule
+        // around it.
+        var is_alone = !is_imported;
+        var has_namespace = false;
         var head: Head = .init(source);
         while (head.next()) |item| switch (item) {
             .text, .body => |loc| try loader.out.appendSlice(gpa, loc.slice(source)),
-            .charset, .namespace => {},
-            .import => |import| try loader.writeImport(path, import),
+            .charset => {},
+            .namespace => |loc| {
+                if (!has_namespace and !is_alone) try loader.out.appendSlice(gpa, sheet_opening);
+                has_namespace = true;
+                try loader.out.appendSlice(gpa, loc.slice(source));
+            },
+            // One after a `@namespace` rule is misplaced and imports
+            // nothing (css-cascade-5 §at-import).
+            .import => |import| if (!has_namespace) {
+                is_alone = false;
+                try loader.writeImport(path, import);
+            },
         };
-        // An imported sheet ends where its own text ends.
-        if (is_imported) try appendClosing(gpa, &loader.out, source);
+        // A sheet that is not alone ends where its own text ends.
+        if (!is_alone) try appendClosing(gpa, &loader.out, source);
+        if (!is_alone and has_namespace) try loader.out.appendSlice(gpa, sheet_closing);
     }
 
     fn writeImport(loader: *Loader, importer: []const u8, import: Import) Allocator.Error!void {
@@ -561,24 +611,26 @@ fn embedIn(comptime Files: type, comptime path: []const u8, comptime source: [:0
             if (std.mem.eql(u8, known, path)) @compileError("the import of '" ++ path ++ "' makes a cycle");
         }
         var out: []const u8 = "";
-        if (!is_imported) {
-            var namespaces: Head = .init(source);
-            while (namespaces.next()) |item| if (item == .namespace) {
-                out = out ++ item.namespace.slice(source) ++ "\n";
-            };
-        }
+        var is_alone = !is_imported;
+        var has_namespace = false;
         var head: Head = .init(source);
         while (head.next()) |item| switch (item) {
             .text, .body => |loc| out = out ++ loc.slice(source),
-            .charset, .namespace => {},
-            .import => |import| {
+            .charset => {},
+            .namespace => |loc| {
+                if (!has_namespace and !is_alone) out = out ++ sheet_opening;
+                has_namespace = true;
+                out = out ++ loc.slice(source);
+            },
+            .import => |import| if (!has_namespace) {
+                is_alone = false;
                 for (import.openingParts()) |part| out = out ++ part;
                 const imported = if (dirOf(path, import.url)) |found| found ++ "/" ++ import.url else std.mem.trimStart(u8, import.url, "/");
                 out = out ++ embedIn(Files, imported, Files.embed(imported), true, outer ++ .{path}) ++ import.closing();
             },
         };
-        // An imported sheet ends where its own text ends.
-        if (is_imported) out = out ++ closingOf(source);
+        if (!is_alone) out = out ++ closingOf(source);
+        if (!is_alone and has_namespace) out = out ++ sheet_closing;
         return out;
     }
 }
@@ -639,7 +691,7 @@ test "load puts each imported sheet in the place of its import, read relative to
     defer tmp.cleanup();
     try writeFiles(tmp.dir, &.{
         .{ "app.css", "@import \"theme/base.css\" layer(base);\n@import url(missing.css);\n@namespace url(x);\n.a { padding: 1px }\n" },
-        .{ "theme/base.css", "@charset \"utf-8\";\n@namespace y url(y);\n@import \"colors.css\" supports(display: grid) (min-width: 1px);\n.a { margin: 2px }\n" },
+        .{ "theme/base.css", "@charset \"utf-8\";\n@import \"colors.css\" supports(display: grid) (min-width: 1px);\n@namespace y url(y);\n.a { margin: 2px }\n" },
         .{ "theme/colors.css", ".b { color: red }\n" },
     });
     var diagnostics: Diagnostics = .{};
@@ -647,9 +699,7 @@ test "load puts each imported sheet in the place of its import, read relative to
     const text = try load(testing.allocator, testing.io, tmp.dir, "app.css", &diagnostics);
     defer testing.allocator.free(text);
     try testing.expectEqualStrings(
-        \\@namespace url(x);
         \\@layer base {
-        \\
         \\
         \\@media (min-width: 1px) {
         \\@supports (display: grid) {
@@ -657,14 +707,21 @@ test "load puts each imported sheet in the place of its import, read relative to
         \\
         \\}}
         \\
+        \\@-zui-sheet {
+        \\@namespace y url(y);
         \\.a { margin: 2px }
+        \\
+        \\}
         \\
         \\}
         \\
         \\
         \\
-        \\
+        \\@-zui-sheet {
+        \\@namespace url(x);
         \\.a { padding: 1px }
+        \\
+        \\}
         \\
     , text);
     try testing.expectEqual(1, diagnostics.failures.items.len);
@@ -762,6 +819,34 @@ test "an imported sheet that its end cuts off ends where its text ends, at run t
         }
     };
     try testing.expectEqualStrings(expected, comptime embed(Files, "app.css"));
+}
+
+test "the head reads past a rule CSS drops, and ends at the first it keeps" {
+    const source =
+        \\@media print; @import url(a.css) { b {} } @frob { c {} } 1bad { color: red } p:frob {}
+        \\@\69mport url(b.css);
+        \\@n\61mespace url(x);
+        \\a { color: red }
+        \\@import url(c.css);
+    ;
+    var head: Head = .init(source);
+    var imports: u32 = 0;
+    var namespaces: u32 = 0;
+    while (head.next()) |item| switch (item) {
+        .import => |import| {
+            imports += 1;
+            try testing.expectEqualStrings("b.css", import.url);
+        },
+        .namespace => |loc| {
+            namespaces += 1;
+            try testing.expectEqualStrings("@n\\61mespace url(x);", loc.slice(source));
+        },
+        .body => |loc| try testing.expect(std.mem.startsWith(u8, loc.slice(source), "a { color: red }")),
+        .text => {},
+        .charset => return error.TestUnexpectedResult,
+    };
+    try testing.expectEqual(1, imports);
+    try testing.expectEqual(1, namespaces);
 }
 
 test "the head reads past a statement CSS drops, and an import the end of the sheet cuts off" {

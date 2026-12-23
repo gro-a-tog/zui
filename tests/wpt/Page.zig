@@ -31,6 +31,9 @@ fonts: []const []const u8,
 /// How many of the page's sheets and `style` attributes the end cut off
 /// inside a comment, a string, a block or a rule, which was closed there.
 closed: u32,
+/// Whether the page's elements declare their namespaces: a sheet of it
+/// names one, or an element of it is in another than HTML's.
+has_namespaces: bool,
 
 pub const Relation = enum { match, mismatch };
 
@@ -111,6 +114,7 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
         .sheet = loader.sheet,
         .fonts = loader.fonts.items,
         .closed = loader.closed,
+        .has_namespaces = loader.has_namespaces or !document.isAllHtml(),
     };
 }
 
@@ -137,6 +141,7 @@ const Loader = struct {
     sheet: [:0]const u8 = "",
     fonts: std.ArrayList([]const u8) = .empty,
     closed: u32 = 0,
+    has_namespaces: bool = false,
 
     fn block(loader: *Loader, reason: Reason, detail: []const u8) void {
         if (loader.blocker == null) loader.blocker = .{ .reason = reason, .detail = detail };
@@ -245,13 +250,11 @@ const Loader = struct {
             if (document.attribute(node, "type")) |kind| if (!isCssType(kind)) return;
             const media = document.attribute(node, "media");
             try loader.openMedia(media);
-            const start = loader.css.items.len;
             switch (try loader.resolve(dir, href)) {
                 .path => |path| try loader.appendFile(path, 0),
                 .kept => {},
                 .missing, .remote => |what| loader.block(.resource, what),
             }
-            try loader.closeFrom(&loader.css, start, "");
             try loader.closeMedia(media);
             return;
         }
@@ -262,9 +265,7 @@ const Loader = struct {
             while (children.next()) |child| if (document.kind(child) == .text) try text.appendSlice(loader.arena, document.text(child));
             const media = document.attribute(node, "media");
             try loader.openMedia(media);
-            const start = loader.css.items.len;
             try loader.appendSheet(dir, text.items, 0);
-            try loader.closeFrom(&loader.css, start, "");
             try loader.closeMedia(media);
         }
     }
@@ -292,18 +293,28 @@ const Loader = struct {
     }
 
     /// Appends `text`, a sheet whose urls are relative to `dir`, with each
-    /// of its imports in its place, as `zui.css.imports.load` puts them.
+    /// of its imports in its place and its namespaces kept to it, as
+    /// `zui.css.imports.load` puts them, and ends it where its text ends.
     fn appendSheet(loader: *Loader, dir: []const u8, text: []const u8, depth: u32) InitError!void {
         const source = try loader.arena.dupeSentinel(u8, text, 0);
+        var start = loader.css.items.len;
+        var has_namespace = false;
         var head: zui.css.imports.Head = .init(source);
         while (head.next()) |item| switch (item) {
             .text, .body => |loc| try loader.appendRewritten(&loader.css, dir, loc.slice(source)),
             // A namespace's url is a name, which nothing resolves or
             // fetches (css-namespaces-3 §syntax).
-            .namespace => |loc| try loader.css.appendSlice(loader.arena, loc.slice(source)),
+            .namespace => |loc| {
+                if (!has_namespace) {
+                    try loader.css.appendSlice(loader.arena, zui.css.imports.sheet_opening);
+                    start = loader.css.items.len;
+                }
+                has_namespace = true;
+                try loader.css.appendSlice(loader.arena, loc.slice(source));
+            },
             .charset => {},
             .import => |import| {
-                if (depth == zui.css.imports.max_depth) continue;
+                if (has_namespace or depth == zui.css.imports.max_depth) continue;
                 for (import.openingParts()) |part| try loader.css.appendSlice(loader.arena, part);
                 switch (try loader.resolve(dir, import.url)) {
                     .path => |path| try loader.appendFile(path, depth + 1),
@@ -313,6 +324,11 @@ const Loader = struct {
                 try loader.css.appendSlice(loader.arena, import.closing());
             },
         };
+        try loader.closeFrom(&loader.css, start, "");
+        if (has_namespace) {
+            loader.has_namespaces = true;
+            try loader.css.appendSlice(loader.arena, zui.css.imports.sheet_closing);
+        }
     }
 
     /// Appends `text`, a part of a sheet whose urls are relative to `dir`,

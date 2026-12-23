@@ -13,13 +13,16 @@
 
 @layer zui-user-agent {
 
-* {
+*|* {
   display: inline;
+  border-style: none;
   flex-direction: row;
   align-items: normal;
   flex-shrink: 1;
   box-sizing: content-box;
 }
+/* The root is never an inline box (css-display-3, section 2.7). */
+*|*:root { display: block; }
 
 /* 15.3.1 Hidden elements */
 area, base, basefont, datalist, head, link, meta, noembed,

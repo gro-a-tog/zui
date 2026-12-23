@@ -428,10 +428,24 @@ pub fn parseList(
     parts: *Buffer(Part),
     diagnostics: ?*Diagnostics,
 ) Error!Specificity {
+    return parseListIn(source, 0, loc, kind, parts, diagnostics);
+}
+
+/// `parseList` for a list of the sheet that starts at byte `sheet_start` of
+/// `source`, whose `@namespace` rules declare the prefixes it may use.
+pub fn parseListIn(
+    source: [:0]const u8,
+    sheet_start: u32,
+    loc: Token.Loc,
+    kind: ListKind,
+    parts: *Buffer(Part),
+    diagnostics: ?*Diagnostics,
+) Error!Specificity {
     var parser: Parser = .{
         .stream = .{ .tokenizer = .initRange(source, loc) },
         .parts = parts,
         .diagnostics = diagnostics,
+        .sheet_start = sheet_start,
     };
     const specificity = try parser.list(kind, false);
     const token = parser.stream.peek();
@@ -491,6 +505,8 @@ const Parser = struct {
     /// Whether the selectors being read are inside `:has()`, where `:has()`
     /// is not valid.
     is_in_has: bool = false,
+    /// Where the sheet starts whose `@namespace` rules declare prefixes.
+    sheet_start: u32 = 0,
 
     /// What `compound` read.
     const Compound = struct {
@@ -731,7 +747,7 @@ const Parser = struct {
     /// Fails unless a `@namespace` rule declares the prefix `token`
     /// names, which section 3.9 asks of every prefix.
     fn checkPrefix(p: *Parser, token: Token) Error!void {
-        if (!isDeclaredPrefix(p.stream.tokenizer.buffer, token.loc)) return p.fail(.unexpected_token, token.loc);
+        if (!isDeclaredPrefix(p.stream.tokenizer.buffer, p.sheet_start, token.loc)) return p.fail(.unexpected_token, token.loc);
     }
 
     /// The inside of `[...]`, after the `[`.
@@ -1045,13 +1061,13 @@ fn lowerAscii(raw: []const u8, buffer: []u8) ?[]u8 {
     return buffer[0..len];
 }
 
-/// Whether a `@namespace` rule at the top of `source` declares the prefix
-/// at `prefix`. Such rules come before every style rule, so the scan stops
+/// Whether a `@namespace` rule at the top of the sheet that starts at byte
+/// `start` of `source` declares the prefix at `prefix`. Such rules come before every style rule, so the scan stops
 /// at the first rule that is not `@charset`, `@import`, `@namespace` or a
 /// `@layer` statement. A source that is not a sheet declares no prefix, as
 /// section 3.8 says of a language with no way to declare one.
-fn isDeclaredPrefix(source: [:0]const u8, prefix: Token.Loc) bool {
-    var t: Tokenizer = .init(source);
+fn isDeclaredPrefix(source: [:0]const u8, start: u32, prefix: Token.Loc) bool {
+    var t: Tokenizer = if (start == 0) .init(source) else .initRange(source, .{ .start = start, .end = @intCast(source.len) });
     while (true) {
         const token = t.next();
         switch (token.tag) {

@@ -12,6 +12,7 @@ const Picture = @import("compare").Picture;
 const Document = @import("Document.zig");
 const Page = @import("Page.zig");
 const declare = @import("declare.zig");
+const namespaces = @import("namespaces.zig");
 const fuzzy = @import("fuzzy.zig");
 
 /// The size of wptrunner's window for a reference test.
@@ -283,13 +284,16 @@ pub fn Renderer(comptime Backend: type) type {
 
             // zui reads the page's sheets as they are: an error drops what
             // CSS drops for it, and the diagnostics say what.
-            const sheet = try std.mem.concat(arena, u8, &.{ ua_sheet, "\n", page.sheet });
+            const own_sheet = if (page.has_namespaces) namespaces.html_ua_sheet else ua_sheet;
+            const sheet = try std.mem.concat(arena, u8, &.{ own_sheet, "\n", page.sheet });
             var diagnostics: zui.css.Diagnostics = .{};
             try window.setSheet(sheet, &diagnostics);
-            if (report) |r| try r.takeErrors(diagnostics, ua_sheet.len + 1);
+            if (report) |r| try r.takeErrors(diagnostics, own_sheet.len + 1);
             try window.frame();
+            var is_redrawn = false;
             for (1..max_passes) |_| {
                 if (!try plan.update(arena, &window.core)) break;
+                is_redrawn = true;
                 window.invalidate();
                 try window.frame();
             }
@@ -301,9 +305,17 @@ pub fn Renderer(comptime Backend: type) type {
                     try window.resize(size, 1);
                     window.invalidate();
                     try window.frame();
+                    is_redrawn = false;
                 }
             }
-            if (report) |r| try r.takeSkipped(&window.core, ua_sheet.len + 1);
+            if (is_redrawn) {
+                // A frame after another draws only what changed, which
+                // misses the ink of a text past its line box.
+                window.core.scene.damageAll();
+                window.core.is_stale = true;
+                try window.frame();
+            }
+            if (report) |r| try r.takeSkipped(&window.core, own_sheet.len + 1);
             return .{
                 .width = window.renderer.size[0],
                 .height = window.renderer.size[1],

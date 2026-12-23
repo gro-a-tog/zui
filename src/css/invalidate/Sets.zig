@@ -328,7 +328,7 @@ const Builder = struct {
         var i = compound.start;
         while (i < compound.end) {
             const prepared = b.index.prepared[i];
-            switch (prepared.kind) {
+            switch (prepared.tested()) {
                 .id => try b.add(.{ .kind = .id, .atom = prepared.atom }, reach, target),
                 .class => try b.add(.{ .kind = .class, .atom = prepared.atom }, reach, target),
                 .attribute => try b.add(.{ .kind = .attribute, .atom = prepared.atom }, reach, target),
@@ -340,7 +340,7 @@ const Builder = struct {
                 },
                 .pseudo => try b.visitPseudo(i, rule, reach, target, key),
                 .nesting => try b.visitNesting(rule, reach, target),
-                .any, .never => {},
+                .any, .never, .namespaced => {},
             }
             i = prepared.next;
         }

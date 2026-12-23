@@ -11,6 +11,7 @@ const style = zui.style;
 const Tape = zui.Tape;
 const Document = @import("Document.zig");
 const Page = @import("Page.zig");
+const namespaces = @import("namespaces.zig");
 
 const ComputedDisplay = @FieldType(zui.css.cascade.Style, "display");
 
@@ -123,6 +124,7 @@ pub const Plan = struct {
             display.* = .{ .outer = .inline_box };
             if (document.kind(node) != .element) continue;
             box.* = try boxOf(arena, document, node);
+            if (page.has_namespaces) try namespaces.declare(arena, document, node, box);
             display.* = guess(document, node);
         }
         // CSS gives the root the viewport's width less its margins (CSS 2.2

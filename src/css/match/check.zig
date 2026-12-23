@@ -8,6 +8,7 @@ const std = @import("std");
 const Index = @import("Index.zig");
 const Input = @import("Input.zig");
 const Matched = @import("Matched.zig");
+const namespaces = @import("namespaces.zig");
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
 const tree = @import("../tree.zig");
@@ -387,7 +388,7 @@ pub const Context = struct {
         var i = compound.start;
         while (i < compound.end) {
             const prepared = &context.index.prepared[i];
-            switch (prepared.kind) {
+            what: switch (prepared.kind) {
                 .any => {},
                 .never => return false,
                 .tag => {
@@ -414,10 +415,33 @@ pub const Context = struct {
                 .user_state => if (!context.isDeferred(compound, element) and !context.input.has(element, prepared.user_state)) return false,
                 .pseudo => if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false,
                 .nesting => if (!context.matchesNesting(element, scope)) return false,
+                .namespaced => switch (context.matchesNamespace(i, element)) {
+                    .no => return false,
+                    .yes => {},
+                    .past => continue :what prepared.inner,
+                },
             }
             i = prepared.next;
         }
         return true;
+    }
+
+    /// Whether the namespace that part `i` asks for is that of `element`:
+    /// `past` leaves the rest of the part to test, and `yes` says that an
+    /// attribute in some namespace meets it. Out of line, as few sheets name
+    /// a namespace.
+    noinline fn matchesNamespace(context: *Context, i: u32, element: tree.Element) enum { no, yes, past } {
+        const tests = context.index.namespace_tests;
+        const asked = tests[std.sort.binarySearch(namespaces.Test, tests, i, namespaces.Test.order).?];
+        const declared = context.declaredOf(element);
+        if (asked.class != .none) {
+            const is_in = if (hasClass(declared.classes, @backingInt(namespaces.declared))) hasClass(declared.classes, @backingInt(asked.class)) else asked.is_default;
+            if (!is_in) return .no;
+        }
+        if (asked.attribute == .none) return .past;
+        var prepared = context.index.prepared[i];
+        prepared.atom = @backingInt(asked.attribute);
+        return if (context.matchesAttribute(context.index.sheet.selectors[i].attribute, prepared, declared)) .yes else .past;
     }
 
     fn matchesAttribute(context: *const Context, attribute: selector.Attribute, prepared: Index.Prepared, declared: Tape.Declared) bool {

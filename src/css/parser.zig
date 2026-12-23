@@ -70,17 +70,20 @@ const Context = enum {
     keyframes,
     /// `@font-feature-values`: declarations and its feature blocks.
     feature_values,
+    /// `@-zui-sheet`: the rules of a sheet, as at the top, but for
+    /// `@charset` and `@import`.
+    sheet,
 
     fn allowsDeclarations(context: Context) bool {
         return switch (context) {
             .style, .declarations, .page, .feature_values => true,
-            .top, .rules, .keyframes => false,
+            .top, .rules, .keyframes, .sheet => false,
         };
     }
 
     fn allowsQualifiedRules(context: Context) bool {
         return switch (context) {
-            .top, .rules, .style, .keyframes => true,
+            .top, .rules, .style, .keyframes, .sheet => true,
             .declarations, .page, .feature_values => false,
         };
     }
@@ -109,6 +112,7 @@ fn info(at: AtRule, outer: Context) Info {
         .font_feature_values => .{ .form = .block, .inner = .feature_values },
         .keyframes => .{ .form = .block, .inner = .keyframes },
         .page => .{ .form = .block, .inner = .page },
+        .sheet => .{ .form = .block, .inner = .sheet },
         .stylistic, .historical_forms, .styleset, .character_variant, .swash, .ornaments, .annotation => .{ .form = .block, .inner = .declarations },
         .vendor => .{ .form = .either, .inner = null },
         else => .{ .form = .block, .inner = .declarations },
@@ -133,6 +137,10 @@ fn isAllowed(at: AtRule, context: Context) bool {
         .style => switch (at) {
             .media, .supports, .container, .layer, .scope, .starting_style, .vendor => true,
             else => false,
+        },
+        .sheet => switch (at) {
+            .charset, .import => false,
+            else => !isMarginRule(at) and !isFeatureBlock(at),
         },
         .page => isMarginRule(at),
         .feature_values => isFeatureBlock(at),
@@ -160,9 +168,10 @@ pub fn lookupAtRule(raw: []const u8) ?AtRule {
         len += 1;
     }
     const at = std.meta.stringToEnum(AtRule, buffer[0..len]) orelse return if (vendor) .vendor else null;
-    if (at == .vendor) return null;
+    if (at == .vendor or (at == .sheet and !vendor)) return null;
     if (vendor) return switch (at) {
         .keyframes, .document => at,
+        .sheet => if (std.mem.startsWith(u8, raw, "@-zui-")) at else .vendor,
         else => .vendor,
     };
     return at;
@@ -206,6 +215,9 @@ const Parser = struct {
     /// before `@namespace`, and both before every other rule but `@charset`
     /// and a `@layer` statement.
     phase: Phase = .imports,
+    /// Where the innermost sheet around what is being read starts: the
+    /// text's start, or that of an `@-zui-sheet`'s block.
+    sheet_start: u32 = 0,
     /// The first `!` the current declaration's value holds.
     bang: ?Token = null,
     /// Whether an error drops what the specification drops for it, where a
@@ -539,7 +551,7 @@ const Parser = struct {
         const name_token, const name_index = try p.consume();
         const at = lookupAtRule(p.text(name_token)) orelse return p.fail(.unknown_at_rule, name_token.loc);
         if (!isAllowed(at, context)) return p.fail(.not_allowed_here, name_token.loc);
-        if (context == .top) switch (at) {
+        if (context == .top or context == .sheet) switch (at) {
             .charset => try p.checkCharsetPlace(name_token),
             .import => if (p.phase != .imports) return p.fail(.misplaced_at_rule, name_token.loc),
             .namespace => {
@@ -581,8 +593,14 @@ const Parser = struct {
         var block: ?Range = null;
         var declarations: Range = .empty;
         if (has_block) {
-            _ = try p.consume();
+            const open, _ = try p.consume();
             const block_start = p.storage.tokens.len;
+            const outer_start = p.sheet_start;
+            defer p.sheet_start = outer_start;
+            if (at == .sheet) {
+                p.phase = .namespaces;
+                p.sheet_start = open.loc.end;
+            }
             if (rule_info.inner) |inner| {
                 declarations = try p.blockContents(inner, at);
             } else {
@@ -594,10 +612,12 @@ const Parser = struct {
                 }
             }
             block = .{ .start = block_start, .end = p.storage.tokens.len };
+            if (at == .sheet) p.phase = .body;
             try p.closeBlock();
         }
         if (p.storage.rules.at(rule_index)) |rule| {
-            rule.end = p.storage.rules.len;
+            // The rules of a sheet inside this one stand beside it.
+            rule.end = if (at == .sheet) rule_index + 1 else p.storage.rules.len;
             rule.prelude = prelude.range();
             rule.block = block;
             rule.declarations = declarations;
@@ -730,7 +750,7 @@ const Parser = struct {
             const token = try p.peek();
             switch (token.tag) {
                 .eof => return p.fail(.eof_in_prelude, token.loc),
-                .semicolon => if (context != .top) return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
+                .semicolon => if (context != .top and context != .sheet) return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
                 .r_brace => if (context == .top) {
                     return p.fail(.unexpected_r_brace, token.loc);
                 } else return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
@@ -760,7 +780,7 @@ const Parser = struct {
             try p.checkKeyframeSelectors(prelude);
         } else {
             const start = p.storage.selectors.len;
-            _ = try selector.parseList(p.tokenizer.buffer, prelude.bytes(), if (context == .style) .relative else .complex, &p.storage.selectors, p.diagnostics);
+            _ = try selector.parseListIn(p.tokenizer.buffer, p.sheet_start, prelude.bytes(), if (context == .style) .relative else .complex, &p.storage.selectors, p.diagnostics);
             parts = .{ .start = start, .end = p.storage.selectors.len };
         }
         _ = try p.consume();
@@ -802,6 +822,10 @@ const Parser = struct {
             const token = try p.peek();
             switch (token.tag) {
                 .whitespace, .semicolon => {
+                    _ = try p.consume();
+                    continue;
+                },
+                .cdo, .cdc => if (context == .sheet) {
                     _ = try p.consume();
                     continue;
                 },
@@ -847,6 +871,7 @@ const Parser = struct {
                 try p.dropItem(start, .declarations, true, &own, &run_start);
                 continue;
             }
+            if (context == .sheet) p.phase = .body;
             const own_before = own;
             p.closeRun(&own, run_start);
             p.qualifiedRule(context) catch {
