@@ -6377,8 +6377,7 @@ const Values = struct {
     }
 
     /// A value of `border-shape`, kept (css-borders-4 §border-shape-prop).
-    /// A shape that is no `circle()`, `ellipse()` or `inset()`, and two
-    /// shapes that are not ovals around one center, read as null.
+    /// A shape that is no `circle()`, `ellipse()` or `inset()` reads as null.
     fn borderShape(v: *Values) ??*const style.paint.BorderShape {
         if (v.isKeyword("none")) return @as(?*const style.paint.BorderShape, null);
         const first = v.basicShape() orelse return null;
@@ -6387,22 +6386,12 @@ const Values = struct {
         var shape: style.paint.BorderShape = .{ .outer = .{ .shape = first, .box = first_box orelse .half_border_box } };
         if (!v.isEnd()) {
             const second = v.basicShape() orelse return null;
-            const outer_center = centerOf(first) orelse return null;
-            const inner_center = centerOf(second) orelse return null;
-            if (!std.meta.eql(outer_center, inner_center)) return null;
+            if (second == .polygon) return null;
             shape.outer.box = first_box orelse .border_box;
             shape.inner = .{ .shape = second, .box = v.shapeBox() orelse .padding_box };
         }
         if (!v.isEnd()) return null;
         return v.builder.keepOne(style.paint.BorderShape, shape) orelse null;
-    }
-
-    fn centerOf(shape: style.ClipPath) ?style.paint.Position {
-        return switch (shape) {
-            .circle => |circle| circle.center,
-            .ellipse => |ellipse| ellipse.center,
-            .inset, .polygon => null,
-        };
     }
 
     fn shapeBox(v: *Values) ?style.paint.BorderShape.Box {
@@ -8510,15 +8499,15 @@ test "corner-shape reads its keywords and superellipse(), for all corners, a sid
     try std.testing.expectEqual([4]f32{ Contour.scoop, Contour.bevel, Contour.round, Contour.round }, shapesOf(comptime app.classIn("start", .right_to_left)));
 }
 
-test "border-shape reads one shape, or two ovals around one center (css-borders-4 §border-shape-prop)" {
+test "border-shape reads one shape or two (css-borders-4 §border-shape-prop)" {
     const app = comptime sheet(
         \\.stroke { border-shape: inset(4px round 10px) }
         \\.ring { border-shape: circle(50%) circle(closest-side) }
         \\.boxes { border-shape: ellipse(50% 40%) padding-box ellipse(40% 30%) content-box }
         \\.none { border-shape: none }
-        \\.bad { border-shape: polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) inset(4px); border-shape: circle(at 0 0) circle(at 1px 0); border-shape: circle(50%) circle(40%) circle(30%) }
+        \\.bad { border-shape: polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) circle(40%) circle(30%) }
     );
-    try expectReasons(app, &.{ .value, .value, .value, .value });
+    try expectReasons(app, &.{ .value, .value, .value });
     const shapeOf = struct {
         fn shapeOf(class: Class) style.paint.BorderShape {
             return class.box.images.?.?.contour.?.border_shape.?.*;

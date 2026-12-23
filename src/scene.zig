@@ -3756,12 +3756,18 @@ noinline fn paintContoured(
     const widths = borderWidthsOf(own.border_widths, decor.effect.border_styles);
     const edge: contour.Edge = .init(rect, declared, own.radius, widths, insets);
     const first = segment.records.items.len;
-    const ordinary = edge.plainOf(rect, widths) orelse if (has_runs) null else contoured.roundOf(edge.corners);
+    const inner = edge.innerOf(rect, declared, widths, insets);
+    const rounded = contoured.roundedOf(decor.effect, own.border_color, run.has_look);
+    const plain = if (inner == null and rounded != null) edge.plainOf(rect, widths) else null;
+    const ordinary = plain orelse if (has_runs) null else contoured.roundOf(edge.corners);
     if (ordinary) |radii| {
         const radius = &nodes.items(.paint)[n].radius;
         const kept = radius.*;
         radius.* = radii;
         defer radius.* = kept;
+        const effect = &tape.decors.items[run.decor].effect;
+        effect.* = rounded orelse decor.effect;
+        defer effect.* = decor.effect;
         const looks = segment.effect_looks.items.len;
         const drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, index, segments, run, alpha);
         if (!run.has_look) return drawn;
@@ -3773,6 +3779,7 @@ noinline fn paintContoured(
     }
     const element: contoured.Element = .{
         .edge = edge,
+        .inner = inner,
         .rect = rect,
         .look = nodes.items(.paint)[n],
         .insets = insets,
@@ -3784,7 +3791,7 @@ noinline fn paintContoured(
         .quad = painted.quad,
         .sides = painted.sides,
         .sides_len = painted.sides_len,
-        .geometry = .contoured(decor.effect, element.insets, scene.scale),
+        .geometry = .contoured(contoured.borderOf(decor.effect), element.insets, scene.scale),
         .painted = segment.records.items[painted.quad],
         .shadow = painted.shadow,
         .edge = edge,
@@ -5164,11 +5171,13 @@ fn repaintContoured(
         painted.color = cast.color;
         if (rewrite(&records[found.shadow], painted, alpha)) is_changed = true;
     };
-    if (found.sides != EffectLook.none and hasBorder(edge.widths)) {
+    if (found.sides != EffectLook.none and hasBorder(edge.widths) and found.sides + found.sides_len <= records.len) {
         var buffer: [4]Record = undefined;
         var sides: std.ArrayList(Record) = .initBuffer(&buffer);
-        contoured.appendRing(&sides, edge.corners.rect, edge.widths, found.geometry.borderEffect(), look.border_color, edge.corners);
-        if (sides.items.len == found.sides_len and found.sides + found.sides_len <= records.len) {
+        // A shaded side in a quad of one color is the one of a border shape.
+        const has_one_side = records[found.sides].page == 0;
+        contoured.appendRing(&sides, edge.corners.rect, edge.widths, found.geometry.borderEffect(), look.border_color, edge.corners, has_one_side);
+        if (sides.items.len == found.sides_len) {
             for (records[found.sides..][0..found.sides_len], sides.items) |*record, painted| {
                 if (rewrite(record, painted, alpha)) is_changed = true;
             }
@@ -5732,7 +5741,12 @@ fn curveRun(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, segme
 fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32, shape: ClipShape) Allocator.Error!void {
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
     segment.records.appendAssumeCapacity(if (shape.edge) |edge|
-        try contoured.cut(scene, gpa, index, edge.corners, edge.widths, .{}, false)
+        try contoured.cut(scene, gpa, index, edge.corners, edge.widths, .{}, false, .{
+            .x = shape.rect.x + shape.widths.left,
+            .y = shape.rect.y + shape.widths.top,
+            .w = @max(shape.rect.w - shape.widths.left - shape.widths.right, 0),
+            .h = @max(shape.rect.h - shape.widths.top - shape.widths.bottom, 0),
+        })
     else
         .curve(shape.rect, shape.radii, shape.widths));
     scene.extras.curves = true;
@@ -5753,8 +5767,15 @@ pub const ClipShape = struct {
         const look = &nodes.items(.paint)[clip.node];
         var shape: ClipShape = .{ .rect = nodes.items(.rect)[clip.node], .radii = look.radius, .widths = look.border_widths };
         if (tape.contourOf(clip.node)) |declared| {
-            const edge: contour.Edge = .init(shape.rect, declared, shape.radii, shape.widths, nodes.items(.layout)[clip.node].padding);
-            if (edge.plainOf(shape.rect, shape.widths)) |radii| shape.radii = radii else shape.edge = edge;
+            const insets = nodes.items(.layout)[clip.node].padding;
+            const edge: contour.Edge = .init(shape.rect, declared, shape.radii, shape.widths, insets);
+            if (edge.innerOf(shape.rect, declared, shape.widths, insets)) |inner| {
+                shape.edge = .{ .corners = inner, .widths = .{} };
+            } else if (edge.plainOf(shape.rect, shape.widths)) |radii| {
+                shape.radii = radii;
+            } else {
+                shape.edge = edge;
+            }
         }
         return if (clip.edge == Tape.Clip.Edge{}) shape else shape.moved(tape, clip);
     }

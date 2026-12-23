@@ -153,14 +153,20 @@ const Turned = struct {
 };
 
 /// Boxes whose corners a contour gives: one with shadows, a border, an
-/// outline and a clip, one with a border of gaps inside a group, and an
-/// ellipse with a double border.
+/// outline and a clip, one with a border of gaps inside a group, an
+/// ellipse with a double border, and one between two border shapes, the
+/// inner of which clips.
 const Contoured = struct {
     pub const Props = struct {};
 
     const shaped: style.Images = .{ .contour = .{ .shapes = .{ style.paint.Contour.squircle, style.paint.Contour.scoop, style.paint.Contour.notch, style.paint.Contour.bevel } } };
     const half: style.paint.Contour.Radius = .{ .x = .share(0.5), .y = .share(0.5) };
     const round: style.Images = .{ .contour = .{ .radii = @splat(half) } };
+    const held: style.paint.BorderShape = .{
+        .outer = .{ .shape = .{ .circle = .{} }, .box = .border_box },
+        .inner = .{ .shape = .{ .inset = .{ .top = .pixels(14), .right = .pixels(10), .bottom = .pixels(12), .left = .pixels(11), .radius = .{ .top_left = 8, .bottom_right = 14 } } }, .box = .padding_box },
+    };
+    const between: style.Images = .{ .contour = .{ .border_shape = &held } };
 
     pub fn render(_: *Contoured, ui: *Ui, _: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(12), .gap = 12, .direction = .row, .backgrounds = &stripes });
@@ -183,6 +189,9 @@ const Contoured = struct {
         ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .radius = .all(12), .images = &shaped, .background = blue, .border = .{ .widths = .all(4), .color = ink, .styles = .all(.dashed) } }));
         ui.close(group);
         ui.close(ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 30 }, .images = &round, .background = paper, .border = .{ .widths = .all(6), .color = red, .styles = .all(.double) } }));
+        const shape = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .clip = true, .images = &between, .background = paper, .border = .{ .widths = .all(2), .color = blue } });
+        defer ui.close(shape);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = amber }));
     }
 };
 
@@ -370,7 +379,7 @@ test "the traced edges of a contour cut a border, shadows, an outline and a clip
     defer report.deinit();
     var failed = false;
     for ([_]f32{ 1, 2 }) |scale| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, Contoured, .{}, .{ .size = .{ .w = 200, .h = 90 }, .scale = scale, .background = .rgb(0xffffff) });
+        var window: zui.testing.Window = try .init(gpa, testing.io, Contoured, .{}, .{ .size = .{ .w = 272, .h = 90 }, .scale = scale, .background = .rgb(0xffffff) });
         defer window.deinit();
         try window.frame();
         var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());

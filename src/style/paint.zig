@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
+const luminanceOf = @import("../color.zig").luminance;
 const space = @import("../space.zig");
 const images = @import("../image.zig");
 const Color = geometry.Color;
@@ -44,6 +45,54 @@ pub const BorderStyle = enum(u4) {
     }
 };
 
+/// Which way the color of a border goes on a side that looks sunk into the
+/// page or raised from it.
+pub const Shade = enum {
+    darken,
+    lighten,
+
+    /// `color` in the shade, as WebKit's `calculateBorderStyleColor` makes it:
+    /// a dark color is lightened even where it sinks, a very light one kept
+    /// where it rises.
+    pub fn of(shade: Shade, color: Color) Color {
+        const luminance = luminanceOf(color);
+        if (luminance <= 0.014443844) {
+            const once = lightened(color);
+            return if (shade == .darken) once else lightened(once);
+        }
+        return switch (shade) {
+            .darken => darkened(color),
+            .lighten => if (luminance > 0.83077) color else lightened(color),
+        };
+    }
+
+    fn lightened(color: Color) Color {
+        if (color.r == 0 and color.g == 0 and color.b == 0) return .{ .r = 84, .g = 84, .b = 84, .a = color.a };
+        const largest = largestOf(color);
+        return scaled(color, @min(1, largest + 0.33) / largest);
+    }
+
+    fn darkened(color: Color) Color {
+        if (std.meta.eql(color, Color.rgb(0xffffff))) return .rgb(0xababab);
+        const largest = largestOf(color);
+        return scaled(color, @max(0, (largest - 0.33) / largest));
+    }
+
+    /// The largest channel, from 0 to 1.
+    fn largestOf(color: Color) f32 {
+        return @as(f32, @floatFromInt(@max(color.r, color.g, color.b))) / 255;
+    }
+
+    fn scaled(color: Color, factor: f32) Color {
+        var result = color;
+        inline for (.{ "r", "g", "b" }) |channel| {
+            const byte: f32 = @floatFromInt(@field(color, channel));
+            @field(result, channel) = @round(std.math.clamp(byte / 255 * (factor * 255), 0, 255));
+        }
+        return result;
+    }
+};
+
 /// The style of each side of a border.
 pub const BorderStyles = struct {
     top: BorderStyle = .solid,
@@ -55,6 +104,15 @@ pub const BorderStyles = struct {
 
     pub fn all(border_style: BorderStyle) BorderStyles {
         return .{ .top = border_style, .right = border_style, .bottom = border_style, .left = border_style };
+    }
+
+    /// Whether a side is drawn in a shade of its color.
+    pub fn isShaded(styles: BorderStyles) bool {
+        inline for (.{ styles.top, styles.right, styles.bottom, styles.left }) |side| switch (side) {
+            .groove, .ridge, .inset, .outset => return true,
+            else => {},
+        };
+        return false;
     }
 
     /// Whether every side is solid, as zui draws a border unless told
