@@ -106,7 +106,7 @@ noinline fn cutMeasure(
     width: ?f32,
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = tape.texts.items[index];
-    if (run.max_lines == Tape.paragraph_lines) return measureParagraph(system, gpa, tape, index, scale, width);
+    if (run.max_lines == Tape.paragraph_lines) return @call(.always_inline, measureParagraph, .{ system, gpa, tape, index, scale, width });
     // A text with no width counts no clamp, which cuts its rows only at a
     // width.
     if (width != null and run.spacing != .none) {
@@ -2451,7 +2451,9 @@ pub fn paintRun(
     if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation or
         !kept.records_corner.eql(kept.corner))
     {
-        try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
+        // Out of line: it runs only after a layout, and inlined it left the
+        // copy below too few registers.
+        try @call(.never_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target });
     }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
     const element = n - paragraphs.declared.items[p].node;
