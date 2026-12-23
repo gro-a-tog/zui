@@ -54,7 +54,19 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "unknown-ref.html", .bytes = "<!DOCTYPE html><body><div style='display: flex'>" ++ two_squares ++ "</div>" },
     .{ .name = "stacked.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><body><div style='position: relative; z-index: 1; width: 50px; height: 50px; background: red'></div><span style='position: relative; z-index: 2; top: -50px'>" ++ square ++ "</span>" },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "split.html", .bytes = "<!DOCTYPE html><link rel=match href=split-ref.html>" ++ edged ++ "<style>span { padding: 0 20px 0 50px }</style><body><span>" ++ square ++ "</span>" },
+    .{ .name = "split-ref.html", .bytes = "<!DOCTYPE html>" ++ edged ++ "<body><div><span style='padding-left: 50px'></span></div>" ++ square ++ "<div><span style='padding-right: 20px'></span></div>" },
+    .{ .name = "space.html", .bytes = "<!DOCTYPE html><link rel=match href=space-ref.html><style>div { font: 50px/50px serif; width: 50px; white-space: pre; background: green }</style><body><div> </div>" },
+    .{ .name = "space-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "auto.html", .bytes = "<!DOCTYPE html><link rel=match href=auto-ref.html>" ++ hebrew ++ "<body><div dir=auto>\u{5d0}<b></b></div>" },
+    .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
 };
+
+/// The style of a green inline box.
+const edged = "<style>span { font: 50px/50px serif; background: green }</style>";
+
+/// The style of a line of a letter no one sees and a green square after it.
+const hebrew = "<style>div { font: 50px/50px serif; width: 200px; color: transparent } b { display: inline-block; width: 50px; height: 50px; background: green }</style>";
 
 /// Two blocks of 50 by 50 pixels, one after the other.
 const two_squares = square ++ square;
@@ -103,6 +115,24 @@ test "a reference's own reference must hold too" {
 
 test "an inline box that holds blocks is broken around them, and they stack in the block around it (CSS 2.2 §9.2.1.1)" {
     const outcome = try runPage("broken.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "an inline box broken around a block has its start edge before the block and its end edge after it (CSS 2.2 §9.2.1.1)" {
+    const outcome = try runPage("split.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "white space that a sheet preserves is content of its block" {
+    const outcome = try runPage("space.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "dir=auto takes the direction of the first strong character (HTML §3.2.6.4)" {
+    const outcome = try runPage("auto.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }

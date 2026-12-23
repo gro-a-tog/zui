@@ -103,6 +103,17 @@ pub const Plan = struct {
     /// a guess, since it declares a broken one as `contents` over its
     /// sheet, after which the cascade can say nothing else of it.
     is_known: []bool,
+    /// What each element does with the white space of its texts, as the
+    /// cascade said, and `collapse` until then.
+    collapses: []style.text_wrap.Collapse,
+    /// Whether its `::before` or its `::after` is a block in its flow, as the
+    /// cascade said.
+    has_block_part: []bool,
+    /// Whether it has a margin, a border or padding on its left or its right,
+    /// as the cascade said when it first styled it.
+    has_edges: []bool,
+    /// What the lists of a declaration live in.
+    arena: Allocator,
 
     pub const no_node = std.math.maxInt(u32);
 
@@ -117,6 +128,12 @@ pub const Plan = struct {
         @memset(tape_nodes, no_node);
         const is_known = try arena.alloc(bool, n);
         @memset(is_known, false);
+        const collapses = try arena.alloc(style.text_wrap.Collapse, n);
+        @memset(collapses, .collapse);
+        const has_block_part = try arena.alloc(bool, n);
+        @memset(has_block_part, false);
+        const has_edges = try arena.alloc(bool, n);
+        @memset(has_edges, false);
         for (boxes, displays, 0..) |*box, *display, i| {
             const node: Document.Index = @intCast(i);
             box.* = .{};
@@ -129,7 +146,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_edges = has_edges, .arena = arena };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -148,6 +165,12 @@ pub const Plan = struct {
             // again only where that changes how: the pass below says so.
             if (!now.eql(display.*)) is_changed = true;
             display.* = now;
+            const collapse = collapseOf(core, tape_node);
+            if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
+            plan.collapses[i] = collapse;
+            const has_block_part = try hasBlockPart(arena, core, tape_node);
+            if (has_block_part != plan.has_block_part[i]) is_changed = true;
+            plan.has_block_part[i] = has_block_part;
         }
         // An inline box that holds a block was declared as a box, and is
         // declared again as none now that the cascade has said it is one
@@ -157,23 +180,23 @@ pub const Plan = struct {
             const node: Document.Index = @intCast(i);
             if (plan.page.document.kind(node) != .element) continue;
             is_known.* = true;
+            plan.has_edges[i] = hasEdges(&try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node }));
             if (plan.isBroken(node)) is_changed = true;
         }
         return is_changed;
     }
 
     /// Whether `node` is an inline box in flow, or an element of `display:
-    /// contents`, that holds a block, by what the cascade said. A positioned
-    /// one is not: it stays the containing block of the blocks inside it,
-    /// which its offset moves too (CSS 2.2 §9.2.1.1).
+    /// contents`, that holds a block, by what the cascade said.
     fn isBroken(plan: *const Plan, node: Document.Index) bool {
         const display = plan.displays[node];
-        if (!plan.is_known[node] or display.is_out_of_flow or display.is_offset) return false;
+        if (!plan.is_known[node] or display.is_out_of_flow) return false;
         return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node);
     }
 
     /// Whether inline box `node` holds a block-level box in flow.
     fn hasBlockInside(plan: *const Plan, node: Document.Index) bool {
+        if (plan.has_block_part[node]) return true;
         var children = plan.page.document.children(node);
         while (children.next()) |child| {
             if (plan.page.document.kind(child) != .element) continue;
@@ -189,19 +212,69 @@ pub const Plan = struct {
     }
 };
 
+/// Whether the box of `::before` or of `::after` that the cascade of `core`'s
+/// last frame made for the element at `tape_node` is a block in its flow.
+fn hasBlockPart(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error!bool {
+    const tape = &core.views.items(.tape)[0];
+    for (Tape.generatedBoxes(tape.nodes.slice(), tape_node), 0..) |made, kind| {
+        const node = made orelse continue;
+        if (kind == @backingInt(Tape.Generated.marker)) continue;
+        const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = node });
+        const position: style.Position = if (computed.placement) |placement| placement.position else .static;
+        const display: Display = .of(computed.display, computed.float, position);
+        if (display.outer == .block and !display.is_out_of_flow) return true;
+    }
+    return false;
+}
+
+/// Whether a box of the style `computed` keeps a line that holds nothing else
+/// of it, for what it has on its left or its right (css-inline-3 §2.1).
+fn hasEdges(computed: anytype) bool {
+    const lengths = [_]f32{ computed.border_widths.left, computed.border_widths.right, computed.padding.left, computed.padding.right };
+    for (lengths) |length| if (length != 0) return true;
+    return !std.meta.eql(computed.margin_left, .zero) or !std.meta.eql(computed.margin_right, .zero);
+}
+
+/// The `white-space-collapse` that the cascade of `core`'s last frame gave
+/// the element at `tape_node`.
+fn collapseOf(core: anytype, tape_node: u32) style.text_wrap.Collapse {
+    const styles = core.styles orelse return .collapse;
+    const group = styles.groupAt(0, tape_node) orelse return .collapse;
+    const id = core.groups.get(group).spacing;
+    return if (id == .none) .collapse else core.groups.spacingOf(id).wrapping.collapse;
+}
+
+/// Whether a text right inside `node` is white space alone.
+fn holdsSpace(document: *const Document, node: Document.Index) bool {
+    var children = document.children(node);
+    while (children.next()) |child| {
+        if (document.kind(child) == .text and isSpace(document.text(child))) return true;
+    }
+    return false;
+}
+
 /// The box of element `node`, with the tag, id, classes, attributes and
 /// states that selectors read.
 fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allocator.Error!style.Box {
     var box: style.Box = .{ .tag = .fromName(document.name(node)) };
     const attributes = document.attributesOf(node);
-    const extra: usize = @intFromBool(document.attribute(node, "style") != null);
+    const has_style = document.attribute(node, "style") != null;
+    const auto_direction = autoDirection(document, node);
+    const extra = @as(usize, @intFromBool(has_style)) + @intFromBool(auto_direction != null);
     const declared = try arena.alloc(style.Attribute, attributes.len + extra);
     for (declared[0..attributes.len], attributes) |*out, attribute| {
         out.* = .{ .name = .fromName(attribute.name.of(document.bytes)), .value = attribute.value.of(document.bytes) };
     }
-    if (extra != 0) declared[attributes.len] = .{
+    if (has_style) declared[attributes.len] = .{
         .name = .fromName(Page.style_attribute),
         .value = try arena.print("{d}", .{node}),
+    };
+    if (auto_direction) |direction| declared[declared.len - 1] = .{
+        .name = .fromName(direction_attribute),
+        .value = switch (direction) {
+            .left_to_right => "ltr",
+            .right_to_left => "rtl",
+        },
     };
     box.attributes = declared;
     if (document.attribute(node, "id")) |id| if (id.len != 0) {
@@ -225,6 +298,47 @@ fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allo
         }
     }
     return box;
+}
+
+/// The attribute that the user agent sheet reads the direction of an
+/// element with `dir=auto` from.
+const direction_attribute = "zui-wpt-dir";
+
+/// The direction HTML §3.2.6.4 gives element `node` where its `dir` is
+/// `auto`, or where it is a `bdi` with no `dir`: that of the first strong
+/// character inside it, and left to right with none. Null for any other
+/// element.
+fn autoDirection(document: *const Document, node: Document.Index) ?zui.text.bidi.Direction {
+    if (document.namespace(node) != .html) return null;
+    if (document.attribute(node, "dir")) |value| {
+        if (!std.ascii.eqlIgnoreCase(value, "auto")) return null;
+    } else if (!std.mem.eql(u8, document.name(node), "bdi")) return null;
+    return firstStrong(document, node) orelse .left_to_right;
+}
+
+/// The direction of the first strong character inside `node`, passing over
+/// the elements that HTML §3.2.6.4 passes over.
+fn firstStrong(document: *const Document, node: Document.Index) ?zui.text.bidi.Direction {
+    var children = document.children(node);
+    while (children.next()) |child| {
+        if (document.kind(child) == .text) {
+            var code_points = (std.unicode.Utf8View.init(document.text(child)) catch continue).iterator();
+            while (code_points.nextCodepoint()) |code_point| switch (zui.text.bidi.classOf(code_point)) {
+                .left_to_right => return .left_to_right,
+                .right_to_left, .right_to_left_arabic => return .right_to_left,
+                else => {},
+            };
+            continue;
+        }
+        if (document.kind(child) != .element or document.attribute(child, "dir") != null) continue;
+        const skipped = [_][]const u8{ "bdi", "script", "style", "textarea" };
+        const is_skipped = for (skipped) |name| {
+            if (std.mem.eql(u8, document.name(child), name)) break true;
+        } else false;
+        if (is_skipped) continue;
+        if (firstStrong(document, child)) |direction| return direction;
+    }
+    return null;
 }
 
 /// The value of a `colspan` or `rowspan` attribute, as HTML §4.9.11 reads it.
@@ -294,6 +408,41 @@ pub const Root = struct {
 
 const Class = enum { space, inline_level, block_level, neutral };
 
+/// One child of a block container, or one of the ends of an inline box that
+/// breaks around a block.
+const Step = union(enum) {
+    /// An inline-level child, a text or a box out of flow.
+    item: Document.Index,
+    block: Document.Index,
+    enter: Document.Index,
+    leave: Document.Index,
+};
+
+/// The inline boxes that break around the block being declared, outermost
+/// first.
+const Around = struct {
+    nodes: [max]Document.Index = undefined,
+    len: usize = 0,
+
+    const max = 32;
+
+    fn push(around: *Around, node: Document.Index) void {
+        around.nodes[around.len] = node;
+        around.len += 1;
+    }
+
+    fn slice(around: *const Around) []const Document.Index {
+        return around.nodes[0..around.len];
+    }
+};
+
+/// Which part of a broken inline box an element stands for, or that it holds
+/// the blocks between two of them.
+const Part = enum { start, middle, end, blocks };
+
+/// The attribute that the user agent sheet reads a `Part` from.
+const part_attribute = "zui-wpt-part";
+
 const Walk = struct {
     ui: *zui.Ui,
     plan: *Plan,
@@ -308,8 +457,18 @@ const Walk = struct {
     /// Opens inline box `node`, which holds a block, as an element with no
     /// box of its own, whose children are its parent's, over what a sheet
     /// displays it as.
-    fn openBroken(walk: *Walk, node: Document.Index) Tape.Node {
-        const opened = walk.ui.open(walk.plan.boxes[node].with(.{ .display = .contents }));
+    fn openBroken(walk: *Walk, node: Document.Index, part: ?Part) Tape.Node {
+        // A positioned one stays the containing block of its blocks, which its
+        // offset moves too.
+        const own = walk.plan.boxes[node];
+        const box = if (!walk.plan.displays[node].is_offset) own.with(.{ .display = .contents }) else own.with(.{
+            .display = .block,
+            .margin = .{},
+            .padding = .{},
+            .border = .{ .widths = .{} },
+            .background = .transparent,
+        });
+        const opened = walk.ui.open(if (part) |which| walk.partOf(box, which) else box);
         walk.plan.tape_nodes[node] = @backingInt(opened);
         return opened;
     }
@@ -350,7 +509,7 @@ const Walk = struct {
     /// inline content.
     fn flow(walk: *Walk, node: Document.Index) void {
         var has_inline = false;
-        var has_block = false;
+        var has_block = walk.plan.has_block_part[node];
         var children = walk.document.children(node);
         while (children.next()) |child| switch (walk.classOf(child)) {
             .inline_level => has_inline = true,
@@ -370,52 +529,132 @@ const Walk = struct {
     }
 
     /// Declares the children of `node`, one of which is block-level: each
-    /// block, and a paragraph around each run of inline content.
+    /// block, and a paragraph around each run of inline content. An inline
+    /// box that holds a block breaks around it (CSS 2.2 §9.2.1.1): what
+    /// stands in each run is a part of it, and an element with no box holds
+    /// each block, for what the block inherits.
     fn blocks(walk: *Walk, node: Document.Index) void {
-        var run_start: ?Document.Index = null;
-        var run_has_inline = false;
+        const steps = walk.stepsOf(node) catch @panic("OOM");
+        var around: Around = .{};
+        var start: usize = 0;
+        for (steps, 0..) |step, i| switch (step) {
+            .item, .enter, .leave => {},
+            .block => |child| {
+                walk.run(steps[start..i], &around);
+                start = i + 1;
+                walk.blockAround(child, around);
+            },
+        };
+        walk.run(steps[start..], &around);
+    }
+
+    /// Declares element `node`, which starts no line, inside the broken inline
+    /// boxes of `around`.
+    fn blockAround(walk: *Walk, node: Document.Index, around: Around) void {
+        var opened: [Around.max]Tape.Node = undefined;
+        for (around.slice(), 0..) |holder, depth| opened[depth] = walk.openBroken(holder, .blocks);
+        if (walk.classOf(node) == .block_level and walk.plan.isBroken(node) and !walk.isHidden(node)) walk.broken(node) else walk.block(node);
+        for (0..around.len) |depth| walk.ui.close(opened[around.len - 1 - depth]);
+    }
+
+    /// The children of `node` in order, with what each inline box that
+    /// breaks around a block holds between its two ends.
+    fn stepsOf(walk: *Walk, node: Document.Index) Allocator.Error![]const Step {
+        var steps: std.ArrayList(Step) = .empty;
+        try walk.gatherSteps(node, 0, &steps);
+        return steps.items;
+    }
+
+    fn gatherSteps(walk: *Walk, node: Document.Index, depth: usize, steps: *std.ArrayList(Step)) Allocator.Error!void {
+        const arena = walk.plan.arena;
         var it = walk.document.children(node);
         while (it.next()) |child| {
-            if (walk.classOf(child) == .block_level) {
-                if (run_start) |start| walk.run(start, child, run_has_inline);
-                run_start = null;
-                run_has_inline = false;
+            // One whose generated box is the block keeps both in one element.
+            const is_broken = walk.plan.isBroken(child) and !walk.isHidden(child) and !walk.plan.has_block_part[child] and depth < Around.max;
+            if (walk.classOf(child) != .block_level) {
+                try steps.append(arena, .{ .item = child });
+            } else if (is_broken) {
+                try steps.append(arena, .{ .enter = child });
+                try walk.gatherSteps(child, depth + 1, steps);
+                try steps.append(arena, .{ .leave = child });
+            } else {
                 // A flex or grid item and a box out of flow are blocks
                 // whatever a sheet displays them as (css-display-3 §2.7),
                 // and none of them is a child here.
-                if (walk.plan.isBroken(child) and !walk.isHidden(child)) walk.broken(child) else walk.block(child);
-                continue;
+                try steps.append(arena, .{ .block = child });
             }
-            if (run_start == null) run_start = child;
-            if (walk.classOf(child) == .inline_level) run_has_inline = true;
         }
-        if (run_start) |start| walk.run(start, walk.document.end(node), run_has_inline);
     }
 
-    /// Declares inline box `node`, which holds a block, as no box of its
-    /// own: the lines around the block are anonymous blocks beside it (CSS
-    /// 2.2 §9.2.1.1).
+    /// Declares inline box `node`, one of whose generated boxes is a block, as
+    /// no box of its own.
     fn broken(walk: *Walk, node: Document.Index) void {
-        const opened = walk.openBroken(node);
+        const opened = walk.openBroken(node, null);
         defer walk.ui.close(opened);
         walk.blocks(node);
     }
 
-    /// Declares the siblings from `start` up to `stop`, none of them
-    /// block-level: in an anonymous paragraph when one is inline, and
-    /// otherwise each out-of-flow element alone.
-    fn run(walk: *Walk, start: Document.Index, stop: Document.Index, has_inline: bool) void {
-        if (has_inline) {
-            const opened = walk.ui.openParagraph(anonymous, .{});
-            defer walk.ui.closeParagraph(opened);
-            var child = start;
-            while (child < stop) : (child = walk.document.end(child)) walk.inlineItem(child);
+    /// Declares `steps`, none of them a block, inside the broken boxes of
+    /// `around`: in an anonymous paragraph when one is inline or an end of a
+    /// broken box, and otherwise each out-of-flow element alone.
+    fn run(walk: *Walk, steps: []const Step, around: *Around) void {
+        const has_inline = for (steps) |step| switch (step) {
+            .item => |node| if (walk.classOf(node) == .inline_level) break true,
+            .enter, .leave => |node| if (walk.plan.has_edges[node]) break true,
+            .block => unreachable,
+        } else false;
+        if (!has_inline) {
+            for (steps) |step| switch (step) {
+                .item => |node| if (walk.document.kind(node) == .element) walk.blockAround(node, around.*),
+                .enter => |node| around.push(node),
+                .leave => around.len -= 1,
+                .block => unreachable,
+            };
             return;
         }
-        var child = start;
-        while (child < stop) : (child = walk.document.end(child)) {
-            if (walk.document.kind(child) == .element) walk.block(child);
+        const paragraph = walk.ui.openParagraph(anonymous, .{});
+        defer walk.ui.closeParagraph(paragraph);
+        var opened: [Around.max]Tape.Node = undefined;
+        for (around.slice(), 0..) |node, depth| opened[depth] = walk.openPart(node, if (leavesIn(steps, node)) .end else .middle);
+        for (steps) |step| switch (step) {
+            .item => |node| walk.inlineItem(node),
+            .enter => |node| {
+                opened[around.len] = walk.openPart(node, .start);
+                around.push(node);
+            },
+            .leave => {
+                around.len -= 1;
+                walk.ui.close(opened[around.len]);
+            },
+            .block => unreachable,
+        };
+        for (0..around.len) |depth| walk.ui.close(opened[around.len - 1 - depth]);
+    }
+
+    fn leavesIn(steps: []const Step, node: Document.Index) bool {
+        for (steps) |step| {
+            if (step == .leave and step.leave == node) return true;
         }
+        return false;
+    }
+
+    /// Opens the part of inline box `node` that stands before, between or
+    /// after its blocks.
+    fn openPart(walk: *Walk, node: Document.Index, part: Part) Tape.Node {
+        const opened = walk.ui.open(walk.partOf(walk.plan.boxes[node], part));
+        // An empty text carries the font of a part that holds none of its own.
+        walk.ui.write("", .{});
+        return opened;
+    }
+
+    /// `box` with the attribute by which the user agent sheet takes from a
+    /// part of a broken inline box the edges and the generated content that
+    /// another part has.
+    fn partOf(walk: *Walk, box: style.Box, part: Part) style.Box {
+        const attributes = walk.plan.arena.alloc(style.Attribute, box.attributes.len + 1) catch @panic("OOM");
+        @memcpy(attributes[0..box.attributes.len], box.attributes);
+        attributes[box.attributes.len] = .{ .name = .fromName(part_attribute), .value = @tagName(part) };
+        return box.with(.{ .attributes = attributes });
     }
 
     /// Declares the children of flex, grid or table container `node`: each
@@ -459,13 +698,28 @@ const Walk = struct {
             walk.ui.write("\n", .{});
             return;
         }
+        // An empty text carries the font of a box that starts with none of
+        // its own.
         var children = document.children(node);
+        const first = children.next();
+        if (first == null or document.kind(first.?) != .text) walk.ui.write("", .{});
+        if (first) |child| walk.inlineItem(child);
         while (children.next()) |child| walk.inlineItem(child);
     }
 
     fn classOf(walk: *const Walk, node: Document.Index) Class {
         const document = walk.document;
-        if (document.kind(node) == .text) return if (isSpace(document.text(node))) .space else .inline_level;
+        if (document.kind(node) == .text) {
+            const text = document.text(node);
+            if (!isSpace(text)) return .inline_level;
+            // White space that its element preserves is content, and what
+            // would collapse away makes no box (CSS 2.2 §9.2.2.1).
+            return switch (walk.plan.collapses[document.parent(node) orelse return .space]) {
+                .collapse => .space,
+                .preserve_breaks => if (std.mem.findAny(u8, text, "\n\r") != null) .inline_level else .space,
+                .preserve, .preserve_spaces, .break_spaces => if (text.len != 0) .inline_level else .space,
+            };
+        }
         const display = walk.plan.displays[node];
         if (display.outer == .none or display.is_out_of_flow) return .neutral;
         return switch (display.outer) {

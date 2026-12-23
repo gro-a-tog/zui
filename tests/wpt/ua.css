@@ -20,6 +20,8 @@
   flex-shrink: 1;
   box-sizing: content-box;
 }
+::before, ::after { display: inline; }
+::marker { text-transform: none; }
 
 /* 15.3.1 Hidden elements */
 area, base, basefont, datalist, head, link, meta, noembed,
@@ -100,6 +102,8 @@ wbr::before { content: "\200B"; }
 [dir] { unicode-bidi: isolate; }
 [dir=ltr i] { direction: ltr; }
 [dir=rtl i] { direction: rtl; }
+[zui-wpt-dir=ltr] { direction: ltr; }
+[zui-wpt-dir=rtl] { direction: rtl; }
 address, blockquote, center, div, figure, figcaption, footer, form, header,
 hr, legend, listing, main, p, plaintext, pre, summary, xmp, article, aside,
 h1, h2, h3, h4, h5, h6, hgroup, nav, section, table, caption, colgroup, col,
@@ -109,7 +113,7 @@ thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li {
 bdi, output { unicode-bidi: isolate; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 bdo:not([dir]) { direction: ltr; }
-pre, textarea { unicode-bidi: plaintext; }
+pre[dir=auto i], textarea[dir=auto i] { unicode-bidi: plaintext; }
 
 /* 15.3.6 Sections and headings */
 article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section {
@@ -174,5 +178,21 @@ details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 
 /* 15.3.3: center aligns its content */
 center { text-align: center; }
+
+/* The parts of an inline box that a block breaks (CSS 2.2 section 9.2.1.1) */
+[zui-wpt-part=start], [zui-wpt-part=middle] {
+  margin-inline-end: 0 !important;
+  border-inline-end-width: 0 !important;
+  padding-inline-end: 0 !important;
+}
+[zui-wpt-part=end], [zui-wpt-part=middle] {
+  margin-inline-start: 0 !important;
+  border-inline-start-width: 0 !important;
+  padding-inline-start: 0 !important;
+}
+[zui-wpt-part=start]::after, [zui-wpt-part=middle]::after, [zui-wpt-part=blocks]::after,
+[zui-wpt-part=end]::before, [zui-wpt-part=middle]::before, [zui-wpt-part=blocks]::before {
+  content: none !important;
+}
 
 }
