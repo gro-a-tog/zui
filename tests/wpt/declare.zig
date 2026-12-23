@@ -39,8 +39,11 @@ pub const Display = struct {
     pub const Inner = enum {
         /// Its children are blocks and paragraphs.
         flow,
-        /// Its children are items: a flex, grid or table container's.
+        /// Its children are items: a flex or grid container's.
         direct,
+        /// Its children are parts of a table, and a run of inline content among
+        /// them is the content of one cell with no element of its own.
+        table,
     };
 
     pub fn of(display: ComputedDisplay, float: style.Float, position: style.Position) Display {
@@ -50,9 +53,11 @@ pub const Display = struct {
             .contents => .{ .outer = .contents, .is_out_of_flow = is_out_of_flow },
             .@"inline" => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
             .inline_block => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
-            .inline_flex, .inline_grid, .inline_table => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .inline_flex, .inline_grid => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .inline_table => .{ .outer = .atomic, .inner = .table, .is_out_of_flow = is_out_of_flow },
             .block, .flow_root, .list_item, .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
-            .flex, .grid, .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .flex, .grid => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .table, .is_out_of_flow = is_out_of_flow },
         };
         var result = of_display;
         result.is_offset = result.outer != .none and (position == .relative or position == .sticky);
@@ -488,13 +493,14 @@ const Walk = struct {
             walk.ui.close(walk.open(node));
             return;
         }
-        if (display.inner == .direct) {
-            const opened = walk.open(node);
-            defer walk.ui.close(opened);
-            walk.items(node);
-            return;
+        switch (display.inner) {
+            .flow => walk.flow(node),
+            .direct, .table => {
+                const opened = walk.open(node);
+                defer walk.ui.close(opened);
+                if (display.inner == .direct) walk.items(node) else walk.tableParts(node);
+            },
         }
-        walk.flow(node);
     }
 
     /// Whether the walk declares `node` with no children: the head and
@@ -683,9 +689,32 @@ const Walk = struct {
         return box.with(.{ .attributes = attributes });
     }
 
-    /// Declares the children of flex, grid or table container `node`: each
-    /// element an item, and each text that is not white space an anonymous
-    /// paragraph.
+    /// Declares the children of table or part of a table `node`: each block a
+    /// part, and each run of inline content an anonymous paragraph, which layout
+    /// puts in a cell. White space between two parts makes no cell, even where
+    /// it is preserved (CSS 2.2 §17.2.1).
+    fn tableParts(walk: *Walk, node: Document.Index) void {
+        const document = walk.document;
+        var children = document.children(node);
+        var next = children.next();
+        while (next) |child| {
+            const is_text = document.kind(child) == .text;
+            if (walk.classOf(child) != .inline_level or (is_text and isSpace(document.text(child)))) {
+                if (!is_text) walk.block(child);
+                next = children.next();
+                continue;
+            }
+            const opened = walk.ui.openParagraph(anonymous, .{});
+            defer walk.ui.closeParagraph(opened);
+            while (next) |part| : (next = children.next()) switch (walk.classOf(part)) {
+                .inline_level, .space => walk.inlineItem(part),
+                .block_level, .neutral => break,
+            };
+        }
+    }
+
+    /// Declares the children of flex or grid container `node`: each element an
+    /// item, and each text that is not white space an anonymous paragraph.
     fn items(walk: *Walk, node: Document.Index) void {
         var children = walk.document.children(node);
         while (children.next()) |child| {
