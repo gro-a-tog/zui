@@ -1833,23 +1833,23 @@ fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u3
         if (before.float != .none or unit.float != .none) continue;
         const is_beside_atomic = before.is_atomic or unit.is_atomic;
         if (!is_beside_atomic and before.box == unit.box) continue;
-        if (!before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, at))) continue;
+        const is_after_space = !before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, at));
+        if (is_after_space and !unit.is_atomic) continue;
         const ids: [2]style_text_spacing.Id = .{ spacingOfUnit(tape, declared, shaped, before), spacingOfUnit(tape, declared, shaped, unit) };
         const outer = spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box));
         if (!is_beside_atomic and ids[0] == ids[1] and ids[0] == outer) continue;
         const around = rulesOf(tape, outer);
         var sides: [2]line_break.Rules = .{ rulesOf(tape, ids[0]), rulesOf(tape, ids[1]) };
-        for (&sides) |*side| {
+        if (is_after_space) sides[1] = sides[0] else for (&sides) |*side| {
             side.is_nowrap = around.is_nowrap;
             side.is_space_breaking = around.is_space_breaking;
         }
         if (given.items.len == 0) _ = try line_break.opportunities(own_gpa, bytes, &given);
         const index = std.sort.binarySearch(line_break.Break, given.items, at, orderOpportunity);
         var place: ?line_break.Break = if (index) |i| given.items[i] else null;
-        // A line may break between an atomic inline and a no-break space,
-        // which no other character of its class allows.
-        const no_break_space = "\u{a0}";
-        if (is_beside_atomic and place == null and (std.mem.endsWith(u8, bytes[0..at], no_break_space) or std.mem.startsWith(u8, bytes[at..], no_break_space))) {
+        if (is_beside_atomic and (place == null or place.?.is_after_solidus) and
+            (before.is_atomic or line_break.isOpenBeforeAtomic(bytes[0..at])) and (unit.is_atomic or line_break.isOpenAfterAtomic(bytes[at..])))
+        {
             place = .{ .offset = at, .mandatory = false };
         }
         if (try line_break.retailor(own_gpa, bytes, at, place, sides, &paragraphs.opportunities)) shaped.tailored.emergency = true;

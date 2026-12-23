@@ -546,10 +546,7 @@ pub const SegmentIterator = struct {
         while (it.index < it.opportunities.len) : (it.index += 1) {
             const opportunity = it.opportunities[it.index];
             if (!opportunity.mandatory) continue;
-            const terminator = terminatorLength(it.bytes[start..opportunity.offset]);
-            // A shaped line must hold no terminator, so a mandatory break
-            // counts only where one is there to strip.
-            if (terminator == 0) continue;
+            const terminator = terminatorLength(it.bytes[start..opportunity.offset]) orelse continue;
             defer it.index += 1;
             it.start = opportunity.offset;
             return .{
@@ -563,13 +560,15 @@ pub const SegmentIterator = struct {
     }
 };
 
-/// The length of the line terminator that `bytes` ends in, or 0.
-fn terminatorLength(bytes: []const u8) u32 {
-    const terminators = [_][]const u8{ "\r\n", "\n", "\r", "\x0b", "\x0c", "\u{85}", "\u{2028}", "\u{2029}" };
+/// The length of the line terminator that `bytes` ends in and that no line
+/// shows, or null for none. A vertical tab and a form feed end a line too, and
+/// have length 0, since a control character shows a glyph (css-text-3 §4).
+fn terminatorLength(bytes: []const u8) ?u32 {
+    const terminators = [_][]const u8{ "\r\n", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}" };
     for (terminators) |terminator| {
         if (std.mem.endsWith(u8, bytes, terminator)) return @intCast(terminator.len);
     }
-    return 0;
+    return if (std.mem.endsWith(u8, bytes, "\x0b") or std.mem.endsWith(u8, bytes, "\x0c")) 0 else null;
 }
 
 /// Puts the glyphs of one segment on the line, and appends the breaks inside
@@ -987,6 +986,18 @@ test "segments are shaped apart and placed on one line" {
         .{ .glyph = 6, .x = 48, .content_end = 48, .mandatory = true },
         .{ .glyph = 6, .x = 48, .content_end = 48, .mandatory = true },
     }, breaks.items);
+}
+
+test "a vertical tab ends a segment and keeps its glyph" {
+    const gpa = std.testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+
+    try testPlace(gpa, "a\x0bb", &glyphs, &breaks);
+    try std.testing.expectEqual(3, glyphs.items.len);
+    try std.testing.expectEqual(Break{ .glyph = 2, .x = 16, .content_end = 16, .mandatory = true }, breaks.items[0]);
 }
 
 test "glyphs out of text order get no breaks inside their segment" {

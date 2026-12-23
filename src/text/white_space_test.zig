@@ -382,3 +382,26 @@ test "text-align sets the last line too, and text-align-all leaves it (css-text-
         try testing.expectEqual(case[1], penOf(&window, 2).x);
     }
 }
+
+test "a line may break before and after an atomic inline beside any character but a glue or a joiner (css-text-3 §5.1)" {
+    // An atomic inline is 3 bytes of the text, U+FFFC.
+    const box = "\u{fffc}";
+    var before = try open(&.{ .{ .text = "a (" }, .{ .atomic = "o" } }, ".p { width: 26px; white-space: normal }");
+    defer before.deinit();
+    try expectLines(&before, &.{ "a (", box });
+    var after = try open(&.{ .{ .atomic = "o" }, .{ .text = ":bb" } }, ".p { width: 30px; white-space: normal }");
+    defer after.deinit();
+    try expectLines(&after, &.{ box, ":bb" });
+    var joined = try open(&.{ .{ .atomic = "o" }, .{ .text = "\u{2060}bb" } }, ".p { width: 20px; white-space: normal }");
+    defer joined.deinit();
+    try expectLines(&joined, &.{box ++ "\u{2060}bb"});
+}
+
+test "a vertical tab and a form feed end a line and show a glyph (css-text-3 §4)" {
+    inline for (.{ "a\x0bb", "a\x0cb" }) |words| {
+        var window = try open(&.{ .{ .open = "b" }, .{ .text = words }, .close }, ".p { white-space: normal }");
+        defer window.deinit();
+        try expectLines(&window, &.{ words[0..2], "b" });
+        try testing.expectEqual(3, keptOf(&window).shaped.glyphs.items.len);
+    }
+}

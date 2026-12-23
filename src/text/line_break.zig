@@ -214,6 +214,32 @@ pub fn retailor(gpa: Allocator, text: []const u8, offset: u32, given: ?Break, si
     return found.is_emergency;
 }
 
+/// Whether a line may start at an atomic inline that follows `text`, as it
+/// may after any character but one of the classes GL, WJ and ZWJ, and after
+/// a no-break space (css-text-3 §5.1).
+pub fn isOpenBeforeAtomic(text: []const u8) bool {
+    return isOpenBesideAtomic(utf8.decodeLast(text).value);
+}
+
+/// Whether a line may start at `text` after an atomic inline, as
+/// `isOpenBeforeAtomic` has it. White space stays on the line it ends.
+pub fn isOpenAfterAtomic(text: []const u8) bool {
+    if (white_space.isHanging(text, 0)) return false;
+    const code_point = utf8.decodeFirst(text).value;
+    return switch (lookup(code_point).class) {
+        .bk, .cr, .lf, .nl, .sp, .zw => false,
+        else => isOpenBesideAtomic(code_point),
+    };
+}
+
+fn isOpenBesideAtomic(code_point: u21) bool {
+    if (code_point == 0xa0) return true;
+    return switch (lookup(code_point).class) {
+        .gl, .wj, .zwj => false,
+        else => true,
+    };
+}
+
 fn isBefore(offset: u32, place: Break) bool {
     return place.offset < offset;
 }

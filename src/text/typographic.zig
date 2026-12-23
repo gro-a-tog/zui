@@ -80,11 +80,12 @@ fn categoryOf(cluster: []const u8) uucode.types.GeneralCategory {
     return uucode.get(.general_category, utf8.decodeFirst(cluster).value);
 }
 
-/// Whether the control `cluster` ends a line (UAX #14, BK, CR, LF and NL).
+/// Whether the control `cluster` ends a line and shows no glyph. A vertical tab
+/// and a form feed end one too, and show theirs.
 fn isLineEnd(cluster: []const u8) bool {
     return switch (cluster[0]) {
-        '\n', '\r', std.ascii.control_code.vt, std.ascii.control_code.ff => true,
-        // U+0085, the one other control that does, is C2 85.
+        '\n', '\r' => true,
+        // U+0085 is C2 85.
         else => cluster.len > 1 and cluster[1] == 0x85,
     };
 }
@@ -941,7 +942,7 @@ test "a first letter takes the punctuation before and after it, with the white s
         // A control is a letter as another character is, but for one that
         // ends the line.
         .{ "\x19Test", "\x19" },
-        .{ "\"\x0bTest", null },
+        .{ "\"\x0bTest", "\"\x0b" },
         .{ "\"\u{85}Test", null },
         .{ "...", null },
         .{ "", null },
