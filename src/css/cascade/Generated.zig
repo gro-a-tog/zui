@@ -684,6 +684,24 @@ test "a text written after a child whose ::after box holds a text keeps its own 
     try testing.expectEqualStrings("after", tape.textBytes(tape.texts.items[nodes.items(.payload)[last]]));
 }
 
+test "an ::after box stays inside its element, whose child has a ::before box and no other" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{"closed"}) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"opened"}) } },
+        } },
+        .{ .box = .{ .id = .named("next") } },
+    } };
+    var window = try examples.open(&root,
+        \\.closed::after { content: "]" }
+        \\.opened::before { content: "[" }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("]", shownBy(&window, .named("outer"), .after));
+    const nodes = window.core.views.items(.tape)[0].nodes.slice();
+    try testing.expectEqual(examples.find(&window, .named("next")), nodes.items(.end)[examples.find(&window, .named("outer"))]);
+    try testing.expectEqual(nodes.len, nodes.items(.end)[0]);
+}
+
 /// The text of the box `which` of the element named `id` of the root view.
 fn shownBy(window: *const @import("../../testing.zig").Window, id: Tape.Id, which: Tape.Generated) []const u8 {
     const tape = &window.core.views.items(.tape)[0];
