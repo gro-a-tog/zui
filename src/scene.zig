@@ -2872,7 +2872,12 @@ fn paintOwn(
     } else if (tape.decorOf(n)) |found| {
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
-        drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
+        const run: Runs.Run = .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look };
+        const broken = if (tape.declaredParagraphs().len != 0) brokenAt(tape, n) else null;
+        drawn = if (broken) |fragments|
+            try paintBrokenDecorated(false, scene, gpa, system, frame, tape, segment, 0, run, fragments)
+        else
+            try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, run, alpha);
     } else if (inlineBoxOf(tape, n)) |p| {
         drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
     } else {
@@ -3102,8 +3107,11 @@ fn paintTape(
             } else unreachable,
             .decor => if (decorated) {
                 const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
+                const broken = if (inlined) brokenAt(tape, run.start) else null;
                 const drawn = if (substitute) |found|
                     try paintSubstitute(gpa, segment, substitutes.tables, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
+                else if (broken) |fragments|
+                    try paintBrokenDecorated(true, scene, gpa, system, frame, tape, segment, index, run, fragments)
                 else
                     try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
                 if (drawn) |rect| {
@@ -4578,28 +4586,94 @@ noinline fn paintInlineText(
 }
 
 /// The quad of one fragment of an inline box that `look` paints, at `rect`,
-/// with the start edge's border and corners only on the first fragment and
-/// the end edge's only on the last, as css-break-3 §5.4 slices a box.
+/// with the edges that `sliceOf` leaves it.
 fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Record {
-    var widths = look.border_widths;
-    var radii = look.radius;
-    if (!is_first) {
-        widths.left = 0;
-        radii.top_left = 0;
-        radii.bottom_left = 0;
-    }
-    if (!is_last) {
-        widths.right = 0;
-        radii.top_right = 0;
-        radii.bottom_right = 0;
-    }
+    const slice = sliceOf(look, is_first, is_last);
     return .quad(.{
         .rect = rect,
-        .background = look.background,
-        .border_color = look.border_color,
-        .border_widths = widths,
-        .corner_radii = radii,
+        .background = slice.background,
+        .border_color = slice.border_color,
+        .border_widths = slice.border_widths,
+        .corner_radii = slice.radius,
     });
+}
+
+/// `look`, of an inline box, as one of its fragments has it: with the start
+/// edge's border and corners only on the first fragment and the end edge's
+/// only on the last, as css-break-3 §5.4 slices a box.
+inline fn sliceOf(look: Tape.Paint, is_first: bool, is_last: bool) Tape.Paint {
+    var slice = look;
+    if (!is_first) {
+        slice.border_widths.left = 0;
+        slice.radius.top_left = 0;
+        slice.radius.bottom_left = 0;
+    }
+    if (!is_last) {
+        slice.border_widths.right = 0;
+        slice.radius.top_right = 0;
+        slice.radius.bottom_right = 0;
+    }
+    return slice;
+}
+
+/// The fragments of element `n` of `tape` when it is an inline box that
+/// reaches more than one line, or null. Out of line, as few elements with a
+/// decor are inline boxes.
+noinline fn brokenAt(tape: *const Tape, n: usize) ?inline_layout.Fragments {
+    if (tape.nodes.items(.kind)[n] != .box) return null;
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const fragments = paragraphs.fragmentsOf(tape, @intCast(n)) orelse return null;
+    return if (fragments.count() > 1) fragments else null;
+}
+
+/// `paintDecorated` for an inline box that reaches the lines of `fragments`:
+/// its shadows, its background, its border and its outline on each. The
+/// outline of a fragment is closed on every side (css-ui-4 §3.1), and a
+/// gradient and a picture start again on each line.
+noinline fn paintBrokenDecorated(
+    comptime groups: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    run: Runs.Run,
+    fragments: inline_layout.Fragments,
+) @TypeOf(system.*).Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const n = run.start;
+    const decor = tape.decors.items[run.decor];
+    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor]);
+    const box = nodes.items(.rect)[fragments.paragraph];
+    const padding = nodes.items(.layout)[fragments.paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const count = fragments.count();
+    var drawn: ?Rect = null;
+    var seen: usize = 0;
+    for (fragments.all) |fragment| {
+        if (fragment.box != fragments.box) continue;
+        const is_first = seen == 0;
+        seen += 1;
+        const is_last = seen == count;
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, fragments.at, scene.scale);
+        const look = sliceOf(nodes.items(.paint)[n], is_first, is_last);
+        var insets = nodes.items(.layout)[n].padding;
+        if (!is_first) insets.left = 0;
+        if (!is_last) insets.right = 0;
+        const has_look = run.has_look and is_first;
+        try segment.records.ensureUnusedCapacity(gpa, 2);
+        const part = if (hasOwnEffect(decor.effect))
+            try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, look, insets, decor, has_look)
+        else
+            appendDecorated(&segment.records, rect, look, decor.shadow, decor.gradient, has_look);
+        if (part) |inside| drawn = if (drawn) |others| hull(others, inside) else inside;
+    }
+    if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
+    // The room that the walk made for the elements after this one.
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+    return drawn;
 }
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
@@ -6297,7 +6371,11 @@ fn paintPlanes(
             .decor => {
                 // A group opens where no plane holds it.
                 const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
-                const drawn = if (is_held)
+                const broken = if (has_paragraphs) brokenAt(tape, run.start) else null;
+                const drawn = if (broken) |fragments| (if (is_held)
+                    try paintBrokenDecorated(false, scene, gpa, system, frame, tape, out, 0, decorated, fragments)
+                else
+                    try paintBrokenDecorated(true, scene, gpa, system, frame, tape, out, index, decorated, fragments)) else if (is_held)
                     try paintDecorated(false, scene, gpa, system, frame, tape, out, 0, segments, decorated, runs.alpha)
                 else
                     try paintDecorated(true, scene, gpa, system, frame, tape, out, index, segments, decorated, runs.alpha);

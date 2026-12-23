@@ -987,21 +987,40 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
     const trims_start = box.trims_start and holdsEdgeLine(tape, index, box.start_owner, .first);
     const trims_end = box.trims_end and holdsEdgeLine(tape, index, box.end_owner, .last);
     if (!trims_start and !trims_end) return .{};
-    const px = run.size * scale;
-    const metrics = try system.fontMetrics(gpa, run.font, px);
-    const first = firstLineRun(tape, index, run);
-    const first_px = first.size * scale;
     return .{
-        .over = if (!trims_start) null else switch (box.over) {
-            .text => @round((try system.fontMetrics(gpa, first.font, first_px)).ascent),
-            .cap => try system.capHeight(gpa, first.font, first_px),
-            .ex => try system.xHeight(gpa, first.font, first_px),
-        },
-        .under = if (!trims_end) null else switch (box.under) {
-            .text => @round(metrics.descent),
-            .alphabetic => 0,
-        },
+        .over = if (trims_start) try overOf(system, gpa, box, firstLineRun(tape, index, run), scale) else null,
+        .under = if (trims_end) try underOf(system, gpa, box, run, scale) else null,
     };
+}
+
+/// The distance from the baseline up to the over edge of `box`, that of a
+/// text in the font of `run`.
+fn overOf(system: anytype, gpa: Allocator, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
+    const px = run.size * scale;
+    return switch (box.over) {
+        .text => @round((try system.fontMetrics(gpa, run.font, px)).ascent),
+        .cap => try system.capHeight(gpa, run.font, px),
+        .ex => try system.xHeight(gpa, run.font, px),
+    };
+}
+
+/// The distance from the baseline down to the under edge of `box`.
+fn underOf(system: anytype, gpa: Allocator, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
+    return switch (box.under) {
+        .text => @round((try system.fontMetrics(gpa, run.font, run.size * scale)).descent),
+        .alphabetic => 0,
+    };
+}
+
+/// Cuts the content area of `made`, the inline box at element `n` with the
+/// font of `run`, to the edges that its own `text-box-trim` names. Its
+/// padding and its border go with the edge, and the line keeps its height
+/// (css-inline-3 §6.2).
+noinline fn trimBox(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, n: u32, scale: f32, made: *inline_layout.Box) @TypeOf(system.*).Error!void {
+    const box = tape.spacings.?.get(run.spacing).text_box;
+    const owner = style_text_spacing.TextBox.ownerOf(n);
+    if (box.trims_start and box.start_owner == owner) made.padding.top -= made.ascent - try overOf(system, gpa, box, run, scale);
+    if (box.trims_end and box.end_owner == owner) made.padding.bottom -= made.descent - try underOf(system, gpa, box, run, scale);
 }
 
 /// `run`, the anchor of the paragraph that text `index` of `tape` anchors,
@@ -1424,7 +1443,8 @@ fn buildParagraph(
                     // (css-display-3 §2.5).
                     .none => continue,
                 }
-                var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
+                const shown = boxRun(tape, n);
+                var made: inline_layout.Box = if (shown) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 // A box out of flow is a block container of its own, which
                 // takes no room on the line (CSS 2.2 sections 9.6 and
                 // 10.1): the line keeps the empty box where it would have
@@ -1435,6 +1455,9 @@ fn buildParagraph(
                 made.parent = box;
                 made.vertical_align = paragraphs.alignmentOf(n);
                 made.padding = if (is_out) .{} else scaled(layouts[n].padding, scale);
+                if (shown) |run| {
+                    if (run.spacing != .none) try trimBox(system, gpa, tape, run, n, scale, &made);
+                }
                 made.margin_left = margin[0] * scale;
                 made.margin_right = margin[1] * scale;
                 if (is_out) {

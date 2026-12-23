@@ -4163,6 +4163,49 @@ test "an inline box across two lines paints line by line, so its second fragment
     }
 }
 
+/// `declareSplitBox` with an outline and a border around the box.
+fn declareOutlinedSplitBox(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    const span = ui.open(.{
+        .padding = .symmetric(4, 2),
+        .background = blue,
+        .border = .{ .widths = .all(1), .color = .rgb(0x111111) },
+        .outline = &.{ .width = 2 },
+    });
+    ui.write("bbb ccc", .{});
+    ui.close(span);
+    ui.write(" ddd", .{});
+}
+
+test "an inline box across two lines paints its outline around each fragment, and its border sliced between them (css-break-3 §5.4, css-ui-4 §3.1)" {
+    inline for (.{ Paragraph(declareOutlinedSplitBox), PlanedParagraph(declareOutlinedSplitBox) }) |Page| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var quads: std.ArrayList(scene.Record) = .empty;
+        defer quads.deinit(testing.allocator);
+        for (records) |record| {
+            if (record.kind == .quad and record.contextIndex() == null) try quads.append(testing.allocator, record);
+        }
+        try testing.expectEqual(4, quads.items.len);
+        for (quads.items, [_]Rect{
+            .{ .x = 32, .y = -3, .w = 29, .h = 22 },
+            .{ .x = 30, .y = -5, .w = 33, .h = 26 },
+            .{ .x = 0, .y = 13, .w = 29, .h = 22 },
+            .{ .x = -2, .y = 11, .w = 33, .h = 26 },
+        }) |quad, rect| try testing.expectEqual(rect, quad.rect);
+        // The sides that have a border: top, right, bottom and left.
+        for (quads.items, [_][4]bool{
+            .{ true, false, true, true },
+            @splat(true),
+            .{ true, true, true, false },
+            @splat(true),
+        }) |quad, sides| for (quad.b, sides) |width, has_border| try testing.expectEqual(has_border, width != 0);
+    }
+}
+
 /// An icon as wide as it is tall. The testing stack draws any icon as solid
 /// coverage.
 const square_icon: @import("../icon.zig").Icon = .{ .tvg = "", .width = 24, .height = 24, .id = 0x5a };
@@ -5554,6 +5597,33 @@ test "text-box-trim cuts a block to the edges of its first and last lines that t
     try testing.expectEqual(144, glyphs[12].y);
     try testing.expectEqual(Rect{ .x = 0, .y = 200, .w = 24, .h = 66 }, rects[14]);
     try testing.expectEqual(208, glyphs[16].y);
+}
+
+fn declareTrimmedBox(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    inline for (.{ "both", "end" }) |name| {
+        const span = ui.open(.{ .classes = comptime &.{.fromName(name)}, .background = blue });
+        ui.write("bbb", .{});
+        ui.close(span);
+    }
+}
+
+test "text-box-trim on an inline box cuts its content area to the edges that text-box-edge names, and no line (css-inline-3 §6.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareTrimmedBox), .{ .width = 200 }, .{ .sheet =
+        \\.both { text-box: trim-both ex alphabetic; padding-top: 1px }
+        \\.end { text-box: trim-end text alphabetic }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The line is 16 high with its baseline 12 down, and the x-height is 8.
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        const expected: Rect = if (record.rect.x == 32) .{ .x = 32, .y = 3, .w = 24, .h = 9 } else .{ .x = 56, .y = 0, .w = 24, .h = 12 };
+        try testing.expectEqual(expected, record.rect);
+    }
+    try testing.expectEqual(16, rectsOf(&window)[0].h);
 }
 
 /// A paragraph of two lines between two blocks that hold nothing, in an
