@@ -3039,6 +3039,22 @@ fn movedBy(tape: *const Tape, n: u32) f32 {
     }
 }
 
+/// How much further the cut moved fragment `last` of an inline box of
+/// paragraph `n` down the flow than fragment `first`, both in device pixels
+/// from the corner of the paragraph's content box.
+pub fn fallBetween(tape: *const Tape, n: u32, first: Rect, last: Rect) f32 {
+    const paragraphs = tape.paragraphScratch().?;
+    const lines = paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return 0].lines.lines.items;
+    var falls: [2]f32 = @splat(0);
+    for (tape.layout_scratch.?.columns.?.cut.pieces.items) |piece| {
+        if (piece.node != n or piece.end == piece.first) continue;
+        for ([_]Rect{ first, last }, &falls) |rect, *fall| {
+            if (lines[piece.first].top <= rect.y + rect.h / 2) fall.* = piece.by.y;
+        }
+    }
+    return falls[1] - falls[0];
+}
+
 /// What `position.zig` knows of an element out of flow.
 pub const Out = struct {
     /// The element whose box is its containing block, or null for one that no
@@ -4398,6 +4414,37 @@ test "columns align by the highest line in any of them, css-align-3 §9.1" {
     const rects = tape.nodes.items(.rect);
     // The second line stands at the top of the second column.
     try testing.expectEqual(Point{ .x = rects[found[0].node].w + 100, .y = rects[found[0].node].y }, Point{ .x = rects[found[1].node].x, .y = rects[found[1].node].y });
+}
+
+/// Columns two lines high, whose paragraph holds a relative inline box of
+/// three lines with an absolute box as large as its containing block.
+const SpanAcross = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SpanAcross, ui: *Ui, _: Props) !void {
+        const columns = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 50 }, .lengths = &two_filled });
+        defer ui.close(columns);
+        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.styleText(.{ .size = 20, .line_height = 20 });
+        ui.write("aa", .{});
+        const span = ui.open(.{ .display = .@"inline", .position = .relative });
+        defer ui.close(span);
+        ui.write("bbbb\ncc\ndddddd", .{});
+        ui.close(ui.open(.{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } }));
+    }
+};
+
+test "the containing block of an inline box goes over the columns that its lines are in, css-position-3 §2.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(SpanAcross, .{}, .{ .size = .{ .w = 400, .h = 200 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const fragments = tape.columnScratch().?.cut.fragmentsOf(tape.positionScratch().?.outs.items[0]);
+    try testing.expectEqual(2, fragments.len);
+    // The room under the second line, which holds no third, is in it too.
+    try testing.expectEqual(Rect{ .x = 20, .y = 0, .w = 40, .h = 50 }, fragments[0].rect);
+    try testing.expectEqual(Rect{ .x = 120, .y = 0, .w = 40, .h = 20 }, fragments[1].rect);
 }
 
 const ItemOverColumns = struct {

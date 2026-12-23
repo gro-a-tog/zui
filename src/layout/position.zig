@@ -482,12 +482,45 @@ fn containingBlock(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiA
 }
 
 /// `containingBlock` of an `absolute` or `fixed` element in a tape with
-/// columns.
-noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
-    const rects = tape.nodes.items(.rect);
-    if (containerPastSpans(scratch, tape, n, position)) |at| return inside(rects[at], tape.nodes.items(.paint)[at].border_widths);
+/// columns or with an inline box that contains what is out of flow.
+noinline fn blockOfFragments(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
+    const around = if (scratch.is_cut) containerPastSpans(scratch, tape, n, position) else containerAround(scratch, tape, n, position);
+    if (around) |at| return inside(hullOfLines(scratch, tape, at, space.scale), tape.nodes.items(.paint)[at].border_widths);
     if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
-    return initialBlock(space, rects[0]);
+    return initialBlock(space, tape.nodes.items(.rect)[0]);
+}
+
+/// The border box of element `at`, and for an inline box the rectangle from
+/// the start edges of its first fragment to the end edges of its last
+/// (css-position-3 §2.1).
+fn hullOfLines(scratch: *const Scratch, tape: *const Tape, at: u32, scale: f32) Rect {
+    var rect = tape.nodes.items(.rect)[at];
+    const paragraphs = tape.paragraphScratch() orelse return rect;
+    const found = paragraphs.fragmentsOf(tape, at) orelse return rect;
+    var start: ?inline_layout.Fragment = null;
+    var end: inline_layout.Fragment = undefined;
+    for (found.all) |fragment| {
+        if (fragment.box != found.box) continue;
+        if (start == null) start = fragment;
+        end = fragment;
+    }
+    const first = inline_layout.Fragments.rectOf(start orelse return rect, .{}, found.at, scale);
+    const last = inline_layout.Fragments.rectOf(end, .{}, found.at, scale);
+    if (tape.isRightToLeft(at)) {
+        rect.x += last.x - first.x;
+        rect.w = @max(first.x + first.w - last.x, 0);
+    } else rect.w = @max(last.x + last.w - first.x, 0);
+    rect.h = last.y + last.h - first.y;
+    if (scratch.is_cut) rect.h += fragments.fallBetween(tape, found.paragraph, start.?.rect, end.rect);
+    return rect;
+}
+
+/// Whether an inline box of `tape` contains what is out of flow in it.
+noinline fn hasInlineBlock(scratch: *const Scratch, tape: *const Tape) bool {
+    for (scratch.records.items) |*record| {
+        if (record.position == .relative and isInlineBox(tape, record.node)) return true;
+    }
+    return false;
 }
 
 /// The containing block of an element of the top layer that stands against
@@ -653,7 +686,10 @@ pub fn run(
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| {
+        if (tape.paragraphScratch() != null and hasInlineBlock(scratch, tape)) {
+            @branchHint(.unlikely);
+            try placeInLines(Error, scratch, tape, space, context, leafSize);
+        } else for (scratch.outs.items) |n| {
             // The check is here and not in `placeOut`, whose own slice of the
             // tape costs a box with nothing inside more than its place does.
             if (isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
@@ -672,6 +708,22 @@ pub fn run(
     if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
     if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, kept);
     return size;
+}
+
+/// Places each element out of flow of a tape in which an inline box contains
+/// some.
+noinline fn placeInLines(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    for (scratch.outs.items) |n| {
+        try placeOut(.in_fragments, Error, scratch, tape, n, space, context, leafSize);
+        try moveRelative(scratch, tape, n, tape.nodes.items(.end)[n], space);
+    }
 }
 
 /// Lays out a tape with columns: what is in flow, which is cut before what is
@@ -693,7 +745,7 @@ noinline fn runCut(
     if (columns.is_changed and !columns.is_last) return null;
     try moveRelative(scratch, tape, 0, @intCast(tape.nodes.len), space);
     for (scratch.outs.items) |n| {
-        try placeOut(.in_columns, Error, scratch, tape, n, space, context, leafSize);
+        try placeOut(.in_fragments, Error, scratch, tape, n, space, context, leafSize);
         try cutOut(scratch, tape, n, space);
     }
     try hideCutAway(scratch, tape);
@@ -1140,7 +1192,7 @@ fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lea
 /// Against what `placeOut` places an element: what contains it in a tape
 /// without columns or in one with them, or for one of the top layer, the
 /// window.
-const Way = enum { in_view, in_columns, in_window };
+const Way = enum { in_view, in_fragments, in_window };
 
 /// Lays out element `n`, which is out of flow, after its containing block
 /// and its parent, and puts it in place, `way`. `placeTop` lays out what
@@ -1165,7 +1217,7 @@ fn placeOut(
     try gather(scratch, tape, n);
     const cb = switch (way) {
         .in_view => containingBlock(scratch, tape, nodes, n, record.position, space),
-        .in_columns => blockPastSpans(scratch, tape, n, record.position, space),
+        .in_fragments => blockOfFragments(scratch, tape, n, record.position, space),
         .in_window => topBlock(scratch, space, nodes.items(.rect)[0]),
     };
     const rects = nodes.items(.rect);
@@ -3549,6 +3601,39 @@ test "a relative inline box moves its text, its lines and the static positions i
     // Six letters, two pieces of the background, two of the underline, and
     // the absolute box.
     try testing.expectEqual(11, count);
+}
+
+/// A paragraph with a relative inline box of three lines, which holds an
+/// absolute box as large as its containing block.
+const SpanOfLines = struct {
+    pub const Props = struct { direction: @import("../text.zig").bidi.Direction };
+
+    pub fn render(_: *SpanOfLines, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.styleDirection(props.direction);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16, .line_height = 20 });
+        ui.write("aa", .{});
+        const span = ui.open(.{ .display = .@"inline", .position = .relative });
+        defer ui.close(span);
+        ui.write("bbbb\ncccccccc\nddd", .{});
+        ui.close(ui.open(.{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 }, .left = .{ .fixed = 0 } }, .background = red }));
+    }
+};
+
+test "an inline box contains what is out of flow from the start of its first line to the end of its last (css-position-3 2.1)" {
+    for ([_]@FieldType(SpanOfLines.Props, "direction"){ .left_to_right, .right_to_left }, [_]Rect{
+        .{ .x = 16, .y = 2, .w = 8, .h = 56 },
+        .{ .x = 56, .y = 2, .w = 24, .h = 56 },
+    }) |direction, expected| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, SpanOfLines, .{ .direction = direction }, small);
+        defer window.deinit();
+        try window.frame();
+        const tape = &window.core.views.items(.tape)[0];
+        try testing.expectEqual(expected, tape.nodes.items(.rect)[tape.positionScratch().?.outs.items[0]]);
+    }
 }
 
 /// A paragraph with a `contents` element that would float and one that would
