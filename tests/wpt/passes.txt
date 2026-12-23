@@ -5319,6 +5319,8 @@ css/css-contain/contain-paint-clip-002.html
 css/css-contain/contain-paint-clip-003.html
 css/css-contain/contain-paint-clip-004.html
 css/css-contain/contain-paint-clip-006.html
+css/css-contain/contain-paint-clip-017.html
+css/css-contain/contain-paint-clip-018.html
 css/css-contain/contain-paint-clip-019.html
 css/css-contain/contain-paint-containing-block-absolute-001.html
 css/css-contain/contain-paint-containing-block-fixed-001.html
@@ -5333,6 +5335,7 @@ css/css-contain/contain-paint-ignored-cases-ruby-containing-block-001.html
 css/css-contain/contain-paint-ignored-cases-ruby-stacking-and-clipping-001.html
 css/css-contain/contain-paint-independent-formatting-context-001.html
 css/css-contain/contain-paint-independent-formatting-context-003.html
+css/css-contain/contain-paint-size-001.html
 css/css-contain/contain-paint-size-002.html
 css/css-contain/contain-paint-size-003.html
 css/css-contain/contain-paint-stacking-context-001a.html
@@ -5387,6 +5390,7 @@ css/css-contain/contain-size-scrollbars-002.html
 css/css-contain/contain-size-scrollbars-003.html
 css/css-contain/contain-size-scrollbars-004.html
 css/css-contain/contain-size-table-caption-001.html
+css/css-contain/contain-strict-001.html
 css/css-contain/contain-strict-002.html
 css/css-contain/contain-strict-003.html
 css/css-contain/contain-strict-011.html
