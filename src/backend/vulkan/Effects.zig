@@ -328,7 +328,8 @@ pub const Run = struct {
     /// plan's steps: those that fold the layer of the mask drawn before
     /// into the mask the layers before it made, and for `folded`, the
     /// last such and the copy of the mask into the third layer.
-    pub const Part = enum { records, mask, nested, context, video, fold, folded };
+    /// `mask_context` is a `context` that draws into the mask.
+    pub const Part = enum { records, mask, nested, context, mask_context, video, fold, folded };
 };
 
 /// A group's texture that the layers keep.
@@ -731,7 +732,10 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             const index: u32 = @intCast(index_usize);
             const mark = record.groupOf();
             const is_context = record.contextIndex() != null;
-            if (is_context) for (hashers[0..depth]) |*hasher| hashPlanes(hasher, drawn, item.segment);
+            if (is_context) for (hashers[0..depth]) |*hasher| {
+                hasher.update(std.mem.asBytes(&record));
+                hashPlanes(hasher, drawn, item.segment);
+            };
             const video = if (has_videos and depth != 0) record.videoIndex() else null;
             if (video) |video_index| for (hashers[0..depth]) |*hasher| hashVideo(hasher, drawn, video_index);
             if (depth != 0 and (mark != null or is_context or video != null)) {
@@ -739,7 +743,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                 run_start = null;
                 // A 3D context inside a group draws into its texture, as
                 // the software renderer draws it, and moves with its planes.
-                if (is_context and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .context });
+                if (is_context and skipping == 0) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask_context else .context });
                 // A video draws its picture there with its own pipeline.
                 if (video != null and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .video });
             }
@@ -1013,7 +1017,10 @@ pub fn behindStamp(drawn: *const scene.Scene, draw: Draw, size: [2]u32) u64 {
             hasher.update(std.mem.asBytes(&segment.generation));
         }
         if (has_extras) for (records) |record| {
-            if (record.contextIndex() != null) hashPlanes(&hasher, drawn, item.segment);
+            if (record.contextIndex() != null) {
+                hasher.update(std.mem.asBytes(&record));
+                hashPlanes(&hasher, drawn, item.segment);
+            }
             if (record.videoIndex()) |video| hashVideo(&hasher, drawn, video);
         };
     }
@@ -1289,7 +1296,7 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
         result = try appendCopy(gpa, out, drawn.scale, result, holds);
     };
     const end_shape = out.shapes.items.len;
-    const shape = try appendShape(gpa, out, null, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
+    const shape = try appendShape(gpa, out, group.backdrop_path, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
     const box_pixels = scene.PixelRect.of(box, drawn.scale, size).intersect(whole);
     if (box_pixels.isEmpty()) return;
     if (around == null) if (keepBackdrop(out, drawn.scale, first_filter, out.shapes.items[first_shape..end_shape], rect, box_pixels, home)) |backdrop| {

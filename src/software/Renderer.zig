@@ -371,7 +371,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
         for (hashers[0..depth]) |*hasher| hashItem(hasher, item, generation, placement);
         for (records, item.first..) |record, index| {
             if (record.contextIndex() != null) {
-                for (hashers[0..depth]) |*hasher| hashPlanes(hasher, scene, item.segment);
+                for (hashers[0..depth]) |*hasher| {
+                    hasher.update(std.mem.asBytes(&record));
+                    hashPlanes(hasher, scene, item.segment);
+                }
                 continue;
             }
             if (has_videos and depth != 0) if (record.videoIndex()) |video_index| {
@@ -453,7 +456,8 @@ fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, ge
 /// Adds to `hasher` where each plane of the view whose segment is
 /// `segment` stands. A 3D context record inside a group draws through
 /// those planes, and a transition moves them with no new generation of any
-/// segment, so the group's texture is kept only while they stand still.
+/// segment, so the group's texture is kept only while they stand still. The
+/// record of a part of a context says itself what the part draws.
 fn hashPlanes(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32) void {
     if (segment >= scene.spatial.items.len) return;
     for (scene.spatial.items[segment].planes.items) |plane| {
@@ -645,9 +649,9 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = group.radii });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
     const cut: Box = .init(placement.clip, .{}, scale);
-    if (effects.RowFilter.of(group.backdrop_filter)) |row_filter| {
+    if (group.backdrop_path == null) if (effects.RowFilter.of(group.backdrop_filter)) |row_filter| {
         return renderer.drawBackdropRows(row_filter, area, .{ .min = box.min, .max = box.max }, quad, cut, scale);
-    }
+    };
     const count = @as(usize, area.w) * area.h;
     try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, count + effects.scratchLength(group.backdrop_filter, filters, scale, area.w, area.h));
     const behind = renderer.scratch.items[0..count];
@@ -656,7 +660,8 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     try effects.filter(&layer, group.backdrop_filter, filters, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
     var it = renderer.pixelsInside(.{ .min = box.min, .max = box.max }, cut);
     while (it.next()) |pixel| {
-        const covered = quad.coverageAt(pixel.center)[0] * renderer.cutCoverage(pixel.center);
+        const inside = if (group.backdrop_path) |shape| effects.clipCoverage(shape, .{ .min = box.min, .max = box.max }, scale, pixel.center) else quad.coverageAt(pixel.center)[0];
+        const covered = inside * renderer.cutCoverage(pixel.center);
         if (covered <= 0) continue;
         const below = renderer.pixelAtCanvas(pixel);
         const filtered = layer.sample(@intCast(pixel.x), @intCast(pixel.y));

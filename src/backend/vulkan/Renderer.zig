@@ -1587,7 +1587,7 @@ fn placeGroupContexts(renderer: *Renderer, frame: *Frame) Allocator.Error!void {
     const snapshot = &frame.snapshot;
     const plan = &frame.plan;
     for (plan.runs.items) |*run| {
-        if (run.part != .context) continue;
+        if (run.part != .context and run.part != .mask_context) continue;
         const group = plan.draws.items[run.owner];
         const shift_x: f32 = @floatFromInt(@as(i64, group.home.x) - group.rect.x);
         const shift_y: f32 = @floatFromInt(@as(i64, group.home.y) - group.rect.y);
@@ -2589,7 +2589,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             is_mask_clear = run.part == .folded;
             continue;
         }
-        const layer: Effects.Layer = if (run.part == .mask) .third else group.records;
+        const layer: Effects.Layer = if (run.part == .mask or run.part == .mask_context) .third else group.records;
         if (drawing != layer) {
             if (drawing) |open| renderer.endLayer(commands, open);
             renderer.beginLayer(commands, frame, layer);
@@ -2618,7 +2618,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             .w = @as(f32, @floatFromInt(layer_size[0])) / drawn.scale,
             .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
         };
-        if (run.part == .context) {
+        if (run.part == .context or run.part == .mask_context) {
             renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
             continue;
         }
