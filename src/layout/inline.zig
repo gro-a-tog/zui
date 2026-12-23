@@ -536,7 +536,7 @@ pub const Content = struct {
     /// Whether glyph `g` is a space that leaves no room at the end of a line,
     /// in the inline boxes around it either, as a collapsible one goes there
     /// (css-text-3 §4.1.2).
-    fn isRemovable(content: Content, g: u32) bool {
+    inline fn isRemovable(content: Content, g: u32) bool {
         const cluster = content.glyphs[g].cluster;
         if (cluster >= content.text.len or content.text[cluster] != ' ') return false;
         const unit = content.units[content.owners[g]];
@@ -545,12 +545,8 @@ pub const Content = struct {
 
     /// Whether glyph `g` stands for a word separator, where `justify` adds
     /// room, as css-text-3 §7.3 names them.
-    fn isSeparator(content: Content, g: usize) bool {
-        const cluster = content.glyphs[g].cluster;
-        const bytes = content.text;
-        if (cluster >= bytes.len) return false;
-        if (bytes[cluster] == ' ') return true;
-        return std.mem.startsWith(u8, bytes[cluster..], "\u{a0}");
+    inline fn isSeparator(content: Content, g: usize) bool {
+        return startsSeparator(content.text, content.glyphs[g].cluster);
     }
 };
 
@@ -1492,7 +1488,6 @@ pub const Lines = struct {
         const baseline = line.top + line.baseline;
         const boxes = content.boxes.len;
         const positions = lines.positions.items;
-        const stretch_end = stretchEnd(content, line);
         // The pen of each glyph: where it stands on the long line, moved to
         // the line's start and by what the separators before it added. A
         // unit's glyphs on the line share a baseline, and its rectangle on
@@ -1522,6 +1517,7 @@ pub const Lines = struct {
                     right = @max(right, x + glyph.advance);
                 }
             } else {
+                const stretch_end = contentEnd(content, line);
                 for (first..end) |g| {
                     const x = glyphs[g].x - line.x + line.offset + added;
                     positions[g] = .{ .x = x, .y = y };
@@ -1542,11 +1538,11 @@ pub const Lines = struct {
             const starts = box.first >= line.first and (box.first < line.end or (is_last and box.first == line.end));
             const ends = box.end <= line.end and (box.end > line.first or box.first == box.end);
             const left = if (starts)
-                penAt(content, line, box.first, box.start_x) + box.margin_left - advancesIn(content, end, box.first)
+                penAt(content, line, box.first, box.start_x) + box.margin_left - advancesIn(content.glyphs, end, box.first)
             else
                 penAt(content, line, line.first, if (line.first < glyphs.len) glyphs[line.first].x else line.x);
             const right = if (ends)
-                penAt(content, line, box.end, box.end_x) - box.margin_right - advancesIn(content, end, box.end)
+                penAt(content, line, box.end, box.end_x) - box.margin_right - advancesIn(content.glyphs, end, box.end)
             else
                 penAt(content, line, end, lastRight(content, line.first, end));
             const y = baseline + lines.shiftOf(b);
@@ -1604,7 +1600,7 @@ pub const Lines = struct {
         var pen = line.offset;
         if (content.isRightToLeft(line.first)) {
             pen += lines.markWidth(line.mark);
-            if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content, shown, line.end);
+            if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content.glyphs, shown, line.end);
         }
         for (order) |g| {
             pen += gaps[g][0];
@@ -1764,12 +1760,17 @@ pub const Lines = struct {
     /// Where the pen at glyph `g` of `line`, which stood at `x` on the long
     /// line, ends up: moved to the line's start and by the separators
     /// before `g`.
-    fn penAt(content: Content, line: Line, g: u32, x: f32) f32 {
+    inline fn penAt(content: Content, line: Line, g: u32, x: f32) f32 {
+        const pen = x - line.x + line.offset;
+        return if (line.stretch == 0) pen else pen + line.stretch * separatorsBefore(content.text, content.glyphs, line, g);
+    }
+
+    /// How many separators that `justify` adds room after `line` has before
+    /// glyph `g`.
+    fn separatorsBefore(bytes: []const u8, glyphs: []const text.ShapedGlyph, line: Line, g: u32) f32 {
         var separators: u32 = 0;
-        if (line.stretch != 0) {
-            for (line.first..@min(g, stretchEnd(content, line))) |s| separators += @intFromBool(content.isSeparator(s));
-        }
-        return x - line.x + line.offset + line.stretch * @as(f32, @floatFromInt(separators));
+        for (line.first..@min(g, hangStart(bytes, glyphs, line.first, line.end))) |s| separators += @intFromBool(startsSeparator(bytes, glyphs[s].cluster));
+        return @floatFromInt(separators);
     }
 };
 
@@ -1884,6 +1885,13 @@ fn hangOf(content: Content, line: Line) f32 {
     return @max(last.x + last.advance - line.x - line.width, 0);
 }
 
+/// Whether the character at byte `at` of `bytes` is a word separator, where
+/// `justify` adds room. False past the end.
+fn startsSeparator(bytes: []const u8, at: u32) bool {
+    if (at >= bytes.len) return false;
+    return bytes[at] == ' ' or std.mem.startsWith(u8, bytes[at..], "\u{a0}");
+}
+
 /// The glyph after the last one of `line` that is not white space that
 /// hangs.
 inline fn contentEnd(content: Content, line: Line) u32 {
@@ -1906,17 +1914,17 @@ inline fn stretchEnd(content: Content, line: Line) u32 {
 
 /// The first of the collapsible spaces that go at the end of `line`, or its
 /// end where none does.
-fn removedFrom(content: Content, line: Line) u32 {
+inline fn removedFrom(content: Content, line: Line) u32 {
     var from = line.end;
     while (from > line.first and content.isRemovable(from - 1)) from -= 1;
     return from;
 }
 
-/// The advances of the glyphs from `from` up to `end`.
-fn advancesIn(content: Content, from: u32, end: u32) f32 {
+/// The advances of the glyphs of `glyphs` from `from` up to `end`.
+fn advancesIn(glyphs: []const text.ShapedGlyph, from: u32, end: u32) f32 {
     if (end <= from) return 0;
     var sum: f32 = 0;
-    for (content.glyphs[from..end]) |glyph| sum += glyph.advance;
+    for (glyphs[from..end]) |glyph| sum += glyph.advance;
     return sum;
 }
 
@@ -1964,7 +1972,7 @@ fn isBreakBefore(glyph: u32, b: wrap.Break) bool {
 
 /// The pen after the last of the glyphs from `first` up to `end`, or at
 /// `first` when there are none.
-fn lastRight(content: Content, first: u32, end: u32) f32 {
+inline fn lastRight(content: Content, first: u32, end: u32) f32 {
     if (end == first) return if (first < content.glyphs.len) content.glyphs[first].x else 0;
     const glyph = content.glyphs[end - 1];
     return glyph.x + glyph.advance;
@@ -2725,7 +2733,7 @@ pub const Builder = struct {
         const view = builder.shaped.content();
         var from = glyph;
         while (from > 0 and view.isRemovable(from - 1)) from -= 1;
-        return advancesIn(view, from, glyph);
+        return advancesIn(view.glyphs, from, glyph);
     }
 
     /// Takes every edge and opportunity before byte `offset`, and those at
@@ -4689,7 +4697,7 @@ fn declareTrailingOuts(ui: *Ui, _: TestProps) void {
     ui.write("ab cd", .{});
     ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = blue }));
     ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = red }));
-    ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .grid = &.{ .columns = &.{.{ .track = .fixed(4) }} } }));
+    ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .grid = comptime &.{ .columns = &.{.{ .track = .fixed(4) }} } }));
 }
 
 fn declareLoneOut(ui: *Ui, _: TestProps) void {

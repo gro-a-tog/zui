@@ -2474,9 +2474,8 @@ fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*c
 /// that layout and paint write it keeps. A declared record stays, at its
 /// defaults where this style sets none, so that putting the declared records
 /// back never adds one. `extended` says whether the restyle reads the features
-/// of `rules`. Out of line, since LLVM takes the one call of the plain restyle
-/// in line, where it costs each element more.
-pub noinline fn nextRecords(
+/// of `rules`.
+pub fn nextRecords(
     s: *const Style,
     comptime extended: bool,
     gpa: Allocator,
@@ -2534,7 +2533,9 @@ pub noinline fn nextRecords(
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
     const lengths = s.recordLengths(placement);
-    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node })) {
+    // In line, as it is for a caller of its own: each copy of this function
+    // calls it, and LLVM would keep it out of line for the two.
+    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !@call(.always_inline, std.meta.eql, .{ flexbox, Tape.RareLayout{ .node = node } })) {
         result.flexbox = flexbox;
         if (lengths) |found| result.lengths = try Records.copyOne(arena, found);
     }

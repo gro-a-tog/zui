@@ -148,15 +148,20 @@ fn runLength(run: []const u8, collapse: Collapse, state: *State) usize {
 pub inline fn isHanging(bytes: []const u8, at: usize) bool {
     if (at >= bytes.len) return false;
     const byte = bytes[at];
-    // The others start in the bytes 0xe1 to 0xe3. One comparison settles a
-    // space and two a letter, since the lines of a text ask of every glyph.
-    if (byte <= ' ') return byte == ' ' or byte == '\t';
-    return byte >= 0xe1 and isOtherSeparator(bytes[at..]);
+    // One comparison settles most letters, since the lines of a text ask of
+    // every glyph. The others start in the bytes 0xe1 to 0xe3.
+    if (byte -% 0x21 < 0xe1 - 0x21) return false;
+    if (byte >= 0xe1) {
+        @branchHint(.unlikely);
+        return isOtherSeparator(bytes[at..]);
+    }
+    return byte == ' ' or byte == '\t';
 }
 
 /// Whether `bytes` starts with a character of the general category Zs that
-/// is neither U+0020 nor U+00A0. Out of line, as few texts hold one.
-noinline fn isOtherSeparator(bytes: []const u8) bool {
+/// is neither U+0020 nor U+00A0. In line, since a call would have the loops
+/// over the glyphs of a text keep what they hold in memory.
+inline fn isOtherSeparator(bytes: []const u8) bool {
     if (bytes.len < 3) return false;
     return switch (std.mem.readInt(u24, bytes[0..3], .big)) {
         0xe19a80, 0xe28080...0xe2808a, 0xe280af, 0xe2819f, 0xe38080 => true,
