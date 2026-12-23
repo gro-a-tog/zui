@@ -2862,7 +2862,12 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
             try ui.appendGenerated(index, .before, before);
         }
     }
-    var after = plan.after orelse return;
+    var after = plan.after orelse {
+        // The boxes above took back the room that an element around this one
+        // claims while it waits for its own `::after`.
+        if (ui.has_afters) ui.awaitAfters(0);
+        return;
+    };
     if (!ui.has_afters) styles.afters.clearRetainingCapacity();
     ui.has_afters = true;
     try styles.afters.ensureUnusedCapacity(ui.core.gpa, 1);
