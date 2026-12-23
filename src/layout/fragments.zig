@@ -3664,16 +3664,17 @@ test "columns inside a column that fill their own height go on beside them, css-
 
 test "the row under a spanning box starts in the next column around where this one leaves it too little, css-multicol-1 §6.1" {
     const span: Tree = .block(.{ .height = .{ .fixed = 20 } }, &spanning, &.{});
-    const inner: Tree = .block(.{}, &two_filled, &.{ .high(40), span, .{ .box = .{ .display = .block }, .of = &.{ .kept(50), .kept(50) } } });
+    const split: Tree = .{ .box = .{ .display = .block }, .of = &.{ span, .kept(50), .kept(50) } };
     try expectCut(&.{
         &.{.{ 0, 0, 100, 60 }},
         &.{ .{ 0, 60, 100, 50 }, .{ 100, 0, 100, 100 } },
         &.{ .{ 0, 60, 50, 20 }, .{ 50, 60, 50, 20 } },
+        // Nothing of it stands in the 10 under the spanning box.
+        &.{ .{ 50, 80, 50, 0 }, .{ 100, 0, 50, 100 } },
         &.{.{ 0, 80, 100, 20 }},
-        &.{.{ 100, 0, 50, 100 }},
         &.{.{ 100, 0, 50, 50 }},
         &.{.{ 100, 50, 50, 50 }},
-    }, .block(.{ .height = .{ .fixed = 110 } }, &two_filled, &.{ .high(60), inner }));
+    }, .block(.{ .height = .{ .fixed = 110 } }, &two_filled, &.{ .high(60), .block(.{}, &two_filled, &.{ .high(40), split }) }));
 }
 
 test "what goes past a box with a height of its own goes on in the next column, and what follows the box does not" {
