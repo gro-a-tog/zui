@@ -37,7 +37,7 @@ pub const Kept = struct {
         try kept.values.ensureUnusedCapacity(gpa, 1);
         var arena = kept.arena.promote(gpa);
         defer kept.arena = arena.state;
-        kept.values.appendAssumeCapacity(try Holes.copy(arena.allocator(), value));
+        kept.values.appendAssumeCapacity(try Holes.copy(.zoom, arena.allocator(), value));
         return kept.values.getLast();
     }
 

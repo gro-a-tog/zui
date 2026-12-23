@@ -480,7 +480,7 @@ pub const Context = struct {
         };
     }
 
-    fn matchesPseudo(context: *Context, pseudo: selector.Pseudo(selector.PseudoClass), i: u32, element: tree.Element, scope: Scope) bool {
+    inline fn matchesPseudo(context: *Context, pseudo: selector.Pseudo(selector.PseudoClass), i: u32, element: tree.Element, scope: Scope) bool {
         const arguments: Sheet.Range = .{ .start = i + 1, .end = pseudo.end };
         return switch (pseudo.kind) {
             .is, .where => context.matchesList(arguments, element, scope),

@@ -2295,9 +2295,13 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top or step.kind == .cut);
+        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top);
         tops += @intFromBool(step.kind == .top);
     }
+    // A loop of its own, since a fifth kind keeps the first out of vectors.
+    if (scratch.has_cuts) for (steps) |step| {
+        runs += @intFromBool(step.kind == .cut);
+    };
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
     const contexts = if (planes) tape.declaredTransforms().len else 0;
@@ -6124,7 +6128,7 @@ noinline fn paintSpatial(
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
-    _ = try prepareTables(tape, scene.scale);
+    const tabled = try prepareTables(tape, scene.scale);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {
@@ -6149,8 +6153,10 @@ noinline fn paintSpatial(
     @memset(spatial.clip_runs.items, Plane.none);
     if (is_stacked) {
         try paintStacked(true, true, scene, gpa, system, frame, tape, index, segments);
+    } else if (tabled) {
+        try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else {
-        try paintPlanes(scene, gpa, system, frame, tape, index, segments);
+        try paintPlanes(false, scene, gpa, system, frame, tape, index, segments);
     }
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
@@ -6215,12 +6221,27 @@ fn hiddenOf(tape: *const Tape) []const u32 {
     return scratch.block.hidden.items;
 }
 
+/// `paintPlanes` for a tape whose tables' elements paint substitutes, as
+/// `paintTabled` is to `paintTape`.
+noinline fn paintTabledPlanes(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    return paintPlanes(true, scene, gpa, system, frame, tape, index, segments);
+}
+
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
 /// with decors, which writes what is inside a plane to the view's plane
 /// segment. A copy of its own, so that the walk of a tape with no plane
 /// pays nothing for planes: two more kinds of run in that walk's switch
 /// cost an instruction for each element.
 fn paintPlanes(
+    comptime tabled: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -6258,7 +6279,7 @@ fn paintPlanes(
     // which costs each positioned box about thirty instructions.
     const has_paragraphs = tape.declaredParagraphs().len != 0;
     var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
-    const tables = substitutesOf(tape);
+    const tables = if (tabled) substitutesOf(tape).? else {};
     var runs: PlaneRuns = .{
         .targets = tape.targets.items,
         .decors = tape.decors.items,
@@ -6277,8 +6298,8 @@ fn paintPlanes(
         const first = out.records.items.len;
         switch (run.kind) {
             inline .elements, .look => |kind| for (looks[run.start..run.end], rects[run.start..run.end], run.start..) |*look, rect, n| {
-                if (tables) |found| if (found.substituteOf(@intCast(n))) |substitute| {
-                    if (try paintSubstitute(gpa, out, found, substitute, look.*, kind == .look, nodes.len - n + tape.decors.items.len)) |drawn| if (!is_held) {
+                if (tabled) if (tables.substituteOf(@intCast(n))) |substitute| {
+                    if (try paintSubstitute(gpa, out, tables, substitute, look.*, kind == .look, nodes.len - n + tape.decors.items.len)) |drawn| if (!is_held) {
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     };
@@ -6311,9 +6332,9 @@ fn paintPlanes(
             .decor => {
                 // A group opens where no plane holds it.
                 const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
-                const substitute = if (tables) |found| if (tape.decors.items[run.decor].isGroup()) null else found.substituteOf(@intCast(run.start)) else null;
+                const substitute = if (!tabled or tape.decors.items[run.decor].isGroup()) null else tables.substituteOf(@intCast(run.start));
                 const drawn = if (substitute) |found|
-                    try paintSubstitute(gpa, out, tables.?, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
+                    try paintSubstitute(gpa, out, tables, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
                 else if (is_held)
                     try paintDecorated(false, scene, gpa, system, frame, tape, out, 0, segments, decorated, runs.alpha)
                 else
