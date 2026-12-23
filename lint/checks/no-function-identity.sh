@@ -8,8 +8,8 @@
 # pointers compare equal there though they differ in a debug build. Both
 # `view.Instance(V).owns` and `element_state.Instance(T).owns` once named a
 # type by `header.freeFn == &free`, and a release build took a view of one
-# type for a view of another (`.audit/probes/inspector/README.md`). A
-# header names its type by `type_tag.of(T)` of `src/type_tag.zig`.
+# type for a view of another. A header names its type by `type_tag.of(T)`
+# of `src/type_tag.zig`.
 #
 # It finds `&name` only for a `name` that the same file declares with
 # `fn`, so a comparison with a variable's address passes.

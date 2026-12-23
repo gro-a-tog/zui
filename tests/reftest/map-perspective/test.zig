@@ -24,4 +24,4 @@ pub fn declare(ui: *zui.Ui) void {
     inline for (.{ "card", "tilt", "flat" }) |name| leaf(ui, &.{name});
 }
 
-pub const known_difference = "WebKitGTK in the reference harness paints 3D transforms without compositing, so it drops the perspective and draws each plane as an affine flattening; zui draws the perspective CSS defines (.audit/probes/css-map/README.md).";
+pub const known_difference = "WebKitGTK in the reference harness paints 3D transforms without compositing, so it drops the perspective and draws each plane as an affine flattening; zui draws the perspective CSS defines.";
