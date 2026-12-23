@@ -1,0 +1,352 @@
+//! The columns of css-multicol-1, for the passes of `layout.zig`: which
+//! elements of a tape lay their content out in columns, how wide a column is,
+//! and how high the columns of each are. The passes lay the content out as
+//! one tall column, and `fragments.zig` cuts it.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const fragments = @import("fragments.zig");
+const position = @import("position.zig");
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+
+/// How many steps of a device pixel the heights of a tape with columns keep,
+/// from which the cut finds where each column ends.
+pub const detail = 1024;
+
+/// The most times that the passes run again. Heights settle in two rounds,
+/// one that a percent of another drives in as many as they nest, and columns
+/// balanced around what is out of flow in a few more.
+pub const max_rounds = 8;
+
+/// No element, no container or no column.
+pub const none = std.math.maxInt(u32);
+
+/// An element that lays its content out in columns.
+pub const Container = struct {
+    node: u32,
+    /// The element's key, by which a later layout finds the height this one
+    /// ended with.
+    key: Tape.Key,
+    declared: style.columns.Columns,
+    /// The container whose columns hold this one, or `none`.
+    outer: u32 = none,
+    /// The nearest element out of flow that it is or is inside of, or `none`.
+    out: u32 = none,
+    /// Where its content box starts and how wide it is, how many columns
+    /// stand in it, and the width of each and of the gap between them, as
+    /// the pass across found them.
+    start: f32 = 0,
+    inner: f32 = 0,
+    count: u32 = 1,
+    width: f32 = 0,
+    gap: f32 = 0,
+    /// The left edge of its first column before the cut moved it, and the
+    /// top of its box when its content was cut.
+    left: f32 = 0,
+    top: f32 = 0,
+    /// The least height of its row of columns `floor_row`, which what is out
+    /// of flow needs where the columns are balanced.
+    floor: f32 = 0,
+    floor_row: u32 = 0,
+    /// The height of its columns and of what spans them, which its content
+    /// box takes where its height is `auto`. Null before the first cut.
+    held: ?f32 = null,
+    /// The width of the widest element that spans its columns, of those that
+    /// the pass across has measured.
+    widest: f32 = 0,
+    /// What `fragments.zig` made of its content.
+    columns: std.ArrayList(fragments.Column) = .empty,
+    rows: std.ArrayList(fragments.Row) = .empty,
+    plan: std.ArrayList(fragments.Plan) = .empty,
+
+    fn deinit(container: *Container, gpa: Allocator) void {
+        container.columns.deinit(gpa);
+        container.rows.deinit(gpa);
+        container.plan.deinit(gpa);
+    }
+
+    /// Finds the columns of a content box from `start` that is `inner` wide.
+    fn fit(container: *Container, start: f32, inner: f32) f32 {
+        const gap = container.declared.gap;
+        container.start = start;
+        container.inner = inner;
+        container.gap = @max(gap.px + gap.percent * inner, 0);
+        const used = container.declared.use(inner, container.gap);
+        container.count = used.count;
+        container.width = used.width;
+        return used.width;
+    }
+
+    /// The width that its content gives a container, from `width`, the one
+    /// that a single column of it takes: the least width where `is_least`,
+    /// and otherwise the width it takes with room.
+    /// What spans the columns takes the width of all of them.
+    fn intrinsic(container: *Container, width: f32, is_least: bool) f32 {
+        const declared = container.declared;
+        const count: f32 = @floatFromInt(@max(declared.column_count, 1));
+        const gaps = @max(declared.gap.px, 0) * (count - 1);
+        const shared = if (declared.column_width) |own|
+            (if (is_least) @min(width, own) else @max(width, own) * count + gaps)
+        else
+            width * count + gaps;
+        defer container.widest = 0;
+        return @max(shared, container.widest);
+    }
+};
+
+/// What an element whose record has lengths is to columns.
+const Role = struct {
+    /// The container it is.
+    container: u32 = none,
+    /// The container whose columns it spans.
+    spanned: u32 = none,
+};
+
+pub const Scratch = struct {
+    gpa: Allocator,
+    /// The containers of the tape in the order of their elements, of which
+    /// the first `used` are this layout's.
+    containers: std.ArrayList(Container) = .empty,
+    used: usize = 0,
+    /// By the index of an element's lengths, which every copy of a tape's
+    /// records keeps.
+    roles: std.ArrayList(Role) = .empty,
+    /// For each element, its rare layout record, or `none`.
+    records: std.ArrayList(u32) = .empty,
+    /// Whether the passes that run now lay a tape with columns out.
+    is_running: bool = false,
+    /// Whether the cut found another height for a container than the passes
+    /// took, so that they have to run again, which they do not after the last
+    /// round.
+    is_changed: bool = false,
+    is_last: bool = false,
+    cut: fragments.Cut = .{},
+
+    pub fn deinit(scratch: *Scratch) void {
+        for (scratch.containers.items) |*container| container.deinit(scratch.gpa);
+        scratch.containers.deinit(scratch.gpa);
+        scratch.roles.deinit(scratch.gpa);
+        scratch.records.deinit(scratch.gpa);
+        scratch.cut.deinit(scratch.gpa);
+        scratch.* = undefined;
+    }
+
+    /// The containers of this layout.
+    pub fn all(scratch: *const Scratch) []Container {
+        return scratch.containers.items[0..scratch.used];
+    }
+
+    /// The container that element `n` is, or null.
+    pub fn containerAt(scratch: *const Scratch, n: u32) ?u32 {
+        const found = std.sort.binarySearch(Container, scratch.all(), n, orderContainer) orelse return null;
+        return @intCast(found);
+    }
+
+    /// The first container at or after element `n`, as an index into `all`.
+    pub fn firstFrom(scratch: *const Scratch, n: u32) usize {
+        return std.sort.lowerBound(Container, scratch.all(), n, orderContainer);
+    }
+
+    fn roleOf(scratch: *const Scratch, record: *const Tape.RareLayout) Role {
+        return if (record.lengths < scratch.roles.items.len) scratch.roles.items[record.lengths] else .{};
+    }
+
+    /// Whether the element of `record` lays its content out in columns.
+    pub fn isContainer(scratch: *const Scratch, record: *const Tape.RareLayout) bool {
+        return scratch.roleOf(record).container != none;
+    }
+
+    /// Whether the element of `record` spans the columns around it, and those
+    /// of which container.
+    pub fn spannedBy(scratch: *const Scratch, record: *const Tape.RareLayout) ?u32 {
+        const spanned = scratch.roleOf(record).spanned;
+        return if (spanned == none) null else spanned;
+    }
+
+    /// The width that the element of `record`, whose content box starts at
+    /// `start` and is `inner` wide, gives its children: that of a column
+    /// where it is a container.
+    pub fn roomIn(scratch: *Scratch, record: *const Tape.RareLayout, start: f32, inner: f32) f32 {
+        const role = scratch.roleOf(record);
+        if (role.container == none) return inner;
+        return scratch.all()[role.container].fit(start, inner);
+    }
+
+    /// Where the element of `record` starts and the width it has to fill,
+    /// where it spans columns: the content box of their container.
+    pub fn spanIn(scratch: *const Scratch, record: *const Tape.RareLayout) ?struct { start: f32, inner: f32 } {
+        const spanned = scratch.spannedBy(record) orelse return null;
+        const container = &scratch.all()[spanned];
+        return .{ .start = container.start, .inner = container.inner };
+    }
+
+    /// Notes for its container that the element of `record` needs `width`,
+    /// where it spans the columns. Returns whether it does.
+    pub fn noteSpan(scratch: *Scratch, record: *const Tape.RareLayout, width: f32) bool {
+        const spanned = scratch.spannedBy(record) orelse return false;
+        const container = &scratch.all()[spanned];
+        container.widest = @max(container.widest, width);
+        return true;
+    }
+
+    /// The width that the content of the element of `record` gives it, from
+    /// `width`, that of its widest child.
+    pub fn contentWidth(scratch: *const Scratch, record: *const Tape.RareLayout, width: f32, is_least: bool) f32 {
+        const role = scratch.roleOf(record);
+        return if (role.container == none) width else scratch.all()[role.container].intrinsic(width, is_least);
+    }
+
+    /// The height of the content box of the element of `record`, from
+    /// `content`, that of its content in one column.
+    pub fn contentHeight(scratch: *const Scratch, record: *const Tape.RareLayout, content: f32) f32 {
+        const role = scratch.roleOf(record);
+        return if (role.container == none) content else scratch.all()[role.container].held orelse content;
+    }
+
+    /// The container that is the paragraph whose element has `key`, or null.
+    fn paragraphOf(scratch: *Scratch, key: Tape.Key) ?*Container {
+        if (!scratch.is_running) return null;
+        for (scratch.all()) |*container| {
+            if (container.key == key) return container;
+        }
+        return null;
+    }
+
+    /// The width that the lines of the paragraph with `key` have, whose
+    /// content box is `width` wide, or null or zero where layout asks for
+    /// the width that they take or need.
+    pub noinline fn lineWidth(scratch: *Scratch, key: Tape.Key, width: ?f32) ?f32 {
+        const inner = width orelse return null;
+        const container = scratch.paragraphOf(key) orelse return width;
+        return if (inner == 0) 0 else container.fit(0, inner);
+    }
+
+    /// The size of the content of the paragraph with `key`, from `size`, that
+    /// of its lines at the width that `lineWidth` gave for `width`.
+    pub noinline fn paragraphSize(scratch: *Scratch, key: Tape.Key, width: ?f32, size: geometry.Size) geometry.Size {
+        const container = scratch.paragraphOf(key) orelse return size;
+        const height = container.held orelse size.h;
+        const inner = width orelse return .{ .w = container.intrinsic(size.w, false), .h = height };
+        return .{ .w = if (inner == 0) container.intrinsic(size.w, true) else inner, .h = height };
+    }
+};
+
+fn orderContainer(n: u32, container: Container) std.math.Order {
+    return std.math.order(n, container.node);
+}
+
+/// Finds the containers of `tape` and what spans their columns, before the
+/// passes run. A container keeps the height that the last layout gave it.
+pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
+    const layout_scratch = tape.layout_scratch.?;
+    const gpa = layout_scratch.gpa;
+    const scratch = layout_scratch.columns orelse made: {
+        const made = try gpa.create(Scratch);
+        made.* = .{ .gpa = gpa };
+        layout_scratch.columns = made;
+        break :made made;
+    };
+    const nodes = tape.nodes.slice();
+    const keys = nodes.items(.key);
+    const parents = nodes.items(.parent);
+    const ends = nodes.items(.end);
+    const lengths = layout_scratch.lengths.items;
+    try scratch.records.resize(gpa, nodes.len);
+    @memset(scratch.records.items, none);
+    try scratch.roles.resize(gpa, lengths.len);
+    @memset(scratch.roles.items, .{});
+    var count: usize = 0;
+    for (tape.rare_layouts.items, 0..) |*record, i| {
+        scratch.records.items[record.node] = @intCast(i);
+        const of = tape.lengthsOf(record) orelse continue;
+        if (!of.columns.isContainer() or !isBlockContainer(record.display)) continue;
+        if (count == scratch.containers.items.len) try scratch.containers.append(gpa, .{ .node = 0, .key = undefined, .declared = .{} });
+        const container = &scratch.containers.items[count];
+        const is_same = container.held != null and container.key == keys[record.node];
+        container.node = record.node;
+        container.key = keys[record.node];
+        container.declared = of.columns;
+        container.outer = none;
+        container.out = none;
+        container.floor = 0;
+        if (!is_same) container.held = null;
+        scratch.roles.items[record.lengths].container = @intCast(count);
+        // The containers go in order, so the last one around it is the
+        // nearest whose subtree holds it.
+        var before = count;
+        while (before > 0) {
+            before -= 1;
+            if (ends[scratch.containers.items[before].node] > record.node) {
+                container.outer = @intCast(before);
+                break;
+            }
+        }
+        count += 1;
+    }
+    scratch.used = count;
+    const positions: ?*const position.Scratch = if (tape.declaredPositions().len != 0) tape.positionScratch().? else null;
+    if (positions) |found| for (scratch.all()) |*container| {
+        var at = container.node;
+        while (at != 0 and !declaredPosition(found, at).isOutOfFlow()) at = parents[at];
+        if (at != 0) container.out = at;
+    };
+    for (tape.rare_layouts.items) |*record| {
+        const of = tape.lengthsOf(record) orelse continue;
+        if (of.columns.column_span != .all or record.node == 0 or record.float != .none) continue;
+        // A box in flow in the block formatting context of the columns spans
+        // them (css-multicol-1 §6.1).
+        var at = record.node;
+        while (at != 0) {
+            if (positions) |found| if (declaredPosition(found, at).isOutOfFlow()) break;
+            at = parents[at];
+            const i = scratch.records.items[at];
+            if (i == none) break;
+            const around = &tape.rare_layouts.items[i];
+            const found = scratch.roleOf(around).container;
+            if (found != none) {
+                scratch.roles.items[record.lengths].spanned = found;
+                break;
+            }
+            if (around.display == .contents) continue;
+            if (!around.display.isPlainBlock() or around.float != .none or isScrollContainer(tape, around)) break;
+            // No column breaks inside a box of size containment, and layout
+            // or paint containment starts a formatting context of its own.
+            if (around.contain == .size or around.contain == .layout) break;
+            // Nor do the columns reach into a containing block of fixed boxes.
+            if (position.isTransformContainer(tape, at)) break;
+            if (tape.decorOf(at)) |d| if (tape.decors.items[d].effect.filter.len != 0) break;
+        }
+    }
+    return scratch;
+}
+
+/// What element `n` declares of its position, from the records alone, which
+/// are in the order of their elements.
+fn declaredPosition(positions: *const position.Scratch, n: u32) style.Position {
+    const found = std.sort.binarySearch(Tape.Position, positions.records.items, n, orderPosition) orelse return .static;
+    return positions.records.items[found].position;
+}
+
+/// Whether the element of `record` is a scroll container, which `overflow:
+/// hidden` makes and `overflow: clip` does not (css-overflow-3 §3.1).
+pub fn isScrollContainer(tape: *const Tape, record: *const Tape.RareLayout) bool {
+    if (tape.nodes.items(.layout)[record.node].scroll != .none) return true;
+    if (!record.is_clipping) return false;
+    const clip = tape.clipOf(record.node) orelse return true;
+    return !tape.clips.items[clip].is_cut;
+}
+
+fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
+    return std.math.order(n, record.node);
+}
+
+/// Whether an element of `display` is a block container that starts a block
+/// formatting context, which a container of columns is (css-multicol-1 §3).
+fn isBlockContainer(display: style.Display) bool {
+    return switch (display) {
+        .flow_root, .inline_block, .table_cell, .table_caption => true,
+        else => false,
+    };
+}

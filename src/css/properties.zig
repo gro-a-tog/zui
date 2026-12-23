@@ -214,13 +214,28 @@ pub const mapped = [_]Mapping{
     .{ .property = "border-top-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "bottom", .target = .box, .fields = &.{"inset"} },
+    .{ .property = "box-decoration-break", .target = .box, .fields = &.{} },
     .{ .property = "box-shadow", .target = .box, .fields = &.{ "shadow", "more_shadows" }, .in_look = true },
     .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
+    .{ .property = "break-after", .target = .box, .fields = &.{} },
+    .{ .property = "break-before", .target = .box, .fields = &.{} },
+    .{ .property = "break-inside", .target = .box, .fields = &.{} },
     .{ .property = "caption-side", .target = .box, .fields = &.{"caption_side"} },
     .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
     .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
+    .{ .property = "column-count", .target = .box, .fields = &.{} },
+    .{ .property = "column-fill", .target = .box, .fields = &.{} },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
+    .{ .property = "column-height", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule-color", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule-style", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule-width", .target = .box, .fields = &.{} },
+    .{ .property = "column-span", .target = .box, .fields = &.{} },
+    .{ .property = "column-width", .target = .box, .fields = &.{} },
+    .{ .property = "column-wrap", .target = .box, .fields = &.{} },
+    .{ .property = "columns", .target = .box, .fields = &.{} },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
     .{ .property = "direction", .target = .line, .fields = &.{"direction"} },
     .{ .property = "display", .target = .box, .fields = &.{ "display", "grid", "subgrid" } },
@@ -349,6 +364,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "offset-rotate", .target = .box, .fields = &.{} },
     .{ .property = "opacity", .target = .box, .fields = &.{"opacity"} },
     .{ .property = "order", .target = .box, .fields = &.{"order"} },
+    .{ .property = "orphans", .target = .box, .fields = &.{} },
     .{ .property = "outline", .target = .box, .fields = &.{"outline"} },
     .{ .property = "outline-color", .target = .box, .fields = &.{"outline"} },
     .{ .property = "outline-offset", .target = .box, .fields = &.{"outline"} },
@@ -376,6 +392,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "padding-left", .target = .box, .fields = &.{"padding"} },
     .{ .property = "padding-right", .target = .box, .fields = &.{"padding"} },
     .{ .property = "padding-top", .target = .box, .fields = &.{"padding"} },
+    .{ .property = "page-break-after", .target = .box, .fields = &.{} },
+    .{ .property = "page-break-before", .target = .box, .fields = &.{} },
+    .{ .property = "page-break-inside", .target = .box, .fields = &.{} },
     .{ .property = "perspective", .target = .box, .fields = &.{"perspective"} },
     .{ .property = "perspective-origin", .target = .box, .fields = &.{"perspective_origin"} },
     .{ .property = "place-content", .target = .box, .fields = &.{ "align_content", "align_main", "grid" } },
@@ -461,6 +480,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "visibility", .target = .box, .fields = &.{} },
     .{ .property = "white-space", .target = .box, .fields = &.{} },
     .{ .property = "white-space-collapse", .target = .box, .fields = &.{} },
+    .{ .property = "widows", .target = .box, .fields = &.{} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
     .{ .property = "word-break", .target = .box, .fields = &.{} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
@@ -660,7 +680,7 @@ test "every mapped property is a CSS property, and the lists split them" {
         try std.testing.expect(std.sort.binarySearch([]const u8, &names, alias[0], orderName) != null);
         try std.testing.expect(mapping(lookup(alias[1]).?) != null);
     }
-    try std.testing.expect(mapping(lookup("column-count").?) == null);
+    try std.testing.expect(mapping(lookup("initial-letter").?) == null);
     try std.testing.expectEqualStrings("table_layout", mapping(lookup("table-layout").?).?.fields[0]);
     try std.testing.expectEqualStrings("float", mapping(lookup("float").?).?.fields[0]);
     try std.testing.expectEqualStrings("display", mapping(lookup("display").?).?.fields[0]);

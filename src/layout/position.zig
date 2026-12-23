@@ -14,6 +14,7 @@ const inline_layout = @import("inline.zig");
 const LineCache = @import("../text/LineCache.zig");
 const layout = @import("../layout.zig");
 const anchor = @import("../overlay/anchor.zig");
+const fragments = @import("fragments.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 
@@ -37,6 +38,9 @@ pub const Scratch = struct {
     hidden: std.ArrayList(u32) = .empty,
     /// Written by layout: the elements out of flow, in declaration order.
     outs: std.ArrayList(u32) = .empty,
+    /// Written by layout: whether the tape has columns, which cut what is in
+    /// flow before what is out of it is placed.
+    is_cut: bool = false,
     /// Written by layout: the sticky elements, in declaration order.
     stickies: std.ArrayList(Sticky) = .empty,
     /// Scratch of layout: a part of the tape laid out on its own, the
@@ -473,6 +477,7 @@ pub fn run(
     // against in a view mounted in another.
     scratch.viewport = if (comptime std.meta.hasMethod(@TypeOf(context), "viewport")) context.viewport() else null;
 
+    scratch.is_cut = if (tape.layout_scratch.?.columns) |columns| columns.is_running else false;
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
@@ -493,12 +498,17 @@ pub fn run(
         // scene about 2,000 instructions a frame, on tapes that position nothing.
         const Leaf = Whole(Error, @TypeOf(context), leafSize);
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
+        if (scratch.is_cut) if (try cutInFlow(tape, space.scale)) return size;
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
+        if (scratch.is_cut) if (try cutInFlow(tape, space.scale)) return size;
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
+        for (scratch.outs.items) |n| {
+            try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
+            if (scratch.is_cut) try cutOut(scratch, tape, n, space);
+        }
         try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
@@ -510,6 +520,33 @@ pub fn run(
     if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
     if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, kept);
     return size;
+}
+
+/// Cuts what is in flow in the columns of `tape`, before what is out of flow
+/// takes its place from it. Returns whether the passes have to run again.
+noinline fn cutInFlow(tape: *Tape, scale: f32) Allocator.Error!bool {
+    try fragments.cutFlow(tape, scale, &.{});
+    const columns = tape.layout_scratch.?.columns.?;
+    return columns.is_changed and !columns.is_last;
+}
+
+/// Cuts element `n`, which is out of flow and placed, in the columns that
+/// hold its containing block (css-break-3 §4.4), and moves what is relative
+/// in it, which goes after the cut.
+noinline fn cutOut(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) Allocator.Error!void {
+    const record = scratch.recordOf(n).?;
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
+    const inset = record.inset;
+    const is_static: [2]bool = .{
+        resolveLength(inset.left, offsets.left, 0) == null and resolveLength(inset.right, offsets.right, 0) == null,
+        resolveLength(inset.top, offsets.top, 0) == null and resolveLength(inset.bottom, offsets.bottom, 0) == null,
+    };
+    const is_placed = record.position == .absolute or record.position == .fixed;
+    try fragments.cutOut(tape, space.scale, n, .{
+        .around = if (is_placed) containerAround(scratch, tape, n, record.position) else null,
+        .is_static = if (is_placed) is_static else .{ false, false },
+    });
+    moveRelative(scratch, tape, n, tape.nodes.items(.end)[n], space);
 }
 
 /// Notes the elements whose `display` is `none` and that are inside no
@@ -1003,7 +1040,7 @@ fn placeOut(
     // Moved by whole device pixels, the edges layout snapped stay snapped.
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((x - placed.x) * scale) / scale, .y = @round((y - placed.y) * scale) / scale });
-    moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    if (!scratch.is_cut) moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// Lays out element `n`, which is anchored and stands against the window,
@@ -1060,7 +1097,7 @@ fn placeAnchored(
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((at.x - placed.x) * scale) / scale, .y = @round((at.y - placed.y) * scale) / scale });
-    moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    if (!scratch.is_cut) moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// The insets and the margins that anchored element `n` keeps from its

@@ -13,7 +13,9 @@ const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const Ui = @import("Ui.zig");
 const block = @import("layout/block.zig");
+const css_columns = @import("layout/columns.zig");
 const css_float = @import("layout/float.zig");
+const css_fragments = @import("layout/fragments.zig");
 const css_grid = @import("layout/grid.zig");
 const css_position = @import("layout/position.zig");
 const css_table = @import("layout/table.zig");
@@ -264,7 +266,11 @@ inline fn runWith(
     // A tape with a flexbox, a grid or a positioned element has scratch and
     // lays out by passes that look for them. Any other tape pays one test here
     // and runs passes that never look.
-    if (tape.layout_scratch != null) {
+    if (tape.layout_scratch) |scratch| {
+        if (positioned and scratch.has_columns and tape.rare_layouts.items.len != 0) {
+            @branchHint(.unlikely);
+            return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
+        }
         if (tape.declaredParagraphs().len != 0) {
             @branchHint(.unlikely);
             return @call(.never_inline, runParagraphs, .{ positioned, Error, tape, space, context, leafSize });
@@ -291,6 +297,40 @@ inline fn runWith(
         .asked => return runAs(false, false, .asked, Error, tape, space, context, leafSize),
     }
     return runAs(false, false, .none, Error, tape, space, context, leafSize);
+}
+
+/// `run` for a tape that lays an element's content out in columns: as one
+/// tall column first, which `layout/fragments.zig` then cuts, and again where
+/// a container turns out to have another height than the passes took for it.
+fn runColumns(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    const columns = try css_columns.prepare(tape);
+    columns.is_running = true;
+    defer columns.is_running = false;
+    var rounds: u32 = 0;
+    while (true) : (rounds += 1) {
+        columns.is_changed = false;
+        columns.is_last = rounds == css_columns.max_rounds;
+        const size = if (tape.declaredParagraphs().len != 0)
+            try @call(.never_inline, runParagraphs, .{ true, Error, tape, space, context, leafSize })
+        else if (tape.declaredPositions().len != 0)
+            try @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize })
+        else if (tape.grids.items.len != 0)
+            try runScratch(true, true, Error, tape, space, context, leafSize)
+        else
+            try runScratch(true, false, Error, tape, space, context, leafSize);
+        // A tape that positions an element is cut before what is out of flow
+        // is placed.
+        if (tape.declaredPositions().len == 0) try css_fragments.cutFlow(tape, space.scale, &.{});
+        if (columns.is_changed and !columns.is_last) continue;
+        try css_fragments.finish(tape, space.scale);
+        return size;
+    }
 }
 
 /// `run` for a tape that positions an element, once it forgets the texts its
@@ -369,10 +409,12 @@ fn runAs(
             displays.insert(flexbox.display);
             has_order = has_order or flexbox.order != 0;
             has_share = has_share or flexbox.has_padding_share;
-            has_contain = has_contain or flexbox.contain != .none;
+            has_contain = has_contain or flexbox.contain.isSized();
         }
         scratch.is_ordered = has_order;
         scratch.has_padding_share = has_share;
+        // A container of columns with nothing in it has its gaps.
+        if (scratch.columns) |found| has_contain = has_contain or found.is_running;
         scratch.has_content_limit = false;
         scratch.has_ratio = false;
         scratch.has_height_share = false;
@@ -422,9 +464,21 @@ fn runAs(
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len, context });
     try pass.placeRoot(.vertical, space.height, content, space.width);
+    const is_cut = flexible and scratch.columns != null and scratch.columns.?.is_running;
+    if (is_cut) pass.scale *= css_columns.detail;
     try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
+    if (is_cut) dropCorners(pass.columns.kind, context);
 
     return pass.rootSize(space.width);
+}
+
+/// Puts the texts of a tape with columns, whose heights keep the fractions of
+/// a device pixel until they are cut, on the pixel that the cut finds.
+noinline fn dropCorners(kinds: []const Tape.Kind, context: anytype) void {
+    if (comptime !keepsCorners(@TypeOf(context))) return;
+    for (kinds, 0..) |kind, n| {
+        if (kind == .text) leafCorner(context, @fromBackingInt(@intCast(n))).y = 0;
+    }
 }
 
 /// `runAs` for a tape with a picture whose width is its natural one and
@@ -632,7 +686,7 @@ const Columns = struct {
     /// (css-contain-3 §containment-size).
     fn isContained(columns: Columns, comptime axis: Axis, i: usize) bool {
         return switch (columns.rareLayoutOf(i).contain) {
-            .none => false,
+            .none, .layout => false,
             .inline_size => axis == .horizontal,
             .size => true,
         };
@@ -1195,7 +1249,7 @@ fn Pass(
                 // A grid still places its items, and a leaf still sizes
                 // itself, inside an element whose size is contained. Only a
                 // tape with such an element looks for one.
-                const content = if (has_flexbox and pass.has_contain and columns.isContained(axis, i)) 0 else measured;
+                const content = if (has_flexbox and pass.has_contain) pass.containedContent(axis, i, measured) else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent: f32 = switch (axis.sizing(layout)) {
@@ -1218,6 +1272,16 @@ fn Pass(
             const root = &columns.layout[begin];
             if (axis.scrolls(root.scroll) and axis.sizing(root) != .fit) return axis.leading(root.padding) + axis.trailing(root.padding);
             return padded;
+        }
+
+        /// `measured`, or what element `i` takes along `axis` with no content
+        /// where that is contained (css-contain-3 §containment-size) or it
+        /// has none: nothing, or the gaps and the declared widths of its
+        /// columns.
+        fn containedContent(pass: Self, comptime axis: Axis, i: usize, measured: f32) f32 {
+            const columns = pass.columns;
+            if (!columns.isContained(axis, i) and (axis == .vertical or columns.kind[i] != .box or columns.end[i] != i + 1)) return measured;
+            return if (axis == .vertical) 0 else pass.widthOfContent(i, 0, false);
         }
 
         /// `extent`, what the pass going up gives element `i` along `axis`,
@@ -1575,7 +1639,10 @@ fn Pass(
                 _ = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
             }
             if (floats) |found| {
-                if (found.roots.items[n]) return pass.walkFloats(n, found);
+                if (found.roots.items[n]) {
+                    const content = try pass.walkFloats(n, found);
+                    return if (pass.columnScratch()) |held| held.contentHeight(columns.rareLayoutOf(n), content) else content;
+                }
             }
             const finished = stack.finish(joins.bottom, .empty, joins.through);
             var kept = finished.margins;
@@ -1932,6 +1999,28 @@ fn Pass(
             return if (floats.is_active) floats else null;
         }
 
+        /// What the tape keeps for its containers of columns, or null where
+        /// it has none. Each of them is the root of a block formatting context
+        /// that `floatScratch` holds, so only a pass with that asks.
+        fn columnScratch(pass: Self) ?*css_columns.Scratch {
+            const found = pass.scratch.columns orelse return null;
+            return if (found.is_running) found else null;
+        }
+
+        /// The width that block container `n`, whose content box starts at
+        /// `start` and is `inner` wide, gives its children.
+        fn roomInside(pass: Self, n: usize, start: f32, inner: f32) f32 {
+            const found = pass.columnScratch() orelse return inner;
+            return found.roomIn(pass.columns.rareLayoutOf(n), start, inner);
+        }
+
+        /// The width that the content of block container `n` gives it, from
+        /// `width`, that of its widest child.
+        fn widthOfContent(pass: Self, n: usize, width: f32, is_least: bool) f32 {
+            const found = pass.columnScratch() orelse return width;
+            return found.contentWidth(pass.columns.rareLayoutOf(n), width, is_least);
+        }
+
         /// Whether child `c` of a block container floats.
         fn isFloat(pass: Self, c: usize) bool {
             return pass.columns.rareLayoutOf(c).float != .none;
@@ -1953,6 +2042,7 @@ fn Pass(
         /// widest of them and of the blocks in flow wins.
         fn floatsContent(pass: Self, n: usize) f32 {
             const columns = pass.columns;
+            const spanned = pass.columnScratch();
             var widest: f32 = 0;
             var lefts: f32 = 0;
             var rights: f32 = 0;
@@ -1969,10 +2059,14 @@ fn Pass(
                 switch (flexbox.float) {
                     .left => lefts += outer,
                     .right => rights += outer,
-                    .none => widest = @max(widest, outer),
+                    .none => {
+                        // What spans the columns takes the width of all of them.
+                        if (spanned) |found| if (found.noteSpan(flexbox, outer)) continue;
+                        widest = @max(widest, outer);
+                    },
                 }
             }
-            return @max(widest, lefts + rights);
+            return pass.widthOfContent(n, @max(widest, lefts + rights), false);
         }
 
         /// `blockArrange` for a block container whose children may float.
@@ -1984,20 +2078,24 @@ fn Pass(
             const columns = pass.columns;
             switch (axis) {
                 .horizontal => {
+                    const spanned = pass.columnScratch();
+                    const room = pass.roomInside(n, start, inner);
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         if (!pass.isFloat(c)) {
-                            const used = block.widths(inner, try pass.declaredAcross(c, inner));
-                            columns.rect[c].x = start + used.margin_left;
+                            const span = if (spanned) |found| found.spanIn(columns.rareLayoutOf(c)) else null;
+                            const within = if (span) |found| found.inner else room;
+                            const used = block.widths(within, try pass.declaredAcross(c, within));
+                            columns.rect[c].x = (if (span) |found| found.start else start) + used.margin_left;
                             columns.rect[c].w = used.width;
                             pass.scratch.block.entries.items[c].width = used.width;
                             continue;
                         }
                         const flexbox = columns.rareLayoutOf(c);
-                        const left = columns.marginOn(flexbox, .left, inner, 0);
-                        const right = columns.marginOn(flexbox, .right, inner, 0);
-                        const width = try pass.floatWidth(c, inner - left - right, inner);
-                        columns.rect[c].x = if (flexbox.float == .left) start + left else start + inner - right - width;
+                        const left = columns.marginOn(flexbox, .left, room, 0);
+                        const right = columns.marginOn(flexbox, .right, room, 0);
+                        const width = try pass.floatWidth(c, room - left - right, room);
+                        columns.rect[c].x = if (flexbox.float == .left) start + left else start + room - right - width;
                         columns.rect[c].w = width;
                         floats.widths.items[c] = width;
                     }
@@ -2085,8 +2183,8 @@ fn Pass(
         fn walkBlocks(pass: Self, n: usize, top: f32, floats: *css_float.Scratch) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[n];
-            const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
             const left = columns.rect[n].x + layout.padding.left;
+            const width = pass.roomInside(n, left, @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0));
             const definite = pass.fixedHeight(n);
             const joins = pass.blockJoins(n);
             // The limits of the children that are shares of its height.
@@ -2122,7 +2220,7 @@ fn Pass(
                 } else if (columns.kind[c] == .text) {
                     const lines = try pass.linesAround(c, inner_top, floats);
                     if (floats.is_heard) {
-                        columns.rect[c].h = pass.flowExtent(c, lines);
+                        if (columns.layout[c].height != .percent) columns.rect[c].h = pass.flowExtent(c, lines);
                         try pass.joinOwnFloats(c, inner_top, floats);
                     } else {
                         const beside = try pass.textBesideFloats(c, top + at, lines, floats) - top;
@@ -3158,7 +3256,7 @@ fn Pass(
                     .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
                 },
             };
-            if (columns.flexbox[c] != Tape.RareLayout.none and columns.isContained(axis, c)) return padding;
+            if (columns.flexbox[c] != Tape.RareLayout.none and pass.has_contain) return pass.containedContent(axis, c, inside) + padding;
             return inside + padding;
         }
 
@@ -3198,14 +3296,17 @@ fn Pass(
                         if (flexible and pass.isTableBox(i)) break :blk try pass.tableMinContent(i);
                         var sum: f32 = 0;
                         var most: f32 = 0;
+                        const spanned = if (flexible) pass.columnScratch() else null;
                         var k = i + 1;
                         while (k < columns.end[i]) : (k = columns.end[k]) {
                             const outer = columns.rect[k].x + (if (flexible) pass.margins(.horizontal, k, null) else 0);
+                            if (spanned) |found| if (columns.isBlock(i) and found.noteSpan(columns.rareLayoutOf(k), outer)) continue;
                             if (k != i + 1) sum += layout.gap;
                             sum += outer;
                             most = @max(most, outer);
                         }
-                        break :blk if (layout.direction == .row and flexbox.wrap == .nowrap and !(flexible and columns.isBlock(i))) sum else most;
+                        if (layout.direction == .row and flexbox.wrap == .nowrap and !(flexible and columns.isBlock(i))) break :blk sum;
+                        break :blk if (flexible and pass.floatScratch() != null) pass.widthOfContent(i, most, true) else most;
                     },
                     .text => switch (layout.width) {
                         .fit, .min_content, .max_content, .fit_content => (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w,
@@ -3216,7 +3317,7 @@ fn Pass(
                         .grow, .fixed, .percent => 0,
                     },
                 };
-                const padded = if (flexible and columns.isContained(.horizontal, i)) padding else inside + padding;
+                const padded = if (flexible and columns.isContained(.horizontal, i)) padding + pass.widthOfContent(i, 0, true) else inside + padding;
                 if (i == c) return padded;
                 const extra = boxExtra(flexbox, padding);
                 const own = switch (layout.width) {
@@ -4354,7 +4455,7 @@ fn runParagraphs(
 
     const copy = &paragraphs.copy;
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .scratch = tape.layout_scratch.? };
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .keys = nodes.items(.key), .scratch = tape.layout_scratch.? };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     const floats = tape.layout_scratch.?.floats;
@@ -4531,12 +4632,14 @@ fn boundParts(
 ) Error!bool {
     const layouts = tape.nodes.items(.layout);
     const copy_rects = paragraphs.copy.nodes.items(.rect);
+    const columns = tape.layout_scratch.?.columns;
     var is_sized = false;
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         const padding = layouts[found.node].padding;
-        const width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        var width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        if (columns) |cut| width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
         if (width == kept.part_limit) continue;
         kept.part_limit = width;
         kept.is_shaped = false;
@@ -4910,6 +5013,8 @@ fn ParagraphLeaf(
         nodes: []const u32,
         /// The kinds of the elements of the tape gathered from.
         kinds: []const Tape.Kind,
+        /// Their keys, by which a paragraph finds its columns.
+        keys: []const Tape.Key,
         /// What the tape keeps for layout, whose float scratch says which
         /// floats a paragraph lays out around.
         scratch: *Tape.LayoutScratch,
@@ -4920,7 +5025,9 @@ fn ParagraphLeaf(
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
-            return leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            const columns = leaf.scratch.columns orelse return leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            const lines = try leafSize(leaf.context, @fromBackingInt(at + 1), columns.lineWidth(leaf.keys[at], width));
+            return columns.paragraphSize(leaf.keys[at], width, lines);
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
@@ -4977,7 +5084,7 @@ pub fn leastWidth(
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.? };
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .keys = tape.nodes.items(.key), .scratch = tape.layout_scratch.? };
     const copy = &paragraphs.copy;
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
@@ -5031,8 +5138,9 @@ fn leastOf(
         for (tape.rare_layouts.items, 0..) |flexbox, i| {
             index.items[flexbox.node] = @intCast(i);
             has_table = has_table or flexbox.display.isTableKind();
-            has_contain = has_contain or flexbox.contain != .none;
+            has_contain = has_contain or flexbox.contain.isSized();
         }
+        if (scratch.columns) |found| has_contain = has_contain or found.is_running;
     }
     if (gridded) {
         const index = &scratch.grid_index;
@@ -5136,11 +5244,13 @@ fn placeParagraphs(
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
     const ends = nodes.items(.end);
+    const columns = tape.layout_scratch.?.columns;
     for (paragraphs.found.items) |found| {
         const n = found.node;
         const padding = layouts[n].padding;
         const rect = rects[n];
-        const width = @max(rect.w - padding.left - padding.right, 0);
+        var width = @max(rect.w - padding.left - padding.right, 0);
+        if (columns) |cut| width = cut.lineWidth(nodes.items(.key)[n], width).?;
         const kept = &paragraphs.kept.items[found.paragraph];
         // What is inside rounds from where the paragraph stands on the
         // page, so a paragraph that moved off the device pixel it was
@@ -5194,7 +5304,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLa
         var c = n + 1;
         while (c < columns.end[n]) : (c = columns.end[c]) entries.items[c].is_in_flow = true;
     }
-    if (has_float) return prepareFloats(scratch, rare_layouts, columns, parents);
+    if (has_float or (scratch.columns != null and scratch.columns.?.is_running)) return prepareFloats(scratch, rare_layouts, columns, parents);
     if (scratch.floats) |floats| floats.is_active = false;
 }
 
@@ -5235,6 +5345,12 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
         }
         floats.roots.items[root] = true;
     }
+    const cut = scratch.columns orelse return;
+    if (!cut.is_running) return;
+    for (rare_layouts) |*flexbox| {
+        if (cut.isContainer(flexbox)) floats.roots.items[flexbox.node] = true;
+    }
+    floats.is_active = true;
 }
 
 /// Whether an element of a tape declares a `display` that makes no box of
@@ -5757,7 +5873,9 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
 
 test {
     _ = block;
+    _ = css_columns;
     _ = css_float;
+    _ = css_fragments;
 }
 
 /// Appends an element to a tape built by hand, in declaration order, and

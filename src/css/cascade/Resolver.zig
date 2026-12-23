@@ -364,7 +364,17 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
 /// of its font.
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
-    try writer.print(".d {{ {s}: ", .{sheet.propertyName(declaration)});
+    try writer.writeAll(".d { ");
+    switch (contextual.property) {
+        .column_em => try writer.print("font-size: {d}px; ", .{context.font.size}),
+        .column_ink => {
+            try writer.writeAll("color: ");
+            try writeColor(writer, context.color);
+            try writer.writeAll("; ");
+        },
+        else => {},
+    }
+    try writer.print("{s}: ", .{sheet.propertyName(declaration)});
     if (!try writeValue(writer, source, contextual.property, tokens, context, weight)) return false;
     try writer.writeAll(" }\n\x00");
     return true;

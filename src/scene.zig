@@ -21,6 +21,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
+const scene_fragments = @import("scene/fragments.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const text_element = @import("text/element.zig");
@@ -1869,7 +1870,7 @@ fn paintFloated(
         made.* = .empty;
         tape.transforms = made;
     }
-    return paintStacked(false, false, scene, gpa, system, frame, tape, index, segments);
+    return paintStacked(false, false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// `paint` for a tape that `paintMarked` marked, in the order of CSS 2.2
@@ -1888,10 +1889,27 @@ noinline fn paintRounded(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     const positions = try readyPositions(tape);
-    try paintStacked(false, true, scene, gpa, system, frame, tape, index, segments);
+    try paintStacked(false, true, false, scene, gpa, system, frame, tape, index, segments);
     // `position.plan` says that the paint followed its order only for a
     // tape that floats an element or orders an item.
     if (tape.declaredParagraphs().len == 0) positions.is_planned = true;
+}
+
+/// `paint` for a tape that lays content out in columns, in the order of CSS
+/// 2.2 Appendix E, as `paintFloated` paints, by the copy of the walk that
+/// paints a broken box as its fragments. Out of line, as few tapes have one.
+noinline fn paintBroken(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    const positions = try readyPositions(tape);
+    try paintStacked(false, true, true, scene, gpa, system, frame, tape, index, segments);
+    positions.is_planned = true;
 }
 
 /// The scratch of positioning of `tape`, which has a layout scratch, made
@@ -2084,8 +2102,9 @@ inline fn paintPositionedTape(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
+    if (tape.columnScratch() != null) return paintBroken(scene, gpa, system, frame, tape, index, segments);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
-    if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(false, false, scene, gpa, system, frame, tape, index, segments);
+    if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(false, false, false, scene, gpa, system, frame, tape, index, segments);
     if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
@@ -2271,6 +2290,7 @@ fn SubstituteCursor(comptime is_active: bool) type {
 fn paintStacked(
     comptime planes: bool,
     comptime curves: bool,
+    comptime broken: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -2357,7 +2377,14 @@ fn paintStacked(
             continue;
         }
         const drawn: ?Rect = switch (step.kind) {
-            .own => try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
+            .own => if (broken) drawn: {
+                const drawn = try scene_fragments.paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
+                // The cuts it opened took the room of the steps' runs.
+                try out.clips.ensureUnusedCapacity(gpa, reserve.runs);
+                try out.stacking.sources.ensureUnusedCapacity(gpa, reserve.runs);
+                break :drawn drawn;
+            } else
+                try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
                 const rect = if (curves) try openCurvedClip(scene, gpa, tape, out, clip) else openClip(scene, tape, out, clip);
@@ -2734,7 +2761,7 @@ const StackedGroup = struct {
 
 /// Opens a run of `segment` that moves what it holds by `origin` and cuts
 /// it by `rect`, at the records and children painted so far.
-fn openRun(segment: *Segment, origin: Point, rect: Rect) void {
+pub fn openRun(segment: *Segment, origin: Point, rect: Rect) void {
     segment.clips.appendAssumeCapacity(.{
         .first = @intCast(segment.records.items.len),
         .end = 0,
@@ -2838,7 +2865,7 @@ fn openHeldRun(gpa: Allocator, view: *Segment, held: *Segment, spatial: *Spatial
 /// paints it in its run, and returns a rectangle that holds what it drew, or
 /// null when it drew nothing. An element with a look always has a record,
 /// and its target learns where.
-fn paintOwn(
+pub fn paintOwn(
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -4162,7 +4189,7 @@ fn sampleNearest(records: []Record) void {
 }
 
 /// The smallest rectangle that holds both.
-fn hull(a: Rect, b: Rect) Rect {
+pub fn hull(a: Rect, b: Rect) Rect {
     const x = @min(a.x, b.x);
     const y = @min(a.y, b.y);
     return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
@@ -4466,7 +4493,7 @@ const InlineCursor = struct {
 /// What holds element `n` of `tape` on its lines, for the walk of
 /// `position.plan`, which `paintTape` leaves a tape with a float or an
 /// atomic inline among a paragraph's runs to.
-const LineHolder = union(enum) {
+pub const LineHolder = union(enum) {
     /// No paragraph is around it.
     outside,
     /// A paragraph, as an index into the tape's declared paragraphs: the
@@ -4479,7 +4506,7 @@ const LineHolder = union(enum) {
     none,
 };
 
-fn lineHolderOf(tape: *const Tape, n: usize) LineHolder {
+pub fn lineHolderOf(tape: *const Tape, n: usize) LineHolder {
     const declared = tape.declaredParagraphs();
     if (declared.len == 0) return .outside;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
@@ -5048,7 +5075,7 @@ inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     return clip.rect;
 }
 
-fn hasBorder(widths: geometry.Edges) bool {
+pub fn hasBorder(widths: geometry.Edges) bool {
     return widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0;
 }
 
@@ -6108,13 +6135,26 @@ noinline fn paintSpatial(
     spatial.contexts.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
     if (is_stacked) {
-        try paintStacked(true, true, scene, gpa, system, frame, tape, index, segments);
+        if (tape.columnScratch() != null) try paintBrokenPlanes(scene, gpa, system, frame, tape, index, segments) else try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
     } else {
         try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     }
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
+}
+
+/// `paintStacked` of a tape with planes that lays content out in columns.
+noinline fn paintBrokenPlanes(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    return paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Works out which elements of `tape` that declare something of CSS's 3D

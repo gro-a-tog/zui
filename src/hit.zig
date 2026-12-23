@@ -5,6 +5,7 @@
 //! and a view whose tape changed since its layout is passed over.
 
 const std = @import("std");
+const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
 const position = @import("layout/position.zig");
 const scene = @import("scene.zig");
@@ -134,7 +135,7 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
         const place = if (ranks) |rank| rank[target.node] else target.node;
         if (place == position.none or (own != null and place < best)) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
-        if (contains(rects[target.node], at) or isOnFragment(tape, target.node, at, scale)) {
+        if (isOn(true, tape, target.node, at, scale)) {
             own = @intCast(i);
             best = place;
         }
@@ -208,6 +209,8 @@ const Views = struct {
 /// over them. With `curves`, a clip of the tape may round its padding edge,
 /// and a point past the curve reaches nothing inside the clip.
 fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, comptime curves: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    // The walk that every view without the rest takes.
+    const is_common = !inlined and !hiding and !curves;
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
     const tape = &views.tape[index];
@@ -215,7 +218,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     // tape with neither pays for one test. So does a tape with a paragraph.
     // A view drawn flat inside a plane is hit in the order of its stacking
     // contexts too, but none of its own 3D contexts is drawn.
-    if (!inlined and !hiding and !curves and tape.transforms != null) {
+    if (is_common and tape.transforms != null) {
         if (!is_flat) {
             const segment = views.segment[index];
             if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
@@ -224,7 +227,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         }
         if (visibility.hasHidden(tape)) return findHidden(views, drawn, index, point, wanted, scale);
         if (isStacked(tape)) return findStacked(is_flat, views, drawn, index, point, wanted, scale);
-        if (!is_flat and tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
+        if (!is_flat and (tape.declaredParagraphs().len != 0 or tape.columnScratch() != null)) return findInline(views, drawn, index, point, wanted, scale);
     }
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -239,7 +242,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         if (!targets[i].flags.hasAny(wanted)) continue;
         if (hiding and visibility.isHiddenUnder(tape, targets[i].node, inherited)) continue;
         const at = reacher.reach(curves, targets[i].node) orelse continue;
-        if (contains(rects[targets[i].node], at) or (inlined and isOnFragment(tape, targets[i].node, at, scale))) {
+        if (if (is_common) contains(rects[targets[i].node], at) else isOn(inlined, tape, targets[i].node, at, scale)) {
             own = @intCast(i);
             break;
         }
@@ -290,6 +293,14 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
 noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     if (views.tape[index].hasRoundClip()) return findIn(false, true, false, true, views, drawn, index, point, wanted, scale);
     return findIn(false, true, false, false, views, drawn, index, point, wanted, scale);
+}
+
+/// Whether `point`, in the coordinates of `tape`, is on element `n`, in each
+/// column where the element is broken, and with `inlined`, on each line.
+fn isOn(comptime inlined: bool, tape: *const Tape, n: u32, point: Point, scale: f32) bool {
+    if (contains(tape.nodes.items(.rect)[n], point)) return tape.columnScratch() == null or css_fragments.isOn(tape, n, point, scale);
+    if (!inlined) return false;
+    return if (tape.columnScratch() == null) isOnFragment(tape, n, point, scale) else css_fragments.isOn(tape, n, point, scale);
 }
 
 /// Whether `point`, in the coordinates of `tape`, is on a line that element
@@ -361,7 +372,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
         if (place == position.none or (own != null and place < best)) continue;
         if (has_lifts and scratch.liftOf(ends, target.node) != lift) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
-        if (contains(rects[target.node], at)) {
+        if (isOn(false, tape, target.node, at, scale)) {
             own = @intCast(i);
             best = place;
         }
@@ -1089,6 +1100,32 @@ const Panel = struct {
         ui.close(ui.open(.{ .id = .named("strip"), .width = .{ .fixed = 30 }, .height = .{ .fixed = 100 }, .hover = .{ .background = .rgb(0x444444) } }));
     }
 };
+
+/// A box that takes clicks, 100 tall, in two columns 100 wide and 60 tall.
+const Columned = struct {
+    pub const Props = struct {};
+
+    const lengths: style.Lengths = .{ .columns = .{ .column_count = 2, .column_fill = .auto } };
+
+    pub fn render(_: *Columned, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &lengths });
+        defer ui.close(page);
+        const box = ui.open(.{ .id = .named("broken"), .display = .block, .height = .{ .fixed = 100 }, .clickable = true });
+        defer ui.close(box);
+    }
+};
+
+test "a box that is broken across columns is hit on its fragments and not between them" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Columned, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const key = (try w.find(.{ .id = .named("broken") })).key;
+    const core = &w.window.core;
+    try testing.expectEqual(key, keyAt(core, 50, 50));
+    try testing.expectEqual(key, keyAt(core, 150, 30));
+    try testing.expectEqual(null, keyAt(core, 150, 50));
+    try testing.expectEqual(null, keyAt(core, 50, 70));
+}
 
 test "the element under a point is the innermost one that takes the pointer" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{}, .{ .size = .{ .w = 200, .h = 100 } });

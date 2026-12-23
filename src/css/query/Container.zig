@@ -56,8 +56,8 @@ pub fn containment(contain: Tape.RareLayout.Contain, kind: Kind) Tape.RareLayout
 
 /// The size containment of a value of `contain`: `none`, `strict`,
 /// `content`, or one of `size` and `inline-size` with any of `layout`,
-/// `style` and `paint`. `strict` holds `size`, and zui contains nothing
-/// else that layout reads.
+/// `style` and `paint`. `strict` holds `size`, and `content` holds
+/// `layout` and `paint`.
 pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.RareLayout.Contain {
     var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
     var contain: ?Tape.RareLayout.Contain = null;
@@ -69,7 +69,8 @@ pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.RareLayout.Co
         } else false;
         if (alone) {
             if (count != 0 or words.next() != null or words.is_bad) return null;
-            return if (std.ascii.eqlIgnoreCase(word, "strict")) .size else .none;
+            if (std.ascii.eqlIgnoreCase(word, "none")) return .none;
+            return if (std.ascii.eqlIgnoreCase(word, "strict")) .size else .layout;
         }
         if (std.ascii.eqlIgnoreCase(word, "size") or std.ascii.eqlIgnoreCase(word, "inline-size")) {
             if (contain != null) return null;
@@ -83,7 +84,7 @@ pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.RareLayout.Co
         others[other] = true;
     }
     if (words.is_bad or count == 0) return null;
-    return contain orelse .none;
+    return contain orelse if (others[0] or others[2]) .layout else .none;
 }
 
 /// Whether it is a container that the container condition `wanted` can be
