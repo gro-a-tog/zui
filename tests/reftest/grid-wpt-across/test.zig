@@ -1,6 +1,7 @@
 //! Items that align by baseline across a column (css-align-3 §9.1), a subgrid
 //! whose items and gap are percents (css-grid-2 §9), a float after a forced
-//! break (CSS 2.2 §9.5.1), and the old names of the flexbox properties.
+//! break (CSS 2.2 §9.5.1), an inline box with shares around it (§8.3, §8.4),
+//! and the old names of the flexbox properties.
 
 const zui = @import("zui");
 
@@ -73,6 +74,17 @@ pub fn declare(ui: *zui.Ui) void {
             defer ui.close(wide_3);
             leaf(ui, &.{"bar"});
             leaf(ui, &.{"bar"});
+        }
+        {
+            const shares_3 = ui.openParagraph(.{ .classes = classes(&.{"shares"}) }, .{});
+            defer ui.closeParagraph(shares_3);
+            ui.write("one", .{});
+            {
+                const share_4 = ui.open(.{ .classes = classes(&.{"share"}) });
+                defer ui.close(share_4);
+                ui.write("two", .{});
+            }
+            ui.write("three", .{});
         }
     }
     {

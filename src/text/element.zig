@@ -870,7 +870,7 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
         const kept = &paragraphs.kept.items[p];
         const limit = kept.limitFor(width * scale);
         if (may_shape and kept.limit != limit) {
-            try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
+            try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
             try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
@@ -923,7 +923,7 @@ fn measureParagraph(
     // left `shapeParagraph` out of line, a paragraph that did not change cost
     // about 380 instructions more a frame.
     while (true) {
-        try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale });
+        try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale, limit });
         try @call(.always_inline, layOutParagraph, .{ tape, paragraphs, p, limit, scale, clamped });
         if (paragraphs.firsts.items.len == 0 or !typographic.isLineEndMoved(paragraphs, p, limit)) break;
     }
@@ -1044,7 +1044,9 @@ fn holdsEdgeLine(tape: *const Tape, index: u32, owner: u16, comptime edge: enum 
 }
 
 /// Builds the content of paragraph `p` of `tape` again, unless what it was
-/// built from is as it was.
+/// built from is as it was. The percents of its inline boxes are of `limit`,
+/// its width in device pixels, and of nothing where that is infinite, as it is
+/// while its content sizes it (css-sizing-3 §5.2.1).
 fn shapeParagraph(
     system: anytype,
     gpa: Allocator,
@@ -1052,13 +1054,14 @@ fn shapeParagraph(
     paragraphs: *inline_layout.Scratch,
     p: u32,
     scale: f32,
+    limit: f32,
 ) @TypeOf(system.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     if (kept.is_shaped) {
         var same: Compare = .{ .noted = kept.inputs.items };
         // In line, as LLVM took it before `measureParagraph` asked for a
         // clamp, after which it left it out of line.
-        @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, &same });
+        @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &same });
         if (same.isSame() and (kept.atomics.items.len == 0 or try keepsBaselines(system, gpa, tape, paragraphs, p, scale))) return;
     }
     kept.is_shaped = false;
@@ -1066,10 +1069,10 @@ fn shapeParagraph(
     // Out of line: it runs only when the paragraph changed, and inlined it
     // left the comparison above too few registers, which cost a paragraph
     // that did not change about twenty-five instructions a frame.
-    try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale });
+    try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale, limit });
     kept.inputs.clearRetainingCapacity();
     var note: Note = .{ .gpa = paragraphs.gpa, .inputs = &kept.inputs };
-    @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, &note });
+    @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &note });
     try note.check();
     kept.contents +%= 1;
     kept.is_shaped = true;
@@ -1107,7 +1110,7 @@ noinline fn keepsBaselines(
 /// they change no glyph. A sink declares `update`, as `std.hash.Wyhash` does,
 /// so the same walk notes the inputs once and compares them every render
 /// after, which cost a sixth of hashing every byte.
-fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, sink: anytype) void {
+fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, limit: f32, sink: anytype) void {
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const nodes = tape.nodes.slice();
@@ -1143,9 +1146,8 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
                 sink.update(tape.textBytes(run));
             },
             .box => {
-                const margin = horizontalMargins(tape, @intCast(n));
-                const edges = layouts[n].padding;
-                sinkValue(sink, [6]f32{ edges.top, edges.right, edges.bottom, edges.left, margin[0], margin[1] });
+                const edges = inlineEdges(tape, @intCast(n), layouts[n].padding, scale, limit);
+                sinkValue(sink, [6]f32{ edges.padding.top, edges.padding.right, edges.padding.bottom, edges.padding.left, edges.margin[0], edges.margin[1] });
             },
             .icon => sinkValue(sink, iconSize(layouts[n])),
             .slot => {
@@ -1232,13 +1234,36 @@ fn iconSize(layout: Tape.Layout) geometry.Size {
     return .{ .w = width, .h = height };
 }
 
-/// The left and the right margins element `n` declared in logical pixels.
-/// An inline box takes no room from a margin that is `auto` or a fraction.
-fn horizontalMargins(tape: *const Tape, n: u32) [2]f32 {
+/// What an inline box keeps clear around its content, in logical pixels: its
+/// padding, and its left and right margins.
+const InlineEdges = struct { padding: geometry.Edges, margin: [2]f32 = .{ 0, 0 } };
+
+/// The edges of inline box `n`, whose padding has the lengths `padding`, in a
+/// paragraph `limit` device pixels wide. An `auto` margin takes no room (CSS
+/// 2.2 §10.3.1).
+fn inlineEdges(tape: *const Tape, n: u32, padding: geometry.Edges, scale: f32, limit: f32) InlineEdges {
     const rare_layouts = tape.rare_layouts.items;
-    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .{ 0, 0 };
-    const margin = rare_layouts[found].margin;
-    return .{ fixedLength(margin.left), fixedLength(margin.right) };
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .{ .padding = padding };
+    const margin = &rare_layouts[found].margin;
+    if (rare_layouts[found].lengths != Tape.RareLayout.none or margin.left == .percent or margin.right == .percent) {
+        return inlineShares(tape, &rare_layouts[found], padding, if (std.math.isInf(limit)) 0 else limit / scale);
+    }
+    return .{ .padding = padding, .margin = .{ fixedLength(margin.left), fixedLength(margin.right) } };
+}
+
+/// `inlineEdges` for a box that may have shares of `basis`, the paragraph's
+/// width in logical pixels. Out of line, as few inline boxes have any.
+noinline fn inlineShares(tape: *const Tape, record: *const Tape.RareLayout, padding: geometry.Edges, basis: f32) InlineEdges {
+    const none: style.Lengths = .{};
+    const lengths = tape.lengthsOf(record) orelse &none;
+    var edges: InlineEdges = .{ .padding = padding };
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        @field(edges.padding, side) = @max(@field(padding, side) + @field(lengths.padding, side) * basis, 0);
+    }
+    for (&edges.margin, [_]style.Length{ record.margin.left, record.margin.right }, [_]f32{ lengths.margin.left, lengths.margin.right }) |*edge, margin, offset| {
+        edge.* = if (margin == .percent) margin.percent * basis + offset else fixedLength(margin);
+    }
+    return edges;
 }
 
 fn orderRareLayout(n: u32, flexbox: Tape.RareLayout) std.math.Order {
@@ -1314,7 +1339,8 @@ pub fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
 /// each item. A paragraph with a first line or a first letter has its runs
 /// split by `typographic.splitUnits`. One function for both, since a second
 /// copy kept LLVM from inlining `System.item` into the one every other
-/// paragraph uses.
+/// paragraph uses. The percents of an inline box are of `limit`, as
+/// `inlineEdges` takes them.
 fn buildParagraph(
     system: anytype,
     gpa: Allocator,
@@ -1322,6 +1348,7 @@ fn buildParagraph(
     paragraphs: *inline_layout.Scratch,
     p: u32,
     scale: f32,
+    limit: f32,
 ) @TypeOf(system.*).Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
@@ -1415,13 +1442,13 @@ fn buildParagraph(
                 // 10.1): the line keeps the empty box where it would have
                 // stood, and what is inside it is no run of this paragraph.
                 const is_out = inline_layout.isOutOfFlow(tape, n);
-                const margin: [2]f32 = if (is_out) .{ 0, 0 } else horizontalMargins(tape, n);
+                const own: InlineEdges = if (is_out) .{ .padding = .{} } else inlineEdges(tape, n, layouts[n].padding, scale, limit);
                 made.element = n - first;
                 made.parent = box;
                 made.vertical_align = paragraphs.alignmentOf(n);
-                made.padding = if (is_out) .{} else scaled(layouts[n].padding, scale);
-                made.margin_left = margin[0] * scale;
-                made.margin_right = margin[1] * scale;
+                made.padding = scaled(own.padding, scale);
+                made.margin_left = own.margin[0] * scale;
+                made.margin_right = own.margin[1] * scale;
                 if (is_out) {
                     try kept.outs.append(own_gpa, n - first);
                     floated_end = ends[n];

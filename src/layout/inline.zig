@@ -5077,6 +5077,53 @@ test "a float among a paragraph's runs that changes its size or goes lays the li
     try testing.expectEqual(0, try first_x(&window));
 }
 
+/// A paragraph whose width the test changes, around an inline box whose
+/// margin and padding are shares of it, one of them with a length beside.
+const Shared = struct {
+    pub const Props = struct { width: *const ?f32 };
+
+    pub fn render(_: *Shared, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = if (props.width.*) |width| .{ .fixed = width } else .{ .fit = .{} } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("a", .{});
+        const box = ui.open(.{
+            .margin = .{ .left = .{ .percent = 0.1 } },
+            .lengths = &.{ .margin = .{ .left = 6 }, .padding = .{ .left = 0.2, .right = 0.1 } },
+            .background = blue,
+        });
+        ui.write("b", .{});
+        ui.close(box);
+        ui.write("c", .{});
+    }
+};
+
+test "a percent margin and padding of an inline box are of the paragraph's width, and nothing while its content sizes it (CSS 2.2 §8.3, §8.4, css-sizing-3 §5.2.1)" {
+    var width: ?f32 = 80;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Shared, .{ .width = &width }, .{});
+    defer window.deinit();
+    const Case = struct { width: ?f32, box: f32, b: f32, c: f32, whole: f32 };
+    for ([_]Case{
+        .{ .width = 80, .box = 22, .b = 38, .c = 54, .whole = 80 },
+        .{ .width = 120, .box = 26, .b = 50, .c = 70, .whole = 120 },
+        .{ .width = 80, .box = 22, .b = 38, .c = 54, .whole = 80 },
+        // The letters and the length, and then shares of the 30px they make.
+        .{ .width = null, .box = 17, .b = 23, .c = 34, .whole = 30 },
+    }) |case| {
+        width = case.width;
+        window.invalidate();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(case.b, glyphs[1].x);
+        try testing.expectEqual(case.c, glyphs[2].x);
+        try testing.expectEqual(case.whole, rectsOf(&window)[1].w);
+        try testing.expectEqual(case.box, rectsOf(&window)[4].x);
+    }
+}
+
 /// A line around an inline block of one size whose text the test moves down.
 const Dropping = struct {
     pub const Props = struct { drop: *const f32 };
