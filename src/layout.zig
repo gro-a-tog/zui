@@ -1551,8 +1551,9 @@ fn Pass(
                 // tape with such an element looks for one, and only an element
                 // with a rare layout record is one.
                 const content = if (has_flexbox) try pass.containedOr(axis, i, measured) else measured;
-                padded = content + axis.leading(layout.padding) + axis.trailing(layout.padding);
-                const extent = try pass.extentOf(axis, i, padded);
+                const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
+                padded = content + padding;
+                const extent = try pass.extentOf(axis, i, padding, padded);
                 axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, extent, padded) else extent;
             }
             // What a root that grows or is a percent takes where the space
@@ -1563,14 +1564,14 @@ fn Pass(
         }
 
         /// The extent that the size of element `i` gives it along `axis`, whose
-        /// content and padding are `padded`.
-        inline fn extentOf(pass: anytype, comptime axis: Axis, i: usize, padded: f32) Error!f32 {
+        /// padding is `padding`, and `padded` with its content.
+        inline fn extentOf(pass: anytype, comptime axis: Axis, i: usize, padding: f32, padded: f32) Error!f32 {
             const layout = &pass.columns.layout[i];
             return switch (axis.sizing(layout)) {
                 .fit => |fit| atLeast(atMost(padded, fit.max), fit.min),
                 // Only here does a scroll container's content count, since
                 // the others are no smaller where they scroll.
-                .grow => if (axis.scrolls(layout.scroll)) axis.leading(layout.padding) + axis.trailing(layout.padding) else padded,
+                .grow => if (axis.scrolls(layout.scroll)) padding else padded,
                 .fixed => |length| @max(length, 0),
                 // A share of what the content decides counts as `auto`
                 // (css-sizing-3 §5.2.1). A table takes the least of its
@@ -1589,8 +1590,9 @@ fn Pass(
             const columns = pass.columns;
             const layout = &columns.layout[i];
             const content = try pass.containedOr(axis, i, try pass.tableContent(axis, i));
-            const padded = content + axis.leading(layout.padding) + axis.trailing(layout.padding);
-            const extent = try pass.extentOf(axis, i, padded);
+            const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
+            const padded = content + padding;
+            const extent = try pass.extentOf(axis, i, padding, padded);
             const held = if (columns.flexbox[i] != Tape.RareLayout.none) try pass.heldExtent(axis, i, extent, padded) else extent;
             axis.extent(&columns.rect[i]).* = pass.tableExtent(axis, i, held);
             return padded;
@@ -5507,8 +5509,8 @@ fn runParagraphs(
         kept.box_width = std.math.nan(f32);
         try kept.sizes.resize(paragraphs.gpa, ends[found.node] - found.node - 1);
         @memset(kept.sizes.items, .{});
-        for (found.node + 1..ends[found.node]) |n| {
-            if (kinds[n] != .slot) continue;
+        for (kinds[found.node + 1 .. ends[found.node]], found.node + 1..) |kind, n| {
+            if (kind != .slot) continue;
             kept.sizes.items[n - found.node - 1] = try leafSize(context, @fromBackingInt(@intCast(n)), null);
         }
     }
@@ -6029,16 +6031,19 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
     paragraphs.found.clearRetainingCapacity();
     try paragraphs.before.resize(gpa, nodes.len + 1);
     const before = paragraphs.before.items;
-    var inside_end: u32 = 0;
-    for (0..nodes.len) |i| {
+    var next: u32 = 0;
+    while (next < nodes.len) {
+        const i = next;
+        next += 1;
         before[i] = @intCast(kept.items.len);
-        if (i < inside_end) continue;
-        try kept.append(gpa, @intCast(i));
-        if (kinds[i] != .box or i + 1 >= ends[i] or kinds[i + 1] != .text) continue;
-        const p = paragraphs.paragraphOfAnchor(payloads[i + 1]) orelse continue;
+        try kept.append(gpa, i);
+        if (kinds[i] != .box or next >= ends[i] or kinds[next] != .text) continue;
+        const p = paragraphs.paragraphOfAnchor(payloads[next]) orelse continue;
         if (paragraphs.declared.items[p].key != keys[i]) continue;
-        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p });
-        inside_end = ends[i];
+        try paragraphs.found.append(gpa, .{ .node = i, .paragraph = p });
+        // The copy has nothing of what is inside a paragraph.
+        @memset(before[next..ends[i]], @intCast(kept.items.len));
+        next = ends[i];
     }
     before[nodes.len] = @intCast(kept.items.len);
 
@@ -6427,10 +6432,11 @@ fn placeParagraphs(
         const x = rect.x + padding.left;
         const y = rect.y + padding.top;
         const inside = rects[n + 1 .. ends[n]];
-        for (inside, 0..) |*to, offset| {
-            const placed: geometry.Rect = if (offset < kept.placed.items.len) kept.placed.items[offset] else .{};
-            to.* = .{ .x = x + placed.x, .y = y + placed.y, .w = placed.w, .h = placed.h };
+        const placed = kept.placed.items[0..@min(kept.placed.items.len, inside.len)];
+        for (inside[0..placed.len], placed) |*to, from| {
+            to.* = .{ .x = x + from.x, .y = y + from.y, .w = from.w, .h = from.h };
         }
+        @memset(inside[placed.len..], .{ .x = x, .y = y });
     }
 }
 
