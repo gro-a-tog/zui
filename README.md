@@ -45,10 +45,15 @@ the first frames.
 
 ## Requirements
 
-- Zig master. `build.zig.zon` names the oldest compiler that builds it.
+- zui follows Zig master. This version is tested with 0.18.0-dev.1936
+  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.1936+475c4cee8.tar.xz)),
+  the newest build on ziglang.org on 2026-12-22. Builds from
+  0.18.0-dev.1977 on renamed `std.lang.assert`, so this version does
+  not build with them yet.
 - The development files of Wayland, wayland-protocols, xkbcommon, the
   Vulkan loader, Fontconfig, FreeType and HarfBuzz, and `pkg-config`.
-- With `-Dvideo`, libpipewire-0.3. FFmpeg is built from source.
+- With `-Dvideo`, libpipewire-0.3 from PipeWire 1.4 or newer. FFmpeg is
+  built from source.
 
 The `zui` module is pure Zig and links nothing. Only the `native` backend
 module links the system libraries, so a test or a custom backend needs
