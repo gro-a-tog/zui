@@ -4844,6 +4844,20 @@ fn FloatLeaf(
 /// in the tape itself. A table cell that is a paragraph stays a box, with a
 /// leaf for its lines inside it, so that the table places them in it.
 fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Allocator.Error!void {
+    const has_parts = for (tape.rare_layouts.items) |*record| {
+        if (isTablePart(record.display)) break true;
+    } else false;
+    return if (has_parts) gatherParagraphsOf(true, paragraphs, tape) else gatherParagraphsOf(false, paragraphs, tape);
+}
+
+/// Whether a paragraph of this `display` is a cell or a caption of a table.
+fn isTablePart(display: style.Display) bool {
+    return display == .table_cell or display == .table_caption;
+}
+
+/// `gatherParagraphs` for a tape with parts of a table when `tabled` is true,
+/// and with none otherwise.
+fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch, tape: *const Tape) Allocator.Error!void {
     const gpa = paragraphs.gpa;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -4855,16 +4869,15 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
     paragraphs.found.clearRetainingCapacity();
     try paragraphs.before.resize(gpa, nodes.len + 1);
     const before = paragraphs.before.items;
-    var has_parts = false;
-    for (tape.rare_layouts.items) |record| {
-        if (record.display != .table_cell and record.display != .table_caption) continue;
-        if (!has_parts) @memset(before, 0);
-        has_parts = true;
-        before[record.node] = 1;
+    if (tabled) {
+        @memset(before, 0);
+        for (tape.rare_layouts.items) |*record| {
+            if (isTablePart(record.display)) before[record.node] = 1;
+        }
     }
     var inside_end: u32 = 0;
     for (0..nodes.len) |i| {
-        const is_part = has_parts and before[i] == 1;
+        const is_part = tabled and before[i] == 1;
         before[i] = @intCast(kept.items.len);
         if (i < inside_end) continue;
         try kept.append(gpa, @intCast(i));
@@ -4889,13 +4902,13 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         element.parent = before[element.parent];
         if (next_found < paragraphs.found.items.len and paragraphs.found.items[next_found].node == n) {
             const at: u32 = @intCast(copy.nodes.len);
-            if (paragraphs.found.items[next_found].is_table_part and at == before[n]) {
+            if (tabled and paragraphs.found.items[next_found].is_table_part and at == before[n]) {
                 copy.nodes.appendAssumeCapacity(element);
                 continue;
             }
             // A leaf of the passes, which `ParagraphLeaf` hands to the anchor.
             element.kind = .text;
-            if (at != before[n]) {
+            if (tabled and at != before[n]) {
                 element.parent = before[n];
                 element.layout.width = .{ .fit = .{} };
                 element.layout.height = .{ .fit = .{} };
