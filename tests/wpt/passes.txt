@@ -8557,6 +8557,8 @@ css/css-tables/tentative/section-no-tbody-percent-distribution.html
 css/css-tables/th-text-align.html
 css/css-tables/visibility-collapse-border-spacing-001.html
 css/css-tables/visibility-collapse-border-spacing-002.html
+css/css-tables/visibility-collapse-colspan-003.html
+css/css-tables/visibility-collapse-rowspan-005.html
 css/css-tables/visibility-hidden-collapsed-borders.html
 css/css-tables/whitespace-001.html
 css/css-tables/zero-rowspan-001.html

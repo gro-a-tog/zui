@@ -9,9 +9,10 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 }
 </style>
 <style id="sheet">
-/* A cell shows nothing where every column or every row it spans collapses
-   (CSS 2.2 §17.5.5). WebKit collapses no column, so this page draws the
-   tables that are left and leaves out what zui's side collapses. */
+/* A cell shows nothing where every column or every row it spans collapses,
+   and one that spans a collapsed column beside others cuts what it holds at
+   its box (CSS 2.2 §17.5.5). WebKit collapses no column, so this page draws
+   the tables that are left and leaves out what zui's side collapses. */
 .page { padding: 10px; gap: 10px }
 .table { display: table; border-spacing: 4px; background-color: #e2e8f0 }
 .joined { border-collapse: collapse }
@@ -21,6 +22,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .cell { display: table-cell; padding: 3px; background-color: #ffffff }
 .box { height: 12px; background-color: #6366f1 }
 .w20 { width: 20px } .w30 { width: 30px } .w90 { width: 90px }
+.cut { width: 63px; margin-right: -3px }
 .red { background-color: #ff0000 }
 .gone { visibility: collapse }
 .seen { visibility: visible }
@@ -28,4 +30,5 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <div class="page">
 <div class="table"><div class="row"><div class="cell"><div class="box w30"></div></div><div class="cell"><div class="box w20"></div></div></div><div class="row"><div class="cell"><div class="box w20"></div></div><div class="cell"><div class="box w20"></div></div></div></div>
 <div class="table joined"><div class="row"><div class="cell"><div class="box w30"></div></div><div class="cell"><div class="box w20"></div></div></div><div class="row"><div class="cell"><div class="box w20"></div></div><div class="cell"><div class="box w20"></div></div></div></div>
+<table class="table"><tr class="row"><td class="cell"><div class="box w30"></div></td><td class="cell"><div class="box w20"></div></td></tr><tr class="row"><td class="cell" colspan="2"><div class="box cut"></div></td></tr></table>
 </div>

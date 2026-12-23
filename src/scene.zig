@@ -2513,12 +2513,17 @@ fn paintStacked(
             .borders => try paintBorders(gpa, tape, out, step.index, step.alpha),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
+                if (position.cutCellOf(clip)) |cell| break :drawn openCut(tape, out, &scratch.pending, cell);
                 const rect = if (curves) try openCurvedClip(scene, gpa, tape, out, clip) else openClip(scene, tape, out, clip);
                 out.stacking.sources.appendAssumeCapacity(clip);
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len - 1));
                 break :drawn rect;
             },
             .copy => drawn: {
+                if (position.cutCellOf(step.index)) |cell| {
+                    _ = openCut(tape, out, &scratch.pending, cell);
+                    break :drawn null;
+                }
                 const rect = measureClip(scene, tape, step.index);
                 const placed = tape.clips.items[step.index].placed(scene.scale);
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
@@ -2877,7 +2882,7 @@ const StackedGroup = struct {
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
             .own, .borders => step.index,
-            .copy => tape.clips.items[step.index].node,
+            .copy => position.cutCellOf(step.index) orelse tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
             // A lift's segment, the top layer and what is handed on stand
@@ -2906,6 +2911,16 @@ fn openRun(segment: *Segment, origin: Point, rect: Rect) void {
         .origin = origin,
         .rect = rect,
     });
+}
+
+/// Opens the run of cell `cell`, which cuts what it holds at its box and
+/// scrolls nothing, and returns that box.
+fn openCut(tape: *const Tape, out: *Segment, pending: *std.ArrayList(u32), cell: u32) Rect {
+    const rect = tape.nodes.items(.rect)[cell];
+    pending.appendAssumeCapacity(@intCast(out.clips.items.len));
+    openRun(out, .{}, rect);
+    out.stacking.sources.appendAssumeCapacity(position.none);
+    return rect;
 }
 
 /// Marks an index in `position.Scratch.pending` as a run of the plane
@@ -2942,12 +2957,14 @@ fn paintHeldStep(
         .borders => _ = try paintBorders(gpa, tape, held, step.index, step.alpha),
         .open => {
             const clip = scratch.clip_of.items[step.index];
+            if (position.cutCellOf(clip)) |cell| return openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[cell], position.none, false);
             const rect = measureClip(scene, tape, clip);
             const placed = tape.clips.items[clip].placed(scene.scale);
             const is_slot = tape.nodes.items(.kind)[step.index] == .slot;
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, clip, is_slot);
         },
         .copy => {
+            if (position.cutCellOf(step.index)) |cell| return openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[cell], position.none, false);
             const rect = measureClip(scene, tape, step.index);
             const placed = tape.clips.items[step.index].placed(scene.scale);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, step.index, false);

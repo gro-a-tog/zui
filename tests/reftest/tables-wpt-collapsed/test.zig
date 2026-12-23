@@ -32,12 +32,16 @@ fn line(ui: *zui.Ui, comptime names: []const []const u8, comptime boxes: []const
     }
 }
 
-fn table(ui: *zui.Ui, comptime names: []const []const u8) void {
-    const grid = open(ui, names);
-    defer ui.close(grid);
+fn columns(ui: *zui.Ui) void {
     leaf(ui, &.{"column"});
     leaf(ui, &.{ "column", "gone" });
     leaf(ui, &.{"column"});
+}
+
+fn table(ui: *zui.Ui, comptime names: []const []const u8) void {
+    const grid = open(ui, names);
+    defer ui.close(grid);
+    columns(ui);
     line(ui, &.{"row"}, &.{ &.{ "box", "w30" }, &.{ "box", "w90", "red" }, &.{ "box", "w20" } });
     line(ui, &.{ "row", "gone" }, &.{&.{ "box", "w20", "red", "seen" }});
     line(ui, &.{"row"}, &.{ &.{ "box", "w20" }, &.{ "box", "w90", "red" }, &.{ "box", "w20" } });
@@ -48,4 +52,15 @@ pub fn declare(ui: *zui.Ui) void {
     defer ui.close(page);
     table(ui, &.{"table"});
     table(ui, &.{ "table", "joined" });
+    {
+        const grid = open(ui, &.{"table"});
+        defer ui.close(grid);
+        columns(ui);
+        line(ui, &.{"row"}, &.{ &.{ "box", "w30" }, &.{ "box", "w90", "red" }, &.{ "box", "w20" } });
+        const row = open(ui, &.{"row"});
+        defer ui.close(row);
+        const cell = ui.open(.{ .classes = classes(&.{"cell"}), .column_span = 3 });
+        defer ui.close(cell);
+        leaf(ui, &.{ "box", "w90" });
+    }
 }
