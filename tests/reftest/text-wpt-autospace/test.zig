@@ -29,11 +29,11 @@ pub fn declare(ui: *zui.Ui) void {
     {
         const p = ui.openParagraph(.{ .classes = classes(&.{"line"}) }, .{});
         defer ui.closeParagraph(p);
-        ui.write("国 A国", .{});
+        ui.write("国A国", .{});
         {
             const span = ui.open(.{ .classes = classes(&.{"tint"}) });
             defer ui.close(span);
-            ui.write("Bcd国", .{});
+            ui.write("国Bcd国", .{});
         }
         ui.write("国12国", .{});
     }

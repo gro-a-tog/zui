@@ -114,6 +114,9 @@ pub const Plan = struct {
     /// Whether its `::before` or its `::after` is a block in its flow, as the
     /// cascade said.
     has_block_part: []bool,
+    /// Whether one of them is on a line, which makes a paragraph of an
+    /// element that holds nothing else.
+    has_inline_part: []bool,
     /// Whether it has a margin, a border or padding on its left or its right,
     /// as the cascade said when it first styled it.
     has_edges: []bool,
@@ -140,6 +143,8 @@ pub const Plan = struct {
         @memset(collapses, .collapse);
         const has_block_part = try arena.alloc(bool, n);
         @memset(has_block_part, false);
+        const has_inline_part = try arena.alloc(bool, n);
+        @memset(has_inline_part, false);
         const has_edges = try arena.alloc(bool, n);
         @memset(has_edges, false);
         const is_decorating = try arena.alloc(bool, n);
@@ -156,7 +161,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -178,9 +183,10 @@ pub const Plan = struct {
             const collapse = collapseOf(core, tape_node);
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
-            const has_block_part = try hasBlockPart(arena, core, tape_node);
-            if (has_block_part != plan.has_block_part[i]) is_changed = true;
-            plan.has_block_part[i] = has_block_part;
+            const parts = try partsOf(arena, core, tape_node);
+            if (parts.has_block != plan.has_block_part[i] or parts.has_inline != plan.has_inline_part[i]) is_changed = true;
+            plan.has_block_part[i] = parts.has_block;
+            plan.has_inline_part[i] = parts.has_inline;
         }
         // An inline box that holds a block was declared as a box, and is
         // declared again as none now that the cascade has said it is one
@@ -226,9 +232,16 @@ pub const Plan = struct {
     }
 };
 
-/// Whether the box of `::before` or of `::after` that the cascade of `core`'s
-/// last frame made for the element at `tape_node` is a block in its flow.
-fn hasBlockPart(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error!bool {
+/// The boxes of `::before` and `::after` in the flow of one element.
+const Parts = struct {
+    has_block: bool = false,
+    has_inline: bool = false,
+};
+
+/// Which boxes of `::before` and of `::after` the cascade of `core`'s last
+/// frame made for the element at `tape_node`.
+fn partsOf(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error!Parts {
+    var parts: Parts = .{};
     const tape = &core.views.items(.tape)[0];
     for (Tape.generatedBoxes(tape.nodes.slice(), tape_node), 0..) |made, kind| {
         const node = made orelse continue;
@@ -236,9 +249,14 @@ fn hasBlockPart(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error
         const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = node });
         const position: style.Position = if (computed.placement) |placement| placement.position else .static;
         const display: Display = .of(computed.display, computed.float, position);
-        if (display.outer == .block and !display.is_out_of_flow) return true;
+        if (display.is_out_of_flow) continue;
+        switch (display.outer) {
+            .block => parts.has_block = true,
+            .inline_box, .atomic => parts.has_inline = true,
+            .none, .contents => {},
+        }
     }
-    return false;
+    return parts;
 }
 
 /// Whether a box of the style `computed` keeps a line that holds nothing else
@@ -534,7 +552,7 @@ const Walk = struct {
     /// inline, and otherwise its blocks with a paragraph around each run of
     /// inline content.
     fn flow(walk: *Walk, node: Document.Index) void {
-        var has_inline = false;
+        var has_inline = walk.plan.has_inline_part[node];
         var has_block = walk.plan.has_block_part[node];
         var children = walk.document.children(node);
         while (children.next()) |child| switch (walk.classOf(child)) {

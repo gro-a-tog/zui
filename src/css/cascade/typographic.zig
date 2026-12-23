@@ -45,9 +45,6 @@ const Block = struct {
     node: u32,
     /// One past its last element.
     end: u32,
-    /// What it hands down, which tells what a paragraph inside it sets
-    /// itself.
-    around: style.Inherited.Resolved,
     styled: Styled,
 };
 
@@ -105,6 +102,7 @@ fn changeOf(a: inline_layout.Firsts, b: inline_layout.Firsts) inherit.Change {
         other.look.color = letter.look.color;
         other.background = letter.background;
         other.border_color = letter.border_color;
+        other.opacity = letter.opacity;
         if (!std.meta.eql(letter, other)) return .layout;
     }
     return .paint;
@@ -135,7 +133,7 @@ pub fn styleElement(
     const around = core.groups.get(groups[node]);
     const own = try styleOf(styles, core, element, around, customs);
     if (!is_paragraph) {
-        if (!own.isEmpty()) try scratch.open.append(core.gpa, .{ .node = node, .end = ends[node], .around = around, .styled = own });
+        if (!own.isEmpty()) try scratch.open.append(core.gpa, .{ .node = node, .end = ends[node], .styled = own });
         return own.follows;
     }
     var line: ?inline_layout.FirstLine = null;
@@ -144,11 +142,17 @@ pub fn styleElement(
     // paragraph's.
     for (scratch.open.items) |block| {
         if (!reachesFirst(tape, block.node, node)) continue;
-        if (block.styled.line) |handed| line = over(line, sinceBlock(handed, block.around, around));
+        if (block.styled.line) |handed| line = over(line, handed);
         if (block.styled.letter) |handed| letter = handed;
     }
     if (own.line) |mine| line = over(line, mine);
-    if (own.letter) |mine| letter = mine;
+    if (own.letter) |mine| {
+        // The paragraph's own is inside those of the blocks around
+        // (css-pseudo-4 §2.2.3).
+        const outer = if (letter) |handed| handed.look else inline_layout.FirstLook{};
+        letter = mine;
+        letter.?.look = outer.with(mine.look);
+    }
     if (line == null and letter == null) return own.follows;
     const list = &paragraphs.?.firsts;
     try list.append(paragraphs.?.gpa, .{ .node = node, .line = line, .letter = letter });
@@ -172,24 +176,6 @@ pub fn isReached(styles: *Styles, core: *const Core, tape: *const Tape, element:
     return false;
 }
 
-/// The first line of a block, `handed`, as it reaches a paragraph inside
-/// the block: a value the paragraph hands down itself, where the block's
-/// `block` differs from the paragraph's `paragraph`, stands over it.
-fn sinceBlock(handed: inline_layout.FirstLine, block: style.Inherited.Resolved, paragraph: style.Inherited.Resolved) inline_layout.FirstLine {
-    var line = handed;
-    if (block.size != paragraph.size) line.look.size = null;
-    if (block.font.weight != paragraph.font.weight) line.look.weight = null;
-    if (block.line_height != paragraph.line_height) line.look.line_height = null;
-    if (!std.meta.eql(block.color, paragraph.color)) line.look.color = null;
-    if (block.font.family != paragraph.font.family) line.look.family = null;
-    if (block.spacing != paragraph.spacing) {
-        line.look.letter_spacing = null;
-        line.look.word_spacing = null;
-        line.look.text_transform = null;
-    }
-    return line;
-}
-
 /// `inner` over `outer`: the font and color it sets, and its background
 /// where it paints one.
 fn over(outer: ?inline_layout.FirstLine, inner: inline_layout.FirstLine) inline_layout.FirstLine {
@@ -203,30 +189,39 @@ fn over(outer: ?inline_layout.FirstLine, inner: inline_layout.FirstLine) inline_
 /// Whether the first formatted line of block `block` of `tape` is that of
 /// paragraph `paragraph` inside it: each element from the block down to
 /// the paragraph is the first child in the flow of the one around it, and
-/// each between them is a block container (css-pseudo-4 §2.1.1).
+/// each between them is a block container in its flow (css-pseudo-4 §2.1.1).
+/// A block that a line holds is one of its own, and stands in a paragraph.
 fn reachesFirst(tape: *const Tape, block: u32, paragraph: u32) bool {
     const parents = tape.nodes.items(.parent);
+    const paragraphs = tape.paragraphScratch().?;
     var at = paragraph;
     while (at != block) {
         const parent = parents[at];
         if (parent == at or !isFirstInFlow(tape, parent, at)) return false;
-        if (parent != block and !isBlockContainer(tape, parent)) return false;
+        if (parent != block and (!isBlockContainer(tape, parent) or paragraphs.paragraphOfNode(parent) != null)) return false;
         at = parent;
     }
     return true;
 }
 
-/// Whether every child of `parent` before `child` makes no box or is out of
-/// its flow.
+/// Whether `child` is in the flow of `parent`, and every child before it
+/// makes no box, is out of the flow or is the marker.
 fn isFirstInFlow(tape: *const Tape, parent: u32, child: u32) bool {
-    const ends = tape.nodes.items(.end);
+    if (isPassed(tape, child)) return false;
+    const nodes = tape.nodes.slice();
     var at = parent + 1;
-    while (at < child) : (at = ends[at]) {
-        const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout);
-        const is_passed = if (found) |i| tape.rare_layouts.items[i].display == .none or tape.rare_layouts.items[i].float != .none else false;
-        if (!is_passed and !inline_layout.isOutOfFlow(tape, at)) return false;
+    while (at < child) : (at = nodes.items(.end)[at]) {
+        if (!isPassed(tape, at) and Tape.generatedOf(nodes, at) != .marker) return false;
     }
     return true;
+}
+
+/// Whether element `n` of `tape` makes no box or is out of the flow of its
+/// parent.
+fn isPassed(tape: *const Tape, n: u32) bool {
+    if (inline_layout.isOutOfFlow(tape, n)) return true;
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
+    return tape.rare_layouts.items[found].display == .none or tape.rare_layouts.items[found].float != .none;
 }
 
 /// Whether element `n` of `tape` lays its children out as blocks.
@@ -274,6 +269,8 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
             },
             .float = computed.float,
             .vertical_align = computed.vertical_align,
+            .opacity = computed.opacity,
+            .has_digraph = Style.Spacing.languageOf(core, element) == .dutch,
         };
     }
     return styled;

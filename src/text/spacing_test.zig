@@ -128,6 +128,34 @@ test "the room beside an ideograph crosses the edge of an inline box, and stays 
     }, corners);
 }
 
+test "the string of text-overflow takes the room of an ideograph beside a letter" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        const spacing: style.TextSpacing = .{
+            .autospace = .normal,
+            .autospace_size = 0.5,
+            .overflow_strings = &.{ .left = .clip, .right = .of("国") },
+            .wrapping = .{ .overflow = .strings },
+        };
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .{ .fixed = 36 } });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.styleText(.{ .size = 16, .spacing = &spacing });
+            ui.write("aaaaaaaa", .{});
+        }
+    };
+    var window = try open(Page);
+    defer window.deinit();
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    // Three letters, the room of 4 and the string fill the 36.
+    try testing.expectEqualSlices([2]f32, &.{ .{ 0, 0 }, .{ 8, 0 }, .{ 16, 0 }, .{ 28, 0 } }, corners);
+}
+
 test "a tab advances to the next stop of its tab size" {
     // Stops four spaces of 8 apart: the tab after "a" goes on to 32.
     var window = try open(Spaced(200, "a\tb", .{ .tab_size = .{ .amount = 4 } }, false));

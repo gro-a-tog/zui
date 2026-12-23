@@ -1506,7 +1506,7 @@ fn buildParagraph(
         var item_end = unit.text_end;
         while (end < shaped.units.items.len and canJoin(tape, shaped, edges.items, opportunities.items, first, end)) : (end += 1) {
             // Two parts of one run in two looks shape apart.
-            if (shaped.units.items[end].pseudo != unit.pseudo) break;
+            if (shaped.units.items[end].pseudo != unit.pseudo and !try typographic.joinsLetter(system, gpa, tape, declared, firsts.?, shaped, end, scale)) break;
             item_end = shaped.units.items[end].text_end;
         }
         if (item_end > unit.text_start) {
@@ -1543,6 +1543,8 @@ fn buildParagraph(
     try builder.finish(own_gpa);
     if (!shaped.tailored.isNone()) markBreaks(paragraphs.opportunities.items, shaped);
     if (firsts) |given| typographic.forceLineEnd(shaped, typographic.lineEnd(kept, given));
+    kept.lines.first_boxes.clearRetainingCapacity();
+    if (firsts) |given| try typographic.sizeBoxes(system, gpa, tape, paragraphs, p, given, scale);
     shaped.boxes.items[0].end = @intCast(shaped.glyphs.items.len);
     shaped.boxes.items[0].end_x = builder.pen;
     if (byte_levels.len != 0) {
@@ -1912,6 +1914,9 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
         .ellipsis => marks.ellipsis,
         .string => |string| try marks.append(paragraphs.gpa, try system.shapeString(gpa, string, anchor.font, px, direction)),
     };
+    if (overflow == .string and autospace.isOn(tape)) {
+        marks.overflow_room = try .of(system, gpa, overflow.string, value.autospaceIn(), value.autospace_size, anchor.font, px);
+    }
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
         const glyphs = if (value.hyphenation.character.slice()) |string|
             (if (string.len == 0) wrap.Ellipsis.empty else try markGlyphs(system, gpa, anchor.font, px, string, string))
@@ -2170,9 +2175,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
         kept.lines.is_rare = kept.shaped.fallbacks.items.len != 0;
     }
     // Content with a break after a solidus takes the rare path, whose
-    // cutters rank it below the others.
+    // cutters rank it below the others, and so does a first line whose look
+    // changes the metrics of its boxes.
     kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
-    if (kept.lines.has_after_solidus) kept.lines.is_rare = true;
+    if (kept.lines.has_after_solidus or kept.lines.first_boxes.items.len != 0) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();
@@ -2229,6 +2235,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.hyphen_width = kept.marks.widthOf(.hyphen);
     kept.lines.ellipsis_width = kept.marks.widthOf(.ellipsis);
     kept.lines.overflow_width = kept.marks.widthOf(.overflow);
+    kept.lines.overflow_room = kept.marks.overflow_room;
     kept.lines.is_phantom = kept.shaped.is_phantom;
     kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone() or kept.shaped.is_phantom;
 }

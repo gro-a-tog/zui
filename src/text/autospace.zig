@@ -302,6 +302,40 @@ pub noinline fn roomsOf(system: anytype, gpa: Allocator, bytes: []const u8, auto
     return try .of(system, gpa, autospace, size, font, px);
 }
 
+/// The room before the string that a line ends in where its content does not
+/// fit, by the class of the character it stands beside.
+pub const BeforeString = struct {
+    letter: f32 = 0,
+    numeral: f32 = 0,
+    ideograph: f32 = 0,
+
+    pub const none: BeforeString = .{};
+
+    /// The rooms before `string` in `font` at `px` device pixels, under
+    /// `autospace` and its `size`.
+    pub fn of(system: anytype, gpa: Allocator, string: []const u8, autospace: Autospace, size: f32, font: text.Font, px: f32) @TypeOf(system.*).Error!BeforeString {
+        if (string.len == 0) return .none;
+        const class: Class = .of(utf8.decodeFirst(string).value);
+        const has_alpha = autospace.alpha and (class == .ideograph or class == .letter);
+        const has_numeric = autospace.numeric and (class == .ideograph or class == .numeral);
+        if (!has_alpha and !has_numeric) return .none;
+        const room = size * try element.advanceOf(system, gpa, "水", font, px);
+        if (class != .ideograph) return .{ .ideograph = room };
+        return .{ .letter = if (has_alpha) room else 0, .numeral = if (has_numeric) room else 0 };
+    }
+
+    /// The room after `cluster`, the last one the line shows.
+    pub fn after(before: BeforeString, cluster: []const u8) f32 {
+        if (cluster.len == 0) return 0;
+        return switch (Class.of(utf8.decodeFirst(cluster).value)) {
+            .letter => before.letter,
+            .numeral => before.numeral,
+            .ideograph => before.ideograph,
+            .space, .other => 0,
+        };
+    }
+};
+
 /// Opens `rooms` between the glyphs of a text of its own, where `autospace`
 /// asks for them. The advance of the glyph before each takes its room, since a
 /// line in two directions is laid out by the advances.

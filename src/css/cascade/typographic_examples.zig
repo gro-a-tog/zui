@@ -132,6 +132,44 @@ test "a block hands its first line past a hidden box and a float, and past no bo
     }
 }
 
+/// A block whose paragraph sets its own color, in a language, and then one in
+/// a box that a line holds.
+const Nested = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Nested, ui: *Ui, _: Props) !void {
+        const block = ui.open(.{ .classes = outer, .attributes = &.{.{ .name = .named("lang"), .value = "nl-BE" }} });
+        defer ui.close(block);
+        const p = ui.openParagraph(.{ .classes = lead }, .{});
+        defer ui.closeParagraph(p);
+        const atomic = ui.open(.{ .display = .inline_block });
+        defer ui.close(atomic);
+        const inner = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("ijs", .{});
+    }
+};
+
+test "the first line of a block is inside its paragraph, whose own values it goes over, and inside no box on that line (css-pseudo-4 §2.1.3, §2.2.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Nested, .{}, .{ .sheet =
+        \\.outer { display: block }
+        \\.outer::first-line { color: #ff0000 }
+        \\.outer::first-letter { background-color: #00ff00; font-weight: bold }
+        \\.lead { color: #0000ff }
+        \\.lead::first-letter { font-size: 40px }
+    , .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    const firsts = firstsOf(&window);
+    try testing.expectEqual(1, firsts.len);
+    try testing.expectEqual(Color.rgb(0xff0000), firsts[0].line.?.look.color.?);
+    // The letter of the paragraph is inside the block's, and inherits its font.
+    const letter = firsts[0].letter.?;
+    try testing.expectEqual(.bold, letter.look.weight.?);
+    try testing.expectEqual(40, letter.look.size.?);
+    try testing.expect(letter.has_digraph);
+}
+
 test "a hover on a block's first line restyles it with no body, and a sheet without the pseudo-elements leaves none" {
     var window = try open(
         \\.lead::first-line { color: #ff0000 }

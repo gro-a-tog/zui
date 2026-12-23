@@ -244,6 +244,10 @@ pub const FirstLetter = struct {
     margin: geometry.Edges = .{},
     float: style.Float = .none,
     vertical_align: VerticalAlign = .baseline,
+    opacity: f32 = 1,
+    /// Whether the letters I and J are one letter, as in Dutch
+    /// (css-pseudo-4 §2.2.1).
+    has_digraph: bool = false,
 
     /// Whether it paints a box behind its letter.
     pub fn hasBox(letter: FirstLetter) bool {
@@ -672,6 +676,10 @@ pub const Lines = struct {
     /// The room that `text-autospace` opens between the glyphs, in the order
     /// of the text, which `text/element.zig` finds as it builds the content.
     gaps: std.ArrayList(autospace.Gap) = .empty,
+    /// The boxes of the content with their metrics in the look of a first
+    /// line that changes them, or none, which `text/typographic.zig` sets.
+    /// The paragraph then takes the rare path.
+    first_boxes: std.ArrayList(Box) = .empty,
     /// The margin box of each float the paragraph declares among its runs,
     /// in device pixels, in the order of their units, which layout sets
     /// before it asks for the paragraph's size, and where `layOut` placed
@@ -695,6 +703,9 @@ pub const Lines = struct {
     hyphen_width: f32 = 0,
     ellipsis_width: f32 = 0,
     overflow_width: f32 = 0,
+    /// The room before the string of `text-overflow` beside each class of
+    /// character, which `text-autospace` opens.
+    overflow_room: autospace.BeforeString = .none,
     /// The glyphs that the mark of a line in two directions takes the place of,
     /// in rising order.
     hidden: std.ArrayList(u32) = .empty,
@@ -756,6 +767,7 @@ pub const Lines = struct {
         lines.row_ranks.deinit(gpa);
         lines.row_gaps.deinit(gpa);
         lines.gaps.deinit(gpa);
+        lines.first_boxes.deinit(gpa);
         lines.float_sizes.deinit(gpa);
         lines.own.deinit(gpa);
         lines.areas.deinit(gpa);
@@ -816,10 +828,29 @@ pub const Lines = struct {
         } else {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
+        if (lines.first_boxes.items.len != 0) lines.fitFirst(content.boxes);
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) {
             for (lines.lines.items) |*line| line.height = 0;
             lines.size.h = if (lines.is_asked) 0 else @max(0, float.lowest(lines.own.items));
+        }
+    }
+
+    /// Fits the fragments of `boxes` on the first line, which `place` made
+    /// from the boxes' own metrics, to their metrics in its look.
+    noinline fn fitFirst(lines: *Lines, boxes: []const Box) void {
+        const end = lines.lines.items[0].end;
+        var last: u32 = 0;
+        for (lines.fragments.items) |*fragment| {
+            const b = fragment.box;
+            // The fragments of a line go by their boxes, and a box that
+            // starts on another line has none here.
+            if (b <= last or boxes[b].first > end) return;
+            last = b;
+            const in_look = lines.first_boxes.items[b];
+            fragment.rect.y += boxes[b].ascent - in_look.ascent;
+            fragment.rect.h += in_look.ascent + in_look.descent - boxes[b].ascent - boxes[b].descent;
+            lines.box_rects.items[b] = fragment.rect;
         }
     }
 
@@ -997,8 +1028,24 @@ pub const Lines = struct {
             if (level != base) return lines.hidePastEnd(gpa, content, line, room);
         }
         var at = clusterEnd(content, line.*, room);
+        var beside = lines.roomBeforeOverflow(content, line.first, at.glyph);
+        if (beside != 0) {
+            at = clusterEnd(content, line.*, room - beside);
+            beside = lines.roomBeforeOverflow(content, line.first, at.glyph);
+        }
         if (at.glyph == line.first and line.end > line.first) at = firstClusterEnd(content, line.*);
         lines.endAt(content, line, at, .overflow);
+        line.width += beside;
+    }
+
+    /// The room that `text-autospace` opens between glyph `end` of a line that
+    /// starts at glyph `first`, where the line's content ends, and the string
+    /// after it.
+    fn roomBeforeOverflow(lines: *const Lines, content: Content, first: u32, end: u32) f32 {
+        if (std.meta.eql(lines.overflow_room, .none) or end == first) return 0;
+        const cluster = content.glyphs[end - 1].cluster;
+        const after = if (end < content.glyphs.len) content.glyphs[end].cluster else content.text.len;
+        return if (after > cluster) lines.overflow_room.after(content.text[cluster..after]) else 0;
     }
 
     /// Fills `row_order` with the glyphs of `line` in visual order, by rules L1
@@ -1337,11 +1384,11 @@ pub const Lines = struct {
 
     /// Sets the height and the baseline of `line` from the boxes on it, as
     /// CSS 2.2 §10.8.1 stacks them. `on` holds every unit on the line. A
-    /// line `grows_to_fallbacks` grows to the stretches of `content` that a
-    /// fallback face drew, which only the paths a paragraph with them
-    /// takes look at.
-    fn stack(lines: *Lines, content: Content, line: *Line, is_last: bool, on: OnLine, comptime grows_to_fallbacks: bool) void {
-        const boxes = content.boxes;
+    /// line that `is_rare` grows to the stretches of `content` that a
+    /// fallback face drew, and the first one takes `first_boxes`, which only
+    /// the paths a paragraph with either takes look at.
+    fn stack(lines: *Lines, content: Content, line: *Line, is_last: bool, on: OnLine, comptime is_rare: bool) void {
+        const boxes = if (is_rare and line.first == 0 and lines.first_boxes.items.len != 0) lines.first_boxes.items else content.boxes;
         const units = content.units[on.first..on.end];
         const shifts = lines.shifts.items;
         const roots = lines.roots.items;
@@ -1403,7 +1450,7 @@ pub const Lines = struct {
             }
             grow(&extents[roots[at]], shifts[at] - unit.ascent, shifts[at] - unit.ascent + unit.height);
         }
-        if (grows_to_fallbacks) for (content.fallbacks) |fallback| {
+        if (is_rare) for (content.fallbacks) |fallback| {
             if (!touches(fallback.first, fallback.end, line.*)) continue;
             grow(&extents[roots[fallback.box]], shifts[fallback.box] + fallback.bounds[0], shifts[fallback.box] + fallback.bounds[1]);
         };
@@ -2816,6 +2863,8 @@ pub const Marks = struct {
     hyphen: ?Mark = null,
     ellipsis: ?Mark = null,
     overflow: ?Mark = null,
+    /// The room before `overflow` where it is a string.
+    overflow_room: autospace.BeforeString = .none,
 
     pub const empty: Marks = .{};
 
