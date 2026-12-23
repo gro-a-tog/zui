@@ -21,12 +21,14 @@ pub fn fraction(elapsed: Duration, whole: Duration) f32 {
     return @floatCast(nanosecondsOf(elapsed) / nanosecondsOf(whole));
 }
 
-/// The nanoseconds of `duration`. A count that 64 bits hold, which is 292
-/// years, is converted from those, since converting the 96 bits of a
-/// `Duration` calls a function that takes forty instructions.
+/// The nanoseconds of `duration`, converted by halves, since a conversion of
+/// the 96 bits of a `Duration` calls a function that takes forty instructions.
 fn nanosecondsOf(duration: Duration) f64 {
-    const count = std.math.cast(i64, duration.nanoseconds) orelse return @floatFromInt(duration.nanoseconds);
-    return @floatFromInt(count);
+    const count = @abs(duration.nanoseconds);
+    const high: f64 = @floatFromInt(@as(u32, @truncate(count >> 64)));
+    const low: f64 = @floatFromInt(@as(u64, @truncate(count)));
+    const sum = high * 0x1p64 + low;
+    return if (duration.nanoseconds < 0) -sum else sum;
 }
 
 test toSeconds {
@@ -42,6 +44,7 @@ test fromSeconds {
 
 test fraction {
     try std.testing.expectEqual(@as(f32, 0.5), fraction(.fromMilliseconds(100), .fromMilliseconds(200)));
+    try std.testing.expectEqual(@as(f32, -0.5), fraction(.fromNanoseconds(-5), .fromNanoseconds(10)));
     // 64 bits hold neither of these.
     try std.testing.expectEqual(@as(f32, -0.5), fraction(.fromSeconds(-1 << 40), .fromSeconds(1 << 41)));
 }
