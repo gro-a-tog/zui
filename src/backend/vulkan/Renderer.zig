@@ -2584,6 +2584,11 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
     for (frame.plan.runs.items[group.first_run..group.end_run], group.first_run..) |run, run_index| {
         if (run.owner != index) continue;
         if (run.part == .nested) {
+            if (frame.plan.draws.items[run.first].in_mask and !is_mask_clear) {
+                renderer.clearMask(commands, frame, home, drawing);
+                drawing = .third;
+                is_mask_clear = true;
+            }
             if (drawing) |layer| renderer.endLayer(commands, layer);
             drawing = null;
             try renderer.recordGroupSteps(commands, frame, drawn, run.first, size, area);
@@ -2599,12 +2604,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             // The layer of the mask drawn before folds into the mask, from
             // the mask's home, cleared where the layer drew nothing.
             if (!is_mask_clear) {
-                if (drawing != .third) {
-                    if (drawing) |open| renderer.endLayer(commands, open);
-                    renderer.beginLayer(commands, frame, .third);
-                }
-                commands.setScissor(areaOf(home));
-                commands.clearArea(areaOf(home), @splat(0));
+                renderer.clearMask(commands, frame, home, drawing);
                 drawing = .third;
             }
             if (drawing) |open| renderer.endLayer(commands, open);
@@ -2616,16 +2616,14 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             continue;
         }
         const layer: Effects.Layer = if (run.part == .mask or run.part == .mask_context) .third else group.records;
-        if (drawing != layer) {
+        if (layer == .third and !is_mask_clear) {
+            renderer.clearMask(commands, frame, home, drawing);
+            is_mask_clear = true;
+        } else if (drawing != layer) {
             if (drawing) |open| renderer.endLayer(commands, open);
             renderer.beginLayer(commands, frame, layer);
-            drawing = layer;
         }
-        if (layer == .third and !is_mask_clear) {
-            commands.setScissor(areaOf(home));
-            commands.clearArea(areaOf(home), @splat(0));
-            is_mask_clear = true;
-        }
+        drawing = layer;
         const item = drawn.items.items[run.item];
         const placement = drawn.placements.items[item.placement];
         const cut = scene.filter_reach.Extent.scissored(placement.clip, drawn.scale).intersect(group.texture.held);
@@ -2679,15 +2677,21 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         commands.draw(4, run.end - run.first, frame.slots.items[item.segment].first + run.first);
     }
     if (group.has_mask and !is_mask_clear) {
-        if (drawing != .third) {
-            if (drawing) |open| renderer.endLayer(commands, open);
-            renderer.beginLayer(commands, frame, .third);
-            drawing = .third;
-        }
-        commands.setScissor(areaOf(home));
-        commands.clearArea(areaOf(home), @splat(0));
+        renderer.clearMask(commands, frame, home, drawing);
+        drawing = .third;
     }
     if (drawing) |open| renderer.endLayer(commands, open);
+}
+
+/// Clears `home` of the third layer, where a group's mask draws, and leaves
+/// that layer being drawn into, in place of `drawing`.
+fn clearMask(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, home: scene.PixelRect, drawing: ?Effects.Layer) void {
+    if (drawing != .third) {
+        if (drawing) |open| renderer.endLayer(commands, open);
+        renderer.beginLayer(commands, frame, .third);
+    }
+    commands.setScissor(areaOf(home));
+    commands.clearArea(areaOf(home), @splat(0));
 }
 
 /// Draws the pieces of the 3D context of `run` into the layer of records

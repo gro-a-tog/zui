@@ -295,6 +295,9 @@ pub const Draw = struct {
     /// The group around it, as an index into the plan's draws, or `none`
     /// when it composites into the target.
     parent: u32 = none,
+    /// Whether it composites into the mask of the group around it, in the
+    /// third layer, and not into that group's texture.
+    in_mask: bool = false,
     /// Whether a change of its records changes only the pixels where they
     /// draw: it has no filter, mask, blend mode or picture, each of which
     /// reads past a pixel or moves it. A clip path cuts each pixel alone.
@@ -848,6 +851,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .first_composite = 0,
                         .end_composite = 0,
                         .parent = parent,
+                        .in_mask = parent != none and masking[depth - 1],
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw, @intCast(item_index));
@@ -1497,13 +1501,13 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
         at = to;
     }
     const around: ?Draw = if (draw.parent != none) out.draws.items[draw.parent] else null;
-    if (around) |outer| if (at == outer.records) {
+    if (around) |outer| if (at == outer.records and !draw.in_mask) {
         at = try appendCopy(gpa, out, scale, at, home);
     };
     draw.end_step = @intCast(out.steps.items.len);
     draw.layer = at;
     draw.first_composite = @intCast(out.steps.items.len);
-    const into: ?Layer = if (around) |outer| outer.records else null;
+    const into: ?Layer = if (draw.in_mask) .third else if (around) |outer| outer.records else null;
     const target = composited(draw.texture.shown, around);
     if (group.picture) |shown| {
         try appendPicture(gpa, out, shown, scale, size, draw, around, at, into);
@@ -1511,10 +1515,13 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
         out.draws.items[index] = draw;
         return;
     }
-    if (group.blend != .normal) try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = target });
+    // A mask is one of its layers over the other, and a pass into the third
+    // layer reads nothing of it, so a group there composites as `normal`.
+    const blend: style.Blend = if (draw.in_mask) .normal else group.blend;
+    if (blend != .normal) try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = target });
     var pass: Pass = .{ .rect = logical(target, scale), .a = texels(shifted(draw.texture.shown, draw), 0), .kind = .composite };
-    pass.b[0] = @backingInt(group.blend);
-    try appendPass(gpa, out, pass, .{ .what = .pass, .from = at, .to = into, .keeps = true, .composites = true, .rect = target });
+    pass.b[0] = @backingInt(blend);
+    try appendPass(gpa, out, pass, .{ .what = .pass, .from = at, .to = into, .keeps = true, .composites = !draw.in_mask, .rect = target });
     draw.end_composite = @intCast(out.steps.items.len);
     out.draws.items[index] = draw;
 }

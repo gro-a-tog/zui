@@ -330,8 +330,9 @@ const Kept = struct {
     /// Whether the draw under way reached it.
     is_seen: bool = false,
     /// Where it shows in the window, in device pixels, and what its texture
-    /// holds.
+    /// composites and holds.
     bounds: PixelRect,
+    shown: filter_reach.Extent = .{},
     held: filter_reach.Extent = .{},
     layer: effects.Layer,
     mask: effects.Layer,
@@ -412,6 +413,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     hashers[depth].update(std.mem.asBytes(&scene.scale));
                     hashItem(&hashers[depth], item, generation, placement);
                     depth += 1;
+                    kept.shown = texture.shown;
                     if (!std.meta.eql(kept.bounds, bounds) or !std.meta.eql(kept.held, texture.held)) {
                         if (renderer.is_kept) areas.add(kept.bounds);
                         kept.is_drawn = false;
@@ -564,7 +566,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     // cuts its next record by that record's own.
     try renderer.cutBy(scene, open.curve);
     if (group.picture) |shown| return renderer.compositePicture(&kept.layer, shown, open.placement.clip, scene.scale);
-    renderer.compositeLayer(&kept.layer, group.blend, open.placement.clip, scene.scale);
+    renderer.compositeLayer(&kept.layer, kept.shown, group.blend, open.placement.clip, scene.scale);
 }
 
 /// Composites what `layer` holds of a picture's `from` over what the open
@@ -630,14 +632,14 @@ fn effectBox(box: Rect, placement: Placement, scale: f32) effects.Box {
     return .{ .min = min, .max = min + Vec2{ box.w * scale, box.h * scale } };
 }
 
-/// Composites `layer` over what the open groups or the image hold under
-/// it, with `mode`, inside `clip`, a rectangle in logical pixels that cuts
-/// as a scissor does.
-fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.Blend, clip: Rect, scale: f32) void {
+/// Composites `shown`, a part of `layer`, over what the open groups or the
+/// image hold under it, with `mode`, inside `clip`, a rectangle in logical
+/// pixels that cuts as a scissor does.
+fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filter_reach.Extent, mode: style.Blend, clip: Rect, scale: f32) void {
     const cut: Box = .init(clip, .{}, scale);
     const box: Box = .{
-        .min = .{ @floatFromInt(layer.x), @floatFromInt(layer.y) },
-        .max = .{ @floatFromInt(layer.x + @as(i32, @intCast(layer.width))), @floatFromInt(layer.y + @as(i32, @intCast(layer.height))) },
+        .min = .{ @floatFromInt(shown.x), @floatFromInt(shown.y) },
+        .max = .{ @floatFromInt(shown.x + @as(i32, @intCast(shown.w))), @floatFromInt(shown.y + @as(i32, @intCast(shown.h))) },
     };
     var it = renderer.pixelsInside(box, cut);
     while (it.next()) |pixel| {
