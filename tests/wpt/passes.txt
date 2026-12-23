@@ -2590,6 +2590,7 @@ css/CSS2/positioning/bottom-applies-to-003.xht
 css/CSS2/positioning/bottom-applies-to-004.xht
 css/CSS2/positioning/bottom-applies-to-007.xht
 css/CSS2/positioning/bottom-applies-to-009.xht
+css/CSS2/positioning/bottom-applies-to-012.xht
 css/CSS2/positioning/bottom-applies-to-013.xht
 css/CSS2/positioning/bottom-applies-to-014.xht
 css/CSS2/positioning/bottom-applies-to-015.xht
@@ -2616,6 +2617,7 @@ css/CSS2/positioning/left-applies-to-003.xht
 css/CSS2/positioning/left-applies-to-004.xht
 css/CSS2/positioning/left-applies-to-007.xht
 css/CSS2/positioning/left-applies-to-009.xht
+css/CSS2/positioning/left-applies-to-012.xht
 css/CSS2/positioning/left-applies-to-013.xht
 css/CSS2/positioning/left-applies-to-014.xht
 css/CSS2/positioning/left-applies-to-015.xht
@@ -2631,6 +2633,7 @@ css/CSS2/positioning/position-applies-to-003.xht
 css/CSS2/positioning/position-applies-to-004.xht
 css/CSS2/positioning/position-applies-to-007.xht
 css/CSS2/positioning/position-applies-to-009.xht
+css/CSS2/positioning/position-applies-to-012.xht
 css/CSS2/positioning/position-applies-to-013.xht
 css/CSS2/positioning/position-applies-to-014.xht
 css/CSS2/positioning/position-applies-to-015.xht
@@ -2710,6 +2713,7 @@ css/CSS2/positioning/top-applies-to-003.xht
 css/CSS2/positioning/top-applies-to-004.xht
 css/CSS2/positioning/top-applies-to-007.xht
 css/CSS2/positioning/top-applies-to-009.xht
+css/CSS2/positioning/top-applies-to-012.xht
 css/CSS2/positioning/top-applies-to-013.xht
 css/CSS2/positioning/top-applies-to-014.xht
 css/CSS2/positioning/top-applies-to-015.xht
@@ -7459,6 +7463,7 @@ css/css-multicol/overflow-unsplittable-003.html
 css/css-multicol/spanner-in-opacity.html
 css/css-multicol/subpixel-column-rule-width.tentative.html
 css/css-multicol/with-custom-layout-on-same-element.https.html
+css/css-namespaces/prefix-005.xml
 css/css-namespaces/scope-001.xml
 css/css-namespaces/scope-002.xml
 css/css-namespaces/syntax-003.xml
@@ -7902,6 +7907,7 @@ css/css-pseudo/marker-inherit-line-height.html
 css/css-pseudo/marker-inherit-values.html
 css/css-pseudo/marker-letter-spacing.html
 css/css-pseudo/marker-line-height.html
+css/css-pseudo/marker-list-style-position.html
 css/css-pseudo/marker-tab-size.html
 css/css-pseudo/marker-text-align-001.html
 css/css-pseudo/marker-text-align-002.html
