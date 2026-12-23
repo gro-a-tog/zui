@@ -166,6 +166,26 @@ pub fn paint(
     return cutSize(system, run.*, rect.w, scale);
 }
 
+/// The line of text `index` of `tape` with its rows cut as `paint` cuts them
+/// in a box `width` wide, for what goes under the glyphs. The last measure
+/// may have cut them for another width.
+pub noinline fn cutRows(
+    system: anytype,
+    gpa: Allocator,
+    tape: *Tape,
+    index: u32,
+    width: f32,
+    scale: f32,
+    frame: u32,
+) @TypeOf(system.*).Error!*LineCache.Line {
+    const run = &tape.texts.items[index];
+    try find(system, gpa, tape, run, scale, frame);
+    const cut = paintCut(run.*, isWhole(run.*, width));
+    const line = system.lines.at(run.line);
+    line.cut(cutWidth(cut, width, scale), cut);
+    return line;
+}
+
 /// The rule by which paint asks for the rows of `run`: that of a text that
 /// does not wrap where its rows are whole, as `isWhole` finds them, so
 /// that a text that wraps and fits its box asks the line what one that

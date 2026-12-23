@@ -61,6 +61,8 @@ pub const Thickness = union(enum) {
     /// A share of the font size of the text the line is drawn with, as
     /// `10%` is 0.1.
     percent: f32,
+    /// Both, as a `calc()` adds them.
+    sum: Distance,
 };
 
 /// How far an underline moves down from where it would go: CSS's
@@ -73,6 +75,8 @@ pub const Offset = union(enum) {
     length: f32,
     /// A share of the font size of the text the line is drawn with.
     percent: f32,
+    /// Both, as a `calc()` adds them.
+    sum: Distance,
 };
 
 /// Where an underline goes: CSS's `text-underline-position` in a

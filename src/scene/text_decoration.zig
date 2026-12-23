@@ -26,6 +26,10 @@ const text_element = @import("../text/element.zig");
 /// 7.2.1.4.1.1) and css-text-decor-3 §2.6 order them.
 pub const Part = enum { under, over };
 
+/// The most room an underline leaves on either side of the ink it crosses,
+/// however thick it is, in logical pixels, as Chrome and Firefox bound it.
+const max_dilation = 13;
+
 /// The most elements around one text whose lines it takes. Past them the
 /// outermost draw none.
 const max_around = 16;
@@ -39,6 +43,7 @@ pub fn paintAround(
     target: *scene.Scene,
     gpa: Allocator,
     system: anytype,
+    frame: u32,
     tape: *Tape,
     segment: *scene.Segment,
     n: u32,
@@ -47,7 +52,7 @@ pub fn paintAround(
     var found: [max_around]u32 = undefined;
     const around = decoratingAround(tape, n, &found);
     if (around.len == 0) return null;
-    var painter: Painter = .{ .target = target, .segment = segment, .gpa = gpa, .scale = target.scale, .part = part, .look = undefined };
+    var painter: Painter = .{ .target = target, .segment = segment, .gpa = gpa, .scale = target.scale, .frame = frame, .part = part, .look = undefined };
     var paragraphs: Paragraphs = .{ .declared = tape.declaredParagraphs(), .ends = tape.nodes.items(.end) };
     const declared = tape.decorations.?;
     var i = around.len;
@@ -161,7 +166,7 @@ fn decoratingAround(tape: *const Tape, n: u32, out: []u32) []u32 {
     var at = n;
     while (true) {
         if (tape.decorOf(at)) |decor| {
-            if (tape.decors.items[decor].effect.text_decoration != 0 and count < out.len) {
+            if (tape.decors.items[decor].effect.text_decoration != 0 and count < out.len and !isContents(tape, at)) {
                 out[count] = decor;
                 count += 1;
             }
@@ -335,6 +340,17 @@ fn inheritedOf(tape: *const Tape, decor: u32) Inherited {
     return .{ .underline_offset = offset orelse .auto, .underline_position = position orelse .auto, .skip_ink = skip_ink orelse .auto };
 }
 
+/// Whether element `n` makes no box (css-display-3 §2.5), and so draws no
+/// line across the text inside it.
+fn isContents(tape: *const Tape, n: u32) bool {
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
+    return tape.rare_layouts.items[found].display == .contents;
+}
+
+fn orderRareLayout(n: u32, record: Tape.RareLayout) std.math.Order {
+    return std.math.order(n, record.node);
+}
+
 /// Whether the lines of an element around element `n` stop at it: a view
 /// mounted there, an atomic inline, a float or a box out of flow.
 fn stopsAt(tape: *const Tape, n: u32) bool {
@@ -375,6 +391,10 @@ pub const Span = struct {
     scale: f32 = 1,
     x: f32,
     width: f32,
+    /// Where the decorating box starts on this line, which a wave runs on
+    /// from, so that it has no break where one text ends and the next starts.
+    /// Null is `x`.
+    wave: ?f32 = null,
     baseline: f32,
     size: f32,
     /// The font's ascent and descent, in whole device pixels.
@@ -398,11 +418,14 @@ pub const Kind = enum { underline, overline, line_through };
 pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: Span) Placed {
     // What WebKit takes for `auto`: a sixteenth of the font size.
     const auto = span.size / 16;
+    // css-text-decor-4 §2.4 rounds what the sheet asks for to the nearest
+    // device pixel.
     const thickness: f32 = switch (declared.thickness) {
         .auto => auto,
         .from_font => if (span.metrics.underline_thickness > 0) span.metrics.underline_thickness else auto,
-        .length => |length| length * span.scale,
-        .percent => |share| share * span.size,
+        .length => |length| @round(length * span.scale),
+        .percent => |share| @round(share * span.size),
+        .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
     };
     const y: f32 = switch (kind) {
         .underline => underline: {
@@ -412,6 +435,7 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
                 .auto => null,
                 .length => |length| @round(length * span.scale),
                 .percent => |share| @round(share * span.size),
+                .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
             };
             break :underline switch (inherited.underline_position) {
                 .auto => span.baseline + (offset orelse gap),
@@ -472,6 +496,7 @@ const Painter = struct {
     segment: *scene.Segment,
     gpa: Allocator,
     scale: f32,
+    frame: u32,
     part: Part,
     look: Look,
     drawn: ?Rect = null,
@@ -550,6 +575,10 @@ const Painter = struct {
                     left = @min(left, positions[g].x);
                     right = @max(right, positions[g].x + glyphs[g].advance);
                 }
+                if (painter.look.declared.style == .wavy) {
+                    const extent = if (edges) |found| found[1] else decoration_inset.extentOn(kept, inside, line).?;
+                    span.wave = origin.x + at.x + extent.left;
+                }
                 if (edges) |found| {
                     const shown = decoration_inset.cut(.{ .left = left, .right = right }, found[0], found[1]) orelse continue;
                     left = shown.left;
@@ -573,7 +602,7 @@ const Painter = struct {
         if (run.line.index == text.LineRef.none.index) return;
         const rect = nodes.items(.rect)[n];
         const at = tape.cornerOf(n).offset();
-        const line = system.lines.at(run.line);
+        const line = try text_element.cutRows(system, painter.gpa, tape, nodes.items(.payload)[n], rect.w, painter.scale, painter.frame);
         var insets = painter.rowInsets(line, run, px);
         for (line.rowSlice(), 0..) |row, index| {
             if (!(row.width > 0)) continue;
@@ -683,7 +712,7 @@ const Painter = struct {
                 .baseline = span.baseline + glyphs.rise,
                 .band = band,
             };
-            var clear: Clear(@TypeOf(ink)) = .init(&ink, band.thickness, left, right);
+            var clear: Clear(@TypeOf(ink)) = .init(&ink, @min(band.thickness, max_dilation * painter.scale), left, right);
             try painter.paintStroke(&clear, top, placed.thickness, left);
         }
     }
@@ -720,7 +749,7 @@ const Painter = struct {
         const distance = span.size * 1.5 / 16;
         const odd = @mod(placed.thickness, 2) == 1;
         const axis = placed.top + 1 + @as(f32, if (odd) 0.5 else 0);
-        const start = left - 2 * step;
+        const start = (if (span.wave) |from| @round(from) else left) - 2 * step;
         var x = left;
         while (x < right) : (x += 1) {
             const along = (x + 0.5 - start) / step;
@@ -860,10 +889,11 @@ const Rows = struct {
 
 /// The stretches of a line that the crossings of `Cuts` leave clear, as
 /// WebKit's `translateIntersectionPointsToSkipInkBoundaries` finds them: each
-/// crossing cuts from a thickness before it to a thickness after, cuts that
-/// meet merge, and a stretch no longer than the thickness drops. `next`
-/// returns each stretch from the left, then null, and `Cuts.next` each
-/// crossing from the left, which a span in one direction gives in order.
+/// crossing cuts from the dilation before it to the dilation after, cuts that
+/// meet merge, and a stretch beside a cut drops where it is no longer than the
+/// dilation. `next` returns each stretch from the left, then null, and
+/// `Cuts.next` each crossing from the left, which a span in one direction
+/// gives in order.
 pub fn Clear(comptime Cuts: type) type {
     return struct {
         cuts: *Cuts,
@@ -874,13 +904,14 @@ pub fn Clear(comptime Cuts: type) type {
         pending: ?[2]f32 = null,
         /// Where the next stretch starts, or null after the last.
         from: ?f32,
+        is_cut: bool = false,
 
         const Self = @This();
 
-        /// The stretches of a line `thickness` thick from `left` to `right`
-        /// in device pixels that the crossings of `cuts` leave.
-        pub fn init(cuts: *Cuts, thickness: f32, left: f32, right: f32) Self {
-            return .{ .cuts = cuts, .dilation = thickness, .right = right, .from = left };
+        /// The stretches of a line from `left` to `right`, in device pixels,
+        /// that the crossings of `cuts` leave.
+        pub fn init(cuts: *Cuts, dilation: f32, left: f32, right: f32) Self {
+            return .{ .cuts = cuts, .dilation = dilation, .right = right, .from = left };
         }
 
         pub fn next(clear: *Self) !?[2]f32 {
@@ -903,12 +934,13 @@ pub fn Clear(comptime Cuts: type) type {
                     cut = .{ a, b };
                 }
                 if (cut) |found| {
+                    clear.is_cut = true;
                     clear.from = found[1];
                     if (found[0] - from > clear.dilation) return .{ from, found[0] };
                     continue;
                 }
                 clear.from = null;
-                if (clear.right - from > clear.dilation) return .{ from, clear.right };
+                if (!clear.is_cut or clear.right - from > clear.dilation) return .{ from, clear.right };
             }
             return null;
         }
@@ -957,6 +989,10 @@ test "lines go where WebKitGTK 2.54 puts them for Inter" {
         .{ .kind = .underline, .size = 14, .baseline = 20, .ascent = 14, .placed = .{ .top = 21, .thickness = 1 } },
         .{ .kind = .underline, .size = 17, .baseline = 233, .ascent = 16, .placed = .{ .top = 234, .thickness = 2 } },
         .{ .kind = .underline, .size = 20, .baseline = 224, .ascent = 19, .declared = .{ .thickness = .{ .percent = 0.2 } }, .placed = .{ .top = 225, .thickness = 4 } },
+        // css-text-decor-4 §2.4 has a length take the nearest device pixel.
+        .{ .kind = .underline, .size = 14, .baseline = 20, .ascent = 14, .declared = .{ .thickness = .{ .length = 2.3 } }, .placed = .{ .top = 21, .thickness = 2 } },
+        .{ .kind = .underline, .size = 14, .baseline = 20, .ascent = 14, .declared = .{ .thickness = .{ .length = 0.2 } }, .placed = .{ .top = 21, .thickness = 1 } },
+        .{ .kind = .underline, .size = 20, .baseline = 20, .ascent = 19, .declared = .{ .thickness = .{ .sum = .{ .px = 2, .percent = 0.1 } } }, .inherited = .{ .underline_offset = .{ .sum = .{ .px = -4, .percent = 0.5 } } }, .placed = .{ .top = 26, .thickness = 4 } },
         .{ .kind = .underline, .size = 14, .baseline = 290, .ascent = 14, .declared = .{ .thickness = .{ .length = 3 } }, .inherited = .{ .underline_offset = .{ .length = 3 } }, .placed = .{ .top = 293, .thickness = 3 } },
         .{ .kind = .underline, .size = 14, .baseline = 20, .ascent = 14, .inherited = .{ .underline_position = .from_font }, .placed = .{ .top = 22, .thickness = 1 } },
         .{ .kind = .overline, .size = 14, .baseline = 83, .ascent = 14, .declared = .{ .thickness = .{ .length = 3 } }, .placed = .{ .top = 67, .thickness = 3 } },
@@ -999,6 +1035,11 @@ test "an underline leaves a gap a thickness wide around the ink it crosses" {
     var close: Crossings = .{ .left = &.{ .{ 2, 10 }, .{ 12, 20 } } };
     var crowded: Clear(Crossings) = .init(&close, 1, 0, 22);
     try testing.expectEqual([2]f32{ 21, 22 }, (try crowded.next()) orelse [2]f32{ 21, 22 });
+    // A line that crosses no ink shows whole, however short it is.
+    var apart: Crossings = .{ .left = &.{} };
+    var short: Clear(Crossings) = .init(&apart, 40, 0, 20);
+    try testing.expectEqual([2]f32{ 0, 20 }, (try short.next()).?);
+    try testing.expectEqual(null, try short.next());
 }
 
 const TestWindow = @import("../testing.zig").Window;
@@ -1114,7 +1155,13 @@ test "a sheet's text-decoration draws as Ui.decorateText does, in the element's 
         \\.struck { text-decoration: line-through #00ff00 }
         \\.thick { text-decoration-line: underline; text-decoration-thickness: 2px }
         \\.raised { text-underline-offset: -2px }
+        \\.summed { text-decoration: underline calc(25% - 1px); text-underline-offset: calc(0.5em + 25% - 8px) }
     ;
+    const summed = try quadsWith(.{ .decoration = null, .classes = &.{.fromName("summed")} }, sheet);
+    defer testing.allocator.free(summed);
+    try testing.expectEqual(1, summed.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 26, .w = 24, .h = 3 }, summed[0].rect);
+
     const under = try quadsWith(.{ .decoration = null, .classes = &.{.fromName("under")} }, sheet);
     defer testing.allocator.free(under);
     try testing.expectEqual(1, under.len);
@@ -1294,6 +1341,104 @@ test "an underline keeps its place and its thickness under a box raised inside t
     try testing.expectEqual(2, quads.items.len);
     try testing.expectEqual(Rect{ .x = 10, .y = 35, .w = 32, .h = 2 }, quads.items[0].rect);
     try testing.expectEqual(Rect{ .x = 42, .y = 35, .w = 16, .h = 2 }, quads.items[1].rect);
+}
+
+const Beside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Beside, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .{ .fixed = 100 }, .direction = .column });
+        defer ui.close(page);
+        const column = ui.open(.{ .direction = .column });
+        defer ui.close(column);
+        ui.styleText(.{ .size = 16 });
+        const lined = ui.open(.{});
+        ui.decorateText(.{ .line = .{ .underline = true } });
+        ui.write("ab cd", .{ .wrap = .words });
+        ui.close(lined);
+        const other = ui.open(.{});
+        defer ui.close(other);
+        ui.write("a text that wraps", .{ .wrap = .words });
+    }
+};
+
+test "an underline follows the rows its text shows, whatever width layout measured the text at last" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Beside, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        try testing.expectEqual(Rect{ .x = 0, .y = 13, .w = 40, .h = 1 }, record.rect);
+        count += 1;
+    }
+    try testing.expectEqual(1, count);
+}
+
+const Wave = struct {
+    pub const Props = struct { is_split: bool };
+
+    pub fn render(_: *Wave, ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 17, .color = .rgb(0xff0000) });
+        ui.decorateText(.{ .line = .{ .underline = true }, .style = .wavy, .skip_ink = .none });
+        if (!props.is_split) return ui.write("abcd", .{});
+        ui.write("a", .{});
+        const inner = ui.open(.{});
+        defer ui.close(inner);
+        ui.write("bcd", .{});
+    }
+};
+
+test "a wave has no break where a box starts inside the decorating box" {
+    var waves: [2]std.ArrayList(Record) = @splat(.empty);
+    defer for (&waves) |*wave| wave.deinit(testing.allocator);
+    for ([_]bool{ false, true }, &waves) |is_split, *wave| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Wave, .{ .is_split = is_split }, .{ .size = .{ .w = 100, .h = 60 } });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for (records) |record| {
+            if (record.kind == .quad) try wave.append(testing.allocator, record);
+        }
+    }
+    try testing.expect(waves[0].items.len != 0);
+    try testing.expectEqualSlices(Record, waves[0].items, waves[1].items);
+}
+
+const Boxless = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Boxless, ui: *Ui, _: Props) !void {
+        const around = ui.open(.{ .width = .fill, .padding = .all(10) });
+        defer ui.close(around);
+        ui.decorateText(.{ .line = .{ .underline = true }, .color = .rgb(0x0000ff) });
+        const boxless = ui.open(.{ .display = .contents });
+        defer ui.close(boxless);
+        ui.decorateText(.{ .line = .{ .underline = true }, .color = .rgb(0xff0000) });
+        const inner = ui.open(.{});
+        defer ui.close(inner);
+        ui.write("abc", .{});
+    }
+};
+
+test "an element that makes no box draws no line, and lets through those of the box around it (css-display-3 §2.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Boxless, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        try testing.expectEqual(Color.rgb(0x0000ff), record.color);
+        count += 1;
+    }
+    try testing.expectEqual(1, count);
 }
 
 /// An element placed absolutely that underlines its text in red, and one in

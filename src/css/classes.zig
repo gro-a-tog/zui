@@ -2390,11 +2390,7 @@ const Builder = struct {
             };
             setLonghand(entry, .text_decoration_inset, inset, at);
         } else if (eql(u8, property, "text-underline-offset")) {
-            const offset: style.text_decoration.Offset = if (values.isKeyword("auto")) .auto else offset: {
-                const distance = values.lengthPercentage() orelse return false;
-                break :offset if (distance.percent != 0) .{ .percent = distance.percent } else .{ .length = distance.px };
-            };
-            setLonghand(entry, .text_underline_offset, offset, at);
+            setLonghand(entry, .text_underline_offset, values.underlineOffset() orelse return false, at);
         } else if (eql(u8, property, "text-underline-position")) {
             setLonghand(entry, .text_underline_position, values.underlinePosition() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-skip-ink")) {
@@ -4532,11 +4528,13 @@ const Values = struct {
         return result;
     }
 
+    const Sign = enum { any, non_negative };
+
     /// A length or a percentage, or a calculation that mixes the two, as a
     /// `T` that holds either and the length that a percentage adds, as
     /// css-values-4 §10.9 computes `calc(50% - 20px)`. A sum is clamped to
     /// what the property allows once layout resolves it (§10.12).
-    fn mixed(v: *Values, comptime T: type, sign: enum { any, non_negative }) ?style.Mixed(T) {
+    fn mixed(v: *Values, comptime T: type, sign: Sign) ?style.Mixed(T) {
         _ = v.next() orelse return null;
         if (v.calcSum()) |sum| return .{ .length = .{ .percent = @floatCast(sum.fraction) }, .offset = @floatCast(sum.length) };
         const accepts: css_values.Accepts = if (sign == .any) .length_percentage else css_values.Accepts.length_percentage.nonNegative();
@@ -4548,7 +4546,11 @@ const Values = struct {
     /// A length or a percentage, or a calculation that mixes the two, as
     /// `style.Distance` holds one.
     fn mixedDistance(v: *Values) ?style.Distance {
-        const read = v.mixed(style.Length, .any) orelse return null;
+        return v.signedDistance(.any);
+    }
+
+    fn signedDistance(v: *Values, sign: Sign) ?style.Distance {
+        const read = v.mixed(style.Length, sign) orelse return null;
         return switch (read.length) {
             .fixed => |px| .pixels(px),
             .percent => |share| .{ .px = read.offset, .percent = share },
@@ -4952,9 +4954,19 @@ const Values = struct {
     fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
-        const distance = v.lengthPercentage() orelse return null;
-        if (distance.px < 0 or distance.percent < 0) return null;
-        return if (distance.percent != 0) .{ .percent = distance.percent } else .{ .length = distance.px };
+        return decorationLength(style.text_decoration.Thickness, v.signedDistance(.non_negative) orelse return null);
+    }
+
+    /// A `text-underline-offset`: `auto`, or a length or a percentage of the
+    /// font size (css-text-decor-4 §2.8).
+    fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
+        if (v.isKeyword("auto")) return .auto;
+        return decorationLength(style.text_decoration.Offset, v.mixedDistance() orelse return null);
+    }
+
+    fn decorationLength(comptime T: type, distance: style.Distance) T {
+        if (distance.percent == 0) return .{ .length = distance.px };
+        return if (distance.px == 0) .{ .percent = distance.percent } else .{ .sum = distance };
     }
 
     /// A `text-underline-position` in a horizontal writing mode: `auto`,
