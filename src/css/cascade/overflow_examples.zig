@@ -9,6 +9,7 @@ const testing = std.testing;
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const geometry = @import("../../geometry.zig");
+const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const Element = examples.Element;
@@ -162,6 +163,37 @@ test "a vertical scroll container scrolls to what stands past a box inside it (c
         errdefer std.log.err("{s}", .{case[0]});
         try testing.expectEqual(case[1], clipOf(&window, case[0]).content);
     }
+}
+
+test "the text of a paragraph makes a scroll container as wide as its lines and as high (css-overflow-3 §scrollable)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{});
+            defer ui.close(root);
+            inline for (.{ "fits", "across", "down" }) |name| {
+                const outer = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{name}) });
+                defer ui.close(outer);
+                const p = ui.openParagraph(.{ .classes = examples.classes(&.{"p"}) }, .{});
+                defer ui.closeParagraph(p);
+                ui.write("aa bb cc dd", .{});
+            }
+        }
+    };
+    // The area of a glyph is taller than the lines, which are 10 high.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet =
+        \\.fits, .across, .down { display: block; width: 50px; font-size: 10px; line-height: 10px; overflow: auto }
+        \\.p { display: block }
+        \\.across .p { white-space: nowrap }
+        \\.down { width: 10px; height: 20px }
+        \\.down .p { height: 10px }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(geometry.Size{ .w = 50, .h = 20 }, clipOf(&window, "fits").content);
+    try testing.expectEqual(geometry.Size{ .w = 55, .h = 10 }, clipOf(&window, "across").content);
+    try testing.expectEqual(geometry.Size{ .w = 10, .h = 40 }, clipOf(&window, "down").content);
 }
 
 test "a sharp corner that a clip margin moves out stays one, and a circle stays a circle (css-borders-4 §corner-shaping)" {

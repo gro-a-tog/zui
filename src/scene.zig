@@ -5044,12 +5044,28 @@ noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
     var next = index + 1;
     // A box with containment keeps a record of its transform.
     var transforms: []const Tape.Transform = tape.declaredTransforms();
+    // The first text of a paragraph is as high as its lines. The area that
+    // the glyphs of each run take on them is ink, and it holds the white space
+    // that hangs at the end of one.
+    const kinds = nodes.items(.kind);
+    var lines_end: u32 = 0;
     var at = clips[index].node + 1;
     while (at < end) {
         if (positions) |scratch| if (scratch.positionOf(at).isOutOfFlow()) {
             at = ends[at];
             continue;
         };
+        if (kinds[at] == .text) {
+            defer at += 1;
+            if (at < lines_end) continue;
+            if (tape.texts.items[nodes.items(.payload)[at]].max_lines == Tape.paragraph_lines) {
+                const paragraph = nodes.items(.parent)[at];
+                lines_end = ends[paragraph];
+                far.x = @max(far.x, linesRight(tape, paragraph));
+            } else far.x = @max(far.x, rects[at].x + rects[at].w);
+            far.y = @max(far.y, rects[at].y + rects[at].h);
+            continue;
+        }
         far.x = @max(far.x, rects[at].x + rects[at].w);
         far.y = @max(far.y, rects[at].y + rects[at].h);
         while (next < clips.len and clips[next].node < at) next += 1;
@@ -5064,6 +5080,17 @@ noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
         at = if (is_cut or (is_contained and position.isLayoutContained(tape, at))) ends[at] else at + 1;
     }
     return far;
+}
+
+/// Where the widest line of the paragraph at element `n` of `tape` ends, in
+/// the coordinates of its view.
+fn linesRight(tape: *const Tape, n: u32) f32 {
+    const paragraphs = tape.paragraphScratch() orelse return 0;
+    const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return 0];
+    var widest: f32 = 0;
+    for (kept.lines.lines.items) |line| widest = @max(widest, line.offset + line.width);
+    const rect = tape.nodes.items(.rect)[n];
+    return rect.x + tape.nodes.items(.layout)[n].padding.left + (widest / kept.shaped.scale);
 }
 
 /// The farthest right and the farthest down that clip `index` of `tape`, whose
