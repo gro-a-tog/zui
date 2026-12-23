@@ -2241,6 +2241,8 @@ css/CSS2/normal-flow/inline-block-height-001.xht
 css/CSS2/normal-flow/inline-block-height-002.xht
 css/CSS2/normal-flow/inline-block-non-replaced-width-003.xht
 css/CSS2/normal-flow/inline-block-non-replaced-width-004.xht
+css/CSS2/normal-flow/inline-block-valign-001.xht
+css/CSS2/normal-flow/inline-block-valign-002.xht
 css/CSS2/normal-flow/inline-block-width-001a.xht
 css/CSS2/normal-flow/inline-block-width-001b.xht
 css/CSS2/normal-flow/inline-block-width-002a.xht

@@ -5304,6 +5304,31 @@ test "an inline block that starts between two device pixels draws its text from 
     try testing.expectEqual(38, glyphs[5].x);
 }
 
+fn declareStackBetweenPixels(ui: *Ui, _: TestProps) void {
+    ui.styleText(.{ .size = 15.5 });
+    ui.write("abc", .{});
+    const stack = ui.open(.{ .display = .inline_block });
+    for ([_][]const u8{ "d", "de" }) |label| {
+        const block = ui.openParagraph(.{ .display = .block }, .{});
+        ui.write(label, .{});
+        ui.closeParagraph(block);
+    }
+    ui.close(stack);
+    ui.write("f", .{});
+}
+
+test "an inline block is as wide as the widest of the texts it stacks, between device pixels (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareStackBetweenPixels), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(7, glyphs.len);
+    // "f" starts at 38.75, two glyphs of 7.75 after the box starts, and
+    // not at 39.25.
+    try testing.expectEqual(38, glyphs[6].x);
+}
+
 test "a warm frame with an inline block that holds text inside another allocates nothing" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
     var window: TestWindow = try .init(failing.allocator(), testing.io, Paragraph(declareDeepInlineBlocks), .{ .width = 200 }, .{});

@@ -5123,61 +5123,79 @@ noinline fn sizeParagraphPart(
     var size = try runParagraphs(false, Error, part, space, leaf, leafSize);
     const root = &part.nodes.items(.layout)[0];
     const is_table = part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0 and part.rare_layouts.items[0].display.isTable();
+    if (is_table) {
+        // Its columns are as wide as their texts, which end between device
+        // pixels as the lines of a paragraph do.
+        const over = part.nodes.items(.rect)[0].w - tape.layout_scratch.?.tables.?.root_width;
+        if (@abs(over) * space.scale < 1) narrowRoot(part, over, &size);
+    } else if (root.width == .fit or root.width.isIntrinsic()) {
+        // A box that shrinks to fit the lines of its own paragraph, or of
+        // the paragraphs that it holds and nothing beside, is as wide as
+        // the widest, which ends between device pixels, and the line the
+        // box stands on goes on from there (CSS 2.2 section 10.3.9).
+        // The box's layout took the next device pixel, which holds the
+        // text. A size of its content is one of its lines too
+        // (css-sizing-3 section 5.1).
+        narrowRoot(part, overrunOfTexts(paragraphs, part, space.scale), &size);
+    } else {
+        keepRootFraction(part, space, &size);
+    }
     if (root.width == .fit and size.w > limit + wrap.tolerance) {
         const widest = part.nodes.items(.rect)[0].w;
         const margins = size.w - widest;
         const least = try leastWidth(Error, part, space, leaf, leafSize);
-        fixWidth(part, @min(@max(limit - margins, least), widest));
+        const width = @min(@max(limit - margins, least), widest);
+        fixWidth(part, width);
         size = try runParagraphs(false, Error, part, space, leaf, leafSize);
-    } else if (is_table) {
-        // Its columns are as wide as their texts, which end between device
-        // pixels as the lines of a paragraph do.
-        const rect = &part.nodes.items(.rect)[0];
-        const over = rect.w - tape.layout_scratch.?.tables.?.root_width;
-        if (@abs(over) * space.scale >= 1) return size;
-        size.w -= over;
-        rect.w -= over;
-    } else if (root.width == .fit or root.width.isIntrinsic()) {
-        // A box that shrinks to fit the lines of its own paragraph, or of
-        // the one paragraph that it holds and nothing beside, is as wide
-        // as the widest, which ends between device pixels, and the line
-        // the box stands on goes on from there (CSS 2.2 section 10.3.9).
-        // The box's layout took the next device pixel, which holds the
-        // text. A size of its content is one of its lines too
-        // (css-sizing-3 section 5.1).
-        const sole = soleParagraph(paragraphs, part, space.scale) orelse return size;
-        const over = overrunOf(&paragraphs.kept.items[sole].lines) / space.scale;
-        size.w -= over;
-        part.nodes.items(.rect)[0].w -= over;
-    } else {
-        keepRootFraction(part, space, &size);
+        // The least width is that of a line too, rounded up.
+        if (width == least) narrowRoot(part, overrunOfTexts(paragraphs, part, space.scale), &size) else keepRootFraction(part, space, &size);
     }
     return size;
 }
 
-/// The paragraph whose lines alone give the root of `part` its width, as
-/// an index into the declared ones: the root itself, or the one paragraph
-/// inside it through boxes that each hold one child as wide as their
-/// content box. Null where anything else has a say in the width.
-fn soleParagraph(paragraphs: *const inline_layout.Scratch, part: *const Tape, scale: f32) ?u32 {
+/// Takes `over` from the width of the root of `part` and from `size`.
+fn narrowRoot(part: *Tape, over: f32, size: *geometry.Size) void {
+    part.nodes.items(.rect)[0].w -= over;
+    size.w -= over;
+}
+
+/// How much wider the root of `part` is than its texts, where they alone
+/// give it its width, less than a device pixel, and 0 where anything else
+/// has a say in it. The texts are the root's own lines or those of the
+/// paragraphs inside it, in boxes that each fill the content box of the one
+/// around it, alone there or stacked as blocks.
+fn overrunOfTexts(paragraphs: *const inline_layout.Scratch, part: *const Tape, scale: f32) f32 {
     const nodes = part.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
+    const parents = nodes.items(.parent);
+    var over = std.math.inf(f32);
+    var next: usize = 0;
     var n: u32 = 0;
-    while (true) {
+    while (n < ends[0]) {
         const inner = rects[n].w - layouts[n].padding.left - layouts[n].padding.right;
-        for (paragraphs.found.items) |found| {
-            if (found.node < n) continue;
-            if (found.node > n) break;
-            const lines = &paragraphs.kept.items[found.paragraph].lines;
-            return if (@abs(inner * scale - lines.size.w) <= wrap.tolerance) found.paragraph else null;
+        if (n != 0) {
+            const parent = parents[n];
+            const room = rects[parent].w - layouts[parent].padding.left - layouts[parent].padding.right;
+            if (layouts[n].width == .fixed or @abs(rects[n].w - room) * scale > wrap.tolerance) return 0;
+            const is_alone = n == parent + 1 and ends[n] == ends[parent];
+            if (!is_alone and !isLaidOutBlock(part, parent)) return 0;
         }
-        const c = n + 1;
-        if (c >= ends[n] or ends[c] != ends[n]) return null;
-        if (@abs(rects[c].w - inner) * scale > wrap.tolerance) return null;
-        n = c;
+        while (next < paragraphs.found.items.len and paragraphs.found.items[next].node < n) next += 1;
+        if (next < paragraphs.found.items.len and paragraphs.found.items[next].node == n) {
+            var widest: f32 = 0;
+            for (paragraphs.kept.items[paragraphs.found.items[next].paragraph].lines.lines.items) |line| widest = @max(widest, line.width);
+            over = @min(over, inner - widest / scale);
+            n = ends[n];
+        } else {
+            // A box that holds nothing may be a picture, or a text that no
+            // paragraph lays out.
+            if (n + 1 == ends[n]) return 0;
+            n += 1;
+        }
     }
+    return if (over * scale > wrap.tolerance and over * scale < 1) over else 0;
 }
 
 /// Whether `Context` is the leaf callback of a part that `sizeFloat` lays

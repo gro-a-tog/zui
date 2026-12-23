@@ -4590,6 +4590,46 @@ test "a column is as narrow as the inline blocks of its cells go, and they take 
     try testing.expectEqual(first.h * 2, block.h * 3);
 }
 
+/// Two tables of a row that ends in the text "f", after a cell whose block
+/// holds two letters, which stand in an inline block in the second table.
+const InlineBlockAlone = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InlineBlockAlone, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 15.5 });
+        for ([_]bool{ false, true }) |has_inline_block| {
+            const table = ui.open(.{ .display = .table });
+            defer ui.close(table);
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            {
+                const cell = ui.open(.{ .display = .table_cell });
+                defer ui.close(cell);
+                const block = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(block);
+                const inside: ?Tape.Node = if (has_inline_block) ui.openParagraph(.{ .display = .inline_block }, .{}) else null;
+                defer if (inside) |opened| ui.closeParagraph(opened);
+                ui.write("de", .{});
+            }
+            const cell = ui.openParagraph(.{ .display = .table_cell }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write("f", .{});
+        }
+    }
+};
+
+test "a cell that holds an inline block alone is as wide as the text in it (CSS 2.2 §10.3.9, §17.5.2.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(InlineBlockAlone, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    const glyphs = try paintedOf(driver, .glyph);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(6, glyphs.len);
+    try testing.expectEqual(glyphs[2].x, glyphs[5].x);
+}
+
 test "the lines of a cell go inside its half of the borders that collapse, of which a hidden one takes nothing (CSS 2.2 §17.6.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
