@@ -8533,6 +8533,7 @@ css/css-tables/table_grid_size_col_colspan.html
 css/css-tables/tentative/border-collapse-spanning-cells-001.html
 css/css-tables/tentative/border-collapse-spanning-cells-002.html
 css/css-tables/tentative/border-collapse-spanning-cells-003.html
+css/css-tables/tentative/border-collapse-spanning-cells-004.html
 css/css-tables/tentative/collapsed-borders-painting-order-001.html
 css/css-tables/tentative/collapsed-borders-painting-order-002.html
 css/css-tables/tentative/collapsed-borders-painting-order-003.html

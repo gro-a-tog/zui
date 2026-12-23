@@ -395,7 +395,7 @@ pub const Table = struct {
             try table.covered.resize(gpa, end);
             @memset(table.covered.items[old..], 0);
         }
-        for (table.covered.items[column..end]) |*until| until.* = row + added.rows;
+        for (table.covered.items[column..end]) |*until| until.* = @max(until.*, row + added.rows);
         try table.cells.append(gpa, added);
         return @intCast(table.cells.items.len - 1);
     }
@@ -514,6 +514,15 @@ pub const Table = struct {
         }
         for (0..rows) |r| {
             for (0..count + 1) |x| table.down.items[r * (count + 1) + x] = table.chooseDown(r, x);
+        }
+        // Where cells overlap, a line through one has cells of others on it.
+        for (table.cells.items) |cell| {
+            for (cell.row + 1..cell.row + cell.rows) |y| {
+                @memset(table.across.items[y * count + cell.column ..][0..cell.columns], .{});
+            }
+            for (cell.row..cell.row + cell.rows) |r| {
+                @memset(table.down.items[r * (count + 1) + cell.column + 1 ..][0 .. cell.columns - 1], .{});
+            }
         }
         const scale = table.options.scale;
         for (table.cells.items) |*cell| {
@@ -3125,6 +3134,31 @@ test "hidden wins over every border, and none loses to every one (§17.6.2.1, ru
     chosen.offer(wide, .cell);
     chosen.offer(hidden, .table);
     try testing.expect(!chosen.result().isShown());
+}
+
+test "a cell keeps its slots where another overlaps it, and no border runs through it (CSS 2.2 §17.5, §17.6.2)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{ .is_collapsed = true });
+    defer table.deinit(gpa);
+    const side: Side = .{ .width = 4, .style = .solid };
+    const line: Border = .{ .top = side, .right = side, .bottom = side, .left = side };
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    // The second cell spans the three rows, the one cell of the second row
+    // goes over it, and the cells of the third row stand around it.
+    try table.startRow(gpa, .{ .border = line });
+    _ = try table.addCell(gpa, .{});
+    _ = try table.addCell(gpa, .{ .rows = 3 });
+    try table.startRow(gpa, .{ .border = line });
+    _ = try table.addCell(gpa, .{ .columns = 2 });
+    try table.startRow(gpa, .{ .border = line });
+    _ = try table.addCell(gpa, .{});
+    const last = try table.addCell(gpa, .{});
+    try testing.expectEqual(2, table.cells.items[last].column);
+    try table.finish(gpa);
+    try table.collapse(gpa);
+    try testing.expect(table.edgeAcross(1, 0).isShown());
+    try testing.expect(!table.edgeAcross(1, 1).isShown());
+    try testing.expect(!table.edgeDown(1, 1).isShown());
 }
 
 test "a collapsed border splits on a device pixel, the odd one after the line" {
