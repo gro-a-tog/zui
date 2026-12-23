@@ -280,6 +280,9 @@ const State = struct {
     /// stands beside the flow.
     tallest: f32 = 0,
     lowest: f32 = 0,
+    /// The most that a line may hang over both ends of a column, where
+    /// `text-box-trim` cuts it.
+    hang: f32 = 0,
     /// The bottom margin of the last element that spans the columns, while
     /// nothing follows it, and its bottom edge around.
     margin: f32 = 0,
@@ -596,6 +599,7 @@ const Walk = struct {
         try c.columns.append(gpa, .{ .start = start, .height = least, .room = least, .row = @intCast(r) });
         walk.state.shortage = c.plan.items[r].shortage;
         walk.state.tallest = 0;
+        walk.state.hang = 0;
         walk.state.lowest = start;
         walk.state.best = null;
         walk.state.is_violating = false;
@@ -671,7 +675,7 @@ const Walk = struct {
                 last.height = @max((if (k == c.columns.items.len - 1) last_bottom else walk.state.lowest) - last.start, 0);
                 const runs = c.columns.items[row.first..];
                 const floor = if (c.floor_row == r) c.floor else 0;
-                const needed = @max(shared(runs, if (plan.is_filled) 1 else c.count), walk.state.tallest, floor);
+                const needed = @max(shared(runs, if (plan.is_filled) 1 else c.count) - walk.state.hang, walk.state.tallest, floor);
                 if (needed <= tolerance) {
                     plan.phase = .settled;
                     plan.height = 0;
@@ -2155,8 +2159,11 @@ const Walk = struct {
         top: f32,
         height: f32 = 0,
         count: u32,
-        /// The lines of a paragraph, in device pixels.
+        /// The lines of a paragraph, in device pixels, and the bottom of the
+        /// last, where its block ends.
         items: []const inline_layout.Line = &.{},
+        bottom: f32 = inf,
+        trims: Trims = .{},
 
         fn of(all: Lines, i: u32, scale: f32) [2]f32 {
             if (all.items.len == 0) {
@@ -2164,9 +2171,84 @@ const Walk = struct {
                 return .{ y, y + all.height };
             }
             const line = all.items[i];
-            return .{ all.top + line.top / scale, all.top + (line.top + line.height) / scale };
+            return .{ all.top + @max(line.top, 0) / scale, @min(all.top + (line.top + line.height) / scale, all.bottom) };
+        }
+
+        /// How far line `i` goes over the top of a column that it starts. The
+        /// first line of a block that trims it is over the block already.
+        fn above(all: Lines, i: u32, scale: f32) f32 {
+            const over = all.trims.over orelse return 0;
+            if (all.items[i].top < 0) return 0;
+            return (all.items[i].baseline - over) / scale;
+        }
+
+        /// How far line `i` goes past the end of a column that it ends.
+        fn below(all: Lines, i: u32, scale: f32) f32 {
+            const under = all.trims.under orelse return 0;
+            const line = all.items[i];
+            const cut = all.top + (line.top + line.baseline + under) / scale;
+            return @max(all.of(i, scale)[1] - cut, 0);
         }
     };
+
+    /// The edges that `text-box-trim` cuts the lines at the start and the end
+    /// of each column to, as `inline_layout.Trim` holds them. A container
+    /// trims the columns of its first row at the start and of its last at the
+    /// end, and a box in them that draws its edges on every fragment trims
+    /// each fragment (css-inline-3 §5.3).
+    const Trims = struct {
+        over: ?f32 = null,
+        under: ?f32 = null,
+        /// Whether the container trims the start.
+        is_first_row: bool = false,
+    };
+
+    fn trimsOf(walk: *const Walk, n: u32, p: u32) Trims {
+        const trim = walk.paragraphs.?.kept.items[p].lines.trim;
+        if (walk.state.is_whole or (trim.column_over == null and trim.column_under == null)) return .{};
+        const text = walk.tape.texts.items[walk.paragraphs.?.declared.items[p].anchor];
+        const trimmed = walk.tape.spacings.?.get(text.spacing).text_box;
+        const start: ?u32 = if (trim.column_over != null) walk.trimmerOf(n, trimmed.start_owner, .top) else null;
+        const end: ?u32 = if (trim.column_under != null) walk.trimmerOf(n, trimmed.end_owner, .bottom) else null;
+        const root = walk.container().node;
+        return .{
+            .over = if (start != null) trim.column_over else null,
+            .under = if (end != null and (end.? != root or !walk.spansAfter(n))) trim.column_under else null,
+            .is_first_row = start == root,
+        };
+    }
+
+    /// The element that trims the lines of paragraph `n` where a column cuts
+    /// them, if the one `owner` names does, with no edge of a box between the
+    /// two there.
+    fn trimmerOf(walk: *const Walk, n: u32, owner: u16, comptime side: enum { top, bottom }) ?u32 {
+        const root = walk.container().node;
+        var at = n;
+        while (true) : (at = walk.parents[at]) {
+            const is_trimmer = style.text_spacing.TextBox.ownerOf(at) == owner;
+            if (at == root) return if (is_trimmer) at else null;
+            const is_cloned = walk.declaredOf(at).box_decoration_break == .clone;
+            if (is_trimmer) return if (is_cloned) at else null;
+            if ((is_cloned and @field(walk.layouts[at].padding, @tagName(side)) != 0) or at == 0) return null;
+        }
+    }
+
+    /// Whether an element after `n` spans the columns.
+    fn spansAfter(walk: *const Walk, n: u32) bool {
+        const flow = walk.state.flow;
+        for (walk.ends[n]..@max(walk.ends[walk.container().node], walk.ends[n])) |i| {
+            const record = walk.recordOf(@intCast(i)) orelse continue;
+            if (walk.scratch.spannedBy(record) == flow) return true;
+        }
+        return false;
+    }
+
+    /// How far line `i` moves to start column `k`.
+    fn shiftTo(walk: *const Walk, all: Lines, i: u32, k: u32) f32 {
+        const top = walk.startOf(k) - all.of(i, walk.scale)[0];
+        if (all.trims.is_first_row and (k == 0 or walk.container().columns.items[k].row != 0)) return top;
+        return if (i == 0 and !all.trims.is_first_row) top else top - all.above(i, walk.scale);
+    }
 
     fn paragraph(walk: *Walk, n: u32, p: u32, shift: f32, k: u32, is_pinned: bool) Error!?Cursor {
         const paragraphs = walk.paragraphs.?;
@@ -2174,7 +2256,14 @@ const Walk = struct {
         const first_piece = walk.cutOf().pieces.items.len;
         // A line box that holds nothing takes no height (CSS 2.2 §9.4.2).
         const count: usize = if (kept.lines.size.h == 0) 0 else kept.lines.lines.items.len;
-        const all: Lines = .{ .top = walk.contentTop(n), .count = @intCast(count), .items = kept.lines.lines.items[0..count] };
+        const top = walk.contentTop(n);
+        const all: Lines = .{
+            .top = top,
+            .count = @intCast(count),
+            .items = kept.lines.lines.items[0..count],
+            .bottom = if (kept.lines.trim.under != null) top + kept.lines.size.h / walk.scale else inf,
+            .trims = walk.trimsOf(n, p),
+        };
         const cursor = try walk.lines(n, all, shift, k, is_pinned) orelse return null;
         // What is on the lines goes with them.
         const pieces = walk.cutOf().pieces.items[first_piece..];
@@ -2242,10 +2331,14 @@ const Walk = struct {
         const appeal: Appeal = if (walk.state.is_avoiding) .violates_avoid else .perfect;
         const pieces = &walk.cutOf().pieces;
         const mark = pieces.items.len;
+        if (all.trims.is_first_row and all.count != 0 and @abs(all.top + by - walk.startOf(k)) <= tolerance) by = walk.shiftTo(all, 0, k);
         var i: u32 = 0;
         while (i < all.count) {
             const line = all.of(i, walk.scale);
-            const height = line[1] - line[0];
+            const hang = all.below(i, walk.scale);
+            const cut = hang + all.above(i, walk.scale);
+            walk.state.hang = @max(walk.state.hang, cut);
+            const height = @max(line[1] - line[0] - cut, 0);
             walk.state.is_after_span = false;
             if (line[0] > (if (i == 0) all.top else all.of(i - 1, walk.scale)[1]) + tolerance and !walk.state.is_whole) {
                 // A float left the line no room higher up (CSS 2.2 §9.5).
@@ -2261,11 +2354,11 @@ const Walk = struct {
             }
             if (walk.isMeasuring() and !walk.state.is_whole) walk.noteWhole(height);
             const over = line[1] + by - walk.endOf(column);
-            if (over <= tolerance) {
+            if (over - hang <= tolerance) {
                 i += 1;
                 continue;
             }
-            walk.noteShortage(over);
+            walk.noteShortage(over - hang);
             var at = i;
             // Lines move over to make the widows up.
             if (all.count - at < widows) at = all.count - @min(widows, all.count);
@@ -2279,7 +2372,7 @@ const Walk = struct {
                 if (at == first) {
                     if (first == 0) if (try walk.higher(column, height)) |higher_one| {
                         column = higher_one;
-                        by = walk.startOf(column) - line[0];
+                        by = walk.shiftTo(all, 0, column);
                         is_moved = true;
                         continue;
                     };
@@ -2291,9 +2384,8 @@ const Walk = struct {
             }
             try walk.takeBreak(if (keeps) appeal else .last_resort);
             try pieces.append(walk.gpaOf(), .{ .node = n, .first = first, .end = at, .flow = walk.state.flow, .column = column, .by = .{ .y = by }, .top = all.top });
-            const start = all.of(at, walk.scale)[0];
-            column = try walk.next(column, start + by);
-            by = walk.startOf(column) - start;
+            column = try walk.next(column, all.of(at, walk.scale)[0] + by);
+            by = walk.shiftTo(all, at, column);
             first = at;
             i = at;
             pinned = true;
@@ -3080,12 +3172,20 @@ test "a table goes to the next column with the caption above it" {
 const Harness = @import("../testing.zig").Harness;
 const Ui = @import("../Ui.zig");
 
-/// Four lines 20 tall under a box `top` tall, in columns 60 tall.
+/// Four lines under a box `top` tall, in columns 60 tall.
 const FourLines = struct {
-    pub const Props = struct { top: f32, orphans: i32, widows: i32 };
+    pub const Props = struct {
+        top: f32 = 0,
+        orphans: i32 = 1,
+        widows: i32 = 1,
+        line_height: f32 = 20,
+        /// The classes of the columns, and those of the paragraph.
+        columns: []const Tape.Class = &.{},
+        block: []const Tape.Class = &.{},
+    };
 
     pub fn render(_: *FourLines, ui: *Ui, props: Props) !void {
-        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{
+        const page = ui.open(.{ .classes = props.columns, .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{
             .column_count = 2,
             .column_fill = .auto,
             .orphans = props.orphans,
@@ -3093,9 +3193,9 @@ const FourLines = struct {
         } } });
         defer ui.close(page);
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.top } }));
-        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        const paragraph = ui.openParagraph(.{ .classes = props.block, .display = .block }, .{});
         defer ui.closeParagraph(paragraph);
-        ui.write("aaaa bbbb cccc dddd eeee ffff gggg hhhh", .{ .size = 20, .line_height = 20, .wrap = .words });
+        ui.write("aaaa bbbb cccc dddd eeee ffff gggg hhhh", .{ .size = 20, .line_height = props.line_height, .wrap = .words });
     }
 };
 
@@ -3112,6 +3212,35 @@ test "a break leaves as many lines before it as orphans asks and after it as wid
         const driver = try harness.openWindow(FourLines, case.props, .{ .size = .{ .w = 300, .h = 200 } });
         const tape = &driver.window.core.views.items(.tape)[0];
         const pieces = tape.columnScratch().?.cut.piecesOf(tape.paragraphScratch().?.declared.items[0].node);
+        try testing.expectEqual(case.pieces.len, pieces.len);
+        for (case.pieces, pieces) |expected, piece| try testing.expectEqual(expected, .{ piece.first, piece.end, piece.column });
+    }
+}
+
+test "text-box-trim cuts the lines at both ends of every column of the container that sets it, and of a box that breaks with whole edges, css-inline-3 §5.3" {
+    // A line of 40 has 10 above its text and 10 below, so a column holds two
+    // that are cut at both ends of it, and one that is not. The empty box above
+    // the paragraph leaves the first column of the container none to cut.
+    const two_each: []const [3]u32 = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } };
+    const one_first: []const [3]u32 = &.{ .{ 0, 1, 0 }, .{ 1, 3, 1 }, .{ 3, 4, 2 } };
+    const one_each: []const [3]u32 = &.{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 3, 2 }, .{ 3, 4, 3 } };
+    const trims: []const Tape.Class = comptime &.{.fromName("trims")};
+    const Case = struct { props: FourLines.Props, pieces: []const [3]u32 };
+    for ([_]Case{
+        .{ .props = .{}, .pieces = one_each },
+        .{ .props = .{ .columns = trims }, .pieces = one_first },
+        .{ .props = .{ .block = trims }, .pieces = one_each },
+        .{ .props = .{ .columns = trims, .block = trims }, .pieces = one_each },
+        .{ .props = .{ .block = comptime &.{ .fromName("trims"), .fromName("whole") } }, .pieces = two_each },
+    }) |case| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var props = case.props;
+        props.line_height = 40;
+        const driver = try harness.openWindow(FourLines, props, .{ .size = .{ .w = 800, .h = 200 }, .sheet = ".trims { text-box-trim: trim-both } .whole { box-decoration-break: clone }" });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const pieces = tape.columnScratch().?.cut.piecesOf(tape.paragraphScratch().?.declared.items[0].node);
+        errdefer std.debug.print("columns {d}, block {d}\n", .{ case.props.columns.len, case.props.block.len });
         try testing.expectEqual(case.pieces.len, pieces.len);
         for (case.pieces, pieces) |expected, piece| try testing.expectEqual(expected, .{ piece.first, piece.end, piece.column });
     }

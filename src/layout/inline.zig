@@ -559,6 +559,10 @@ pub const Fragment = struct {
 pub const Trim = struct {
     over: ?f32 = null,
     under: ?f32 = null,
+    /// The same edges for a line that starts or ends a column, where an
+    /// element around the text trims that side.
+    column_over: ?f32 = null,
+    column_under: ?f32 = null,
 
     pub fn isNone(trim: Trim) bool {
         return trim.over == null and trim.under == null;

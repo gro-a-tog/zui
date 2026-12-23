@@ -951,21 +951,27 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
     if (!box.isTrimmed()) return .{};
     const trims_start = box.trims_start and holdsEdgeLine(tape, index, box.start_owner, .first);
     const trims_end = box.trims_end and holdsEdgeLine(tape, index, box.end_owner, .last);
-    if (!trims_start and !trims_end) return .{};
-    const px = run.size * scale;
-    const metrics = try system.fontMetrics(gpa, run.font, px);
-    const first = firstLineRun(tape, index, run);
-    const first_px = first.size * scale;
+    const in_columns = tape.columnScratch() != null;
+    if (!trims_start and !trims_end and !in_columns) return .{};
+    const under: f32 = switch (box.under) {
+        .text => @round((try system.fontMetrics(gpa, run.font, run.size * scale)).descent),
+        .alphabetic => 0,
+    };
     return .{
-        .over = if (!trims_start) null else switch (box.over) {
-            .text => @round((try system.fontMetrics(gpa, first.font, first_px)).ascent),
-            .cap => try system.capHeight(gpa, first.font, first_px),
-            .ex => try system.xHeight(gpa, first.font, first_px),
-        },
-        .under = if (!trims_end) null else switch (box.under) {
-            .text => @round(metrics.descent),
-            .alphabetic => 0,
-        },
+        .over = if (trims_start) try overEdge(system, gpa, firstLineRun(tape, index, run), box.over, scale) else null,
+        .under = if (trims_end) under else null,
+        .column_over = if (in_columns and box.trims_start) try overEdge(system, gpa, run, box.over, scale) else null,
+        .column_under = if (in_columns and box.trims_end) under else null,
+    };
+}
+
+/// How far the metric `over` of the font of `run` is above its baseline.
+fn overEdge(system: anytype, gpa: Allocator, run: Tape.Text, over: style.text_spacing.TextBox.Over, scale: f32) @TypeOf(system.*).Error!f32 {
+    const px = run.size * scale;
+    return switch (over) {
+        .text => @round((try system.fontMetrics(gpa, run.font, px)).ascent),
+        .cap => try system.capHeight(gpa, run.font, px),
+        .ex => try system.xHeight(gpa, run.font, px),
     };
 }
 
