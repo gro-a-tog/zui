@@ -1167,7 +1167,10 @@ fn mayWriteCalcSize(rules: *const Rules) bool {
 /// border.
 fn handsBorderColor(rules: *const Rules) bool {
     for (rules.applications) |application| {
-        if (application.property == .border_color and rules.isInherit(application.value)) return true;
+        switch (application.property) {
+            .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => if (rules.isInherit(application.value)) return true,
+            else => {},
+        }
     }
     return false;
 }
@@ -1177,7 +1180,7 @@ pub fn isInherit(rules: *const Rules, value: u32) bool {
     return value & (contextual_value | scaled_value) == 0 and rules.values[value] == .inherit;
 }
 
-/// Whether the application of `border-color` of rank `rank` and value
+/// Whether the application of a border's color of rank `rank` and value
 /// `value` says `currentcolor`, or its initial value, which is. A rule that
 /// sets `color` too holds the color itself, so its declaration tells.
 pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {

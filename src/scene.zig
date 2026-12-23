@@ -6260,6 +6260,7 @@ fn paintPlanes(
     // which costs each positioned box about thirty instructions.
     const has_paragraphs = tape.declaredParagraphs().len != 0;
     var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
+    const tables = substitutesOf(tape);
     var runs: PlaneRuns = .{
         .targets = tape.targets.items,
         .decors = tape.decors.items,
@@ -6278,6 +6279,13 @@ fn paintPlanes(
         const first = out.records.items.len;
         switch (run.kind) {
             inline .elements, .look => |kind| for (looks[run.start..run.end], rects[run.start..run.end], run.start..) |*look, rect, n| {
+                if (tables) |found| if (found.substituteOf(@intCast(n))) |substitute| {
+                    if (try paintSubstitute(gpa, out, found, substitute, look.*, kind == .look, nodes.len - n + tape.decors.items.len)) |drawn| if (!is_held) {
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    };
+                    continue;
+                };
                 // An inline box paints a quad for each line it is on, as
                 // `paintOwn` paints one.
                 if (has_paragraphs and kinds[n] == .box) if (paragraphs.find(n)) |around| if (tape.paragraphScratch().?.holderOf(tape, around, n)) |p| {
@@ -6305,7 +6313,10 @@ fn paintPlanes(
             .decor => {
                 // A group opens where no plane holds it.
                 const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
-                const drawn = if (is_held)
+                const substitute = if (tables) |found| if (tape.decors.items[run.decor].isGroup()) null else found.substituteOf(@intCast(run.start)) else null;
+                const drawn = if (substitute) |found|
+                    try paintSubstitute(gpa, out, tables.?, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
+                else if (is_held)
                     try paintDecorated(false, scene, gpa, system, frame, tape, out, 0, segments, decorated, runs.alpha)
                 else
                     try paintDecorated(true, scene, gpa, system, frame, tape, out, index, segments, decorated, runs.alpha);

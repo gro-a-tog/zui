@@ -152,4 +152,10 @@ test "a border that inherits currentcolor takes the element's own color (css-col
     try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("unset")).border_color);
     try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("reset")).border_color);
     try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("one")).border_color);
+    // A side that inherits holds a color of its own, which draws over the
+    // element's.
+    for ([_]Tape.Id{ .named("inner"), .named("unset"), .named("reset"), .named("one") }) |id| {
+        const inherited = computed(&window, id);
+        try testing.expectEqual(Color.rgb(0x008000), inherited.border_top_color orelse inherited.border_color);
+    }
 }

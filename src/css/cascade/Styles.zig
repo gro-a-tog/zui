@@ -4077,21 +4077,34 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
 /// §resolving-other-colors). Out of line, as few sheets inherit a border's
 /// color.
 noinline fn inheritCurrent(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) void {
-    const property: Style.Property = .border_color;
-    if (!winners.set.contains(property) or !rules.isInherit(winners.values[@backingInt(property)])) return;
-    const styles = parent.styles orelse return;
+    const own = computed.color orelse parent.color;
+    inline for (.{ "border_color", "border_top_color", "border_right_color", "border_bottom_color", "border_left_color" }) |name| {
+        const property = @field(Style.Property, name);
+        if (winners.set.contains(property) and rules.isInherit(winners.values[@backingInt(property)]) and isCurrentAbove(rules, property, parent)) @field(computed, name) = own;
+    }
+}
+
+/// Whether the color of a border that an element inherits from `parent` for
+/// `property` is `currentcolor`.
+fn isCurrentAbove(rules: *const Rules, property: Style.Property, parent: *Parent) bool {
+    const styles = parent.styles orelse return false;
     // A border no rule colors is transparent until it has a width.
-    const inherited = parent.get().border_color;
-    if (inherited.a != 0 and !std.meta.eql(inherited, parent.color)) return;
+    const above_style = parent.get();
+    const inherited = switch (above_style.inheritedOf(property)) {
+        .color => |color| color,
+        .side_color => |color| color orelse above_style.border_color,
+        else => return false,
+    };
+    if (inherited.a != 0 and !std.meta.eql(inherited, parent.color)) return false;
     var above = parent.*;
     while (tree.parent(parent.core, above.element)) |up| {
         above.element = up;
-        const found = winnerBelow(rules, styles.matched.rulesOf(up), property, .highest, null, &above) orelse break;
-        if (rules.isInherit(found.value)) continue;
-        if (!rules.isCurrent(found.rank, found.value)) return;
-        break;
+        const entries = styles.matched.rulesOf(up);
+        const found = winnerBelow(rules, entries, property, .highest, null, &above) orelse
+            winnerBelow(rules, entries, .border_color, .highest, null, &above) orelse return true;
+        if (!rules.isInherit(found.value)) return rules.isCurrent(found.rank, found.value);
     }
-    computed.border_color = computed.color orelse parent.color;
+    return true;
 }
 
 /// Gives each side of the border that a rule gives a style that draws, and

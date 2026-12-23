@@ -109,3 +109,30 @@ test "a value of will-change that CSS drops leaves the rule below it (css-will-c
     }
     try testing.expect(examples.computed(&window, .named("kept")).rare(.transforms).will_change == style.WillChange.none);
 }
+
+test "a table that a transform moves, or will, keeps its collapsed borders" {
+    const cell: Element = .{ .box = .{ .classes = classes(&.{"cell"}) } };
+    const row: Element = .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{ cell, cell } };
+    var drawn: [3]usize = @splat(0);
+    inline for (.{ "still", "moved", "will" }, &drawn) |name, *count| {
+        const root: Element = .{ .children = &.{
+            .{ .box = .{ .classes = classes(&.{ "table", name }) }, .children = &.{ row, row } },
+        } };
+        var window = try open(&root,
+            \\.table { display: table; border-collapse: collapse }
+            \\.row { display: table-row }
+            \\.cell { display: table-cell; width: 20px; height: 20px; border: 4px solid #112233 }
+            \\.moved { transform: rotate(0deg) }
+            \\.will { will-change: transform }
+        );
+        defer window.deinit();
+        for (window.core.scene.segments.items) |segment| {
+            for (segment.records.items) |record| count.* += @intFromBool(record.kind == .quad and record.rect.w > 0 and record.rect.w < 40);
+        }
+    }
+    // A cell that drew its own border would draw one quad, and the lines of
+    // the two rows and columns draw more.
+    try testing.expect(drawn[0] > 4);
+    try testing.expectEqual(drawn[0], drawn[1]);
+    try testing.expectEqual(drawn[0], drawn[2]);
+}
