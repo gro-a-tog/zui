@@ -515,7 +515,11 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
             .property => |moving| moving.view,
             .keyframes => |keyframed| keyframed.view,
         };
-        if (view == row and entry.seen != table.pass) table.entries.swapRemoveAt(at);
+        if (view != row or entry.seen == table.pass) continue;
+        // Its keyframes may have gone with their sheet, so nothing tells
+        // whether it moved a size.
+        if (entry.value == .keyframes) inherit.markLayout(core, row);
+        table.entries.swapRemoveAt(at);
     }
 }
 
@@ -712,9 +716,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         entry.segment = segment;
         entry.seen = table.pass;
         const keyframed = &entry.value.keyframes;
-        // A restyle gave the animation other values and marked the view only
-        // for what else it changed.
-        if (keyframed.keyframes != item.keyframes) inherit.markLayout(core, row);
+        if (is_new or keyframed.keyframes != item.keyframes) try markShown(core, row, item.keyframes);
         keyframed.view = row;
         keyframed.node = node;
         keyframed.renders = renders;
@@ -735,8 +737,26 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 keyframed.paused = null;
             },
         }
-        applyKeyframes(table, tape, key, keyframed, now);
     }
+    // What the animations show together waits until each is taken in and
+    // those past the end of the list are gone.
+    while (table.entries.swapRemove(.{ .element = key, .property = .transform, .animation = index })) : (index +%= 1) inherit.markLayout(core, row);
+    index = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        if (entry.value != .keyframes) break;
+        applyKeyframes(table, tape, key, &entry.value.keyframes, now);
+    }
+}
+
+/// Marks the view at row `row` for what an animation through `keyframes`
+/// that starts or takes other values shows, which a restyle with no
+/// body has not, and which no step shows while the animation is paused.
+fn markShown(core: *Core, row: u32, keyframes: *const style.Keyframes) Allocator.Error!void {
+    var properties = keyframes.properties().iterator();
+    while (properties.next()) |property| {
+        if (property.isLayout()) return inherit.markLayout(core, row);
+    }
+    try inherit.mark(core, row, .paint);
 }
 
 /// Makes what element `key` shows of `property`, a filter list or a clip

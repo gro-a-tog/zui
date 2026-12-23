@@ -38,7 +38,14 @@ startings: []const StartingRead,
 starting_runs: []const Sheet.Range,
 /// What the winners of an element's longhands and of its starting style
 /// built, by the winners.
-built: std.hash_map.Custom(Key, Built, Key.Context, std.hash_map.default_max_load_percentage) = .empty,
+built: BuiltMap = .empty,
+/// Where a `@keyframes` rule stands inside `@media`, for each of
+/// `keyframes` its rule, the gate around it and its layer's place, and
+/// whether it applies now. Empty in any other sheet.
+gated: []Gated = &.{},
+/// `built` for the other sets of `gated` that applied before, by a hash of
+/// which did.
+built_before: std.hash_map.Auto(u64, BuiltMap) = .empty,
 /// What `built` holds, and the points of each `linear()` easing.
 arena: std.heap.ArenaAllocator,
 /// Whether the sheet declares a longhand of `transition` or the shorthand.
@@ -181,6 +188,11 @@ pub const StartingRead = struct {
 
 pub const none = std.math.maxInt(u32);
 
+const BuiltMap = std.hash_map.Custom(Key, Built, Key.Context, std.hash_map.default_max_load_percentage);
+
+/// Keyframes of a sheet that has some inside `@media`.
+const Gated = struct { rule: u32, gate: u32, layer: u32, applies: bool };
+
 /// Keyframes whose values need the element that runs them.
 pub const Waiting = struct {
     /// Their rule in the sheet.
@@ -271,7 +283,7 @@ pub const CustomTransition = struct {
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom };
     errdefer builder.deinitOutput();
-    defer builder.keyframe_layers.deinit(gpa);
+    defer builder.keyframe_rules.deinit(gpa);
     try builder.readKeyframes();
     try builder.readDeclarations();
     try builder.readStarting();
@@ -293,6 +305,8 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     errdefer gpa.free(custom_frames);
     const custom_runs = try builder.custom_runs.toOwnedSlice(gpa);
     errdefer gpa.free(custom_runs);
+    const gated = try gatedOf(gpa, rules, builder.keyframe_rules.items);
+    errdefer gpa.free(gated);
     const waiting_rules = try builder.waiting_rules.toOwnedSlice(gpa);
     errdefer gpa.free(waiting_rules);
     return .{
@@ -310,6 +324,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
         .waiting_rules = waiting_rules,
+        .gated = gated,
         .has_fixed = keyframes.len != 0 and for (rules.applications) |application| {
             if (application.is_important and animatableOf(application.property) != null) break true;
         } else false,
@@ -329,6 +344,10 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.waiting_rules);
     motions.waiting.deinit(gpa);
     motions.built.deinit(gpa);
+    var before = motions.built_before.valueIterator();
+    while (before.next()) |built| built.deinit(gpa);
+    motions.built_before.deinit(gpa);
+    gpa.free(motions.gated);
     motions.arena.deinit();
     motions.* = undefined;
 }
@@ -392,12 +411,12 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 pub fn readKeyframesOf(gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
     var sheet = try Sheet.parseRecovering(gpa, source);
     defer sheet.deinit(gpa);
-    var builder: Builder = .{ .gpa = gpa, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = &.{}, .starting_rules = &rules.starting_rules, .arena = arena.* };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.* };
     defer {
         arena.* = builder.arena;
         builder.arena = .init(gpa);
         builder.deinitOutput();
-        builder.keyframe_layers.deinit(gpa);
+        builder.keyframe_rules.deinit(gpa);
     }
     try builder.readKeyframes();
     const kept = builder.arena.allocator();
@@ -406,6 +425,68 @@ pub fn readKeyframesOf(gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *
     if (zoom != 1) for (frames) |*frame| try zooming.scaleKeyframe(kept, frame, zoom);
     keyframes.* = .{ .name = item.keyframes.name, .frames = frames };
     return heldKeyframes(kept, try timedKeyframes(kept, keyframes, item.duration), fixed);
+}
+
+/// What `Motions.gated` is for the keyframes of the rules `keyframe_rules`,
+/// while every `@media` rule is shut.
+fn gatedOf(gpa: Allocator, rules: *const Rules, keyframe_rules: []const u32) Allocator.Error![]Gated {
+    const gates = &rules.gates;
+    if (!gates.has_media) return &.{};
+    const gated = try gpa.alloc(Gated, keyframe_rules.len);
+    var is_any_shut = false;
+    for (gated, keyframe_rules) |*slot, r| {
+        const gate = gates.of_rule[r];
+        slot.* = .{ .rule = r, .gate = gate, .layer = rules.layers[r], .applies = Rules.isMediaOpen(gates, &.{}, gate) };
+        if (!slot.applies) is_any_shut = true;
+    }
+    if (is_any_shut) return gated;
+    gpa.free(gated);
+    return &.{};
+}
+
+/// Finds which `@keyframes` rules inside `@media` apply while `media_open`
+/// says which gates are open. Returns whether other ones apply than before,
+/// after which every element's motions are to be resolved again.
+pub fn followMedia(motions: *Motions, gpa: Allocator, rules: *const Rules, media_open: []const bool) bool {
+    var is_changed = false;
+    const before = motions.appliedHash();
+    for (motions.gated) |*gated| {
+        const applies = Rules.isMediaOpen(&rules.gates, media_open, gated.gate);
+        if (applies != gated.applies) is_changed = true;
+        gated.applies = applies;
+        gated.layer = rules.layers[gated.rule];
+    }
+    if (!is_changed) return false;
+    // With no room to keep what was built, it is built again.
+    motions.built_before.ensureUnusedCapacity(gpa, 1) catch {
+        motions.built.clearRetainingCapacity();
+        return true;
+    };
+    const was = motions.built;
+    motions.built = if (motions.built_before.fetchRemove(motions.appliedHash())) |kept| kept.value else .empty;
+    motions.built_before.putAssumeCapacity(before, was);
+    return true;
+}
+
+/// A hash of which of `gated` apply.
+fn appliedHash(motions: *const Motions) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    for (motions.gated) |gated| hasher.update(&.{@intFromBool(gated.applies)});
+    return hasher.final();
+}
+
+/// The keyframes that `keyframes[index]` names: of the rules of its name
+/// that apply, the last one of the last layer (css-animations-1 §keyframes),
+/// or null where none applies.
+fn appliedKeyframes(motions: *const Motions, index: u32) ?u32 {
+    if (motions.gated.len == 0) return index;
+    var found: ?u32 = null;
+    for (motions.keyframes, motions.gated, 0..) |keyframes, gated, i| {
+        if (!gated.applies or !values.eqlCustomName(keyframes.name, motions.keyframes[index].name)) continue;
+        if (found) |earlier| if (gated.layer < motions.gated[earlier].layer) continue;
+        found = @intCast(i);
+    }
+    return found;
 }
 
 /// The properties whose every part an important declaration of `entries`
@@ -576,7 +657,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         for (names, 0..) |name, i| {
             // `none`, or a name that no `@keyframes` rule has, animates
             // nothing and keeps its place in the lists.
-            const index = name.keyframes orelse continue;
+            const index = motions.appliedKeyframes(name.keyframes orelse continue) orelse continue;
             const item = try arena.create(style.Animation);
             const duration = durations[i % durations.len].time;
             const run = motions.custom_runs[index];
@@ -676,7 +757,7 @@ pub fn pseudoAnimations(motions: ?*const Motions, arena: Allocator, winners: Win
     for (0..if (is_named) names.len else @intFromBool(agent != null)) |i| {
         // `none`, or a name that no `@keyframes` rule has, animates nothing and
         // keeps its place in the lists.
-        const keyframes: *const style.Keyframes = if (is_named) &motions.?.keyframes[names[i].keyframes orelse continue] else agent.?;
+        const keyframes: *const style.Keyframes = if (is_named) &motions.?.keyframes[motions.?.appliedKeyframes(names[i].keyframes orelse continue) orelse continue] else agent.?;
         const duration = durations[i % durations.len].time;
         const item = try arena.create(style.Animation);
         item.* = .{
@@ -1168,8 +1249,8 @@ const Builder = struct {
     /// keyframe by the zoom of each element that runs it.
     has_zoom: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
-    /// For each of `keyframes`, its rule's layer's place.
-    keyframe_layers: std.ArrayList(u32) = .empty,
+    /// For each of `keyframes`, its rule.
+    keyframe_rules: std.ArrayList(u32) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     custom_frames: std.ArrayList(CustomFrame) = .empty,
     custom_runs: std.ArrayList(Sheet.Range) = .empty,
@@ -1280,7 +1361,7 @@ const Builder = struct {
             // the sort keeps after the earlier.
             std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
             try b.custom_runs.append(b.gpa, .{ .start = custom_start, .end = @intCast(b.custom_frames.items.len) });
-            try b.keyframe_layers.append(b.gpa, if (r < b.layers.len) b.layers[r] else 0);
+            try b.keyframe_rules.append(b.gpa, r);
             try b.keyframes.append(b.gpa, .{ .name = nameOf(sheet, sheet.rules[r]), .frames = &.{} });
             b.keyframes.items[b.keyframes.items.len - 1].frames.len = kept - start;
         }
@@ -1307,15 +1388,18 @@ const Builder = struct {
         }
     }
 
-    /// The `@keyframes` rules among `rules` and inside the `@layer` blocks
-    /// and the `@supports` rules that hold among them, by their rule's index.
+    /// The `@keyframes` rules among `rules` and inside the `@layer` blocks,
+    /// the `@media` and `@container` rules and the `@supports` rules that hold
+    /// among them, by their rule's index. A container's query does not hold
+    /// back the keyframes inside it (css-conditional-5 §container-rule).
     fn findKeyframes(b: *Builder, rules: Sheet.Children, found: *std.ArrayList(u32)) Allocator.Error!void {
         var it = rules;
         while (it.next()) |r| {
             const rule = b.sheet.rules[r];
             if (rule.kind != .at) continue;
             switch (rule.at) {
-                .keyframes => try found.append(b.gpa, r),
+                .keyframes => if (nameOf(b.sheet, rule).len != 0) try found.append(b.gpa, r),
+                .media, .container => try b.findKeyframes(b.sheet.children(r), found),
                 .layer => if (rule.block != null) try b.findKeyframes(b.sheet.children(r), found),
                 // It holds where a rule inside it is supported.
                 .supports => if (rule.end > r + 1 and try Rules.isSupported(b.gpa, b.sheet, r + 1)) try b.findKeyframes(b.sheet.children(r), found),
@@ -1682,14 +1766,14 @@ const Builder = struct {
         if (part.end != part.start + 1) return null;
         const token_text = cursor.text(part.start);
         const name = switch (cursor.tag(part.start)) {
-            .ident => if (std.ascii.eqlIgnoreCase(token_text, "none")) return @as(?u32, null) else token_text,
-            .string => if (token_text.len >= 2) token_text[1 .. token_text.len - 1] else return null,
+            .ident => if (std.ascii.eqlIgnoreCase(token_text, "none")) return @as(?u32, null) else if (isReserved(token_text)) return null else token_text,
+            .string => if (token_text.len > 2) token_text[1 .. token_text.len - 1] else return null,
             else => return null,
         };
         var found: ?u32 = null;
-        for (b.keyframes.items, b.keyframe_layers.items, 0..) |keyframes, layer, i| {
-            if (!std.mem.eql(u8, keyframes.name, name)) continue;
-            if (found) |earlier| if (layer < b.keyframe_layers.items[earlier]) continue;
+        for (b.keyframes.items, b.keyframe_rules.items, 0..) |keyframes, r, i| {
+            if (!values.eqlCustomName(keyframes.name, name)) continue;
+            if (found) |earlier| if (b.layers[r] < b.layers[b.keyframe_rules.items[earlier]]) continue;
             found = @intCast(i);
         }
         return found;
@@ -1830,13 +1914,20 @@ const Builder = struct {
     }
 };
 
-/// The name of a `@keyframes` rule: an identifier or a string.
+/// Whether `name` is no `<custom-ident>` that names keyframes
+/// (css-values-4 §custom-idents).
+fn isReserved(name: []const u8) bool {
+    return Style.Value.keyword(name) != null or std.ascii.eqlIgnoreCase(name, "default") or std.ascii.eqlIgnoreCase(name, "none");
+}
+
+/// The name of a `@keyframes` rule: an identifier or a string, or empty for
+/// a rule that is invalid as it has none.
 fn nameOf(sheet: *const Sheet, rule: Sheet.Rule) []const u8 {
     var cursor: Cursor = .{ .sheet = sheet, .at = rule.prelude.start, .end = rule.prelude.end };
     const part = cursor.next() orelse return "";
     const text = cursor.text(part.start);
     return switch (cursor.tag(part.start)) {
-        .ident => text,
+        .ident => if (isReserved(text)) "" else text,
         .string => if (text.len >= 2) text[1 .. text.len - 1] else "",
         else => "",
     };

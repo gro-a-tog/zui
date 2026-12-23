@@ -1656,6 +1656,12 @@ pub const LayerOrder = struct {
 
 /// Whether a gate's media gates, and those around it, are open, as the
 /// window found them. A container gate leaves the layer order alone.
+/// Whether every media gate from `gate` outward is open, as `media_open`
+/// says by gate, a shut one where it says nothing.
+pub fn isMediaOpen(gates: *const query.Gates, media_open: []const bool, gate: u32) bool {
+    return (MediaOpen{ .gates = gates.gates, .media_open = media_open }).isOpen(gate);
+}
+
 const MediaOpen = struct {
     gates: []const query.Gates.Gate,
     media_open: []const bool,

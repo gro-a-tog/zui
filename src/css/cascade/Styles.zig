@@ -1135,6 +1135,7 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     if (!styles.rules.gates.has_media) return declared;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
     if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
+    if (styles.motions.gated.len != 0 and flipped != 0 and styles.motions.followMedia(core.gpa, &styles.rules, styles.media_open)) styles.is_reordered = true;
     return flipped | declared;
 }
 

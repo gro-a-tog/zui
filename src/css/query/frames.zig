@@ -12,6 +12,7 @@ const query = @import("../query.zig");
 const style = @import("../../style.zig");
 const Style = @import("../cascade/Style.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("../cascade/examples.zig");
 const Color = geometry.Color;
 
 /// A list of three cards, each a view of its own, whose bodies count their
@@ -774,4 +775,22 @@ test "a warm frame allocates nothing while bodies pick the outcomes of compiled 
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
     try testing.expectEqual(2, window.core.picked.items.len);
+}
+
+test "the last of the @keyframes rules of a name whose @media holds applies, and a new width picks another (css-conditional-3 §contents-of)" {
+    const root: examples.Element = .{ .children = &.{.{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{"a"}) } }} };
+    var window = try examples.open(&root,
+        \\@keyframes grow { from, to { width: 10px } }
+        \\@media (width >= 500px) { @keyframes grow { from, to { width: 20px } } }
+        \\@media (width >= 600px) { @layer low { @keyframes grow { from, to { width: 30px } } } @keyframes other { from, to { width: 40px } } }
+        \\@media print { @keyframes grow { from, to { width: 50px } } }
+        \\@container (width > 90000px) { @keyframes last { from, to { height: 7px } } }
+        \\.a { height: 5px; animation: grow 4s paused, last 4s paused, other 4s paused }
+    );
+    defer window.deinit();
+    for ([_]f32{ 400, 550, 700, 550, 400 }, [_]f32{ 10, 20, 40, 20, 10 }) |width, shown| {
+        try resize(&window, width, 300, 1);
+        const rect = examples.rect(&window, .named("a"));
+        try testing.expectEqual([2]f32{ shown, 7 }, .{ rect.w, rect.h });
+    }
 }
