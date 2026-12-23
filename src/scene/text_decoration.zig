@@ -38,7 +38,8 @@ const max_around = 16;
 /// element `n` of `tape` draw across it, the outermost first, and returns a
 /// rectangle that holds them, or null when it draws none. Paint calls it with
 /// `.under` before the text's glyphs and `.over` after. What fades the text
-/// fades its lines too.
+/// fades its lines too. With `mask` the lines are part of a mask, in that
+/// color whatever theirs is.
 pub fn paintAround(
     target: *scene.Scene,
     gpa: Allocator,
@@ -48,6 +49,7 @@ pub fn paintAround(
     segment: *scene.Segment,
     n: u32,
     part: Part,
+    mask: ?Color,
 ) @TypeOf(system.*).Error!?Rect {
     var found: [max_around]u32 = undefined;
     const around = decoratingAround(tape, n, &found);
@@ -58,7 +60,7 @@ pub fn paintAround(
     var i = around.len;
     while (i > 0) {
         i -= 1;
-        painter.look = lookOf(tape, around[i], n, part) orelse continue;
+        painter.look = lookOf(tape, around[i], n, part, mask) orelse continue;
         paragraphs.next = 0;
         const first = segment.records.items.len;
         try painter.paintText(system, tape, &paragraphs, n, tape.decors.items[around[i]].node);
@@ -73,8 +75,9 @@ pub fn paintAround(
 }
 
 /// What the element of decor `decor` in `tape` draws of `part` across
-/// text element `n`, or null when it draws none of it.
-fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part) ?Look {
+/// text element `n`, or null when it draws none of it, in the color of `mask`
+/// for a mask.
+fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part, mask: ?Color) ?Look {
     const entry = Declared.get(tape, decor) orelse return null;
     const declared = entry.declared;
     const lines = declared.line;
@@ -83,9 +86,9 @@ fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part) ?Look {
         .over => lines.line_through,
     };
     if (!draws) return null;
-    const color = declared.color orelse restColor(tape, decor, n);
+    const color = mask orelse declared.color orelse restColor(tape, decor, n);
     if (color.a == 0) return null;
-    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null };
+    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null and mask == null };
 }
 
 /// The color of the lines in `currentcolor` that the element of decor `decor`

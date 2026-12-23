@@ -127,3 +127,22 @@ test "a sheet clips a gradient to the text" {
     try expectPixel(&window, 5, 7, .rgb(0xd0002f));
     try expectPixel(&window, 15, 7, white);
 }
+
+test "the lines across a text are part of what cuts a layer to it" {
+    for ([_][]const u8{ "underline", "line-through", "overline" }) |line| {
+        const sheet = try testing.allocator.printSentinel(".clipped {{ font-size: 20px; background: #0000ff; background-clip: text; color: transparent; text-decoration: {s} }}", .{line}, 0);
+        defer testing.allocator.free(sheet);
+        var window: Window = try .init(testing.allocator, testing.io, Styled, .{}, .{ .size = .{ .w = 40, .h = 24 }, .sheet = sheet });
+        defer window.deinit();
+        window.core.scene.background = white;
+        try window.frame();
+        errdefer std.log.err("{s}", .{line});
+        // The space between the letters, where the line alone is.
+        var covered: usize = 0;
+        for (0..24) |at| {
+            const bytes = window.renderer.pixels()[(at * window.renderer.size[0] + 15) * 4 ..][0..4];
+            if (std.mem.eql(u8, bytes, &.{ 0, 0, 255, 255 })) covered += 1;
+        }
+        try testing.expect(covered != 0 and covered < 4);
+    }
+}

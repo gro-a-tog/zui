@@ -4014,7 +4014,7 @@ fn appendEffect(
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
-    quad.is_blended = layer_paint == .blended;
+    quad.is_blended = layer_paint != .plain and mixes(effect.backgrounds);
     if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .images = effect.images };
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
@@ -4179,20 +4179,32 @@ pub noinline fn appendBlended(
     var i = backgrounds.len;
     while (i > 0) {
         i -= 1;
-        const layer = backgrounds[i];
-        // A layer of `none` draws nothing to blend.
-        if (layer.blend == .normal or layer.image == .none) {
-            if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
-            continue;
-        }
-        try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = layer.blend });
-        const group: u32 = @intCast(groups.items.len - 1);
-        try records.append(gpa, .group(group, box, .open));
-        if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
-        try records.append(gpa, .group(group, box, .close));
+        if (try appendMixed(gpa, records, groups, pictures, boxes, box, backgrounds[i])) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     try records.append(gpa, .group(outer, box, .close));
     return drawn;
+}
+
+/// Appends `layer` as `layers.appendLayer` does, in a group of its own among
+/// `groups`, those of the segment, that mixes with what is under it when its
+/// blend mode is not `normal`. `box` holds what it draws.
+fn appendMixed(gpa: Allocator, records: *std.ArrayList(Record), groups: *std.ArrayList(Group), pictures: layers.Pictures, boxes: layers.Boxes, box: Rect, layer: style.Background) Allocator.Error!?Rect {
+    // A layer of `none` draws nothing to blend.
+    if (layer.blend == .normal or layer.image == .none) return layers.appendLayer(gpa, records, pictures, boxes, layer);
+    try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = layer.blend });
+    const group: u32 = @intCast(groups.items.len - 1);
+    try records.append(gpa, .group(group, box, .open));
+    const drawn = try layers.appendLayer(gpa, records, pictures, boxes, layer);
+    try records.append(gpa, .group(group, box, .close));
+    return drawn;
+}
+
+/// Whether a layer mixes with those under it.
+fn mixes(backgrounds: []const style.Background) bool {
+    for (backgrounds) |layer| {
+        if (layer.blend != .normal) return true;
+    }
+    return false;
 }
 
 /// Appends the layers `backgrounds` of element `n` of `tape`, painted in
@@ -4206,9 +4218,11 @@ pub noinline fn appendBlended(
 /// together. `rect` is the element's border box and `look` its paint. The
 /// element's background color, of `look`, paints in the group of the
 /// bottom layer when that one clips to a shape, as css-backgrounds-3
-/// §background-color clips it. `contoured_painter` draws the border of an
-/// element with a contour. Returns a rectangle that holds what the
-/// records draw, or null.
+/// §background-color clips it. Where a layer mixes with those under it, all
+/// of them and the color paint in one group, as `appendBlended` says, in
+/// which the last layer of a run mixes the whole run with what is under it.
+/// `contoured_painter` draws the border of an element with a contour.
+/// Returns a rectangle that holds what the records draw, or null.
 pub noinline fn appendClippedToText(
     scene: *Scene,
     gpa: Allocator,
@@ -4231,7 +4245,24 @@ pub noinline fn appendClippedToText(
     // The marks of a group, the color, the border's mask, and the glyphs.
     const room = 7 + nodes.len - n + tape.decors.items.len;
     const color = look.background;
+    // The area of a border shape may reach out of the border box.
+    const area = if (contoured_painter != null) hull(boxes.border, boxes.border_clip) else boxes.border;
     var drawn: ?Rect = null;
+    const has_mix = mixes(backgrounds);
+    var outer: ?u32 = null;
+    if (has_mix) {
+        if (scene.effects.items.len <= index) try growEffects(scene, gpa, index);
+        const groups = &scene.effects.items[index].groups;
+        try groups.append(gpa, .{ .box = area, .radii = .{} });
+        outer = @intCast(groups.items.len - 1);
+        try records.ensureTotalCapacity(gpa, records.items.len + room);
+        records.appendAssumeCapacity(.group(outer.?, area, .open));
+        const bottom = backgrounds[backgrounds.len - 1].clip;
+        if (color.a != 0 and !bottom.isShape()) {
+            drawn = boxes.clipOf(bottom);
+            records.appendAssumeCapacity(.quad(.{ .rect = drawn.?, .background = color, .corner_radii = boxes.radiiOf(bottom) }));
+        }
+    }
     var end = backgrounds.len;
     while (end > 0) {
         const clip = backgrounds[end - 1].clip;
@@ -4240,14 +4271,23 @@ pub noinline fn appendClippedToText(
         const run = backgrounds[start..end];
         defer end = start;
         if (!clip.isShape()) {
-            if (try layers.append(gpa, records, pictures, boxes, run)) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
+            if (!has_mix) {
+                if (try layers.append(gpa, records, pictures, boxes, run)) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
+                continue;
+            }
+            const groups = &scene.effects.items[index].groups;
+            var at = run.len;
+            while (at > 0) {
+                at -= 1;
+                if (try appendMixed(gpa, records, groups, pictures, boxes, area, run[at])) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
+            }
             continue;
         }
         if (scene.effects.items.len <= index) try growEffects(scene, gpa, index);
         const groups = &scene.effects.items[index].groups;
-        // The area of a border shape may reach out of the border box.
-        const box = if (clip.isBorderArea() and contoured_painter != null) hull(boxes.border, boxes.border_clip) else boxes.border;
-        try groups.append(gpa, .{ .box = box, .radii = .{} });
+        const box = if (clip.isBorderArea()) area else boxes.border;
+        const is_over = end != backgrounds.len;
+        try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = if (is_over) run[run.len - 1].blend else .normal });
         const group: u32 = @intCast(groups.items.len - 1);
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         const open = records.items.len;
@@ -4259,6 +4299,9 @@ pub noinline fn appendClippedToText(
         // paints them, with the whole border box as the border's clip.
         var shaped = boxes;
         if (clip.isBorderArea()) shaped.border_clip = box;
+        // The border alone has the corners of the box, which would else cut
+        // the pixels on them twice.
+        if (clip == .border_area) shaped.radii = .{};
         if (end == backgrounds.len and color.a != 0) {
             records.appendAssumeCapacity(.quad(.{ .rect = shaped.clipOf(.text), .background = color, .corner_radii = shaped.radiiOf(.text) }));
         }
@@ -4267,10 +4310,13 @@ pub noinline fn appendClippedToText(
             at -= 1;
             var layer = run[at];
             layer.clip = .text;
-            _ = try layers.appendLayer(gpa, records, pictures, shaped, layer);
+            // The run's group mixes the last layer of one over others.
+            if (is_over and at == run.len - 1) layer.blend = .normal;
+            _ = try appendMixed(gpa, records, groups, pictures, shaped, box, layer);
         }
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.maskLayer(group, box, .{}));
+        const masked = records.items.len;
         if (clip.isBorderArea()) {
             if (contoured_painter) |painter|
                 try painter.maskBorder(look.border_widths, styles)
@@ -4280,18 +4326,19 @@ pub noinline fn appendClippedToText(
         if (clip.isText()) try appendTextMask(scene, gpa, system, frame, tape, segment, n, layers.tintOf(run, if (end == backgrounds.len) color else .transparent));
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.group(group, box, .close));
-        // The glyphs cut the layers to the border box and to themselves,
-        // and a border reaches every side of its box.
+        // The text cuts the layers to the border box and to itself, and a
+        // border reaches every side of its box.
         var bounds: ?Rect = if (clip.isBorderArea()) box else null;
-        if (bounds == null) for (records.items[open + 1 ..]) |record| {
-            if (record.kind != .glyph and record.kind != .image) continue;
-            const glyph = intersect(drawnRect(record), box);
-            if (glyph.w > 0 and glyph.h > 0) bounds = if (bounds) |inside| hull(inside, glyph) else glyph;
+        if (bounds == null) for (records.items[masked..]) |record| {
+            if (record.groupOf() != null) continue;
+            const mark = intersect(drawnRect(record), box);
+            if (mark.w > 0 and mark.h > 0) bounds = if (bounds) |inside| hull(inside, mark) else mark;
         };
         records.items[open].rect = bounds orelse .{ .x = box.x, .y = box.y, .w = 0, .h = 0 };
         if (bounds) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
     }
     try records.ensureTotalCapacity(gpa, records.items.len + room);
+    if (outer) |group| records.appendAssumeCapacity(.group(group, area, .close));
     return drawn;
 }
 
@@ -4314,12 +4361,12 @@ fn appendBorderMask(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, s
 }
 
 /// Appends the glyphs of the texts of element `n` of `tape` and its
-/// descendants that layout shows, with their emphasis marks, opaque, as the mask that cuts a layer
-/// clipped to the text: as `paintText` and `paintInlineText` paint them,
-/// but in `color`, the opaque color of the layer, since a text of
-/// `color: transparent` shows its layer all the same. A renderer corrects
-/// their coverage by it, and leaves it with null. The texts keep the records
-/// their own paint gives them.
+/// descendants that layout shows, with their emphasis marks and the lines
+/// across them, opaque, as the mask that cuts a layer clipped to the text:
+/// as `paintText` and `paintInlineText` paint them, but in `color`, the
+/// opaque color of the layer, since a text of `color: transparent` shows its
+/// layer all the same. A renderer corrects their coverage by it, and leaves
+/// it with null. The texts keep the records their own paint gives them.
 fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, n: usize, color: ?Color) @TypeOf(system.*).Error!void {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -4328,6 +4375,7 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
     var next_hidden: usize = 0;
     const paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = ends };
     const first = segment.records.items.len;
+    const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     var m = n;
     while (m < ends[n]) {
         while (next_hidden < hidden.len and hidden[next_hidden] < m) next_hidden += 1;
@@ -4351,11 +4399,13 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
             .none => own.declared.len,
         };
         const start = segment.records.items.len;
+        const has_lines = tape.decorations != null;
+        if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .under, color orelse white);
         _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
         if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
+        if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .over, color orelse white);
         if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
     }
-    const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {
         if (record.kind != .glyph and record.kind != .image) continue;
         record.color = color orelse white;
@@ -5314,14 +5364,14 @@ noinline fn paintLinedText(
 ) @TypeOf(system.*).Error!Rect {
     const element: u32 = @intCast(n);
     const lines: u32 = @intCast(segment.records.items.len);
-    const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under);
+    const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under, null);
     var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
     // The marks paint with the glyphs, before the lines through them.
     if (marks.isOn(tape)) {
         const p = if (paragraphs) |cursor| cursor.find(n) else null;
         if (try emphasis.paint(scene, gpa, system, tape, segment, p, element)) |rect| drawn = hull(drawn, rect);
     }
-    const over = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .over);
+    const over = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .over, null);
     // The shadows go under all of it, the lines among what they copy.
     if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element, lines)) |shadows| {
         drawn = hull(drawn, shadows.rect);
