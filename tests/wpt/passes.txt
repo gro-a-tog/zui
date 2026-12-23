@@ -3946,6 +3946,7 @@ css/CSS2/visudet/height-percentage-003a.xht
 css/CSS2/visudet/height-percentage-004.xht
 css/CSS2/visudet/inline-block-baseline-001.xht
 css/CSS2/visudet/inline-block-baseline-002.xht
+css/CSS2/visudet/inline-block-baseline-015.html
 css/CSS2/visudet/inline-block-baseline-016.html
 css/CSS2/visudet/line-height-201.html
 css/CSS2/visudet/line-height-202.html
@@ -4818,6 +4819,7 @@ css/css-break/widows-orphans-002.html
 css/css-break/widows-orphans-003.html
 css/css-break/widows-orphans-004.html
 css/css-break/widows-orphans-017.html
+css/css-break/widows-orphans-021.html
 css/css-cascade/all-prop-002.html
 css/css-cascade/all-prop-inherit-color.html
 css/css-cascade/all-prop-revert-color.html
@@ -7303,6 +7305,7 @@ css/css-grid/subgrid/grid-gap-normal-001.html
 css/css-grid/subgrid/grid-gap-smaller-001.html
 css/css-grid/subgrid/independent-formatting-context.html
 css/css-grid/subgrid/independent-tracks-from-parent-grid.html
+css/css-grid/subgrid/item-percentage-height-001.html
 css/css-grid/subgrid/line-names-002.html
 css/css-grid/subgrid/line-names-003.html
 css/css-grid/subgrid/line-names-006.html
