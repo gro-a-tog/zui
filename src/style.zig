@@ -47,7 +47,8 @@ pub const Sizing = union(enum) {
     /// As large as its content and padding, between `min` and `max`.
     fit: struct { min: f32 = 0, max: f32 = std.math.inf(f32) },
     /// Along its parent's direction, a share of the parent's free space by
-    /// weight. Across it, the whole of the parent's content box.
+    /// weight. Across it, the whole of the parent's content box, which
+    /// larger content runs past.
     grow: f32,
     /// A length in logical pixels.
     fixed: f32,
