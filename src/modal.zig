@@ -569,10 +569,10 @@ test "a tool that reads the window finds a modal dialog by its name and reaches 
         \\window '' [active] at 0,0 300x200
         \\  button 'Open' [focusable] at 0,0 40x20 actions=click,focus
         \\  generic '' [] at 0,24 280x100
-        \\  dialog 'Recovery key' [focusable,modal] at 50,53 200x93 actions=focus
-        \\    label '' [] at 67,68 0x15
-        \\    button 'OK' [focusable] at 58,94 40x20 actions=click,focus
-        \\    button 'More' [focusable] at 58,118 40x20 actions=click,focus
+        \\  dialog 'Recovery key' [focusable,modal] at 50,54 200x93 actions=focus
+        \\    label '' [] at 67,69 0x15
+        \\    button 'OK' [focusable] at 58,95 40x20 actions=click,focus
+        \\    button 'More' [focusable] at 58,119 40x20 actions=click,focus
         \\
     );
     try driver.invoke(.{ .role = .button, .name = "Open" }, .click);
@@ -805,6 +805,41 @@ test "a dialog takes the focus when the element inside it that had it goes, so t
     try driver.key("escape");
     try testing.expectEqual(2, cancels);
     try testing.expect(try driver.isFocused(.{ .id = .named("dialog") }));
+}
+
+/// A page `frame` around the button `open`, which opens a dialog that takes
+/// the focus.
+const Framed = struct {
+    is_open: bool = false,
+
+    pub const Props = struct {};
+
+    pub fn render(framed: *Framed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const frame = ui.open(.{ .classes = &.{.named("frame")}, .width = .fill, .height = .fill });
+        if (ui.wasClicked(button(ui, .named("open"), "Open"))) framed.is_open = true;
+        ui.close(frame);
+        if (!framed.is_open) return;
+        const dialog = ui.openModal(.{ .id = .named("dialog"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 } }, .{});
+        defer ui.close(dialog.node);
+        if (dialog.was_cancelled) framed.is_open = false;
+    }
+};
+
+test "the first dialog of a window takes :focus-within from the page around the element that had the focus" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Framed, .{}, .{ .size = window_options.size, .sheet = ".frame { background-color: #0000fe } .frame:focus-within { background-color: #fe0000 }" });
+    const window: geometry.Rect = .{ .w = 300, .h = 200 };
+    try driver.key("tab");
+    for (0..2) |_| {
+        try testing.expectEqual(1, try countQuads(driver, window, .rgb(0xfe0000), null));
+        try driver.click(.{ .id = .named("open") });
+        try testing.expect(try driver.isFocused(.{ .id = .named("dialog") }));
+        try testing.expectEqual(1, try countQuads(driver, window, .rgb(0x0000fe), null));
+        try driver.key("escape");
+    }
 }
 
 /// A dialog that declares `box`, over a page that fills the window. It holds

@@ -12,9 +12,11 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     lint_step.dependOn(&script(b, ".githooks/test.sh").step);
 
     // Every checkout runs the same commands, so each stops and finds its own
-    // processes by their ids. The test of the scripts that see to it makes a
-    // repository of its own.
+    // processes by their ids, and they share one build of what they commit.
+    // Each test of the scripts that see to it makes a repository of its own.
     lint_step.dependOn(&script(b, ".audit/swarm/test.sh").step);
+    lint_step.dependOn(&script(b, ".audit/swarm/land-test.sh").step);
+    lint_step.dependOn(&script(b, ".audit/swarm/round-test.sh").step);
     lint_step.dependOn(&script(b, "lint/checks/no-pattern-kill.sh").step);
 
     // A build step is something a person can run, so the verification map
