@@ -7221,6 +7221,8 @@ fn placePlanes(tape: *Tape) void {
     const none = Tape.Transform.none;
     var hidden = hiddenOf(tape);
     var innermost: u32 = none;
+    // The last plane that joined a context.
+    var joined: u32 = none;
     for (transforms, 0..) |*declared, i| {
         while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
         while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
@@ -7248,13 +7250,26 @@ fn placePlanes(tape: *Tape) void {
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)
-            (if (is_transformed or declared.backface == .hidden) .participant else .none)
+            (if (is_transformed or declared.backface == .hidden or (declared.style == .preserve_3d and isAfterPlane(transforms, joined, innermost))) .participant else .none)
         else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node)))
             (if (innermost == none) .root else .flattened)
         else
             .none;
         if (declared.role != .none) innermost = @intCast(i);
+        if (declared.role == .participant) joined = @intCast(i);
     }
+}
+
+/// Whether `joined`, the last plane that joined a context, or a plane around
+/// it, joined the context of the plane `around`. What its element paints
+/// after such a plane and at the same depth goes over it, so an element with
+/// no transform there needs a plane for the sort to place.
+fn isAfterPlane(transforms: []const Tape.Transform, joined: u32, around: u32) bool {
+    var plane = joined;
+    while (plane != Tape.Transform.none) : (plane = transforms[plane].outer) {
+        if (transforms[plane].outer == around) return transforms[plane].role == .participant;
+    }
+    return false;
 }
 
 /// Whether the element at `node` is an inline box of a paragraph, which no
