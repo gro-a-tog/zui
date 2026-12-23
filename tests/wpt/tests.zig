@@ -54,6 +54,10 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "unknown.html", .bytes = "<!DOCTYPE html><link rel=match href=unknown-ref.html><style>x-row { display: flex }</style><body><x-row>" ++ two_squares ++ "</x-row>" },
     .{ .name = "unknown-ref.html", .bytes = "<!DOCTYPE html><body><div style='display: flex'>" ++ two_squares ++ "</div>" },
     .{ .name = "stacked.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><body><div style='position: relative; z-index: 1; width: 50px; height: 50px; background: red'></div><span style='position: relative; z-index: 2; top: -50px'>" ++ square ++ "</span>" },
+    .{ .name = "viewport.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><style>html { height: 0; overflow: hidden }</style><body>" ++ two_squares },
+    .{ .name = "viewport-body.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><style>body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
+    .{ .name = "viewport-both.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { overflow: hidden } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
+    .{ .name = "viewport-contain.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { contain: paint } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
 };
 
@@ -115,6 +119,15 @@ test "an element of no known tag that holds blocks keeps the display its sheet g
     const outcome = try runPage("unknown.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "the overflow of the root, or else of the body, is the viewport's (css-overflow-3 §overflow-propagation)" {
+    for ([_][]const u8{ "viewport.html", "viewport-body.html", "viewport-both.html", "viewport-contain.html" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        const outcome = try runPage(name);
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    }
 }
 
 test "a positioned inline box that holds a block carries the block in its place of the stacking order (CSS 2.2 §9.2.1.1, §9.9.1)" {

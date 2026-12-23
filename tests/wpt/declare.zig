@@ -104,6 +104,9 @@ pub const Plan = struct {
     /// a guess, since it declares a broken one as `contents` over its
     /// sheet, after which the cascade can say nothing else of it.
     is_known: []bool,
+    /// Whether the viewport has taken the `overflow` of the root or the body,
+    /// if one gives it any.
+    is_viewport_known: bool = false,
 
     pub const no_node = std.math.maxInt(u32);
 
@@ -161,7 +164,73 @@ pub const Plan = struct {
             is_known.* = true;
             if (plan.isBroken(node)) is_changed = true;
         }
+        if (!plan.is_viewport_known) {
+            plan.is_viewport_known = true;
+            if (try plan.overflowSource(arena, core)) |node| {
+                plan.boxes[node] = plan.boxes[node].with(.{ .clip = false, .scroll = .none });
+                is_changed = true;
+            }
+        }
         return is_changed;
+    }
+
+    /// The element whose `overflow` applies to the viewport and not to the
+    /// element, by what the cascade of `core`'s last frame computed: the
+    /// root, or the body of an HTML page whose root is `visible`, or null
+    /// when both are (css-overflow-3 §overflow-propagation). The window cuts
+    /// what the viewport would.
+    fn overflowSource(plan: *const Plan, arena: Allocator, core: anytype) Allocator.Error!?Document.Index {
+        const document = &plan.page.document;
+        if (try plan.isClipping(arena, core, 0)) return 0;
+        if (!document.isHtml(0, "html")) return null;
+        var children = document.children(0);
+        while (children.next()) |child| {
+            if (document.kind(child) != .element or !document.isHtml(child, "body")) continue;
+            // Containment of either keeps the overflow of the body its own
+            // (css-contain-2 §contain-property).
+            for ([_]Document.Index{ 0, child }) |node| {
+                if (document.attribute(node, "style")) |declarations| if (setsContain(declarations)) return null;
+            }
+            if (containsRoots(plan.page.sheet)) return null;
+            return if (try plan.isClipping(arena, core, child)) child else null;
+        }
+        return null;
+    }
+
+    /// Whether a rule of `sheet` whose selector names the root or the body
+    /// gives it containment. Read from the source, since zui computes no
+    /// containment but that of size.
+    fn containsRoots(sheet: []const u8) bool {
+        var at: usize = 0;
+        while (std.mem.findScalarPos(u8, sheet, at, '{')) |open| {
+            const close = std.mem.findAnyPos(u8, sheet, open + 1, "{}") orelse sheet.len;
+            const start = if (std.mem.findLastAny(u8, sheet[0..open], "{}")) |i| i + 1 else 0;
+            at = open + 1;
+            if (!setsContain(sheet[open + 1 .. close])) continue;
+            var names = std.mem.tokenizeAny(u8, sheet[start..open], " \t\n\r\x0c,>+~*/");
+            while (names.next()) |name| {
+                for ([_][]const u8{ "html", ":root", "body" }) |root| if (std.ascii.eqlIgnoreCase(name, root)) return true;
+            }
+        }
+        return false;
+    }
+
+    /// Whether `declarations` sets `contain` to anything but `none`.
+    fn setsContain(declarations: []const u8) bool {
+        var it = std.mem.splitScalar(u8, declarations, ';');
+        while (it.next()) |declaration| {
+            const colon = std.mem.findScalar(u8, declaration, ':') orelse continue;
+            if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, declaration[0..colon], " \t\n\r"), "contain")) continue;
+            if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, declaration[colon + 1 ..], " \t\n\r"), "none")) return true;
+        }
+        return false;
+    }
+
+    /// Whether the cascade computed an `overflow` past `visible` for `node`.
+    fn isClipping(plan: *const Plan, arena: Allocator, core: anytype, node: Document.Index) Allocator.Error!bool {
+        if (plan.tape_nodes[node] == no_node) return false;
+        const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = plan.tape_nodes[node] });
+        return computed.overflow_x != .visible or computed.overflow_y != .visible;
     }
 
     /// Whether `node` is an inline box in flow, or an element of `display:
