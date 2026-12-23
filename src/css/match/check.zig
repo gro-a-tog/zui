@@ -653,8 +653,9 @@ pub const Context = struct {
 
     /// Which siblings `placeAmong` counts.
     const Among = union(enum) {
-        /// Those of the element's tag, as the `-of-type` pseudo-classes
-        /// count. An element with no tag is of one type with every other.
+        /// Those of the element's tag and namespace, as the `-of-type`
+        /// pseudo-classes count. An element with no tag is of one type with
+        /// every other.
         type,
         /// Those that match a selector list, as `:nth-child(An+B of S)`
         /// counts.
@@ -671,7 +672,7 @@ pub const Context = struct {
         const up = parents[element.node];
         // The first element of a view is the only child of its slot.
         if (up == element.node) return 1;
-        const tag = if (among == .type) context.declaredOf(element).tag else Tape.Tag.none;
+        const declared: Tape.Declared = if (among == .type) context.declaredOf(element) else .{};
         var place: u32 = 1;
         var at = up + 1;
         while (at < ends[up]) : (at = ends[at]) {
@@ -685,12 +686,18 @@ pub const Context = struct {
             if (from_end and at < element.node) continue;
             const sibling: tree.Element = .{ .view = element.view, .node = at };
             const counts = switch (among) {
-                .type => context.declaredOf(sibling).tag == tag,
+                .type => isSameType(declared, context.declaredOf(sibling)),
                 .list => |list| context.matchesList(list.range, sibling, list.scope),
             };
             if (counts) place += 1;
         }
         return place;
+    }
+
+    /// Whether two elements that declare `a` and `b` are of one type: of one
+    /// name in one namespace.
+    fn isSameType(a: Tape.Declared, b: Tape.Declared) bool {
+        return a.tag == b.tag and namespaces.of(a.classes) == namespaces.of(b.classes);
     }
 
     /// Whether `element` has no children but texts of white space, as

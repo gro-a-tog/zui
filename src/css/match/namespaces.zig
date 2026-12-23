@@ -1,6 +1,6 @@
 //! The namespaces that the selectors of a sheet name (css-namespaces-3). An
 //! element declares the namespace it is in among its classes, as it declares
-//! a custom state, with `declared` beside it. One that declares none, as
+//! a custom state, with `declared` before it. One that declares none, as
 //! every element of a program, is in the default namespace of each sheet.
 
 const std = @import("std");
@@ -18,6 +18,13 @@ pub const declared: Tape.Class = @fromBackingInt(std.hash.Wyhash.hash(6, "") | 1
 /// is empty.
 pub fn classOf(name: []const u8) Tape.Class {
     return @fromBackingInt(std.hash.Wyhash.hash(7, name) | 1);
+}
+
+/// The class of the namespace that an element with `classes` declares, which
+/// comes after `declared` among them, or `none` when it declares none.
+pub fn of(classes: []const Tape.Class) Tape.Class {
+    const at = std.mem.findScalar(Tape.Class, classes, declared) orelse return .none;
+    return classes[at + 1];
 }
 
 /// The name under which an element declares its attribute `local` of the

@@ -447,6 +447,21 @@ test "a prefix, a default namespace and *| pick elements and attributes by names
     try outline.expect("@namespace url(a); *|*:not(*) {}", &.{ "b", "none" });
 }
 
+test "elements of one name in two namespaces are of two types (selectors-4 §typed-child-index)" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .tag = "div", .name = "div" },
+        .{ .depth = 1, .tag = "p", .name = "a-1", .namespace = "a" },
+        .{ .depth = 1, .tag = "p", .name = "b", .namespace = "b" },
+        .{ .depth = 1, .tag = "p", .name = "a-2", .namespace = "a", .classes = &.{"c"} },
+        .{ .depth = 1, .tag = "p", .name = "none", .namespace = "" },
+    });
+    defer outline.deinit(testing.allocator);
+    try outline.expect("p:first-of-type {}", &.{ "a-1", "b", "none" });
+    try outline.expect("p:nth-of-type(2) {}", &.{"a-2"});
+    try outline.expect("p:last-of-type {}", &.{ "b", "a-2", "none" });
+    try outline.expect("p:only-of-type {}", &.{ "b", "none" });
+}
+
 test "each sheet inside a window's text has the namespaces of its own rules (css-namespaces-3 §scope)" {
     var outline: Outline = try .init(testing.allocator, &.{
         .{ .depth = 0, .tag = "p", .name = "a", .namespace = "a" },
