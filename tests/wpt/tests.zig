@@ -20,6 +20,7 @@ test {
     _ = @import("manifest.zig");
     _ = @import("rewrite.zig");
     _ = @import("shadow.zig");
+    _ = @import("waiting.zig");
 }
 
 const Backend = struct {
