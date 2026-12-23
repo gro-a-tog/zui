@@ -329,6 +329,33 @@ pub const RareLayout = struct {
         scroll_container,
     };
 
+    /// Whether every field but `node` has its default, as `std.meta.eql`
+    /// compares them.
+    pub fn isPlain(record: *const RareLayout) bool {
+        const plain: RareLayout = comptime .{ .node = none };
+        inline for (@typeInfo(RareLayout).@"struct".field_names) |name| {
+            if (comptime std.mem.eql(u8, name, "node")) continue;
+            if (!isDefault(&@field(record, name), @field(plain, name))) return false;
+        }
+        return true;
+    }
+
+    /// Whether `value` equals `default`. Known at compile time, a default
+    /// makes each field one test against a constant, where `std.meta.eql`
+    /// first puts both sides in memory.
+    inline fn isDefault(value: anytype, comptime default: @TypeOf(value.*)) bool {
+        switch (@typeInfo(@TypeOf(default))) {
+            .@"struct" => |info| if (info.layout != .@"bitpack") {
+                inline for (info.field_names) |name| {
+                    if (!isDefault(&@field(value, name), @field(default, name))) return false;
+                }
+                return true;
+            },
+            else => {},
+        }
+        return std.meta.eql(value.*, default);
+    }
+
     /// Whether an element whose `align_content` is `alignment` may be a text
     /// or a paragraph whose lines it moves, and no container that wraps.
     pub inline fn alignsLines(alignment: style.AlignContent, display: style.Display, wrap: style.FlexWrap) bool {
@@ -3043,6 +3070,23 @@ test "a field that changes a box's record is one whose predicate keeps the recor
         }
     }
     try std.testing.expectEqual(0, misses);
+}
+
+test "RareLayout.isPlain: a record is plain until a field but its node changes" {
+    const plain: RareLayout = .{ .node = 3 };
+    try std.testing.expect(plain.isPlain());
+    const info = @typeInfo(RareLayout).@"struct";
+    @setEvalBranchQuota(100_000);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime std.mem.eql(u8, name, "node")) continue;
+        if (comptime otherValue(Field, @field(plain, name))) |value| {
+            var changed = plain;
+            @field(changed, name) = value;
+            try std.testing.expect(!changed.isPlain());
+        }
+    }
+    try std.testing.expect(!(RareLayout{ .node = 3, .max_width = .{ .fixed = 40 } }).isPlain());
+    try std.testing.expect(!(RareLayout{ .node = 3, .margin = .{ .left = .auto } }).isPlain());
 }
 
 test "a wrapping goes over what a text declared and comes off again" {
