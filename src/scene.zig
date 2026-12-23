@@ -1444,8 +1444,9 @@ pub const Group = struct {
     /// Whether the records of a mask follow those of its element.
     has_mask: bool = false,
     /// What the group draws but for its 3D contexts, whose boxes the sort
-    /// adds to the rectangle of its open record.
-    bounds: Rect = .{},
+    /// adds to the rectangle of its open record, or null for a group that
+    /// can hold none, such as one of an element's layers.
+    bounds: ?Rect = null,
 
     /// Whether its clip path or its mask leaves nothing outside `bounds`,
     /// wherever a context inside it draws.
@@ -7226,7 +7227,7 @@ fn growGroups(scene: *Scene, index: u32) ?Rect {
         const mark = record.groupOf() orelse continue;
         switch (mark.part) {
             .open => {
-                record.rect = groups[mark.index].bounds;
+                if (groups[mark.index].bounds) |bounds| record.rect = bounds;
                 all = if (all) |rect| hull(rect, record.rect) else record.rect;
                 if (depth < max_depth) open[depth] = @intCast(n);
                 depth += 1;
