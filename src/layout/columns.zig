@@ -53,6 +53,11 @@ pub const Container = struct {
     /// The height of its columns and of what spans them, which its content
     /// box takes where its height is `auto`. Null before the first cut.
     held: ?f32 = null,
+    /// How far under the top of its content box the highest and the lowest
+    /// baseline in its columns are, where they are not those of its content in
+    /// one column, and whether a pass has asked for them.
+    baselines: ?[2]f32 = null,
+    is_aligned: bool = false,
     /// The width of the widest element that spans its columns, of those that
     /// the pass across has measured.
     widest: f32 = 0,
@@ -233,6 +238,18 @@ pub const Scratch = struct {
         return if (role.container == none) content else scratch.all()[role.container].held orelse content;
     }
 
+    /// The first baseline of the element of `record`, or its last, from the
+    /// top of its content box: where its columns put it. Null for one that
+    /// lays nothing out in columns or whose content is in one.
+    pub noinline fn baselineOf(scratch: *const Scratch, record: *const Tape.RareLayout, is_first: bool) ?f32 {
+        const role = scratch.roleOf(record);
+        if (role.container == none) return null;
+        const container = &scratch.all()[role.container];
+        container.is_aligned = true;
+        const found = container.baselines orelse return null;
+        return found[@intFromBool(!is_first)];
+    }
+
     /// The container that is the paragraph whose element has `key`, or null.
     fn paragraphOf(scratch: *Scratch, key: Tape.Key) ?*Container {
         if (!scratch.is_running) return null;
@@ -300,7 +317,9 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.outer = none;
         container.out = none;
         container.floor = 0;
+        container.is_aligned = false;
         if (!is_same) container.held = null;
+        if (!is_same) container.baselines = null;
         scratch.roles.items[record.lengths].container = @intCast(count);
         // The containers go in order, so the last one around it is the
         // nearest whose subtree holds it.

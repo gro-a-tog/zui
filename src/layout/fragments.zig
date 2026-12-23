@@ -2656,6 +2656,7 @@ pub noinline fn cutFlow(tape: *Tape, scale: f32, rows: []const TextRow) Allocato
     }
     noteHeights(&walk, none);
     try dropFloats(&walk, 0, @intCast(tape.nodes.len));
+    noteBaselines(&walk, none);
     putDown(tape, 0, @intCast(tape.nodes.len), 0);
 }
 
@@ -2748,6 +2749,61 @@ fn holderOf(walk: *const Walk, f: u32) ?struct { paragraph: u32, index: usize } 
     return null;
 }
 
+/// Finds where the columns put the baselines of each container inside `out`
+/// that something aligns by them: the highest and the lowest in all of its
+/// columns (css-align-3 §9.1).
+fn noteBaselines(walk: *const Walk, out: u32) void {
+    if (walk.paragraphs == null) return;
+    for (walk.scratch.all()) |*container| {
+        if (!container.is_aligned or container.out != out) continue;
+        const found = if (container.columns.items.len > 1) baselinesIn(walk, container) else null;
+        const had = container.baselines;
+        container.baselines = found;
+        const is_same = if (found) |now| had != null and @abs(now[0] - had.?[0]) <= tolerance and @abs(now[1] - had.?[1]) <= tolerance else had == null;
+        if (!is_same) walk.scratch.is_changed = true;
+    }
+}
+
+/// The highest and the lowest baseline of the lines in the columns of
+/// `container`, from the top of its content box, or null where it has none.
+fn baselinesIn(walk: *const Walk, container: *const Container) ?[2]f32 {
+    const all = walk.scratch.all();
+    const places = walk.cutOf().places.items;
+    const around = places[container.node].flow;
+    var found: ?[2]f32 = null;
+    var n = container.node + 1;
+    while (n < walk.ends[container.node]) : (n += 1) {
+        if (walk.isOut(n) or walk.floatOf(n) != .none) {
+            n = walk.ends[n] - 1;
+            continue;
+        }
+        const lines = &walk.paragraphs.?.kept.items[walk.paragraphOf(n) orelse continue].lines;
+        for (lines.lines.items, 0..) |line, i| {
+            var y = walk.contentTop(n) + (line.top + line.baseline) / walk.scale;
+            var flow = places[n].flow;
+            var k = places[n].first;
+            for (walk.cutOf().pieces.items) |piece| {
+                if (piece.node != n or i < piece.first or i >= piece.end) continue;
+                flow = piece.flow;
+                k = piece.column;
+                y += piece.by.y;
+                break;
+            } else y += places[n].top - walk.rects[n].y;
+            // Out of the columns that hold the line to those around these.
+            while (flow != around and flow != none) {
+                const row = all[flow].rows.items[all[flow].columns.items[k].row];
+                y += row.y - all[flow].columns.items[k].start;
+                k = row.outer;
+                flow = places[all[flow].node].flow;
+            }
+            y -= container.rows.items[0].y;
+            found = if (found) |had| .{ @min(had[0], y), @max(had[1], y) } else .{ y, y };
+        }
+        n = walk.ends[n] - 1;
+    }
+    return found;
+}
+
 /// Whether a line of a flex container or a row of a grid or a table holds
 /// `n`, or a box around it that is inside `around`.
 fn isInLine(walk: *const Walk, n: u32, around: u32) bool {
@@ -2833,6 +2889,7 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
             if (container.out == n and (container.outer == none or scratch.all()[container.outer].out != n)) try cutOne(&walk, @intCast(m));
         }
         try dropFloats(&walk, n, end);
+        noteBaselines(&walk, n);
         putDown(tape, n, end, 0);
     } else {
         // It breaks where it stands with nothing around it moved.
@@ -3766,6 +3823,37 @@ test "a box beside a float that goes over to the next column takes the room that
         &.{.{ 0, 20, 100, 40 }},
         &.{.{ 140, 0, 60, 40 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), float, beside, beside }));
+}
+
+const BesideColumns = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *BesideColumns, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .align_cross = .baseline });
+        defer ui.close(row);
+        writeLine(ui);
+        const columns = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &two_filled });
+        defer ui.close(columns);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 60 } }));
+        writeLine(ui);
+    }
+
+    fn writeLine(ui: *Ui) void {
+        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.write("aaaa", .{ .size = 20, .line_height = 20 });
+    }
+};
+
+test "columns align by the highest line in any of them, css-align-3 §9.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(BesideColumns, .{}, .{ .size = .{ .w = 400, .h = 200 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const found = tape.paragraphScratch().?.declared.items;
+    const rects = tape.nodes.items(.rect);
+    // The second line stands at the top of the second column.
+    try testing.expectEqual(Point{ .x = rects[found[0].node].w + 100, .y = rects[found[0].node].y }, Point{ .x = rects[found[1].node].x, .y = rects[found[1].node].y });
 }
 
 const FloatInLines = struct {

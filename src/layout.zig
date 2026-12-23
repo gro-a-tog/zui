@@ -2650,6 +2650,9 @@ fn Pass(
         fn blockBaseline(pass: Self, n: usize, comptime which: enum { first, last }) ?f32 {
             const columns = pass.columns;
             const layout = &columns.layout[n];
+            if (pass.columnScratch()) |found| {
+                if (found.baselineOf(columns.rareLayoutOf(n), which == .first)) |own| return layout.padding.top + own;
+            }
             const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
             var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
             var found: ?f32 = null;
