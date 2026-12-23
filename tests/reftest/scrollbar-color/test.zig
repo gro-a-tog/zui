@@ -5,7 +5,7 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "WebKitGTK draws its own Adwaita indicator, shorter and outlined in white, while zui's thumb keeps GTK 4's least length, so the red thumb stands longer and a few pixels higher, as .audit/probes/element-state/README.md says.";
+pub const known_difference = "WebKitGTK draws its own Adwaita indicator, shorter and outlined in white, while zui's thumb keeps GTK 4's least length, so the red thumb stands longer and a few pixels higher.";
 
 pub fn declare(ui: *zui.Ui) void {
     const row = ui.open(.{ .direction = .row, .padding = .all(10), .gap = 10 });

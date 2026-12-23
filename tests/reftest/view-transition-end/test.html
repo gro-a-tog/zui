@@ -14,8 +14,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    shows its new state.
 
    WebKitGTK 2.54 cannot play the transition for the reference: its web
-   process crashes at document.startViewTransition, as
-   .audit/probes/view-transitions/webkit.sh shows. So this page's own
+   process crashes at document.startViewTransition. So this page's own
    elements are the tree of pseudo-elements that css-view-transitions-1 §7
    lays over the page at that time, written out by hand with the styles
    the user agent gives them, and WebKit draws those. zui reads the sheet

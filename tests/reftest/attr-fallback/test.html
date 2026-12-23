@@ -15,7 +15,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    where the element has none (css-values-5 section 7.7), so one rule
    gives each element its own text. Each box shows the attribute alone,
    since WebKit lays out each part of content as a text of its own and zui
-   shapes them as one (.audit/probes/list-counters/README.md). */
+   shapes them as one. */
 .page { padding: 16px; gap: 8px }
 .tip::before { content: attr(data-label, "no label"); margin-right: 5px; color: #1d4ed8 }
 .key::after { content: attr(data-key); margin-left: 5px; color: #6b7280 }
