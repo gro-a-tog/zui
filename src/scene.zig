@@ -2863,8 +2863,10 @@ const StackedGroup = struct {
 /// Finds the stacking contexts of `tape`, painted into segment `index`,
 /// whose descendants blend with what is behind them, and which draw into a
 /// group so that nothing outside mixes (compositing-1 §csscompositingrules_CSS).
-/// Those whose effects make a group anyway, and the window's own, are left
-/// out. Returns the part of `out` it filled, with no more than fit.
+/// Those whose effects make a group anyway are left out, and so are those
+/// whose blended descendants lie on an opaque background, over which they
+/// mix to the same colors. Returns the part of `out` it filled, with no
+/// more than fit.
 fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index: u32, out: *[max_stacked_groups]u32) []const u32 {
     var len: usize = 0;
     for (tape.decors.items) |*decor| {
@@ -2873,14 +2875,35 @@ fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index:
         if (member == position.none) continue;
         const context = scratch.stacked.items[member].context;
         if (context == position.none) continue;
-        if (context == 0 and (index == root_segment or !position.rootMakesContext(scratch, tape))) continue;
+        if (context == 0 and index != root_segment and !position.rootMakesContext(scratch, tape)) continue;
         if (tape.decorOf(context)) |found| if (tape.decors.items[found].isGroup()) continue;
-        if (std.mem.findScalar(u32, out[0..len], context) != null) continue;
+        if (std.mem.findScalar(u32, out[0..len], context) != null or isOnOpaque(tape, decor.node, context)) continue;
         if (len == out.len) break;
         out[len] = context;
         len += 1;
     }
     return out[0..len];
+}
+
+/// Whether an opaque background, of `context` or of an element between it
+/// and `node` inside it, covers `node` and what is inside `node`.
+fn isOnOpaque(tape: *const Tape, node: u32, context: u32) bool {
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    var covered = rects[node];
+    for (rects[node..nodes.items(.end)[node]]) |rect| covered = hull(covered, rect);
+    var at = node;
+    while (at != context) {
+        at = nodes.items(.parent)[at];
+        const look = nodes.items(.paint)[at];
+        if (look.background.a != 255 or !std.meta.eql(look.radius, .{})) continue;
+        const rect = rects[at];
+        if (covered.x < rect.x or covered.y < rect.y or covered.x + covered.w > rect.x + rect.w or covered.y + covered.h > rect.y + rect.h) continue;
+        const decor = tape.decors.items[tape.decorOf(at) orelse return true];
+        const layers_below = decor.effect.backgrounds;
+        if (decor.opacity >= 1 and (layers_below.len == 0 or layers_below[layers_below.len - 1].clip == .border_box)) return true;
+    }
+    return false;
 }
 
 /// Opens a group of no effect in segment `index`, for a stacking context

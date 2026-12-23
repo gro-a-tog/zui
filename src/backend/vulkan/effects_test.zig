@@ -44,7 +44,7 @@ const Effects = struct {
     pub const Props = struct {};
 
     pub fn render(_: *Effects, ui: *Ui, _: Props) !void {
-        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff), .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
         defer ui.close(root);
         {
             const row = ui.open(.{ .direction = .row, .gap = 16 });

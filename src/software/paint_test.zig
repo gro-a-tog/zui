@@ -329,6 +329,10 @@ test "an element mixes with its stacking context alone, which isolation makes to
         try drawn.expect(30, 5, past);
         try drawn.expect(50, 5, green);
     }
+    // The root makes one, so nothing mixes with the window's background.
+    var alone = try draw(.{ .box = &sized(20, 10, .{ .background = .rgba(0xff000080), .blend = .multiply }) }, .{ .w = 60, .h = 20 });
+    defer alone.deinit();
+    try alone.expect(5, 5, .rgb(0xff7f7f));
 }
 
 test "a clip path cuts the element and what is inside it to its shape" {
