@@ -181,6 +181,9 @@ pub const GridLines = struct {
 /// The properties of css-transforms-2 that move an element's plane.
 pub const Transforms = struct {
     transform: ?space.Mat4 = null,
+    /// The whole transform where it takes shares of the element's box, of
+    /// which `transform` holds the functions before the first.
+    sized_transform: ?*const style.SizedTransform = null,
     transform_origin: style.Origin = .{},
     transform_style: style.TransformStyle = .flat,
     perspective: ?f32 = null,
@@ -800,7 +803,10 @@ comptime {
     }
     for (std.enums.values(Rare)) |name| {
         if (parentOf(name)) |parent| std.safety.assert(parentOf(parent) == null);
-        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.safety.assert(@hasField(Property, field) or @hasField(Rare, field));
+        for (@typeInfo(Group(name)).@"struct".field_names) |field| {
+            // The value of `transform` is of two kinds.
+            std.safety.assert(@hasField(Property, field) or @hasField(Rare, field) or std.mem.eql(u8, field, "sized_transform"));
+        }
     }
 }
 
@@ -1030,6 +1036,7 @@ pub const Value = union(enum) {
     content_alignment: grid.ContentAlignment,
     line: grid.Line,
     matrix: ?space.Mat4,
+    sized_transform: *const style.SizedTransform,
     origin: style.Origin,
     transform_style: style.TransformStyle,
     distance: ?f32,
@@ -1797,7 +1804,7 @@ pub const Records = struct {
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return std.meta.eql(x.matrix, y.matrix) and std.meta.eql(x.origin, y.origin) and x.style == y.style and
+        return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.transition == y.transition and x.animation == y.animation and
             eqlIndividual(x.individual, y.individual);
@@ -1929,6 +1936,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     if (records.transform) |transform| {
         try result.setRare(arena, .transforms, .{
             .transform = transform.matrix,
+            .sized_transform = transform.sized,
             .transform_origin = transform.origin,
             .transform_style = transform.style,
             .perspective = transform.perspective,
@@ -2200,6 +2208,11 @@ pub fn get(s: *const Style, property: Property) Value {
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .padding => s.getWide(property),
+        .transform => {
+            const transforms = s.rare(.transforms);
+            if (transforms.transform != null) if (transforms.sized_transform) |sized| return .{ .sized_transform = sized };
+            return .{ .matrix = transforms.transform };
+        },
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
         inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
         // A part is known here, so that it reads its side as directly as a
@@ -2255,6 +2268,15 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => try s.setWrap(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
+        .transform => {
+            const sized = if (value == .sized_transform) value.sized_transform else null;
+            const matrix = if (sized) |held| held.first else value.matrix;
+            if (s.transforms == null and matrix == null) return;
+            var group = s.rare(.transforms).*;
+            group.transform = matrix;
+            group.sized_transform = sized;
+            try s.setRare(arena, .transforms, group);
+        },
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
@@ -2565,6 +2587,7 @@ pub fn nextRecords(
     var transform: Tape.Transform = .{
         .node = node,
         .matrix = transforms.transform,
+        .sized = transforms.sized_transform,
         .origin = transforms.transform_origin,
         .style = if (groups) .flat else transforms.transform_style,
         .perspective = transforms.perspective,

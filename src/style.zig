@@ -1119,6 +1119,27 @@ pub const Rotate = struct {
     }
 };
 
+/// A transform whose `translate()` takes a share of the element's reference
+/// box, which only layout knows (css-transforms-1 §transform-property).
+pub const SizedTransform = struct {
+    /// The functions before the first share.
+    first: space.Mat4,
+    steps: []const Step,
+
+    /// A translation by `x` widths and `y` heights of the box, and the
+    /// functions after it.
+    pub const Step = struct { x: f32, y: f32, next: space.Mat4 };
+
+    /// The matrix for a reference box of `size`.
+    pub fn matrix(sized: SizedTransform, size: geometry.Size) space.Mat4 {
+        var result = sized.first;
+        for (sized.steps) |step| {
+            result = result.times(.translation(.{ .x = step.x * size.w, .y = step.y * size.h, .z = 0 })).times(step.next);
+        }
+        return result;
+    }
+};
+
 /// A scale as CSS's `scale` property gives one, a factor along each axis.
 pub const Scale = struct {
     x: f32 = 1,

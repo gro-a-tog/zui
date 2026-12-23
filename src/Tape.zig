@@ -868,6 +868,9 @@ pub const Transform = struct {
     node: u32,
     /// The element's transform, about `origin`, or null for none.
     matrix: ?space.Mat4,
+    /// The whole transform where it takes shares of the element's box, of
+    /// which `matrix` holds the functions before the first.
+    sized: ?*const style.SizedTransform = null,
     origin: style.Origin,
     /// The style it is drawn with, which is `flat` for an element that clips
     /// or whose opacity is under one, whatever it declared, as CSS's

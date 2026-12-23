@@ -651,6 +651,9 @@ pub const Longhands = struct {
     /// No field of the box holds them, so the cascade composes them into
     /// the element's 3D record, where each moves on its own.
     translate: ??style.Translate = null,
+    /// A `transform` that takes shares of the element's box, which
+    /// `Box.transform` cannot hold.
+    sized_transform: ?*const style.SizedTransform = null,
     rotate: ??style.Rotate = null,
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
@@ -712,7 +715,7 @@ pub const Longhands = struct {
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
     pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
@@ -2977,9 +2980,16 @@ const Builder = struct {
             },
             .@"overflow-x" => setLonghand(entry, .overflow_x, values.overflow() orelse return false, at),
             .@"overflow-y" => setLonghand(entry, .overflow_y, values.overflow() orelse return false, at),
-            .transform => box.transform = switch (values.transform() orelse return false) {
-                .none => @as(?space.Mat4, null),
-                .matrix => |matrix| matrix,
+            .transform => {
+                entry.longhands.sized_transform = null;
+                switch (values.transform() orelse return false) {
+                    .none => box.transform = @as(?space.Mat4, null),
+                    .matrix => |matrix| box.transform = matrix,
+                    .sized => |sized| {
+                        box.transform = null;
+                        setLonghand(entry, .sized_transform, sized, at);
+                    },
+                }
             },
             .@"transform-origin" => box.transform_origin = values.origin(true) orelse return false,
             .@"perspective-origin" => box.perspective_origin = values.origin(false) orelse return false,
@@ -4167,6 +4177,7 @@ const GridShorthand = struct {
 const Transformed = union(enum) {
     none,
     matrix: space.Mat4,
+    sized: *const style.SizedTransform,
 };
 
 /// Up to four grid lines of a placement shorthand, split by `/`.
@@ -7346,25 +7357,40 @@ const Values = struct {
 
     /// A value of `transform`: `none`, or a list of transform functions,
     /// composed into one matrix, the first applied last, as
-    /// css-transforms-2 §transform-rendering multiplies them from the left.
+    /// css-transforms-2 §transform-rendering multiplies them from the left,
+    /// or into a `style.SizedTransform` where one takes a percentage.
     fn transform(v: *Values) ?Transformed {
         if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
-        var matrix: space.Mat4 = .identity;
+        var first: space.Mat4 = .identity;
+        var steps: [16]style.SizedTransform.Step = undefined;
+        var len: usize = 0;
         var count: usize = 0;
         while (v.next()) |token| : (count += 1) {
             if (token.tag != .function) return null;
             const raw = v.textOf(token);
             const function = keywordEnum(TransformFunction, raw[0 .. raw.len - 1]) orelse return null;
-            matrix = matrix.times(v.transformFunction(function) orelse return null);
+            var share: geometry.Point = .{};
+            const made = v.transformFunction(function, &share) orelse return null;
+            if (share.x != 0 or share.y != 0) {
+                if (len == steps.len) return null;
+                steps[len] = .{ .x = share.x, .y = share.y, .next = .identity };
+                len += 1;
+            }
+            const into = if (len == 0) &first else &steps[len - 1].next;
+            into.* = into.times(made);
         }
-        return if (count == 0) null else .{ .matrix = matrix };
+        if (count == 0) return null;
+        if (len == 0) return .{ .matrix = first };
+        const kept = v.builder.keep(style.SizedTransform.Step, steps[0..len]) orelse return null;
+        return .{ .sized = v.builder.keepOne(style.SizedTransform, .{ .first = first, .steps = kept }) orelse return null };
     }
 
     const TransformFunction = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
 
     /// The matrix of one transform function whose name was just read, with
-    /// its arguments and its `)`.
-    fn transformFunction(v: *Values, function: TransformFunction) ?space.Mat4 {
+    /// its arguments and its `)`. The percentages of a translation, which
+    /// comes first in it, go into `share`.
+    fn transformFunction(v: *Values, function: TransformFunction, share: *geometry.Point) ?space.Mat4 {
         const radians = std.math.pi / 180.0;
         const Mat4 = space.Mat4;
         const result: Mat4 = switch (function) {
@@ -7388,16 +7414,16 @@ const Values = struct {
                 };
             },
             .translate => translate: {
-                const x = v.argument(0, .length_percentage) orelse return null;
-                const y = if (v.isAt(.comma)) v.argument(1, .length_percentage) orelse return null else 0;
+                const x = v.distanceArgument(0, &share.x) orelse return null;
+                const y = if (v.isAt(.comma)) v.distanceArgument(1, &share.y) orelse return null else 0;
                 break :translate .translation(.{ .x = x, .y = y, .z = 0 });
             },
-            .translatex => .translation(.{ .x = v.argument(0, .length_percentage) orelse return null, .y = 0, .z = 0 }),
-            .translatey => .translation(.{ .x = 0, .y = v.argument(0, .length_percentage) orelse return null, .z = 0 }),
+            .translatex => .translation(.{ .x = v.distanceArgument(0, &share.x) orelse return null, .y = 0, .z = 0 }),
+            .translatey => .translation(.{ .x = 0, .y = v.distanceArgument(0, &share.y) orelse return null, .z = 0 }),
             .translatez => .translation(.{ .x = 0, .y = 0, .z = v.argument(0, .length) orelse return null }),
             .translate3d => .translation(.{
-                .x = v.argument(0, .length_percentage) orelse return null,
-                .y = v.argument(1, .length_percentage) orelse return null,
+                .x = v.distanceArgument(0, &share.x) orelse return null,
+                .y = v.distanceArgument(1, &share.y) orelse return null,
                 .z = v.argument(2, .length) orelse return null,
             }),
             .scale => scale: {
@@ -7441,26 +7467,27 @@ const Values = struct {
         return result;
     }
 
+    /// The length in the argument at `index` of a translation, after its
+    /// comma, with its percentage as a fraction in `share`.
+    fn distanceArgument(v: *Values, index: usize, share: *f32) ?f32 {
+        if (index > 0 and !v.isDelim(',')) return null;
+        const distance = v.lengthPercentage() orelse return null;
+        share.* = distance.percent;
+        return distance.px;
+    }
+
     /// The argument at `index` of a transform function, after its comma,
     /// as a number, a scale whose percentage is a hundredth, or a length.
-    /// A percentage of a length is of the box's size, which only layout
-    /// knows, and waits for context.
-    fn argument(v: *Values, index: usize, kind: enum { number, number_percentage, length, length_percentage }) ?f32 {
+    fn argument(v: *Values, index: usize, kind: enum { number, number_percentage, length }) ?f32 {
         if (index > 0 and !v.isDelim(',')) return null;
         _ = v.next() orelse return null;
         const accepts: css_values.Accepts = switch (kind) {
             .number => .number,
             .number_percentage => .number_percentage,
             .length => .length,
-            .length_percentage => .length_percentage,
         };
         const numeric = v.numericOf(accepts, null) orelse return null;
-        if (numeric.unit == .percent) {
-            if (kind == .number_percentage) return @floatCast(numeric.value / 100);
-            v.context = true;
-            return null;
-        }
-        return @floatCast(numeric.value);
+        return @floatCast(if (numeric.unit == .percent) numeric.value / 100 else numeric.value);
     }
 
     /// A number or a percentage, or a math function of one, clamped to 0
@@ -8664,7 +8691,7 @@ test "transform composes its functions into the box's matrix" {
         \\.cube { transform: matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1) }
         \\.axis { transform: rotate3d(0, 0, 2, 0.25turn) skewX(45deg) scaleY(50%) }
         \\.none { transform: none }
-        \\.percent { transform: translateX(50%) }
+        \\.percent { transform: scale(2) translateX(50%) rotate(90deg) translate(10px, -100%) }
         \\.bad { transform: rotate(10px) }
     );
     const Mat4 = space.Mat4;
@@ -8684,6 +8711,9 @@ test "transform composes its functions into the box's matrix" {
     try expectMatrix(axis, app.class("axis").box.transform.?.?);
     try std.testing.expectEqual(@as(?Mat4, null), app.class("none").box.transform.?);
     // A percentage of a translation is of the box's size.
+    const percent = app.classes[6].longhands.sized_transform.?;
+    const turned = Mat4.scaling(.{ .x = 2, .y = 2, .z = 1 }).times(.translation(.{ .x = 40, .y = 0, .z = 0 })).times(.rotationZ(90 * radians)).times(.translation(.{ .x = 10, .y = -30, .z = 0 }));
+    try expectMatrix(turned, percent.matrix(.{ .w = 80, .h = 30 }));
     try expectReasons(app, &.{ .context, .value });
 }
 

@@ -70,6 +70,9 @@ pub const Transform = struct {
     /// The functions a sheet declared `target` with, when it gave a list
     /// and its matrix is `target`.
     functions: ?*const style.TransformList = null,
+    /// What the body declared `target` with, when it takes shares of the
+    /// element's box.
+    sized: ?*const style.SizedTransform = null,
     /// The functions the sheet declares at the last take-in, which the
     /// paint after it finds the matrix of.
     declared: ?*const style.TransformList = null,
@@ -957,7 +960,16 @@ fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
 /// The transform the element at `node` of `tape` declares, or identity.
 fn ownTransform(tape: *const Tape, node: u32) Mat4 {
     const found = tape.transformOf(node) orelse return .identity;
-    return tape.declaredTransforms()[found].matrix orelse .identity;
+    return declaredMatrix(tape, tape.declaredTransforms()[found]);
+}
+
+/// The matrix of the `transform` that `declared`, a 3D record of `tape`,
+/// declares, or identity, with its shares of the element's reference box.
+fn declaredMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
+    const own = declared.matrix orelse return .identity;
+    const sized = declared.sized orelse return own;
+    const box = referenceBox(tape, declared);
+    return sized.matrix(.{ .w = box.w, .h = box.h });
 }
 
 /// What an item of a transition allows past values that interpolate.
@@ -1537,7 +1549,7 @@ pub fn referenceBox(tape: *const Tape, declared: Tape.Transform) geometry.Rect {
 /// The matrix of the `transform` alone that the element whose 3D record of
 /// `tape` is `declared` shows, as `shownOf` says.
 fn transformShown(table: *const Table, tape: *const Tape, declared: Tape.Transform) Mat4 {
-    const own = declared.matrix orelse Mat4.identity;
+    const own = declaredMatrix(tape, declared);
     if (declared.transition == null and table.entries.count() == 0) return own;
     const key = tape.nodes.items(.key)[declared.node];
     const rect = tape.nodes.items(.rect)[declared.node];
@@ -1563,12 +1575,12 @@ pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32
         if (table.entries.count() != 0) givePlane(table, keys[declared.node], index, declared.plane);
         const list = declared.transition orelse continue;
         const declared_transition = list.of(.transform) orelse continue;
-        const target = declared.matrix orelse Mat4.identity;
+        const target = declaredMatrix(tape, declared);
         const found = try table.entries.getOrPut(gpa, .{ .element = keys[declared.node], .property = .transform });
         if (!found.found_existing) {
             // An element's first transform is where it starts, not where it
             // goes.
-            found.value_ptr.* = .{ .segment = index, .seen = stamp, .value = .{ .transform = .{ .plane = declared.plane, .target = target } } };
+            found.value_ptr.* = .{ .segment = index, .seen = stamp, .value = .{ .transform = .{ .plane = declared.plane, .target = target, .sized = declared.sized } } };
             continue;
         }
         const entry = found.value_ptr;
@@ -1582,8 +1594,16 @@ pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32
         // A list whose matrix is not the one declared, as when the body sets
         // the transform over the sheet's, says nothing of it.
         const functions = if (transform.declared) |functions| (if (isListOf(functions, target, size)) functions else null) else null;
-        if (!isChanged(transform, target, functions)) {
+        const was_sized = transform.sized;
+        transform.sized = declared.sized;
+        if ((was_sized != null and was_sized == declared.sized) or !isChanged(transform, target, functions)) {
             transform.functions = functions;
+            // A share of the box is the same value at another size of it, so
+            // the element moves with no transition.
+            if (declared.sized != null) {
+                transform.target = target;
+                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, transform.pre.times(target));
+            }
             continue;
         }
         change(table, transform, target, functions, declared_transition.*, size);
@@ -4266,6 +4286,35 @@ test "a sheet's animation of the transform gives an element with none a plane, a
     try harness.advance(.fromMilliseconds(250));
     try expectNear(.translation(.{ .x = 37.5, .y = 7.5, .z = 0 }), try swatchPlane(driver));
     try testing.expectEqual(1, renders);
+}
+
+test "a percentage of a transform is of the element's box: another percentage moves in the transition, and another size of the box at once" {
+    var on = false;
+    var renders: u32 = 0;
+    const sheets = [_][]const u8{
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transform: translate(50%, 10px); transition: transform 1s linear; }
+        \\.swatch:open { transform: translate(-50%, 10px); }
+        ,
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transform: translate(50%, 10px); transition: transform 1s linear; }
+        \\.swatch:open { width: 200px; }
+    };
+    const halfway = [_]f32{ 0, 100 };
+    const ends = [_]f32{ -50, 100 };
+    for (sheets, halfway, ends) |sheet, half, end| {
+        on = false;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try expectNear(.translation(.{ .x = 50, .y = 10, .z = 0 }), try swatchPlane(driver));
+        on = true;
+        driver.window.invalidate();
+        try harness.advance(.zero);
+        try harness.advance(.fromMilliseconds(500));
+        try expectNear(.translation(.{ .x = half, .y = 10, .z = 0 }), try swatchPlane(driver));
+        try harness.advance(.fromMilliseconds(500));
+        try expectNear(.translation(.{ .x = end, .y = 10, .z = 0 }), try swatchPlane(driver));
+        try testing.expect(!driver.window.hasFrameTimers());
+    }
 }
 
 /// A transition of the opacity alone, in a second, at an even pace.

@@ -2257,7 +2257,7 @@ const Builder = struct {
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
                     for (longhands) |property| {
-                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
+                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or value == .sized_transform or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
                             try b.add(property, declaration.important, order, try internRadius(&b.corner_radii, b.gpa, property, named, value));
                             applied = true;
                             continue;
@@ -2604,6 +2604,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .gradient => .{ .gradient = box.gradient orelse return null },
         // A box holds its further shadows behind a pointer, and a style as a list.
         .more_shadows => .of([]const style.Shadow, if (box.more_shadows orelse return null) |shadows| shadows.list else &.{}),
+        .transform => if (named.longhands.sized_transform) |sized| .{ .sized_transform = sized } else .{ .matrix = box.transform orelse return null },
         .border_widths => .{ .edges = box.border.widths orelse return null },
         .border_color => .{ .color = box.border.color orelse return null },
         // `currentcolor` in `color` is the inherited color, which a class
