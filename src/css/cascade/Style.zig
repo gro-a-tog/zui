@@ -1377,10 +1377,10 @@ pub const Value = union(enum) {
             .{ scroll.Behavior, .scroll_behavior },                  .{ scroll.Overscroll, .overscroll },
             .{ scroll.SnapType, .snap_type },                        .{ scroll.SnapAlign, .snap_align },
             .{ scroll.snap.Stop, .snap_stop },                       .{ ?text.LanguageSystem, .font_language_override },
-            .{ style.ClipMargin.Side, .clip_margin },
-            .{ style.columns.Fill, .column_fill },                   .{ style.columns.Wrap, .column_wrap },
-            .{ style.columns.Span, .column_span },                   .{ style.columns.Break, .@"break" },
-            .{ style.columns.Inside, .break_inside },                .{ style.columns.Decoration, .decoration_break },
+            .{ style.ClipMargin.Side, .clip_margin },                .{ style.columns.Fill, .column_fill },
+            .{ style.columns.Wrap, .column_wrap },                   .{ style.columns.Span, .column_span },
+            .{ style.columns.Break, .@"break" },                     .{ style.columns.Inside, .break_inside },
+            .{ style.columns.Decoration, .decoration_break },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
