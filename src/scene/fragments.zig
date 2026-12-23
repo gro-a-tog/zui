@@ -10,6 +10,7 @@ const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
+const space = @import("../space.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
@@ -52,6 +53,49 @@ pub fn paintOwn(
     return drawn;
 }
 
+/// `paintOwn` for an element that plane `plane` of `spatial` holds, whose
+/// segment takes no cut: a box that needs one, and one with a look of its
+/// own, shows whole. So does what a plane does more than move, since each
+/// fragment turns about an origin of its own (css-break-3 §5.4).
+pub fn paintHeld(
+    target: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    held: *Segment,
+    spatial: *const scene.Spatial,
+    plane: u32,
+    segments: []const u32,
+    n: u32,
+    alpha: f32,
+) @TypeOf(system.*).Error!void {
+    const fragments = tape.columnScratch().?.cut.fragmentsOf(n);
+    const has_look = if (tape.targetOf(n)) |found| tape.targets.items[found].flags.hasAny(.looks) else false;
+    const look = tape.nodes.items(.paint)[n];
+    const is_whole = has_look or !isMove(spatial, plane) or (!isCloned(tape, n) and for (fragments) |fragment| {
+        if (tape.decorOf(n) != null or !fitsRadii(look, fragment)) break true;
+    } else false);
+    if (is_whole) {
+        _ = try scene.paintOwn(target, gpa, system, frame, tape, held, segments, n, alpha);
+        return;
+    }
+    _ = try paintPart(target, gpa, system, frame, tape, held, segments, n, alpha, null);
+    // A look rewrites records of the view's segment.
+    for (fragments) |*fragment| fragment.record = css_columns.none;
+}
+
+/// Whether `plane` and the planes around it move what they hold in the plane
+/// of the view, and do no more.
+fn isMove(spatial: *const scene.Spatial, plane: u32) bool {
+    var at = plane;
+    while (at != scene.Plane.none) : (at = spatial.planes.items[at].outer) {
+        const transform = spatial.planes.items[at].transform;
+        if (!std.meta.eql(transform, .translation(.{ .x = transform.r0.w, .y = transform.r1.w, .z = 0 }))) return false;
+    }
+    return true;
+}
+
 /// Paints element `n`, or what of it stands in column `k` where that is not
 /// null.
 fn paintPart(
@@ -77,7 +121,7 @@ fn paintPart(
     else
         try scene.paintOwn(target, gpa, system, frame, tape, segment, segments, n, alpha);
     if (cut.pieces.items.len != 0) switch (scene.lineHolderOf(tape, n)) {
-        .paragraph => |p| if (moveLines(tape, segment, p, first, target.scale, k)) |rect| return rect,
+        .paragraph => |p| if (moveLines(tape, segment, p, n, first, target.scale, k)) |rect| return rect,
         .outside, .none => {},
     };
     return drawn;
@@ -425,7 +469,7 @@ fn ruleOf(rect: Rect, color: geometry.Color, drawn: style.BorderStyle) Record {
 /// in, and returns the rectangle around them, or null for an element that
 /// no column holds a part of. Empties those outside column `k` where that is
 /// not null.
-pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, first: usize, scale: f32, k: ?u32) ?Rect {
+pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, n: u32, first: usize, scale: f32, k: ?u32) ?Rect {
     const columns = tape.columnScratch() orelse return null;
     const paragraphs = tape.paragraphScratch().?;
     const paragraph = paragraphs.declared.items[p].node;
@@ -435,7 +479,8 @@ pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, first: u
     const kept = &paragraphs.kept.items[p];
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
-    const top = box.y + padding.top;
+    // A `relative` inline box moves what is in it once its lines are cut.
+    const top = box.y + padding.top + position.shiftAround(tape, paragraph, n).y;
     const lines = kept.lines.lines.items;
     const corner = kept.corner.offset().y;
     var drawn: ?Rect = null;
@@ -575,4 +620,77 @@ test "a clip shows in each column what stands in the part of its box there, and 
         try testing.expect(hasBrokenClip(tape, columns, last));
         for (case.shown, 0..) |shown, k| try testing.expectEqual(shown, clipIn(tape, columns, last, @intCast(k)));
     }
+}
+
+/// Four lines of four glyphs in an inline box that is moved down and to the
+/// right, two in each of two columns 100 wide.
+const MovedLines = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *MovedLines, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 40 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
+        defer ui.close(page);
+        const paragraph = ui.openParagraph(.{ .display = .block, .width = .{ .fixed = 40 } }, .{});
+        defer ui.closeParagraph(paragraph);
+        const moved = ui.open(.{ .position = .relative, .inset = &.{ .left = .{ .fixed = 5 }, .top = .{ .fixed = 100 } }, .clickable = true, .background = at_rest });
+        defer ui.close(moved);
+        ui.write("aaaa aaaa aaaa aaaa", .{ .size = 16, .line_height = 20 });
+    }
+};
+
+test "a relative inline box moves each of its lines from the column that the line stands in, CSS 2.2 §9.4.3" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(MovedLines, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const lines = [_]Rect{
+        .{ .x = 5, .y = 100, .w = 32, .h = 20 },
+        .{ .x = 5, .y = 120, .w = 32, .h = 20 },
+        .{ .x = 105, .y = 100, .w = 32, .h = 20 },
+        .{ .x = 105, .y = 120, .w = 32, .h = 20 },
+    };
+    var counts: [lines.len]usize = @splat(0);
+    for (records) |record| {
+        for (lines, &counts) |line, *count| {
+            if (std.meta.eql(scene.intersect(record.rect, line), record.rect)) count.* += 1;
+        }
+    }
+    // Four glyphs and the background behind them.
+    try testing.expectEqual(@as([lines.len]usize, @splat(5)), counts);
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const moved = tape.targets.items[0].node;
+    for (lines) |line| try testing.expect(css_fragments.isOn(tape, moved, .{ .x = line.x + 16, .y = line.y + 10 }, 1));
+    try testing.expect(!css_fragments.isOn(tape, moved, .{ .x = 50, .y = 110 }, 1));
+}
+
+/// A box of a plane that holds a box broken over two columns 100 wide.
+const BrokenInPlane = struct {
+    pub const Props = struct { transform: space.Mat4 };
+
+    pub fn render(_: *BrokenInPlane, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 40 } }));
+        const plane = ui.open(.{ .display = .block, .position = .relative, .transform = props.transform });
+        defer ui.close(plane);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 30 }, .background = at_rest }));
+    }
+};
+
+test "a box broken inside a box that a transform moves draws its fragments, css-break-3 §5.4" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(BrokenInPlane, .{ .transform = .translation(.{ .x = 5, .y = 0, .z = 0 }) }, .{ .size = .{ .w = 300, .h = 200 } });
+    var shown: [2]Rect = @splat(.{});
+    var count: usize = 0;
+    for (driver.window.core.scene.segments.items) |segment| {
+        for (segment.records.items) |record| {
+            if (!std.meta.eql(record.color, at_rest)) continue;
+            if (count < shown.len) shown[count] = record.rect;
+            count += 1;
+        }
+    }
+    try testing.expectEqual(2, count);
+    try testing.expectEqual([2]Rect{ .{ .y = 40, .w = 100, .h = 20 }, .{ .x = 100, .w = 100, .h = 10 } }, shown);
 }

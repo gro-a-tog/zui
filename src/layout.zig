@@ -2231,6 +2231,8 @@ fn Pass(
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const flexbox = columns.rareLayoutOf(c);
                 if (flexbox.float != .none) {
+                    // The walk places it by its height, so that is known here.
+                    if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, definite);
                     try floats.waiting.append(gpa, .{ .node = @intCast(c), .side = flexbox.float, .left = left, .width = width });
                     if (!walk.isOpen()) {
                         _ = walk.probe();
@@ -8226,6 +8228,20 @@ test "a block beside a float is held to a share of its container's height (CSS 2
     _ = try run(Allocator.Error, &tape, .{ .width = 200, .height = 100 }, {}, noLeaf);
     const rects = tape.nodes.items(.rect);
     try std.testing.expectEqual([3]f32{ 30, 50, 50 }, .{ rects[1].h, rects[2].h, rects[4].y });
+}
+
+test "a percent height of a float is of its container's height, or `auto` where that is (CSS 2.2 §10.5)" {
+    for ([_]style.Sizing{ .{ .fixed = 60 }, .{ .fit = .{} } }, [_][2]f32{ .{ 30, 30 }, .{ 10, 10 } }) |height, expected| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{ .display = .flow_root, .width = .{ .fixed = 200 }, .height = height });
+        const float = try append(&tape, .box, root, .{ .display = .block, .float = .left, .width = .{ .fixed = 20 }, .height = .{ .percent = 0.5 } });
+        _ = try append(&tape, .box, float, fixed(10, 10));
+        _ = try append(&tape, .box, root, .{ .display = .block, .clear = .left, .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 } });
+        _ = try run(Allocator.Error, &tape, .{ .width = 200, .height = 100 }, {}, noLeaf);
+        const rects = tape.nodes.items(.rect);
+        try std.testing.expectEqual(expected, .{ rects[1].h, rects[3].y });
+    }
 }
 
 test "a percentage gap is of the content box along the direction, and of nothing while measured (css-align-3 §8.1)" {

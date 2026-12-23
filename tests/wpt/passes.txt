@@ -4527,6 +4527,9 @@ css/css-box/margin-trim/multicol-spanner-001.html
 css/css-box/margin-trim/multicol-spanner-002.html
 css/css-box/margin-trim/multicol-spanner-003.html
 css/css-box/margin-trim/multicol-spanner-004.html
+css/css-box/margin-trim/multicol-spanner-005.html
+css/css-box/margin-trim/multicol-spanner-006.html
+css/css-box/margin-trim/multicol-spanner-007.html
 css/css-break/abspos-in-offset-relpos.html
 css/css-break/abspos-in-opacity-000.html
 css/css-break/abspos-in-opacity-001.html
@@ -4909,6 +4912,7 @@ css/css-break/grid/grid-container-fragmentation-002.html
 css/css-break/grid/grid-container-fragmentation-003.html
 css/css-break/grid/grid-container-fragmentation-004.html
 css/css-break/grid/grid-container-fragmentation-005.html
+css/css-break/grid/grid-container-fragmentation-006.html
 css/css-break/grid/grid-container-fragmentation-007.html
 css/css-break/grid/grid-container-fragmentation-008.html
 css/css-break/grid/grid-container-fragmentation-009.html
@@ -5065,6 +5069,7 @@ css/css-break/out-of-flow-in-multicolumn-009.html
 css/css-break/out-of-flow-in-multicolumn-010.html
 css/css-break/out-of-flow-in-multicolumn-011.html
 css/css-break/out-of-flow-in-multicolumn-012.html
+css/css-break/out-of-flow-in-multicolumn-013.html
 css/css-break/out-of-flow-in-multicolumn-014.html
 css/css-break/out-of-flow-in-multicolumn-015.html
 css/css-break/out-of-flow-in-multicolumn-016.html
@@ -5098,6 +5103,7 @@ css/css-break/out-of-flow-in-multicolumn-043.html
 css/css-break/out-of-flow-in-multicolumn-045.html
 css/css-break/out-of-flow-in-multicolumn-046.html
 css/css-break/out-of-flow-in-multicolumn-047.html
+css/css-break/out-of-flow-in-multicolumn-051.html
 css/css-break/out-of-flow-in-multicolumn-052.html
 css/css-break/out-of-flow-in-multicolumn-053.html
 css/css-break/out-of-flow-in-multicolumn-056.html
@@ -5134,6 +5140,7 @@ css/css-break/out-of-flow-in-multicolumn-098.html
 css/css-break/out-of-flow-in-multicolumn-100.html
 css/css-break/out-of-flow-in-multicolumn-101.html
 css/css-break/out-of-flow-in-multicolumn-102.html
+css/css-break/out-of-flow-in-multicolumn-103.html
 css/css-break/out-of-flow-in-multicolumn-104.html
 css/css-break/out-of-flow-in-multicolumn-107.html
 css/css-break/out-of-flow-in-multicolumn-112.html
@@ -5156,9 +5163,11 @@ css/css-break/out-of-flow-in-multicolumn-paint-order-002.html
 css/css-break/out-of-flow-in-multicolumn-paint-order-003.html
 css/css-break/overflow-clip-000.html
 css/css-break/overflow-clip-001.html
+css/css-break/overflow-clip-003.html
 css/css-break/overflow-clip-004.html
 css/css-break/overflow-clip-005.html
 css/css-break/overflow-clip-006.html
+css/css-break/overflow-clip-008.html
 css/css-break/overflow-clip-010.html
 css/css-break/overflow-clip-013.html
 css/css-break/overflow-clip-014.html
@@ -5204,6 +5213,7 @@ css/css-break/table/monolithic-overflow-005.html
 css/css-break/table/oof-in-cell-with-alignment-001.html
 css/css-break/table/oof-in-cell-with-alignment-003.html
 css/css-break/table/oof-in-cell-with-alignment-004.html
+css/css-break/table/oof-static-pos-percentage-height-003.html
 css/css-break/table/repeated-section/abspos-uncontained-text.html
 css/css-break/table/repeated-section/background-001.tentative.html
 css/css-break/table/repeated-section/repeated-section-in-clipped-overflow-001.tentative.html
@@ -5242,6 +5252,7 @@ css/css-break/table/table-cell-expansion-010.html
 css/css-break/table/table-grid-paint-htb-ltr.html
 css/css-break/table/table-grid-paint-vlr-rtl.html
 css/css-break/table/table-grid-paint-vrl-rtl.html
+css/css-break/table/table-rowspan-001.html
 css/css-break/table/tall-bottom-aligned-cell-with-bottom-padding.html
 css/css-break/tall-break-inside-avoid-at-start.html
 css/css-break/tall-content-inside-constrained-block-000.tentative.html
@@ -5912,6 +5923,7 @@ css/css-contain/contain-style-ol-ordinal-start.html
 css/css-contain/contain-style-ol-ordinal.html
 css/css-contain/contain-subgrid-001.html
 css/css-contain/content-visibility/content-visibility-001.html
+css/css-contain/content-visibility/content-visibility-003.html
 css/css-contain/content-visibility/content-visibility-079.html
 css/css-contain/content-visibility/content-visibility-auto-intrinsic-width.html
 css/css-contain/content-visibility/content-visibility-on-display-contents.html
@@ -7691,6 +7703,7 @@ css/css-inline/text-box-trim/text-box-trim-line-clamp-003.html
 css/css-inline/text-box-trim/text-box-trim-line-clamp-004.html
 css/css-inline/text-box-trim/text-box-trim-list-001.html
 css/css-inline/text-box-trim/text-box-trim-multicol-001.html
+css/css-inline/text-box-trim/text-box-trim-multicol-002.html
 css/css-inline/text-box-trim/text-box-trim-multicol-003.html
 css/css-inline/text-box-trim/text-box-trim-multicol-004.html
 css/css-inline/text-box-trim/text-box-trim-multicol-005.html
@@ -7936,6 +7949,7 @@ css/css-multicol/column-wrap-no-constraints-001.html
 css/css-multicol/columnfill-auto-max-height-001.html
 css/css-multicol/columnfill-auto-max-height-002.html
 css/css-multicol/columnfill-auto-max-height-003.html
+css/css-multicol/composited-under-clip-under-multicol.html
 css/css-multicol/equal-gap-and-rule.html
 css/css-multicol/fixed-in-multicol-with-transform-container.html
 css/css-multicol/fixed-in-nested-multicol-with-transform-container.html

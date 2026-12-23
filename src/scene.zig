@@ -2374,7 +2374,10 @@ fn paintStacked(
             open_groups += 1;
         };
         if (is_held) {
-            try paintHeldStep(scene, gpa, system, frame, tape, view, held, spatial, segments, step);
+            if (broken and step.kind == .own) {
+                try scene_fragments.paintHeld(scene, gpa, system, frame, tape, held, spatial, tape.declaredTransforms()[inner_plane].plane, segments, step.index, step.alpha);
+                forgetHeld(tape, step.index);
+            } else try paintHeldStep(scene, gpa, system, frame, tape, view, held, spatial, segments, step);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
             continue;
         }
