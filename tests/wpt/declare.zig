@@ -307,9 +307,11 @@ fn span(value: ?[]const u8, max: u16) u16 {
 }
 
 /// What `node` displays as by its tag and its `style` attribute, before the
-/// cascade says.
+/// cascade says. An element that is not HTML's is guessed a block, which
+/// stands in no anonymous paragraph, so that a sheet's `>` and `+` see it
+/// where the document has it when they first say what it displays as.
 fn guess(document: *const Document, node: Document.Index) Display {
-    var display: ComputedDisplay = if (document.namespace(node) == .html) tag_displays.get(document.name(node)) orelse .@"inline" else .@"inline";
+    var display: ComputedDisplay = if (document.namespace(node) == .html) tag_displays.get(document.name(node)) orelse .@"inline" else .block;
     var float: style.Float = .none;
     var position: style.Position = .static;
     if (document.attribute(node, "style")) |declarations| {
