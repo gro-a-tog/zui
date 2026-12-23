@@ -1,8 +1,5 @@
 # Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes, and `lint/checks/wpt-waiting.sh` then asks for its line here to go.
 
-# Waits for the anonymous block around an inline box that holds only white space to count as the first block-level child, which has no line, so that `text-box-trim` cuts none (css-inline-3 §5.3).
-css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-003.html
-
 # Waits for the shadow of an inline box broken across lines to be drawn as for the unbroken box and sliced (css-break-3 §5.4).
 css/css-backgrounds/box-shadow/inset-shadow-large-spread-fragmented-inline.html
 
@@ -37,9 +34,6 @@ css/CSS2/box-display/root-box-003.xht
 
 # Needs script: the body sets the shadow in an `onload` attribute. It passed while the loader dropped the `<html style>` in which its reference sets the same shadow, so that neither page drew one.
 css/css-text-decor/text-shadow/dynamic-blur.html
-
-# Waits for a sticky table cell under a root with `zoom` and `overflow: hidden`: the test and its reference both carry `<html style="zoom: 1.5625; overflow:hidden;">`, which the loader dropped, and with it the sticky row of the test is 444 pixels off its reference.
-css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
 
 # The owner parked the one below on 2026-12-11, when a window began to read its sheet with the error recovery of CSS Syntax Level 3.
 
@@ -121,9 +115,6 @@ css/css-overflow/line-clamp/line-clamp-031.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
 
-# Waits for an ideographic space (U+3000) at the end of a line to hang (css-text-3 §4.1.2), which most tests of trailing-ideographic-space-* wait for. Only Chrome passes. (FPF)
-css/css-text/white-space/trailing-ideographic-space-028.html
-
 # Waits for `text-transform: full-width` to map halfwidth katakana, hangul and symbols to their wide forms (css-text-3 §2.1). Only Firefox passes. (FFP)
 css/css-text/text-transform/text-transform-fullwidth-001.xht
 
@@ -135,7 +126,6 @@ css/CSS2/visudet/inline-block-baseline-003.xht
 css/CSS2/visudet/inline-block-baseline-004.xht
 
 # No browser passes, and zui passed only while an inline block or an inline grid was no box of its own. (FFF)
-css/CSS2/box/negative-margin-inline-003.html
 css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-001.html
 css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002a.html
 css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002b.html
@@ -153,9 +143,6 @@ css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 # Wait for someone to look: with M+ loaded, a paragraph that wraps by itself and one cut by `<br>` end one pixel apart in two of the three pairs, though the breaks fall where they should.
 css/css-text/line-break/line-break-normal-017b.xht
 css/css-text/line-break/line-break-strict-017b.xht
-
-# Waits for inline blocks in a container of `white-space: pre` to stay on one line, where zui wraps them, as `.audit/probes/unicode-range/inline-blocks-pre.html` shows with a system font. The heights, which the test is about, are right.
-css/CSS2/visudet/content-height-004.html
 
 # Waits for someone to look: the test page draws as it says, the left box taller, and the reference page draws both boxes alike with Gentium Plus loaded.
 css/css-overflow/line-clamp/block-ellipsis-010.html
