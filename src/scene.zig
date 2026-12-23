@@ -5017,7 +5017,12 @@ pub const ClipShape = struct {
         var result = shape;
         // A clip along one axis has no corners (css-overflow-3 §corner-clipping).
         if (clip.edge.isOpen()) result.radii = .{};
-        if (clip.edge.kind != .margin) return result;
+        switch (clip.edge.kind) {
+            .padding, .nothing => return result,
+            // The border and its corners are those of the table's grid.
+            .wrapper => return if (position.wrapperOf(tape, clip.node)) |rect| .{ .rect = rect, .radii = .{}, .widths = .{} } else result,
+            .margin => {},
+        }
         const margin = position.clipMarginOf(tape, clip.node);
         // How far each side cuts inside the border edge, or out of it.
         // The layout's padding holds the border.
@@ -5356,7 +5361,7 @@ noinline fn moveEdge(tape: *const Tape, clip: *Tape.Clip) void {
             clip.rect.h = 0;
             return;
         },
-        .margin => {
+        .margin, .wrapper => {
             const shape: ClipShape = .of(tape, clip);
             clip.rect = .{
                 .x = shape.rect.x + shape.widths.left,

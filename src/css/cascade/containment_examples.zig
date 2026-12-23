@@ -105,6 +105,23 @@ test "a box whose paint is contained cuts what is inside it at its padding edge,
     try testing.expectEqual(geometry.Rect{ .x = pane.x + 5, .y = pane.y + 5, .w = pane.w - 10, .h = pane.h - 10 }, clip.rect);
 }
 
+test "a table whose paint is contained cuts at the box around it and its captions (css-contain-2 §containment-paint, CSS 2.2 §17.4)" {
+    const root = box("root", &.{box("table", &.{ box("caption", &.{box("wide", &.{})}), box("cell", &.{}) })});
+    var window = try examples.open(&root,
+        \\.root { display: block; padding: 10px }
+        \\.table { display: table; contain: paint; border: 5px solid black }
+        \\.caption { display: table-caption; width: 40px }
+        \\.wide { display: block; width: 90px; height: 20px }
+        \\.cell { display: table-cell; width: 60px; height: 40px }
+    );
+    defer window.deinit();
+    const table = examples.rect(&window, .named("table"));
+    try testing.expectEqual(geometry.Rect{ .x = 10, .y = 30, .w = 70, .h = 50 }, table);
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const clip = tape.clips.items[tape.clipOf(examples.find(&window, .named("table"))).?];
+    try testing.expectEqual(geometry.Rect{ .x = 10, .y = 10, .w = 70, .h = 70 }, clip.rect);
+}
+
 test "style containment keeps the counters and the quotes inside it from those outside (css-contain-2 §containment-style)" {
     const root = box("root", &.{
         .{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{"item"}) } },

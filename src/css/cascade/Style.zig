@@ -2742,7 +2742,9 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
         // A clip along one axis alone leaves the other to containment.
         if (records.clip) |found| if (!found.edge.isOpen()) return;
         const has_margin = if (records.lengths) |lengths| lengths.clip_margin.isSet() else false;
-        clip.edge = .{ .kind = if (has_margin) .margin else .padding };
+        // The principal box of a table is its wrapper box (css-display-3 §2.1).
+        const is_table = display == .table or display == .inline_table;
+        clip.edge = .{ .kind = if (has_margin) .margin else if (is_table) .wrapper else .padding };
     }
     records.clip = try Records.copyOne(arena, clip);
 }

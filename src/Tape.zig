@@ -1168,6 +1168,9 @@ pub const Clip = struct {
             margin,
             /// It cuts everything inside it away.
             nothing,
+            /// The edge of its table's wrapper box, which holds the captions
+            /// too (CSS 2.2 §17.4).
+            wrapper,
         } = .padding,
         /// Whether it leaves whole what reaches past its left and right edges.
         is_open_across: bool = false,
