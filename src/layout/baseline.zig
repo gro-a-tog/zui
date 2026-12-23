@@ -43,6 +43,7 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
     // The two of the line that the walk is in.
     var edge: ?u32 = null;
     var aligned: ?u32 = null;
+    var is_aligned_wanted = false;
     while (children.next()) |c| : (previous = c) {
         if (is_grid) {
             if (takes_first) return c;
@@ -58,8 +59,20 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
         if (edge == null or !takes_first) edge = c;
         if (!is_row) continue;
         const alignment = css_position.rareLayoutOf(tape, c).align_self.over(layout.align_cross);
-        // The baseline that is asked for goes before the other one.
-        if (alignment == wanted or (aligned == null and (alignment == .baseline or alignment == .last_baseline))) aligned = c;
+        if (alignment != .baseline and alignment != .last_baseline) continue;
+        // The baseline that is asked for goes before the other one, and of
+        // the items that share it, the one that reaches the edge of the
+        // line, which no device pixel moved.
+        const is_wanted = alignment == wanted;
+        if (aligned) |other| {
+            if (!is_wanted) continue;
+            const best = rects[other - base];
+            const rect = rects[c - base];
+            const reaches_further = if (is_first) rect.y < best.y else rect.y + rect.h > best.y + best.h;
+            if (is_aligned_wanted and !reaches_further) continue;
+        }
+        aligned = c;
+        is_aligned_wanted = is_wanted;
     }
     return aligned orelse edge;
 }

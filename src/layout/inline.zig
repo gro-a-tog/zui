@@ -3981,6 +3981,31 @@ test "an inline-flex stands on the baseline of its first item in order, whose bo
     try testing.expectEqual(0, glyphs[2].y);
 }
 
+fn declareSharedBaseline(ui: *Ui, _: TestProps) void {
+    for ([_][2]f32{ .{ 20, 10 }, .{ 10, 20 } }) |sizes| {
+        const flex = ui.open(.{ .display = .inline_flex, .direction = .row, .align_cross = .baseline });
+        defer ui.close(flex);
+        for (sizes) |size| {
+            const item = ui.open(.{});
+            defer ui.close(item);
+            ui.write("a", .{ .size = size, .line_height = size });
+        }
+    }
+}
+
+test "an inline-flex whose items share a baseline between device pixels stands on it in any order of them (css-flexbox-1 §8.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSharedBaseline), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(4, glyphs.len);
+    // The ascents are 15 and 7.5, so the small item starts at 7.5, which
+    // its edge leaves for the device pixel below.
+    try testing.expectEqual(glyphs[0].y, glyphs[3].y);
+    try testing.expectEqual(glyphs[1].y, glyphs[2].y);
+}
+
 fn declareFlexColumns(ui: *Ui, props: TestProps) void {
     ui.write("ab", .{});
     const flex = ui.open(.{ .display = .inline_flex, .direction = .column, .height = .{ .fixed = 40 }, .wrap = if (props.second == .bold) .wrap_reverse else .wrap });
