@@ -577,8 +577,8 @@ pub const Lines = struct {
     unit_rects: std.ArrayList(geometry.Rect) = .empty,
     /// For each inline box, its first fragment.
     box_rects: std.ArrayList(geometry.Rect) = .empty,
-    /// The size of the line boxes: the widest line's content, a whole
-    /// number of pixels as a text's is, and their heights summed.
+    /// The size of the line boxes: the widest line's content, and their
+    /// heights summed.
     size: geometry.Size = .{},
     /// Scratch for each line, by box: where it stands from the root's
     /// baseline, the box whose subtree it aligns with, and that subtree's
