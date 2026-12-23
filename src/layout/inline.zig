@@ -1364,16 +1364,42 @@ pub const Lines = struct {
     /// that the floats of `around` and its indent leave beside its top, and a
     /// line that does not fit moves down to where the next float beside it ends
     /// (CSS 2.2 §9.5). A line taller than the strut is cut again in the room
-    /// beside its whole height. `text-wrap-style` does not apply beside a float,
-    /// as in WebKitGTK.
+    /// beside its whole height. `text-wrap-style: pretty` does not apply beside a
+    /// float.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        const is_balanced = lines.wrapping.style == .balance and !lines.is_unbalanced;
+        const end = try lines.cutAround(gpa, content, limit, text_align, 0);
+        if (is_balanced) try lines.balanceAround(gpa, content, limit, text_align, end);
+    }
+
+    /// Cuts the lines that `cutAround` gave again, narrower by the most that
+    /// keeps their number and the glyph `end` that they reach, as
+    /// `text-wrap-style: balance` asks. The room beside each float narrows with
+    /// the paragraph.
+    noinline fn balanceAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, end: u32) Allocator.Error!void {
+        const count = lines.lines.items.len;
+        if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(limit)) return;
+        var low: f32 = 0;
+        var high: f32 = limit;
+        for (0..16) |_| {
+            const middle = (low + high) / 2;
+            const reached = try lines.cutAround(gpa, content, limit, text_align, middle);
+            if (reached == end and lines.lines.items.len <= count) low = middle else high = middle;
+        }
+        _ = try lines.cutAround(gpa, content, limit, text_align, low);
+    }
+
+    /// `layOutAround` with each line cut `less` narrower than its room, and
+    /// aligned in all of it. Returns the glyph that the lines end before.
+    fn cutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, less: f32) Allocator.Error!u32 {
         lines.hidden.clearRetainingCapacity();
-        if (lines.float_sizes.items.len != 0) return layOutFloating(lines, gpa, content, limit, text_align);
+        if (lines.float_sizes.items.len != 0) return lines.layOutFloating(gpa, content, limit, text_align, less);
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
         const around = lines.around.items;
         const strut = content.boxes[0].line_height;
-        const wraps: Wraps = .of(lines, content, limit);
+        var wraps: Wraps = .of(lines, content, limit);
+        wraps.less = less;
         var cutter: Cutter = .{ .breaks = content.breaks };
         var top: f32 = 0;
         var widest: f32 = 0;
@@ -1416,6 +1442,7 @@ pub const Lines = struct {
         }
         lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+        return cutter.first;
     }
 
     /// Whether the line that comes next, which `is_last` says ends the
@@ -1433,7 +1460,7 @@ pub const Lines = struct {
     /// content before it, and to the top of the next line otherwise. The height
     /// holds the floats unless the walk of the block formatting context asked
     /// for it. Floats past the lines a clamp keeps go below, outside the height.
-    fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+    fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, less: f32) Allocator.Error!u32 {
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
         lines.own.clearRetainingCapacity();
@@ -1442,7 +1469,8 @@ pub const Lines = struct {
         try lines.areas.ensureTotalCapacity(gpa, lines.around.items.len + lines.float_sizes.items.len);
         lines.areas.appendSliceAssumeCapacity(lines.around.items);
         const strut = content.boxes[0].line_height;
-        const wraps: Wraps = .of(lines, content, limit);
+        var wraps: Wraps = .of(lines, content, limit);
+        wraps.less = less;
         var cutter: Cutter = .{ .breaks = content.breaks };
         var floats: FloatCursor = .{ .units = content.units };
         var top: f32 = 0;
@@ -1521,6 +1549,7 @@ pub const Lines = struct {
         }
         lines.size.w = @ceil(widest - wrap.tolerance);
         lines.settleHeight();
+        return cutter.first;
     }
 
     /// Sets whether the walk of a block formatting context asked for the
@@ -2308,6 +2337,9 @@ const Wraps = struct {
     moves: bool,
     most: u32,
     hyphen: Hyphen,
+    /// How much narrower than its room a line is cut. An emergency break ends
+    /// a line only where it would not fit the whole room.
+    less: f32 = 0,
 
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
@@ -2325,7 +2357,12 @@ const Wraps = struct {
     /// beside a float with its hyphen moves below the float.
     fn next(wraps: Wraps, cutter: *Cutter, room: f32) ?Line {
         if (!wraps.is_wrapped) return cutter.next(room);
-        var line = cutter.nextWrapped(room, wraps.uses_emergency, wraps.hyphen) orelse return null;
+        const before = cutter.*;
+        var line = cutter.nextWrapped(room - wraps.less, wraps.uses_emergency and wraps.less == 0, wraps.hyphen) orelse return null;
+        if (wraps.less != 0 and wraps.uses_emergency and line.width > room + wrap.tolerance) {
+            cutter.* = before;
+            line = cutter.nextWrapped(room, true, wraps.hyphen).?;
+        }
         wraps.hyphen.mark(&line, room);
         return line;
     }

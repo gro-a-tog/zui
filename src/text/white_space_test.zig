@@ -330,6 +330,41 @@ test "balanced lines are no narrower than the widest word where a break inside o
     try expectLines(&window, &.{ "aa ", "bbbbbbbbbb" });
 }
 
+test "lines beside a float are balanced as the paragraph narrows with the room beside it (css-text-4 §5.4)" {
+    const words = "abc de fg hij klm nop qrst uvw xyz!";
+    const sheet = ".p { white-space: normal; width: 188px; text-wrap: balance } .f { float: left; width: 56px; height: 32px }";
+    const rest = [_][]const u8{ "hij klm ", "nop qrst uvw xyz!" };
+    // A float of the paragraph itself, at its start and among its words.
+    inline for (.{ .{ "", words, "\u{fffc}abc de fg " }, .{ "abc de ", words["abc de ".len..], "abc de \u{fffc}fg " } }) |parts| {
+        var window = try open(&.{ .{ .text = parts[0] }, .{ .open = "f" }, .close, .{ .text = parts[1] } }, sheet);
+        defer window.deinit();
+        try expectLines(&window, &([_][]const u8{parts[2]} ++ rest));
+    }
+    const Beside = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .block });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .classes = comptime &.{.fromName("f")} }));
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write(words, .{});
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Beside, .{}, .{ .sheet = ".p { font-size: 16px }" ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    try expectLines(&window, &([_][]const u8{"abc de fg "} ++ rest));
+    try testing.expectEqual(56, penOf(&window, 0).x);
+}
+
+test "a word that fits beside a float stays whole in balanced lines, though a break inside it is allowed" {
+    var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "bbbbbbbbbb aa" } }, ".p { white-space: normal; width: 104px; text-wrap: balance; overflow-wrap: anywhere } .f { float: left; width: 24px; height: 16px }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "\u{fffc}bbbbbbbbbb ", "aa" });
+}
+
 test "a line breaks after a space that a joiner follows" {
     var window = try open(&.{.{ .text = "aaaa \u{200d}bbbb" }}, ".p { width: 40px }");
     defer window.deinit();

@@ -467,7 +467,7 @@ fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_wi
     return out[0..count];
 }
 
-/// The most rows `text-wrap-style: balance` evens out, as css-text-4 §6.2
+/// The most rows `text-wrap-style: balance` evens out, as css-text-4 §5.4
 /// lets a user agent limit it. A longer text cuts greedily.
 pub const max_balanced_rows = 10;
 
