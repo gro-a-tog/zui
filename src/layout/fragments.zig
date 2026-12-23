@@ -751,9 +751,9 @@ const Walk = struct {
         switch (plan.phase) {
             .unknown => unreachable,
             // A row that nothing filled is as high as its content.
-            .settled => if (plan.is_filled and k == row.first and c.columns.items.len == k + 1) {
+            .settled => if (plan.is_filled and k <= row.first and c.columns.items.len == row.first + 1) {
                 const floor = if (c.floor_row == r) c.floor else 0;
-                row.height = std.math.clamp(@max(last_bottom - c.columns.items[k].start, floor), 0, row.height);
+                row.height = std.math.clamp(@max(last_bottom - c.columns.items[row.first].start, floor), 0, row.height);
             },
             .trying => {
                 // Higher columns may keep the rules that a break did not.
@@ -1411,12 +1411,15 @@ const Walk = struct {
 
     /// `joint` with what the children of `n` at that edge of it ask.
     fn edge(walk: *const Walk, n: u32, comptime which: Edge, joint: Joint) Joint {
-        if (walk.kinds[n] != .box or walk.isMonolithic(n) or walk.scratch.containerAt(n) != null or walk.paragraphOf(n) != null) return joint;
+        if (walk.kinds[n] != .box or walk.isMonolithic(n) or walk.paragraphOf(n) != null) return joint;
         const step = if (which == .first) before else after;
+        if (walk.scratch.containerAt(n)) |m| {
+            // Only what spans its columns is in the flow around it.
+            const child = walk.edgeChild(n, which) orelse return joint;
+            return if (walk.spans(child, m)) step(walk, child, joint) else joint;
+        }
         const display = walk.displayOf(n);
         if (walk.isBlockContainer(display) and !walk.isGrid(n)) {
-            // A cell keeps to itself what its content asks.
-            if (display == .table_cell) return joint;
             return step(walk, walk.edgeChild(n, which) orelse return joint, joint);
         }
         const limit = walk.edgeOfItems(n, which);
@@ -1428,6 +1431,12 @@ const Walk = struct {
             if (is_beside or @abs(own - limit) <= tolerance) result = step(walk, child, result);
         }
         return result;
+    }
+
+    /// Whether element `n` spans the columns of container `m`.
+    fn spans(walk: *const Walk, n: u32, m: u32) bool {
+        const record = walk.recordOf(n) orelse return false;
+        return walk.scratch.spannedBy(record) == m;
     }
 
     /// The highest top margin edge of the children of `n`, or their lowest
@@ -1994,10 +2003,11 @@ const Walk = struct {
     fn between(walk: *const Walk, above: Band, below: Band) Joint {
         var joint: Joint = .{};
         const items = walk.cutOf().items.items;
-        if (above.row != none) joint = joint.with(walk.declaredOf(above.row).break_after) else for (items[above.first..][0..above.count]) |item| {
+        if (above.row != none) joint = joint.with(walk.declaredOf(above.row).break_after);
+        for (items[above.first..][0..above.count]) |item| {
             if (item.span == 1) joint = walk.after(item.node, joint);
         }
-        if (below.row != none) return joint.with(walk.declaredOf(below.row).break_before);
+        if (below.row != none) joint = joint.with(walk.declaredOf(below.row).break_before);
         for (items[below.first..][0..below.count]) |item| joint = walk.before(item.node, joint);
         return joint;
     }
@@ -2299,16 +2309,22 @@ const Walk = struct {
         const gap = if (is_empty) 0 else rowGap(m);
         var at = if (is_empty and inner.spent != 0) inner.edge + margin else bottom + gap + margin;
         var column = row.outer;
-        if (!walk.state.is_whole and (at > walk.endOf(column) - tolerance or (is_forced and at > walk.startOf(column) + tolerance))) {
-            // A forced break is one of the columns around these.
+        const is_first = m.rows.items.len == 1 and is_empty;
+        if (!walk.state.is_whole and (at > walk.endOf(column) - tolerance or (is_forced and !is_first and at > walk.startOf(column) + tolerance))) {
+            // A forced break is one of the columns around these, and the one
+            // before the first child goes before the container.
             column = try walk.next(column, at);
             at = walk.startOf(column);
         }
-        const is_first = m.rows.items.len == 1 and is_empty;
-        const end = try walk.box(c, at, column, is_first and !walk.state.is_whole and at <= walk.startOf(column) + tolerance) orelse try walk.afterBreak(c, column, at);
+        var end = try walk.box(c, at, column, is_first and !walk.state.is_whole and at <= walk.startOf(column) + tolerance) orelse try walk.afterBreak(c, column, at);
+        const is_ended = !walk.state.is_whole and walk.endsForced(c, m);
+        if (is_ended) {
+            const next_column = try walk.next(end.column, end.bottom);
+            end = .{ .bottom = walk.startOf(next_column), .column = next_column };
+        }
         outer.* = walk.state;
         walk.state = inner;
-        walk.state.margin = walk.marginOf(c, .bottom);
+        walk.state.margin = if (is_ended) 0 else walk.marginOf(c, .bottom);
         walk.state.edge = end.bottom;
         walk.state.spent += margin + gap + walk.rects[c].h + walk.state.margin - above;
         walk.state.is_after_span = true;
@@ -2316,6 +2332,19 @@ const Walk = struct {
         m.rows.items[m.rows.items.len - 1].is_under_span = true;
         const first: u32 = @intCast(m.columns.items.len - 1);
         return .{ .bottom = walk.startOf(first), .column = first };
+    }
+
+    /// Whether a break is forced between `c`, which spans the columns of `m`,
+    /// and what is after it in them.
+    fn endsForced(walk: *const Walk, c: u32, m: *const Container) bool {
+        if (!walk.after(c, .{}).is_forced) return false;
+        var at = c;
+        while (at != m.node) : (at = walk.parents[at]) {
+            var i = walk.ends[at];
+            const found = walk.nextInFlow(&i, walk.ends[walk.parents[at]]) orelse continue;
+            return !walk.spans(found, walk.scratch.containerAt(m.node).?);
+        }
+        return false;
     }
 
     /// Lays the content of container `m`, element `n`, in columns, with its
@@ -3632,6 +3661,40 @@ test "a forced break before a box that spans the columns breaks the column aroun
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.block(.{}, &two, &.{ .high(20), wide })}));
 }
 
+test "a break before the first child that spans the columns goes before their container, and one after the last goes after it, css-break-3 §3.1" {
+    const before_it: Tree = .block(.{ .height = .{ .fixed = 10 } }, &.{ .columns = .{ .column_span = .all, .break_before = .column } }, &.{});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 20 }},
+        &.{.{ 100, 0, 100, 10 }},
+        &.{.{ 100, 0, 100, 10 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .block(.{}, &two, &.{before_it}) }));
+    const after_it: Tree = .block(.{ .height = .{ .fixed = 10 } }, &.{ .columns = .{ .column_span = .all, .break_after = .column } }, &.{});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 10 }},
+        &.{.{ 0, 0, 100, 10 }},
+        &.{.{ 100, 0, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .block(.{}, &two, &.{after_it}), .high(20) }));
+}
+
+test "a forced break after a box that spans the columns starts their next row in the next column around, css-break-3 §3.1" {
+    const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &.{ .columns = .{ .column_span = .all, .break_after = .column } }, &.{});
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 20 } },
+        &.{.{ 0, 0, 100, 10 }},
+        &.{ .{ 100, 0, 50, 20 }, .{ 150, 0, 50, 20 } },
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.block(.{}, &two, &.{ wide, .high(40) })}));
+}
+
+test "a row that only what overflows a box fills is as high as that" {
+    const inner: Tree = .block(.{}, &two_filled, &.{.{ .box = .{ .display = .block, .height = .{ .fixed = 90 } }, .of = &.{.high(130)} }});
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 10 } },
+        &.{ .{ 0, 0, 50, 60 }, .{ 50, 0, 50, 30 } },
+        &.{ .{ 0, 0, 50, 60 }, .{ 50, 0, 50, 60 }, .{ 100, 0, 50, 10 } },
+        &.{.{ 100, 10, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ inner, .high(20) }));
+}
+
 test "a box under one that spans the columns stands in the first column though no room is left, css-multicol-1 §6" {
     const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{});
     const whole: Tree = .{ .box = .{ .display = .block, .scroll = .vertical, .height = .{ .fixed = 10 } } };
@@ -3959,6 +4022,26 @@ test "what overflows a box into a new row of nested columns leaves the box after
         .{ .box = .{ .display = .block, .height = .{ .fixed = 10 } }, .of = &.{.high(130)} },
         .high(40),
     })}));
+}
+
+test "a row keeps the break rules of its cells and of what is in them, css-break-3 §3.1" {
+    const avoiding: style.Lengths = .{ .columns = .{ .break_before = .avoid, .break_inside = .avoid } };
+    const row: Tree = .{ .box = .{ .display = .table_row }, .of = &.{.block(.{ .height = .{ .fixed = 40 } }, &.{ .columns = .{ .break_inside = .avoid } }, &.{})} };
+    const cell: Tree = .{ .box = .{ .display = .table_cell, .height = .{ .fixed = 40 }, .lengths = &avoiding } };
+    const holder: Tree = .{ .box = .{ .display = .table_cell }, .of = &.{.block(.{ .height = .{ .fixed = 40 } }, &avoiding, &.{})} };
+    for ([_]Tree{ cell, holder }) |last| {
+        var tape: Tape = .{};
+        defer tape.deinit(testing.allocator);
+        const root: Tree = .block(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 } }, &two_filled, &.{
+            .{ .box = .{ .display = .table, .width = .{ .fixed = 50 } }, .of = &.{ row, row, .{ .box = .{ .display = .table_row }, .of = &.{last} } } },
+        });
+        try root.append(&tape, null);
+        try layOut(&tape);
+        for ([_]u32{ 2, 4, 6 }, [_]f32{ 0, 100, 100 }, [_]f32{ 0, 0, 40 }) |row_node, x, y| {
+            const rect = tape.nodes.items(.rect)[row_node];
+            try testing.expectEqual([2]f32{ x, y }, [2]f32{ rect.x, rect.y });
+        }
+    }
 }
 
 test "a cell with no table around it goes on in the next column" {
