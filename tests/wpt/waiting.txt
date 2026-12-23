@@ -159,3 +159,42 @@ css/css-overflow/line-clamp/block-ellipsis-010.html
 
 # Waits for an element whose transform is inside a transformed element to draw through both: zui draws this table, inside a transformed div, with no transform at all. The owner parked it on 2026-12-16, when the paint of a paragraph in a view with a plane landed: until then the table's text sat a pixel below its line, which made the picture differ from the untransformed table of the mismatch reference, and that alone passed the test.
 css/css-transforms/transform-table-003.html
+
+# Waits for a block to break over columns (css-break-3): the static position is that of one column.
+css/css-position/multicol/static-position/vlr-ltr-ltr-in-multicol.html
+css/css-position/multicol/static-position/vlr-ltr-rtl-in-multicol.tentative.html
+css/css-position/multicol/static-position/vrl-ltr-ltr-in-multicol.html
+css/css-position/multicol/static-position/vrl-ltr-rtl-in-multicol.tentative.html
+
+# Waits for a grid with `direction: rtl` to start its columns at the right (css-grid-2).
+css/css-grid/grid-items/grid-item-margins-and-writing-modes-001.html
+css/css-grid/grid-items/grid-item-paddings-and-writing-modes-001.html
+css/css-grid/grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-002.html
+css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-001.html
+css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-002.html
+
+# Waits for a grid whose size is contained to take the size of `contain-intrinsic-size` and not of its gap (css-sizing-4).
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-column-002.html
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-row-002.html
+
+# Waits for a stretched flex item to give its children a definite height for `max-height: 100%` (css-flexbox-1 §9.8).
+css/css-flexbox/flexbox-definite-sizes-003.html
+
+# Waits for `clip-path: border-box` and `corner-shape` (css-masking-1, css-borders-4).
+css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
+
+# Waits for the marker of a transformed list item to stand where that of any other does.
+css/css-transforms/transform-transformable-list-item.html
+
+# Waits for a blur to read what a box holds past the edge of the window (filter-effects-1).
+css/filter-effects/filter-outsets-clipped-by-document-edge.html
+
+# Contradicts css-lists-3 §4.4: it wants the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
+css/css-lists/li-value-reversed-007a.html
+
+# Waits for the cells of a table that hold only text to stand in a row and not below each other.
+css/css-tables/col-definite-size-001.html
+css/css-tables/col-definite-min-size-001.html
+css/css-tables/col-definite-max-size-001.html
+css/css-values/calc-width-table-auto-1.html
+css/css-values/calc-width-table-fixed-1.html
