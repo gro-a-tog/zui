@@ -5,3 +5,9 @@ target/
 .verify/
 /tests/wpt/upstream/
 __pycache__/
+
+# Local notes and tools, kept out of the published repository.
+.audit/
+.claude/
+.githooks/
+/docs/research/

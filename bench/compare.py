@@ -23,16 +23,16 @@ their samples, which adds about a hundred instructions per frame to a
 sorting function on each side alike.
 
 LLVM inlines one function into another as it sees fit, and a change of
-that decision is a common cause of a cost (.audit/probes/custom-speed/).
+that decision is a common cause of a cost.
 A function that was inlined on one side and called on the other shows as
 one that appears, with its caller's own count falling by about as much.
 
 With --video, both sides are the build that plays video.
 
-A binary is built once for every checkout of the repository. The builder of
-.audit/swarm/round.py keeps the one it made to count a commit, and this
-script takes it from there, or builds it and keeps it there. BUILDS builds
-run at a time over all checkouts, once there is memory for one.
+A binary is built once for every checkout of the repository. The newest KEPT
+stay in the directory zui-bench of the common git directory, each by the
+files and the compiler it was built from. BUILDS builds run at a time over
+all checkouts, once there is memory for one.
 
 Everything else goes under .verify/compare/ in the repository: the callgrind
 files of each binary under counts/ and the binary's name, the log of a build
@@ -45,8 +45,8 @@ import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
-import importlib.util
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -56,10 +56,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, ".verify", "compare")
 
-spec = importlib.util.spec_from_file_location("swarm_round", os.path.join(ROOT, ".audit", "swarm", "round.py"))
-swarm_round = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(swarm_round)
-
+# What of a commit the build of the benchmark does not read, by the start of
+# its path. Every hidden file is among it.
+UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/compare.py", "bench/latency.py", "bench/steady.py")
+# How many binaries are kept.
+KEPT = 12
 # How many release builds of the benchmark run at once over all checkouts,
 # and the gigabytes of memory that must be free for one to start: it takes
 # six, and one that began just before may not have taken its own yet.
@@ -95,12 +96,43 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def program(sha, compiler, video, mark=""):
+    """Where the binary of the commit `sha` is kept. `mark` tells apart one
+    built with a patch on top."""
+    lines = git("ls-tree", "-r", "--full-tree", sha).split("\n")
+    read = "\n".join(line for line in lines if not line.split("\t", 1)[1].startswith(UNREAD))
+    files = hashlib.sha1(read.encode()).hexdigest()
+    directory = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "zui-bench"
+    return directory / f"{files}.{compiler}{'-video' if video else ''}{mark}"
+
+
+def keep(built, binary):
+    """Keeps a built binary, and drops the oldest past KEPT."""
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    part = binary.with_name(f".{binary.name}.{os.getpid()}")
+    shutil.copy(built, part)
+    part.replace(binary)
+    kept = [file for file in binary.parent.iterdir() if not file.name.startswith(".")]
+    try:
+        for old in sorted(kept, key=lambda file: file.stat().st_mtime)[:-KEPT]:
+            old.unlink()
+    except FileNotFoundError:
+        pass  # Another keeper drops the same ones.
+
+
+def available():
+    """The gigabytes of memory that a program can take."""
+    with open("/proc/meminfo") as file:
+        line = next(line for line in file if line.startswith("MemAvailable:"))
+    return int(line.split()[1]) // 1048576
+
+
 @contextlib.contextmanager
 def place(directory):
     """Holds one of the BUILDS places, once one is free and memory is too."""
     told = False
     while True:
-        for i in range(BUILDS if swarm_round.available() >= GIGABYTES else 0):
+        for i in range(BUILDS if available() >= GIGABYTES else 0):
             with open(directory / f".place-{i}", "w") as file:
                 try:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -125,15 +157,14 @@ def build(commit, patch=None, video=False):
         with open(patch, "rb") as file:
             mark = "+" + hashlib.sha256(file.read()).hexdigest()[:8]
     short += mark
-    store = swarm_round.Repository()
     compiler = subprocess.run(["zig", "version"], check=True, capture_output=True, text=True).stdout.strip()
-    binary = store.program(sha, compiler, "bench-check-video" if video else "bench-check", mark)
+    binary = program(sha, compiler, video, mark)
     binary.parent.mkdir(parents=True, exist_ok=True)
     with open(binary.with_name(f".lock-{binary.name}"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not binary.exists():
             with place(binary.parent):
-                store.keep(make(sha, short, patch, video), binary)
+                keep(make(sha, short, patch, video), binary)
             shutil.rmtree(os.path.join(OUT, short, "out"))
         # The newest are the ones that stay.
         os.utime(binary)
