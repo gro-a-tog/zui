@@ -2449,6 +2449,7 @@ fn paintStacked(
     scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
     try position.plan(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
+    if (broken) tape.columnScratch().?.cut.copies.clearRetainingCapacity();
     if (planes and broken) try scene_fragments.repeatPlanes(gpa, tape, scratch, &scene.spatial.items[index]);
     const view = &scene.segments.items[index];
     if (view.stacking.stickies == null) {

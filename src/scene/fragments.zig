@@ -96,6 +96,7 @@ pub fn paintOwn(
     const columns = tape.columnScratch() orelse return scene.paintOwn(target, gpa, system, frame, tape, into.segment, index, into.spatial == null, segments, n, alpha);
     const shown = columns.cut.shown;
     var drawn: ?Rect = null;
+    const first = into.segment.records.items.len;
     const is_cut = hasBrokenClip(tape, columns, n);
     if (is_cut or shown != null) {
         const place = css_fragments.placeOf(tape, n);
@@ -113,7 +114,33 @@ pub fn paintOwn(
     if (columns.containerAt(n)) |m| if (try paintRules(target, gpa, tape, into.segment, m, alpha)) |rect| {
         drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;
     };
-    return drawn;
+    if (columns.cut.repeats.items.len == 0 or shown != null) return drawn;
+    return if (drawn) |rect| try drawAgain(gpa, tape, into.segment, n, first, rect) else null;
+}
+
+/// Draws the records from `first` on, which element `n` drew inside `drawn`,
+/// once more in each column where the header or the footer of a table around
+/// `n` stands again. Returns a rectangle around all of them.
+fn drawAgain(gpa: Allocator, tape: *const Tape, segment: *Segment, n: u32, first: usize, drawn: Rect) Allocator.Error!Rect {
+    const cut = &tape.columnScratch().?.cut;
+    const count = segment.records.items.len - first;
+    var all = drawn;
+    for (cut.repeats.items) |repeat| {
+        if (!css_fragments.isRepeatedWith(tape, n, repeat.node)) continue;
+        const to = segment.records.items.len;
+        try segment.records.ensureUnusedCapacity(gpa, count);
+        for (0..count) |i| segment.records.appendAssumeCapacity(movedBy(segment.records.items[first + i], repeat.by));
+        try cut.copies.append(gpa, .{ .node = n, .from = @intCast(first), .to = @intCast(to), .count = @intCast(count), .by = repeat.by });
+        all = scene.hull(all, .{ .x = drawn.x + repeat.by.x, .y = drawn.y + repeat.by.y, .w = drawn.w, .h = drawn.h });
+    }
+    return all;
+}
+
+fn movedBy(record: scene.Record, by: geometry.Point) scene.Record {
+    var moved = record;
+    moved.rect.x += by.x;
+    moved.rect.y += by.y;
+    return moved;
 }
 
 /// Paints element `n`, or what of it stands in column `k` where that is not
@@ -340,6 +367,7 @@ pub noinline fn repaint(
 ) ?bool {
     const columns = tape.columnScratch() orelse return null;
     const fragments = columns.cut.fragmentsOf(n);
+    if (columns.cut.repeats.items.len != 0) if (repaintCopies(tape, segment, n, look, shadow, gradient, alpha)) |is_changed| return is_changed;
     if (fragments.len == 0 or scene.tablePieces(tape, n) != null) return null;
     const is_clone = isCloned(tape, n);
     var is_changed = false;
@@ -358,6 +386,18 @@ pub noinline fn repaint(
         record.* = painted;
         segment.generation +%= 1;
         is_changed = true;
+    }
+    return is_changed;
+}
+
+/// `repaint` for an element that stands again with the header or the footer
+/// of a table, or null for any other.
+fn repaintCopies(tape: *const Tape, segment: *Segment, n: u32, look: Tape.Paint, shadow: ?style.Shadow, gradient: ?style.Gradient, alpha: f32) ?bool {
+    var is_changed: ?bool = null;
+    for (tape.columnScratch().?.cut.copies.items) |copy| {
+        if (copy.node != n or copy.to + copy.count > segment.records.items.len) continue;
+        if (is_changed == null) is_changed = scene.repaint(segment, copy.from, tape.nodes.items(.rect)[n], look, shadow, gradient, alpha);
+        for (0..copy.count) |i| segment.records.items[copy.to + i] = movedBy(segment.records.items[copy.from + i], copy.by);
     }
     return is_changed;
 }
@@ -964,4 +1004,61 @@ test "a box broken inside a box that a transform moves draws its fragments, css-
     }
     try testing.expectEqual(2, count);
     try testing.expectEqual([2]Rect{ .{ .y = 40, .w = 100, .h = 20 }, .{ .x = 100, .w = 100, .h = 10 } }, shown);
+}
+
+/// A table over two columns 100 wide and 60 high, whose header holds a box in
+/// its flow and one whose containing block is the window.
+const Headed = struct {
+    pub const Props = struct {};
+
+    const apart: geometry.Color = .rgb(0x00ff00);
+
+    pub fn render(_: *Headed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 100 } });
+        defer ui.close(table);
+        {
+            const header = ui.open(.{ .display = .table_header_group, .lengths = &.{ .columns = .{ .break_inside = .avoid } } });
+            defer ui.close(header);
+            const cell = ui.open(.{ .display = .table_cell });
+            defer ui.close(cell);
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .background = at_rest, .hover = .{ .background = pointed_at } }));
+            ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 5 }, .height = .{ .fixed = 5 }, .background = apart }));
+        }
+        ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 80 } }));
+    }
+};
+
+test "a header that stands again shows its looks there, and the pointer finds it, css-tables-3 §repeated-headers" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Headed, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const Look = struct { color: geometry.Color, expected: []const Rect };
+    const both: []const Rect = &.{ .{ .w = 100, .h = 10 }, .{ .x = 100, .w = 100, .h = 10 } };
+    for ([_]?geometry.Point{ null, .{ .x = 150, .y = 5 }, .{ .x = 50, .y = 5 } }) |pointer| {
+        if (pointer) |point| {
+            try driver.act(&.{.{ .pointer_move = .{ .x = point.x, .y = point.y } }});
+            try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        }
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for ([_]Look{
+            .{ .color = if (pointer == null) at_rest else pointed_at, .expected = both },
+            .{ .color = Headed.apart, .expected = &.{.{ .y = 10, .w = 5, .h = 5 }} },
+        }) |look| {
+            var shown: usize = 0;
+            for (records) |record| {
+                if (!std.meta.eql(record.color, look.color)) continue;
+                try testing.expect(shown < look.expected.len);
+                try testing.expectEqual(look.expected[shown], record.rect);
+                shown += 1;
+            }
+            try testing.expectEqual(look.expected.len, shown);
+        }
+        try driver.act(&.{.{ .pointer_move = .{ .x = 250, .y = 150 } }});
+        driver.window.invalidate();
+        try driver.settle();
+    }
+    try testing.expectEqual(1, driver.window.core.views.items(.tape)[0].columnScratch().?.cut.copies.items.len);
 }
