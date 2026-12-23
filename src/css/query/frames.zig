@@ -10,6 +10,7 @@ const Ui = @import("../../Ui.zig");
 const classes = @import("../classes.zig");
 const query = @import("../query.zig");
 const style = @import("../../style.zig");
+const Style = @import("../cascade/Style.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Color = geometry.Color;
 
@@ -424,6 +425,34 @@ test "container query units with no container measure the window" {
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 10 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
     try testing.expectEqual(0, window.core.stats.views_rendered);
     try testing.expectEqual(0, window.core.styles.?.rules.skipped.len);
+}
+
+test "a gradient, a clamp(), a var() and a length beside an em in container query units follow the container" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.panel { container-type: inline-size; width: 50%; flex-direction: column }
+        \\.item { --pad: 1cqw; font-size: 10px; padding: var(--pad); width: clamp(10px, 50cqw, 120px); height: calc(1em + 10cqw); background: linear-gradient(red 25cqw, blue) }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_]u32{ 0, 1 }, [_]u32{ 2, 0 }) |view, node| {
+        const found = try Style.declared(window.core.styles.?.rare.allocator(), &window.core.views.items(.tape)[view], node);
+        try testing.expectEqual(geometry.Edges.all(2), found.padding);
+        try testing.expectEqual(50, found.rare(.layers).backgrounds[0].image.linear.stops[0].at.?.px);
+    }
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 100, .h = 30 }, itemRect(&window, 2));
+
+    try resize(&window, 600, 300, 1);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 120, .h = 40 }, itemRect(&window, 2));
+    try testing.expectEqual(120, innerItemRect(&window).w);
+    const found = try Style.declared(window.core.styles.?.rare.allocator(), &window.core.views.items(.tape)[0], 2);
+    try testing.expectEqual(75, found.rare(.layers).backgrounds[0].image.linear.stops[0].at.?.px);
+    // Only the custom property is passed over.
+    for (window.core.styles.?.rules.skipped) |skipped| try testing.expectEqual(.custom, skipped.reason);
 }
 
 test "min() of container query units takes the smaller of its arguments as the container changes" {

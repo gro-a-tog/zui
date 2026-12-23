@@ -81,6 +81,9 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
+/// Whether a value has a container query unit, or may take one from a
+/// custom property, so that a container's new size restyles its element.
+has_container_units: bool = false,
 /// Whether a value measures the element's own font with `ex`, `cap`, `ch`,
 /// `ic` or `lh`, or the root's with `rex`, `rch` or `ric`, so that the
 /// cascade computes the element's font family and weight before its other
@@ -515,6 +518,9 @@ pub const Need = enum {
     /// The attributes the element declares, for `attr()`, which goes with
     /// `customs`.
     attributes,
+    /// The sizes of the element's query containers, for `cqw` and its kin
+    /// in a value that `query.Units.Scaled` cannot blend.
+    container,
 };
 
 pub const Needs = std.EnumSet(Need);
@@ -530,6 +536,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
         switch (token.tag) {
             .dimension => {
                 const unit = css_values.Unit.parse(tokenizer.unit(raw)) orelse continue;
+                if (query.Units.Basis.of(unit) != null) needs.insert(.container);
                 if (unit.stage() != .restyle) continue;
                 needs.insert(switch (unit) {
                     .rem, .rex, .rcap, .rch, .ric, .rlh => .root,
@@ -743,6 +750,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     errdefer rules.viewport_rules.deinit(gpa);
     rules.scheme_rules = builder.scheme_rules;
     rules.has_scheme_customs = builder.has_scheme_customs;
+    rules.has_container_units = builder.has_container_units;
     rules.has_control_colors = builder.has_control_colors;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
@@ -1436,7 +1444,7 @@ pub fn applicationsOf(rules: *const Rules, entry: u32) []const Application {
 /// Whether entry `entry` has an application in container query units,
 /// which resolves per element.
 pub fn hasScaled(rules: *const Rules, entry: u32) bool {
-    return rules.scaled.len != 0 and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_container_units and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// The contextual value that an application's `value` names, which has
@@ -1706,6 +1714,9 @@ const Builder = struct {
     /// Whether a custom property's value holds a system color or
     /// `light-dark()`, which a `var()` may take.
     has_scheme_customs: bool = false,
+    /// Whether a custom property's value holds a container query unit.
+    has_container_customs: bool = false,
+    has_container_units: bool = false,
     has_control_colors: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
@@ -2117,6 +2128,7 @@ const Builder = struct {
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
             if (needs.contains(.viewport)) b.has_viewport_customs = true;
             if (needs.contains(.scheme)) b.has_scheme_customs = true;
+            if (needs.contains(.container)) b.has_container_customs = true;
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -2136,7 +2148,9 @@ const Builder = struct {
                     const needs = b.contextual.items[application.value & ~contextual_value].needs;
                     if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
+                    if (needs.contains(.container)) b.scaled_rules.set(r);
                 }
+                if (b.scaled_rules.isSet(r)) b.has_container_units = true;
                 for (b.containers.items[containers_start..]) |application| {
                     if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
                 }
@@ -2215,7 +2229,8 @@ const Builder = struct {
         if (query.Units.find(b.sheet, d.value)) |found| {
             // `min()` and `max()` of a container's size are no blend of
             // its sizes, but each of their arguments may be one.
-            if (!found.is_affine) return if (try b.planChoice(d, text, classes_len)) |choice| .{ .choice = choice } else .{ .skip = .context };
+            // Any other value waits for the element.
+            if (!found.is_affine) return if (try b.planChoice(d, text, classes_len)) |choice| .{ .choice = choice } else .contextual;
             var scaled: ScaledPlan = .{ .base = try b.writeClass(d, null, text, classes_len), .probes = @splat(null) };
             var bases = found.bases.iterator();
             while (bases.next()) |basis| scaled.probes[@backingInt(basis)] = try b.writeClass(d, basis, text, classes_len);
@@ -2363,16 +2378,30 @@ const Builder = struct {
                 .choice => |choice| {
                     const name = properties.mapping(declaration.property).?.property;
                     var applied = false;
-                    if (compiled) |c| for (Style.propertiesOf(name)) |property| {
-                        if (try b.addChoice(c, reasons, choice, property, declaration.important, order)) applied = true;
+                    const longhands = Style.propertiesOf(name);
+                    if (compiled) |c| for (longhands) |property| {
+                        if (!try b.addChoice(c, reasons, choice, property, declaration.important, order)) {
+                            const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
+                            try b.addContextual(property, declaration.important, order, @intCast(d), needsOf(tokens, b.sheet.source, property), longhands.len > 1);
+                        }
+                        applied = true;
                     };
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
                 },
                 .scaled => |scaled| {
                     const name = properties.mapping(declaration.property).?.property;
                     var applied = false;
-                    if (compiled) |c| for (Style.propertiesOf(name)) |property| {
-                        const value = readScaled(c, reasons, scaled, property) orelse continue;
+                    const longhands = Style.propertiesOf(name);
+                    if (compiled) |c| for (longhands) |property| {
+                        const value = readScaled(c, reasons, scaled, property) orelse {
+                            // A gradient, or a length beside an `em`, is no
+                            // blend, and waits for the element.
+                            if (reasons[scaled.base] == .value or reasons[scaled.base] == .property) continue;
+                            const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
+                            try b.addContextual(property, declaration.important, order, @intCast(d), needsOf(tokens, b.sheet.source, property), longhands.len > 1);
+                            applied = true;
+                            continue;
+                        };
                         try b.scaled.append(b.gpa, value);
                         try b.applications.append(b.gpa, .{
                             .property = property,
@@ -2473,6 +2502,7 @@ const Builder = struct {
         // custom property holds one, so the value needs the scheme.
         var all = needs;
         if (b.has_scheme_customs and needs.contains(.customs)) all.insert(.scheme);
+        if (b.has_container_customs and needs.contains(.customs)) all.insert(.container);
         try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = all, .is_shorthand = is_shorthand });
         try b.applications.append(b.gpa, .{
             .property = property,

@@ -1146,7 +1146,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     // A container query unit with no container measures the window, which
     // needs no layout to know, and so does a viewport length, and a color
     // that the preferred scheme or the accent picks.
-    if (styles.rules.scaled.len != 0 or styles.rules.has_environment) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
+    if (styles.rules.has_container_units or styles.rules.has_environment) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
 }
 
@@ -1200,7 +1200,7 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
 pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "requery" });
     defer zone.end();
-    if (!styles.rules.gates.has_container and styles.rules.scaled.len == 0) return false;
+    if (!styles.rules.gates.has_container and !styles.rules.has_container_units) return false;
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
         if (view.renders == null or view.containers.items.len == 0) continue;
@@ -1391,7 +1391,7 @@ fn needsEnvironment(styles: *const Styles, entries: []const u32) bool {
 
 /// Whether one of `entries` has a value in container query units.
 fn hasUnits(styles: *const Styles, entries: []const u32) bool {
-    if (styles.rules.scaled.len == 0) return false;
+    if (!styles.rules.has_container_units) return false;
     for (entries) |entry| {
         if (styles.rules.hasScaled(entry)) return true;
     }
@@ -3316,15 +3316,16 @@ pub const Parent = struct {
     }
 
     /// What `rareContextOf` finds.
-    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes });
+    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes, .container });
 
     /// `contextOf` for a value that needs the element's color scheme and
-    /// the accent, or its attributes, or in a sheet that measures fonts
-    /// (`Rules.has_font_metrics`), whose metrics are then of the element's
-    /// own font and of the root's.
+    /// the accent, its attributes or its containers, or in a sheet that
+    /// measures fonts (`Rules.has_font_metrics`), whose metrics are then of
+    /// the element's own font and of the root's.
     noinline fn rareContextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
         const property = value.property;
         if (value.needs.contains(.attributes)) styles.resolver.declared = parent.attributed();
+        if (value.needs.contains(.container)) styles.resolver.container = parent.units();
         var own = parent.core.font_proportions;
         var root = own;
         if (styles.rules.has_font_metrics) {
