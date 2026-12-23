@@ -696,7 +696,6 @@ const Builder = struct {
         var is_never = false;
         var start = at + 1;
         var combinator: selector.Combinator = .descendant;
-        var has_nesting = false;
         var i = at + 1;
         while (i < end) {
             // A pseudo-element that names a generated box at the end is
@@ -714,14 +713,7 @@ const Builder = struct {
                     start = i + 1;
                     i += 1;
                 },
-                inline .pseudo_class, .pseudo_element => |pseudo| {
-                    has_nesting = has_nesting or hasNesting(parts[i + 1 .. pseudo.end]);
-                    i = pseudo.end;
-                },
-                .nesting => {
-                    has_nesting = true;
-                    i += 1;
-                },
+                inline .pseudo_class, .pseudo_element => |pseudo| i = pseudo.end,
                 else => i += 1,
             }
         }
@@ -732,7 +724,7 @@ const Builder = struct {
             .none => .none,
             .anchor => .anchor,
             .scope => if (lead_combinator != null) .parent else .none,
-            .parent => if (lead_combinator != null or !has_nesting) .parent else .none,
+            .parent => if (lead_combinator != null or !parts[at].complex.has_nesting) .parent else .none,
         };
         if (lead != .none) b.compounds.items[first].combinator = lead_combinator orelse .descendant;
         b.complexes[at] = .{
@@ -780,13 +772,6 @@ const Builder = struct {
             .backdrop => .backdrop,
             else => null,
         };
-    }
-
-    fn hasNesting(parts: []const selector.Part) bool {
-        for (parts) |part| {
-            if (part == .nesting) return true;
-        }
-        return false;
     }
 
     /// Adds an entry for each complex selector of each style rule, and of

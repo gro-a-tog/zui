@@ -190,6 +190,27 @@ test "@supports takes a var() that a declaration may hold, and a custom property
     }
 }
 
+test "@supports asks of an at-rule, a font's format and technology, and one whole selector (css-conditional-5 §at-supports-ext)" {
+    const holds = [_][]const u8{
+        "at-rule(@media)",           "at-rule( @support\\73 )", "at-rule(@-webkit-keyframes)",
+        "font-format(WOFF2)",        "font-tech(color-COLRv0)", "selector(a > b:is(.c, .d))",
+        "not selector(::-webkit-x)", "not selector(a, b)",      "not selector(:is(:foo, .a))",
+    };
+    const fails = [_][]const u8{
+        "at-rule(@page)",          "at-rule(@charset)",      "at-rule(media)", "at-rule(@media @layer)",
+        "font-format(svg)",        "font-format(\"woff2\")", "font-format()",  "font-format(woff, woff2)",
+        "font-tech(color-COLRv1)", "font-tech(incremental)",
+    };
+    @setEvalBranchQuota(10_000);
+    inline for (holds ++ fails, 0..) |condition, i| {
+        const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) }, .text = "a" }} };
+        var window = try open(&root, "@supports " ++ condition ++ " { .a { color: #008000 } }");
+        defer window.deinit();
+        errdefer std.debug.print("wrong truth: {s}\n", .{condition});
+        try testing.expectEqual(i < holds.len, std.meta.eql(Color.rgb(0x008000), textColor(&window, .named("a"))));
+    }
+}
+
 test "the name a var() looks up may come from a var() (css-variables-1 example 10)" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } },

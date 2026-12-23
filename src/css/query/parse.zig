@@ -35,10 +35,11 @@ pub fn container(sheet: *const Sheet, prelude: Sheet.Range, nodes: *Buffer) u32 
 }
 
 /// Parses the prelude of a `@supports` rule, asking `decider` about each
-/// declaration and selector it tests: `decider.declaration(sheet, name,
-/// value)` with the token of the property's name and the tokens of its
-/// value, and `decider.selector(sheet, tokens)`, each returning whether zui
-/// supports it. Returns the index of the root, which is `known` false for a
+/// thing it tests: `decider.declaration(sheet, name, value)` with the token
+/// of the property's name and the tokens of its value, and
+/// `decider.selector(sheet, tokens)`, `atRule`, `fontFormat` and `fontTech`
+/// with the tokens in the parentheses, each returning whether zui supports
+/// it. Returns the index of the root, which is `known` false for a
 /// prelude that does not parse.
 pub fn supports(sheet: *const Sheet, prelude: Sheet.Range, nodes: *Buffer, decider: anytype) u32 {
     var p: Parser(@TypeOf(decider)) = .{ .sheet = sheet, .nodes = nodes, .at = prelude.start, .end = prelude.end, .kind = .supports, .decider = decider };
@@ -58,9 +59,19 @@ const NoDecider = struct {
     fn selector(_: NoDecider, _: *const Sheet, _: Sheet.Range) bool {
         return false;
     }
+
+    const atRule = NoDecider.selector;
+    const fontFormat = NoDecider.selector;
+    const fontTech = NoDecider.selector;
 };
 
 const Kind = enum { media, container, supports };
+
+/// The functions that a `@supports` condition tests (css-conditional-5
+/// §at-supports-ext).
+const SupportTest = enum { selector, @"at-rule", @"font-format", @"font-tech" };
+
+const support_tests = std.StaticStringMapWithEql(SupportTest, std.static_string_map.eqlAsciiIgnoreCase).initEnum();
 
 /// How deep custom media queries may refer to one another.
 const max_custom_depth = 16;
@@ -405,15 +416,19 @@ fn Parser(comptime Decider: type) type {
 
         /// A function where a condition may stand.
         fn function(p: *Self, name: []const u8, inner: Sheet.Range) u32 {
-            if (p.kind == .supports and std.ascii.eqlIgnoreCase(name, "selector")) {
-                return p.add(.{ .tag = .known, .data = .{ .known = p.decider.selector(p.sheet, inner) } });
+            if (p.kind == .supports) {
+                const known = switch (support_tests.get(name) orelse return p.unknown()) {
+                    .selector => p.decider.selector(p.sheet, inner),
+                    .@"at-rule" => p.decider.atRule(p.sheet, inner),
+                    .@"font-format" => p.decider.fontFormat(p.sheet, inner),
+                    .@"font-tech" => p.decider.fontTech(p.sheet, inner),
+                };
+                return p.add(.{ .tag = .known, .data = .{ .known = known } });
             }
             if (p.kind == .container and p.inside == .query) {
                 if (std.ascii.eqlIgnoreCase(name, "style")) return p.inQuery(.style, inner);
                 if (std.ascii.eqlIgnoreCase(name, "scroll-state")) return p.inQuery(.scroll_state, inner);
             }
-            // `font-tech()` and `font-format()` ask about fonts zui loads
-            // through no sheet.
             return p.unknown();
         }
 

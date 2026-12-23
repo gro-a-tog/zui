@@ -1159,7 +1159,7 @@ const Builder = struct {
     }
 
     /// The `@keyframes` rules among `rules` and inside the `@layer` blocks
-    /// among them, by their rule's index.
+    /// and the `@supports` rules that hold among them, by their rule's index.
     fn findKeyframes(b: *Builder, rules: Sheet.Children, found: *std.ArrayList(u32)) Allocator.Error!void {
         var it = rules;
         while (it.next()) |r| {
@@ -1168,6 +1168,8 @@ const Builder = struct {
             switch (rule.at) {
                 .keyframes => try found.append(b.gpa, r),
                 .layer => if (rule.block != null) try b.findKeyframes(b.sheet.children(r), found),
+                // It holds where a rule inside it is supported.
+                .supports => if (rule.end > r + 1 and try Rules.isSupported(b.gpa, b.sheet, r + 1)) try b.findKeyframes(b.sheet.children(r), found),
                 else => {},
             }
         }
@@ -2081,6 +2083,19 @@ test "a linear() easing reads its points, on either side of their number, and ma
     try testing.expectEqual(Point{ .input = 0.75, .output = 0.5 }, b[2]);
     try testing.expectApproxEqAbs(@as(f32, 0.9), b[3].input, 1e-6);
     try testing.expectEqual(@as(f32, 1), b[4].input);
+}
+
+test "keyframes inside a @supports that holds are read, and those inside a false one are not" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@supports (display: flex) { @layer a { @keyframes x { from { opacity: 0.5 } } } }
+        \\@supports not (display: flex) { @keyframes x { from { opacity: 0.25 } } }
+        \\.a { animation: x 1s }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expectEqual(1, motions.keyframes.len);
+    try testing.expectEqual(0.5, motions.keyframes[0].frames[0].opacity.?);
 }
 
 test "a transition inside @media and @container is read, and one inside a false @supports is not" {

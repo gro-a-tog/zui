@@ -559,6 +559,11 @@ test "a nested rule matches through the rule around it, as CSS Nesting reads it"
     try outline.expect(".card { + .card {} }", &.{"raised"});
     try outline.expect(".card, .list { @media (width > 1px) { & > .card {} } }", &.{"listed-card"});
     try outline.expect(".card { .x, & .title { } }", &.{ "child-title", "deep-title" });
+    // An `&` in what a forgiving list drops still says where the rule
+    // around it goes (CSS Nesting §syntax).
+    try outline.expect(".card { :is(.list, !&) {} }", &.{"list"});
+    try outline.expect(".card { :is(.list, :unknown(div, &)) {} }", &.{"list"});
+    try outline.expect(".card { :is(.title, !) {} }", &.{ "child-title", "deep-title" });
     // At the top, `&` is `:scope`.
     try outline.expect("& > .title {}", &.{"loose-title"});
     try outline.expect("& > * > .title {}", &.{"child-title"});

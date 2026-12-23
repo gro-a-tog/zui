@@ -649,6 +649,19 @@ test "the specificity of :is(), :where(), :nth-child(of) and :not() orders rules
     try testing.expectEqual(style.Length{ .fixed = 1 }, computed(&window, .named("p")).margin_left);
 }
 
+test "& counts the selectors of its rule that name no pseudo-element (CSS Nesting §nest-selector)" {
+    const root: Element = .{ .box = .{ .tag = .named("main") }, .children = &.{
+        .{ .box = .{ .id = .named("div"), .tag = .named("div") } },
+    } };
+    // `:is()` drops `::before`, so `& *` is as specific as `* *`.
+    var window = try open(&root,
+        \\div { padding: 1px }
+        \\*, ::before { & * { padding: 2px } }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges.all(1), computed(&window, .named("div")).padding);
+}
+
 test "the selectors of Selectors 4 §specificity-rules rank in the order of their specificities" {
     const Rules = @import("Rules.zig");
     const selectors = [_][]const u8{ "*", "LI", "UL LI", "UL OL+LI", "H1 + *[REL=up]", "UL OL LI.red", "LI.red.level", "#x34y", "#s12:not(FOO)", ".foo :is(.bar, #baz)" };

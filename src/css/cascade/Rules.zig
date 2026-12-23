@@ -16,9 +16,11 @@ const Index = @import("../match/Index.zig");
 const Look = @import("Look.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
+const parser = @import("../parser.zig");
 const properties = @import("../properties.zig");
+const namespaces = @import("../match/namespaces.zig");
 const query = @import("../query.zig");
-const selector = @import("../selector.zig");
+const css_selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
 const attributes = @import("attributes.zig");
@@ -1656,7 +1658,7 @@ pub fn gateOf(rules: *const Rules, entry: u32) u32 {
 }
 
 /// The specificity of a selector as `Rank` holds it.
-pub fn packSpecificity(specificity: selector.Specificity) u24 {
+pub fn packSpecificity(specificity: css_selector.Specificity) u24 {
     const a: u24 = @min(specificity.a, 255);
     const b: u24 = @min(specificity.b, 255);
     const c: u24 = @min(specificity.c, 255);
@@ -1686,7 +1688,7 @@ const Builder = struct {
     ranks: []Ranks = &.{},
     /// For each rule, the largest specificity among its selectors, as `&`
     /// in the rules inside it counts it.
-    rule_specificity: []selector.Specificity = &.{},
+    rule_specificity: []css_selector.Specificity = &.{},
     runs: []Sheet.Range = &.{},
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
@@ -1912,7 +1914,7 @@ const Builder = struct {
     /// Gives each entry of the index its ranks.
     fn rankEntries(b: *Builder) Allocator.Error!void {
         const rules = b.sheet.rules;
-        b.rule_specificity = try b.gpa.alloc(selector.Specificity, rules.len);
+        b.rule_specificity = try b.gpa.alloc(css_selector.Specificity, rules.len);
         @memset(b.rule_specificity, .{});
         // A rule comes after the rule it is nested in, so its `&` finds the
         // specificity of that rule worked out.
@@ -1921,6 +1923,9 @@ const Builder = struct {
             if (rule.kind != .style) continue;
             var at = rule.selectors.start;
             while (at < rule.selectors.end) : (at = parts[at].complex.end) {
+                // `&` stands for `:is()` of the rule's selectors, which
+                // drops one of a pseudo-element (CSS Nesting §nest-selector).
+                if (namesPseudoElement(parts, at)) continue;
                 b.rule_specificity[r] = b.rule_specificity[r].max(b.specificityOf(@intCast(r), at));
             }
         }
@@ -1947,10 +1952,20 @@ const Builder = struct {
         if (b.agent_start < rules.len) rankLooks(b.index.entries, b.agent_start, b.ranks);
     }
 
+    /// Whether the complex selector at `at` of `parts` names a
+    /// pseudo-element of its subject.
+    fn namesPseudoElement(parts: []const css_selector.Part, at: u32) bool {
+        var i = at + 1;
+        while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
+            if (parts[i] == .pseudo_element) return true;
+        }
+        return false;
+    }
+
     /// The specificity of the complex selector at `part` of rule `rule`,
     /// with each `&` at its top, and the one a relative selector implies,
     /// counted as the rule around it.
-    fn specificityOf(b: *const Builder, rule: u32, part: u32) selector.Specificity {
+    fn specificityOf(b: *const Builder, rule: u32, part: u32) css_selector.Specificity {
         const parts = b.sheet.selectors;
         const own = parts[part].complex.specificity;
         const parent = b.index.parents[rule];
@@ -1972,7 +1987,7 @@ const Builder = struct {
     /// `:is()` does, and `&` there stands for the rule around it (CSS
     /// Nesting §nest-selector, Selectors 4 §specificity-rules). `:where()`
     /// counts nothing whatever it holds.
-    fn withNested(parts: []const selector.Part, at: u32, nest: selector.Specificity) selector.Specificity {
+    fn withNested(parts: []const css_selector.Part, at: u32, nest: css_selector.Specificity) css_selector.Specificity {
         var total = parts[at].complex.specificity;
         var i = at + 1;
         while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
@@ -1981,8 +1996,8 @@ const Builder = struct {
                 else => continue,
             };
             if (pseudo.kind == .where or pseudo.end == i + 1) continue;
-            var parsed: selector.Specificity = .{};
-            var nested: selector.Specificity = .{};
+            var parsed: css_selector.Specificity = .{};
+            var nested: css_selector.Specificity = .{};
             var argument = i + 1;
             while (argument < pseudo.end) : (argument = parts[argument].complex.end) {
                 parsed = parsed.max(parts[argument].complex.specificity);
@@ -1996,8 +2011,8 @@ const Builder = struct {
 
     /// What the `&` at the top of the complex selector at `at` add, each
     /// counted as `nest`.
-    fn nestsAt(parts: []const selector.Part, at: u32, nest: selector.Specificity) selector.Specificity {
-        var total: selector.Specificity = .{};
+    fn nestsAt(parts: []const css_selector.Part, at: u32, nest: css_selector.Specificity) css_selector.Specificity {
+        var total: css_selector.Specificity = .{};
         var i = at + 1;
         while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
             if (parts[i] == .nesting) total = total.add(nest);
@@ -2618,21 +2633,47 @@ const SupportsDecider = struct {
         return decider.compiles(raw, sheet.rangeText(value));
     }
 
-    pub fn selector(decider: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
-        const text = sheet.rangeText(tokens);
-        if (text.len == 0) return false;
-        var source: std.Io.Writer.Allocating = .init(decider.gpa);
-        defer source.deinit();
-        @import("../match/namespaces.zig").write(sheet, tokens.start, &source.writer) catch return decider.fail();
-        source.writer.print("{s} {{}}", .{text}) catch return decider.fail();
-        const owned = source.toOwnedSliceSentinel(0) catch return decider.fail();
-        defer decider.gpa.free(owned);
-        var parsed = Sheet.parse(decider.gpa, owned, null) catch |err| return switch (err) {
-            error.OutOfMemory => decider.fail(),
-            error.ParseCss => false,
+    pub fn selector(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        if (tokens.len() == 0) return false;
+        const loc: Token.Loc = .{ .start = sheet.tokens[tokens.start].loc.start, .end = sheet.tokens[tokens.end - 1].loc.end };
+        return css_selector.isSupported(sheet.source, namespaces.startAt(sheet, tokens.start), loc);
+    }
+
+    /// Whether zui applies the at-rule that `tokens` name: one at-keyword
+    /// (css-conditional-5 §at-supports-ext).
+    pub fn atRule(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        const token = onlyToken(sheet, tokens, .at_keyword) orelse return false;
+        return switch (parser.lookupAtRule(token) orelse return false) {
+            .import, .namespace, .custom_media, .layer, .media, .supports, .container, .scope, .starting_style => true,
+            .font_face, .font_feature_values, .counter_style, .property, .keyframes => true,
+            else => false,
         };
-        defer parsed.deinit(decider.gpa);
-        return parsed.rules.len != 0 and parsed.rules[parsed.rules.len - 1].kind == .style;
+    }
+
+    /// Whether zui reads fonts of the format that `tokens` name
+    /// (css-fonts-4 §font-format-definitions).
+    pub fn fontFormat(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        const Format = enum { collection, opentype, truetype, woff, woff2 };
+        return isOneOf(Format, onlyToken(sheet, tokens, .ident) orelse return false);
+    }
+
+    /// Whether zui draws with the font technology that `tokens` name
+    /// (css-fonts-4 §font-tech-definitions).
+    pub fn fontTech(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        const Technology = enum { @"features-opentype", variations, @"color-colrv0", @"color-sbix", @"color-cbdt" };
+        return isOneOf(Technology, onlyToken(sheet, tokens, .ident) orelse return false);
+    }
+
+    /// The text of the one token of `tokens` beside whitespace, which has
+    /// `tag`, or null.
+    fn onlyToken(sheet: *const Sheet, tokens: Sheet.Range, tag: Token.Tag) ?[]const u8 {
+        const found = css_values.trimmed(sheet.tokens[tokens.start..tokens.end]);
+        return if (found.len == 1 and found[0].tag == tag) found[0].loc.slice(sheet.source) else null;
+    }
+
+    fn isOneOf(comptime Known: type, word: []const u8) bool {
+        for (std.enums.values(Known)) |known| if (tokenizer.eqlKeyword(word, @tagName(known))) return true;
+        return false;
     }
 
     /// Whether `name: value` is a declaration, whatever its value means.

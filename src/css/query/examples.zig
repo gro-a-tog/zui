@@ -414,7 +414,8 @@ test "the size containment of contain and of a container's type, css-contain-3 �
     try testing.expectEqual(.none, Container.containment(.none, .normal));
 }
 
-/// Supports the properties named in `supported`, and every selector.
+/// Supports the properties named in `supported`, and everything else but the
+/// technologies of fonts.
 const Decider = struct {
     supported: []const []const u8,
 
@@ -422,6 +423,13 @@ const Decider = struct {
         for (decider.supported) |property| {
             if (std.mem.eql(u8, sheet.tokenText(name), property)) return true;
         }
+        return false;
+    }
+
+    pub const atRule = selector;
+    pub const fontFormat = selector;
+
+    pub fn fontTech(_: Decider, _: *const Sheet, _: Sheet.Range) bool {
         return false;
     }
 
@@ -455,6 +463,8 @@ test "feature queries, css-conditional-3 §at-supports and css-conditional-4 §a
     try testing.expect(!try supportsHolds("display: flex"));
     try testing.expect(!try supportsHolds("(display: flex) and (display: grid) or (column-count: 2)"));
     try testing.expect(!try supportsHolds("font-tech(color-COLRv1)"));
+    try testing.expect(try supportsHolds("at-rule(@media) and font-format(woff)"));
+    try testing.expect(!try supportsHolds("named-feature(x)"));
     try testing.expect(!try supportsHolds("(display)"));
     try testing.expect(!try supportsHolds("(display:)"));
 }

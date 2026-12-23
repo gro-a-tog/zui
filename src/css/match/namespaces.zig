@@ -259,24 +259,15 @@ fn orderToken(at: usize, token: Token) std.math.Order {
     return std.math.order(at, token.loc.start);
 }
 
-/// Writes the `@namespace` rules of the sheet around the token `token` of
-/// `sheet`, which a selector read apart from it needs before it.
-pub fn write(sheet: *const Sheet, token: u32, w: *std.Io.Writer) std.Io.Writer.Error!void {
-    const around = sheetAt(sheet, token);
-    for (sheet.rules) |rule| {
-        if (rule.kind != .at or rule.at != .namespace) continue;
-        if (std.meta.eql(sheetAt(sheet, rule.name), around)) try w.print("@namespace {s};", .{sheet.rangeText(rule.prelude)});
-    }
-}
-
-/// The tokens of the innermost `@-zui-sheet` around the token `token`, or
-/// null for the text of the window alone.
-fn sheetAt(sheet: *const Sheet, token: u32) ?Sheet.Range {
-    var around: ?Sheet.Range = null;
+/// The byte where the sheet around the token `token` starts, whose
+/// `@namespace` rules declare the prefixes there: 0 for the window's own
+/// text, or the start of what the innermost `@-zui-sheet` holds.
+pub fn startAt(sheet: *const Sheet, token: u32) u32 {
+    var start: u32 = 0;
     for (sheet.rules) |rule| {
         if (rule.kind != .at or rule.at != .sheet) continue;
         const block = rule.block.?;
-        if (token >= block.start and token < block.end) around = block;
+        if (token >= block.start and token < block.end) start = sheet.tokens[block.start].loc.start;
     }
-    return around;
+    return start;
 }

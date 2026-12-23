@@ -294,6 +294,9 @@ pub const Part = union(enum) {
         /// One past its last part.
         end: u32,
         specificity: Specificity,
+        /// Whether it holds an `&`, also in what a forgiving list dropped
+        /// (CSS Nesting §syntax).
+        has_nesting: bool = false,
     },
     combinator: Combinator,
     /// A type selector. Its name is empty for `*`.
@@ -453,6 +456,25 @@ pub fn parseListIn(
     return specificity;
 }
 
+/// Whether the text at `loc` of `source` is one complex selector that zui
+/// knows every part of, as `selector()` of `@supports` asks: a selector that
+/// a forgiving list would drop fails it, and so does a vendor's name
+/// (css-conditional-4 §at-supports-ext). `sheet_start` is as `parseListIn`
+/// has it.
+pub fn isSupported(source: [:0]const u8, sheet_start: u32, loc: Token.Loc) bool {
+    var parts: Buffer(Part) = .{ .items = &.{} };
+    var parser: Parser = .{
+        .stream = .{ .tokenizer = .initRange(source, loc) },
+        .parts = &parts,
+        .diagnostics = null,
+        .is_forgiving = false,
+        .sheet_start = sheet_start,
+    };
+    _ = parser.stream.skipWhitespace();
+    _ = parser.complex(.complex, false) catch return false;
+    return parser.stream.peek().tag == .eof;
+}
+
 const Stream = struct {
     tokenizer: Tokenizer,
     peeked: ?Token = null,
@@ -505,6 +527,11 @@ const Parser = struct {
     /// Whether the selectors being read are inside `:has()`, where `:has()`
     /// is not valid.
     is_in_has: bool = false,
+    /// Whether a forgiving list drops what it cannot read, and a vendor's
+    /// name parses. Else both fail.
+    is_forgiving: bool = true,
+    /// Whether the complex selector being read holds an `&`.
+    has_nesting: bool = false,
     /// Where the sheet starts whose `@namespace` rules declare prefixes.
     sheet_start: u32 = 0,
 
@@ -549,6 +576,7 @@ const Parser = struct {
         while (true) {
             _ = p.stream.skipWhitespace();
             if (p.stream.peek().tag == .r_paren) return specificity;
+            if (!p.is_forgiving) return p.list(kind, true);
             const parts_len = p.parts.len;
             var attempt = p.*;
             attempt.diagnostics = null;
@@ -557,6 +585,7 @@ const Parser = struct {
                 const after = attempt.stream.peek();
                 if (after.tag == .comma or after.tag == .r_paren) {
                     p.stream = attempt.stream;
+                    p.has_nesting = attempt.has_nesting;
                     specificity = specificity.max(item);
                 } else {
                     p.parts.len = parts_len;
@@ -575,7 +604,8 @@ const Parser = struct {
         }
     }
 
-    /// Skips to the `,` or `)` that ends a list item, past nested blocks.
+    /// Skips to the `,` or `)` that ends a list item, past nested blocks,
+    /// and notes an `&` in it.
     fn skipItem(p: *Parser) void {
         var depth: u32 = 0;
         while (true) {
@@ -588,6 +618,9 @@ const Parser = struct {
                 },
                 .r_bracket, .r_brace => depth -|= 1,
                 .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+                .delim => if (p.stream.isDelim(token, '&')) {
+                    p.has_nesting = true;
+                },
                 else => {},
             }
             _ = p.stream.next();
@@ -597,6 +630,9 @@ const Parser = struct {
     fn complex(p: *Parser, kind: ListKind, nested: bool) Error!Specificity {
         const header = p.parts.append(.{ .complex = .{ .end = 0, .specificity = .{} } });
         var specificity: Specificity = .{};
+        const around_nests = p.has_nesting;
+        p.has_nesting = false;
+        defer p.has_nesting = p.has_nesting or around_nests;
         if (kind == .relative) {
             if (p.combinator()) |found| {
                 _ = p.parts.append(.{ .combinator = found });
@@ -626,7 +662,7 @@ const Parser = struct {
             return p.fail(.unexpected_token, token.loc);
         }
         _ = p.stream.skipWhitespace();
-        if (p.parts.at(header)) |part| part.* = .{ .complex = .{ .end = p.parts.len, .specificity = specificity } };
+        if (p.parts.at(header)) |part| part.* = .{ .complex = .{ .end = p.parts.len, .specificity = specificity, .has_nesting = p.has_nesting } };
         return specificity;
     }
 
@@ -699,6 +735,7 @@ const Parser = struct {
                         if (after_element) return p.fail(.after_pseudo_element, token.loc);
                         _ = p.stream.next();
                         _ = p.parts.append(.nesting);
+                        p.has_nesting = true;
                     },
                     else => break,
                 },
@@ -847,6 +884,7 @@ const Parser = struct {
     /// The rest of a pseudo-class or pseudo-element at `token`: its
     /// argument, if it is a function.
     fn pseudoRest(p: *Parser, comptime Kind: type, kind: Kind, token: Token) Error!struct { specificity: Specificity } {
+        if (kind == .vendor and !p.is_forgiving) return p.fail(.expected_selector, token.loc);
         _ = p.stream.next();
         const name: Token.Loc = .{ .start = token.loc.start, .end = if (token.tag == .function) token.loc.end - 1 else token.loc.end };
         const index = p.parts.append(@unionInit(Part, if (Kind == PseudoClass) "pseudo_class" else "pseudo_element", .{
