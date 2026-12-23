@@ -3165,7 +3165,11 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const lines = scratch.kept.items[q].lines.lines.items;
                 if (lines.len != 0) {
                     const line = if (takes_last) lines[lines.len - 1] else lines[0];
-                    baseline = (rect.y + layouts[c].padding.top) * scale + line.top + line.baseline;
+                    // The anchor stands at the top of the content box, where
+                    // layout has yet to give the tape the padding it adds.
+                    const anchor = c - paragraph;
+                    const top = if (hasPaddingShare(tape, c) and anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y else rect.y + layouts[c].padding.top;
+                    baseline = top * scale + line.top + line.baseline;
                     if (!takes_last) break;
                 }
                 c = ends[c];
@@ -3187,6 +3191,13 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
         }
     }
     return baseline;
+}
+
+/// Whether layout adds to the padding of element `n`.
+fn hasPaddingShare(tape: *const Tape, n: u32) bool {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    return rare_layouts[found].has_padding_share;
 }
 
 /// The bottom margin of element `c` inside an atomic inline of the
@@ -3978,6 +3989,55 @@ test "an inline-flex column that wraps stands on the baseline of its line at the
         defer testing.allocator.free(glyphs);
         // "ab" stands on the bottom edge of the item, 12 above it.
         try testing.expectEqual(bottom - 12, glyphs[0].y);
+    }
+}
+
+/// Declares a text and a paragraph whose lines their `align-content` moves,
+/// after a paragraph that holds one as an inline block and padding that is
+/// a share.
+const Aligned = struct {
+    pub const Props = struct { is_positioned: bool = false };
+
+    pub fn render(_: *Aligned, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .{ .fixed = 200 } });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16 });
+        {
+            const p = ui.openParagraph(.{}, .{});
+            defer ui.closeParagraph(p);
+            ui.write("ab", .{});
+            const end = ui.openParagraph(.{ .display = .inline_block, .height = .{ .fixed = 56 }, .align_content = .end_auto }, .{});
+            ui.write("cd", .{});
+            ui.closeParagraph(end);
+            const share = ui.openParagraph(.{ .display = .inline_block, .lengths = &.{ .padding = .{ .top = 0.1 } } }, .{});
+            ui.write("ef", .{});
+            ui.closeParagraph(share);
+        }
+        {
+            const block = ui.open(.{ .display = .block, .height = .{ .fixed = 36 }, .align_content = .center_auto });
+            defer ui.close(block);
+            ui.write("gh", .{});
+        }
+        const p = ui.openParagraph(.{ .height = .{ .fixed = 36 }, .padding = .{ .top = 4 }, .align_content = .end_auto }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("ij", .{});
+        if (props.is_positioned) ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 5 }, .height = .{ .fixed = 5 } }));
+    }
+};
+
+test "align-content moves the lines of a text, of a paragraph and of an inline block, whose baseline goes with them (css-align-3 §5.1.1)" {
+    for ([_]bool{ false, true }) |is_positioned| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Aligned, .{ .is_positioned = is_positioned }, .{});
+        defer window.deinit();
+        for (0..2) |_| {
+            try window.frame();
+            const glyphs = try glyphRects(&window, testing.allocator);
+            defer testing.allocator.free(glyphs);
+            // A line is 16 high. The share is a tenth of 200, and the line
+            // of the first paragraph is as high as the box of 56.
+            for ([_]f32{ 40, 40, 40, 66, 112 }, 0..) |y, i| try testing.expectEqual(y, glyphs[i * 2].y);
+            window.invalidate();
+        }
     }
 }
 

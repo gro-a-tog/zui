@@ -2485,7 +2485,7 @@ pub fn nextRecords(
         .box_sizing = s.box_sizing,
         .float = s.float,
         .clear = s.clear,
-        .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
+        .has_padding_share = (if (s.lengths) |lengths| lengths.hasPaddingShare() else false) or (Tape.RareLayout.alignsLines(s.align_content, s.display.box(), s.wrap) and !s.display.isGrid()),
         .is_clipping = used.is_container,
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,

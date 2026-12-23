@@ -281,8 +281,9 @@ pub const RareLayout = struct {
     /// of `LayoutScratch`, or `none`. In line they made every record 80 bytes
     /// larger, which every restyle copied and compared.
     lengths: u32 = none,
-    /// Whether its padding has a share of its containing block's width in
-    /// its lengths, which layout asks of every record.
+    /// Whether layout adds to its padding: the share of its containing
+    /// block's width in its lengths, or what `align_content` moves the
+    /// lines of a text by, which may be one where `alignsLines` says so.
     has_padding_share: bool = false,
     /// Whether it clips its children, which makes it a scroll container to
     /// flexbox's automatic minimum (css-flexbox-1 §4.5). zui's `clip` stands for
@@ -322,6 +323,12 @@ pub const RareLayout = struct {
         size,
     };
 
+    /// Whether an element whose `align_content` is `alignment` may be a text
+    /// or a paragraph whose lines it moves, and no container that wraps.
+    pub inline fn alignsLines(alignment: style.AlignContent, display: style.Display, wrap: style.FlexWrap) bool {
+        return alignment != .stretch and (wrap == .nowrap or display.isBlock());
+    }
+
     /// What `box` declares for the element at `node`, past its lengths,
     /// which `Tape.appendRareLayout` keeps. Inline, so that `Ui.open` hands
     /// over these fields alone and the box can stay in registers.
@@ -345,7 +352,7 @@ pub const RareLayout = struct {
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
-            .has_padding_share = if (box.lengths) |lengths| lengths.hasPaddingShare() else false,
+            .has_padding_share = (if (box.lengths) |lengths| lengths.hasPaddingShare() else false) or alignsLines(box.align_content, box.display, box.wrap),
             .is_clipping = box.clip,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,

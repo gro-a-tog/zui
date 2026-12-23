@@ -427,6 +427,10 @@ fn runAs(
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len, context });
     try pass.placeRoot(.vertical, space.height, content, space.width);
     try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
+    if (flexible and has_share) {
+        @branchHint(.unlikely);
+        try pass.whole.alignTexts();
+    }
 
     return pass.rootSize(space.width);
 }
@@ -2189,6 +2193,28 @@ fn Pass(
             return css_alignment.ofBlocks(flexbox.align_content).offset(columns.rect[n].h - padding.top - padding.bottom - content);
         }
 
+        /// Moves the lines of each text whose `align-content` moves them,
+        /// once its height is final, by padding that it notes in the record
+        /// as `resolvePadding` does.
+        noinline fn alignTexts(pass: *const Self) Error!void {
+            const columns = pass.columns;
+            for (columns.rare_layouts) |*flexbox| {
+                const n = flexbox.node;
+                if (!flexbox.has_padding_share or flexbox.align_content == .stretch or columns.kind[n] != .text) continue;
+                const shift = try pass.textShift(n);
+                const moved: geometry.Edges = .{ .top = shift, .bottom = -shift };
+                columns.layout[n].padding = addEdges(columns.layout[n].padding, moved);
+                flexbox.padding_added = addEdges(flexbox.padding_added, moved);
+            }
+        }
+
+        /// `contentShift` for text `n`, whose lines are its content.
+        fn textShift(pass: *const Self, n: usize) Error!f32 {
+            const padding = pass.columns.layout[n].padding;
+            const width = @max(pass.columns.rect[n].w - padding.left - padding.right, 0);
+            return pass.contentShift(n, (try leafSize(pass.context, @fromBackingInt(@intCast(n)), width)).h);
+        }
+
         /// The height of the children of block container `n` in flow, which
         /// starts a block formatting context, from the heights they have.
         noinline fn stackHeight(pass: *const Self, n: usize) f32 {
@@ -2975,7 +3001,17 @@ fn Pass(
             if (columns.kind[e] != .text and columns.kind[e] != .slot) return null;
             const padding = columns.layout[e].padding;
             const width = @max(columns.rect[e].w - padding.left - padding.right, 0);
-            return leafBaselines(pass.context, @fromBackingInt(@intCast(e)), width);
+            var found = leafBaselines(pass.context, @fromBackingInt(@intCast(e)), width) orelse return null;
+            if (flexible and pass.has_padding_share) {
+                @branchHint(.unlikely);
+                const flexbox = columns.rareLayoutOf(e);
+                if (!flexbox.has_padding_share or flexbox.align_content == .stretch or columns.kind[e] != .text) return found;
+                // `alignTexts` asks for the same height, and returns what fails.
+                const shift = pass.textShift(e) catch 0;
+                found.first += shift;
+                found.last += shift;
+            }
+            return found;
         }
 
         /// How far above its bottom edge the last baseline of `c` lies, as
@@ -5108,6 +5144,8 @@ fn runParagraphs(
     for (paragraphs.copy_nodes.items, copy.nodes.items(.rect)) |n, rect| rects[n] = rect;
     if (tape.layout_scratch.?.has_padding_share) copyPadding(tape, copy, paragraphs.copy_nodes.items);
     try placeParagraphs(Error, paragraphs, tape, space.scale, context, leafSize);
+    // The copy leaves out what a paragraph holds, which a part laid out.
+    if (has_parts) tape.layout_scratch.?.has_padding_share = hasPaddingShare(tape.rare_layouts.items);
     // The whole tape's layout hides the atomic inlines a clamp cut, once
     // every paragraph has its lines. A part's layout leaves them to it.
     if (positioned and has_parts) {
@@ -5118,6 +5156,14 @@ fn runParagraphs(
         tape.layout_scratch.?.is_ordered = css_position.declaresOrder(tape);
     }
     return size;
+}
+
+/// Whether layout adds to the padding of an element of `rare_layouts`.
+fn hasPaddingShare(rare_layouts: []const Tape.RareLayout) bool {
+    for (rare_layouts) |*flexbox| {
+        if (flexbox.has_padding_share) return true;
+    }
+    return false;
 }
 
 /// Whether a record of `rare_layouts` declares a float or a `display` that
@@ -5366,6 +5412,23 @@ fn sizeFloat(
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
     kept.float_extents.items[n - paragraph - 1] = size;
     for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+    if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, n);
+}
+
+/// `copyPadding` for `part`, which holds the elements of `tape` from
+/// `first` on. Out of line, as few parts have an element whose padding
+/// layout adds to.
+noinline fn copyPartPadding(tape: *Tape, part: *const Tape, first: u32) void {
+    const layouts = tape.nodes.items(.layout);
+    const copied = part.nodes.items(.layout);
+    for (part.rare_layouts.items) |record| {
+        if (!record.has_padding_share) continue;
+        const n = first + record.node;
+        layouts[n].padding = copied[record.node].padding;
+        for (tape.rare_layouts.items) |*own| {
+            if (own.node == n) own.padding_added = record.padding_added;
+        }
+    }
 }
 
 /// Lays out `part`, the elements of a float or an atomic inline that holds

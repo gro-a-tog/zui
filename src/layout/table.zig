@@ -1228,7 +1228,7 @@ pub const Table = struct {
     /// the bottom of the room their content leaves.
     pub fn cellShift(table: *const Table, i: usize) f32 {
         const cell = table.cells.items[i];
-        const room = table.cellHeight(i) - @max(cell.content, cell.height orelse 0);
+        const room = table.cellHeight(i) - cell.content;
         return switch (cell.vertical_align) {
             .top => 0,
             .middle => @max(room, 0) / 2,
@@ -2661,16 +2661,20 @@ const Aligned = struct {
             defer ui.close(cell);
             fixedBox(ui, .named(name), 20, 10);
         }
+        const cell = ui.open(.{ .display = .table_cell, .height = .{ .fixed = 40 }, .vertical_align = .middle });
+        defer ui.close(cell);
+        fixedBox(ui, .named("declared"), 20, 10);
     }
 };
 
-test "the align-content of a cell wins over its vertical-align (css-align-3 5.1.1)" {
+test "the align-content of a cell wins over its vertical-align, and a height the cell declares leaves its content room (css-align-3 5.1.1, CSS 2.2 17.5.3)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(Aligned, .{}, .{ .size = .{ .w = 300, .h = 200 } });
     try expectRect(driver, .named("normal"), .{ .w = 20, .h = 10 });
     try expectRect(driver, .named("center"), .{ .x = 20, .y = 25, .w = 20, .h = 10 });
     try expectRect(driver, .named("end"), .{ .x = 40, .y = 50, .w = 20, .h = 10 });
+    try expectRect(driver, .named("declared"), .{ .x = 60, .y = 25, .w = 20, .h = 10 });
 }
 
 test "in the collapsing model a cell holds the half of each border after its line, and the table the half before (§17.6.2)" {

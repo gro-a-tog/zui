@@ -450,9 +450,9 @@ pub const AlignSelf = enum(u5) {
 /// Where the lines of a container that wraps go across the direction when
 /// free space is left over: CSS's `align-content`. A container with one
 /// line, or that does not wrap, gives the line the whole of its content box.
-/// `unsafe` is as `AlignMain` says. On a block container, which any but
-/// `stretch` makes a `flow_root`, it moves all of the content down as one
-/// box.
+/// `unsafe` is as `AlignMain` says. It moves all of the content of a block
+/// container down as one box, which any but `stretch` makes a `flow_root`,
+/// and so the lines of a text and of a paragraph.
 pub const AlignContent = enum(u5) {
     start,
     center,
