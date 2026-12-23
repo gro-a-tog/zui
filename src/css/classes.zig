@@ -4477,17 +4477,6 @@ const Values = struct {
         return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
     }
 
-    /// A length or a percentage, or a calculation that mixes the two, as
-    /// `style.Distance` holds one.
-    fn mixedDistance(v: *Values) ?style.Distance {
-        const read = v.mixed(style.Length, .any) orelse return null;
-        return switch (read.length) {
-            .fixed => |px| .pixels(px),
-            .percent => |share| .{ .px = read.offset, .percent = share },
-            else => null,
-        };
-    }
-
     /// A width or a height: its sizing, with what a percent adds, which a
     /// calculation of a length and a percentage gives, one of the sizes of
     /// content of css-sizing-3 §3.2, or a `calc-size()` of css-sizing-4 §7
@@ -4813,7 +4802,7 @@ const Values = struct {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
         const distance = v.lengthPercentage() orelse return null;
-        if (distance.px < 0 or distance.percent < 0) return null;
+        if (distance.px < 0 or distance.percent < 0 or (distance.px != 0 and distance.percent != 0)) return null;
         return if (distance.percent != 0) .{ .percent = distance.percent } else .{ .length = distance.px };
     }
 
@@ -4984,13 +4973,16 @@ const Values = struct {
         return out[0..len];
     }
 
-    /// A length or a percentage, as `style.Distance` holds one: a
-    /// percentage is a share of what the property measures against.
+    /// A length or a percentage, or a calculation that mixes the two, as
+    /// `style.Distance` holds one: a percentage is a share of what the
+    /// property measures against.
     fn lengthPercentage(v: *Values) ?style.Distance {
-        _ = v.next() orelse return null;
-        const numeric = v.numericOf(.length_percentage, null) orelse return null;
-        if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
-        return .pixels(@floatCast(numeric.value));
+        const read = v.mixed(style.Length, .any) orelse return null;
+        return switch (read.length) {
+            .fixed => |px| .pixels(px),
+            .percent => |share| .{ .px = read.offset, .percent = share },
+            else => null,
+        };
     }
 
     /// A `text-indent`: a length or a percentage, with `hanging` and
@@ -5006,7 +4998,7 @@ const Values = struct {
                 indent.each_line = true;
             } else {
                 if (has_length) return null;
-                indent.length = v.mixedDistance() orelse return null;
+                indent.length = v.lengthPercentage() orelse return null;
                 has_length = true;
             }
         }
@@ -5314,20 +5306,11 @@ const Values = struct {
         return token.tag == .dimension;
     }
 
-    /// The place of a stop or a hint: a length-percentage along a line,
-    /// with a `calc()` that sums a length and a percentage kept as both,
-    /// or an angle or a percentage of a turn around a conic gradient.
+    /// The place of a stop or a hint: a length-percentage along a line, or
+    /// an angle or a percentage of a turn around a conic gradient.
     fn stopPlace(v: *Values, places: StopPlaces) ?style.Distance {
         switch (places) {
-            .length => {
-                const token = v.peek() orelse return null;
-                if (token.tag == .function) {
-                    v.index += 1;
-                    if (v.calcSum()) |sum| return .{ .px = @floatCast(sum.length), .percent = @floatCast(sum.fraction) };
-                    v.index -= 1;
-                }
-                return v.lengthPercentage();
-            },
+            .length => return v.lengthPercentage(),
             .angle => {
                 if (v.peek()) |token| if (token.tag == .percentage) {
                     v.index += 1;
@@ -6572,7 +6555,7 @@ const Values = struct {
     /// negative.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
-        const gap = v.mixedDistance() orelse return null;
+        const gap = v.lengthPercentage() orelse return null;
         return if (gap.px < 0 or gap.percent < 0) null else gap;
     }
 
@@ -8546,6 +8529,20 @@ test "float and clear, with the logical keywords of css-logical-1" {
     try expectSome(style.Float, .none, app.class("c").box.float);
     try expectSome(style.Clear, .right, app.class("c").box.clear);
     try expectReasons(app, &.{ .value, .value });
+}
+
+test "a calc() of a length and a percentage places and sizes a layer and centers a gradient" {
+    const compiled = comptime sheet(
+        \\.layer { background: linear-gradient(red, blue) calc(50px + 50%) calc(100% - 30px) / calc(10px - 50%) auto }
+        \\.center { background: radial-gradient(circle at calc(50px + 50%) 10px, red, blue) }
+        \\.line { text-decoration-thickness: calc(1px + 5%) }
+    );
+    const layer = compiled.class("layer").box.backgrounds.?[0];
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = 50, .percent = 0.5 }, .y = .{ .px = -30, .percent = 1 } }, layer.position);
+    try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = 10, .percent = -0.5 } }, layer.size.size.width);
+    try std.testing.expectEqual(style.Distance{ .px = 50, .percent = 0.5 }, compiled.class("center").box.backgrounds.?[0].image.radial.center.x);
+    // A thickness holds one or the other.
+    try expectReasons(compiled, &.{.value});
 }
 
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
