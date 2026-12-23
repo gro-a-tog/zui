@@ -1,4 +1,4 @@
-# Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes, and `lint/checks/wpt-waiting.sh` then asks for its line here to go.
+# Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes and takes its line out of here.
 
 # Waits for the shadow of an inline box broken across lines to be drawn as for the unbroken box and sliced (css-break-3 §5.4).
 css/css-backgrounds/box-shadow/inset-shadow-large-spread-fragmented-inline.html
