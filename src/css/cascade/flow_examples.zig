@@ -72,6 +72,42 @@ test "text taller than its lines takes its view to the layers of CSS 2.2 Appendi
     }
 }
 
+test "an element with many records that paints before those declared before it leaves them room (CSS 2.2 Appendix E)" {
+    const row_count = 100;
+    const line_count = 60;
+    const Page = struct {
+        pub const Props = struct {};
+        const lines: [line_count][2]u8 = @splat("a\n".*);
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            for (0..row_count) |_| ui.close(ui.open(.{ .classes = examples.classes(&.{"row"}) }));
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"under"}) }, .{});
+            defer ui.closeParagraph(p);
+            const span = ui.open(.{ .display = .@"inline", .classes = examples.classes(&.{"span"}) });
+            defer ui.close(span);
+            ui.write(std.mem.sliceAsBytes(&lines), .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet =
+        \\.root { display: block; font-size: 10px; line-height: 14px }
+        \\.row { display: block; height: 1px; background-color: #ff0000 }
+        \\.under { position: relative; z-index: -1; white-space: pre-line }
+        \\.span { background-color: #0000ff }
+    });
+    defer window.deinit();
+    try window.frame();
+    var rows: usize = 0;
+    var parts: usize = 0;
+    const core = &window.core;
+    for (core.scene.segments.items[core.views.items(.segment)[Core.root]].records.items) |record| {
+        if (std.meta.eql(record.color, .rgb(0xff0000))) rows += 1;
+        if (std.meta.eql(record.color, .rgb(0x0000ff))) parts += 1;
+    }
+    try testing.expectEqual([2]usize{ row_count, line_count }, .{ rows, parts });
+}
+
 test "a child inherits an inset of a static parent, on which it does nothing (CSS 2.2 §6.2.1, §9.3.2)" {
     const root = comptime box("root", &.{ box("parent", &.{box("child", &.{})}), box("share", &.{box("child", &.{})}) });
     var window = try examples.open(&root,

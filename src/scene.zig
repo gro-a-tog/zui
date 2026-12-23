@@ -2843,6 +2843,14 @@ fn openHeldRun(gpa: Allocator, view: *Segment, held: *Segment, spatial: *Spatial
     });
 }
 
+/// Gives `segment` room for a record of each element and each decor of `tape`
+/// again, after an element took more than its own. What paints it leaves room
+/// for the elements after it alone, and paint by the steps of `position.plan`
+/// may take one before it next.
+fn reserveAll(gpa: Allocator, tape: *const Tape, segment: *Segment) Allocator.Error!void {
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
+}
+
 /// Paints element `n` of `tape` alone, faded by `alpha`, as `paintTape`
 /// paints it in its run, and returns a rectangle that holds what it drew, or
 /// null when it drew nothing. An element with a look always has a record,
@@ -2871,8 +2879,10 @@ fn paintOwn(
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
         drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
+        try reserveAll(gpa, tape, segment);
     } else if (inlineBoxOf(tape, n)) |p| {
         drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
+        try reserveAll(gpa, tape, segment);
     } else {
         const look = nodes.items(.paint)[n];
         const rect = nodes.items(.rect)[n];
@@ -2910,6 +2920,7 @@ fn paintOwn(
                 else
                     try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
+                try reserveAll(gpa, tape, segment);
             },
             .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
                 drawn = if (drawn) |inside| hull(inside, icon_rect) else icon_rect;
