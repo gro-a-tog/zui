@@ -3276,6 +3276,9 @@ pub const Found = struct {
     node: u32,
     /// The paragraph, as an index into `declared`.
     paragraph: u32,
+    /// Whether the element is a table cell, which the copy holds as a box
+    /// around a leaf for its lines.
+    is_cell: bool = false,
 };
 
 fn orderFirsts(node: u32, firsts: Firsts) std.math.Order {

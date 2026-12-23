@@ -233,6 +233,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "corner-left-shape", .target = .box, .fields = &.{"images"} },
     .{ .property = "corner-right-shape", .target = .box, .fields = &.{"images"} },
     .{ .property = "corner-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "border-shape", .target = .box, .fields = &.{"images"} },
     .{ .property = "corner-start-end-shape", .target = .box, .fields = &.{"images"} },
     .{ .property = "corner-start-start-shape", .target = .box, .fields = &.{"images"} },
     .{ .property = "corner-top-left-shape", .target = .box, .fields = &.{"images"} },

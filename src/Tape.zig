@@ -1637,8 +1637,8 @@ noinline fn isInPaddingCurveOf(tape: *const Tape, n: u32, point: geometry.Point)
     const rect = nodes.items(.rect)[n];
     var radii = look.radius;
     if (tape.contourOf(n)) |declared| {
-        const corners: contour.Corners = .init(rect, declared, radii);
-        radii = corners.plain() orelse return corners.holds(look.border_widths, point);
+        const edge: contour.Edge = .init(rect, declared, radii, look.border_widths, nodes.items(.layout)[n].padding);
+        radii = edge.plainOf(rect, look.border_widths) orelse return edge.corners.holds(edge.widths, point);
     }
     return @import("scene.zig").PaddingCurve.ofBox(rect, radii, look.border_widths).holds(point);
 }

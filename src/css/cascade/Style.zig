@@ -238,6 +238,7 @@ pub const MoreLayers = struct {
     corner_top_right_shape: f32 = 1,
     corner_bottom_right_shape: f32 = 1,
     corner_bottom_left_shape: f32 = 1,
+    border_shape: ?*const style.paint.BorderShape = null,
 };
 
 /// The background and mask layers, as their longhands give them, the
@@ -602,6 +603,7 @@ pub const Property = enum(u8) {
     corner_top_right_shape,
     corner_bottom_right_shape,
     corner_bottom_left_shape,
+    border_shape,
     blend,
     float,
     clear,
@@ -1045,6 +1047,7 @@ pub const Value = union(enum) {
     repeats: []const classes.Repeats,
     box_edges: []const style.paint.BoxEdge,
     clip_path: ?*const style.ClipPath,
+    border_shape: ?*const style.paint.BorderShape,
     filters: []const style.Filter,
     image_group: ?*const style.Images,
     attachments: []const style.paint.Attachment,
@@ -1198,72 +1201,73 @@ pub const Value = union(enum) {
     /// The kind of value that a field of type `T` takes.
     fn kindOf(comptime T: type) std.meta.Tag(Value) {
         const kinds = .{
-            .{ style.Direction, .direction },                                   .{ style.AlignMain, .align_main },
-            .{ style.AlignCross, .align_cross },                                .{ style.Sizing, .sizing },
-            .{ geometry.Edges, .edges },                                        .{ f32, .length },
-            .{ Color, .color },                                                 .{ ?style.Gradient, .gradient },
-            .{ geometry.Corners, .corners },                                    .{ ?style.Shadow, .shadow },
-            .{ classes.Display, .display },                                     .{ bool, .flag },
-            .{ style.FlexWrap, .wrap },                                         .{ style.AlignContent, .align_content },
-            .{ style.AlignSelf, .align_self },                                  .{ style.Basis, .basis },
-            .{ i32, .integer },                                                 .{ style.Length, .size },
-            .{ style.BoxSizing, .box_sizing },                                  .{ classes.Tracks, .tracks },
-            .{ []const []const u8, .areas },                                    .{ []const grid.TrackSize, .track_sizes },
-            .{ classes.AutoFlow, .auto_flow },                                  .{ grid.SelfAlignment, .self_alignment },
-            .{ grid.ContentAlignment, .content_alignment },                     .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                                          .{ style.Origin, .origin },
-            .{ style.TransformStyle, .transform_style },                        .{ ?f32, .distance },
-            .{ style.BackfaceVisibility, .backface },                           .{ classes.Overflow, .overflow },
-            .{ style.Position, .position },                                     .{ ?i32, .level },
-            .{ style.BorderStyle, .border_style },                              .{ ?Color, .side_color },
-            .{ []const style.Background, .layers },                             .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.Position, .positions },
-            .{ []const classes.Repeats, .repeats },                             .{ []const style.paint.BoxEdge, .box_edges },
-            .{ ?*const style.ClipPath, .clip_path },                            .{ []const style.Filter, .filters },
-            .{ ?*const style.Images, .image_group },                            .{ style.Blend, .blend },
-            .{ []const style.paint.Attachment, .attachments },                  .{ []const style.Blend, .blends },
-            .{ []const style.Distance, .distances },                            .{ []const style.paint.MaskMode, .mask_modes },
-            .{ []const style.paint.Composite, .composites },                    .{ style.paint.Image, .image },
-            .{ classes.Slice, .slice },                                         .{ classes.ImageWidths, .image_widths },
-            .{ classes.ImageRepeats, .image_repeats },                          .{ style.paint.MaskMode, .mask_mode },
-            .{ ?pictures.Fit, .fit },                                           .{ ?pictures.Position, .object_position },
-            .{ ?style.paint.Rendering, .rendering },                            .{ style.Float, .float },
-            .{ ?pictures.Store.Turn, .turn },                                   .{ style.Clear, .clear },
-            .{ style.Cursor, .cursor },                                         .{ inline_layout.TextAlign, .text_align },
-            .{ inline_layout.VerticalAlign, .vertical_align },                  .{ Size, .extent },
-            .{ style.TableLayout, .table_layout },                              .{ style.BorderCollapse, .border_collapse },
-            .{ style.BorderSpacing, .spacing },                                 .{ style.CaptionSide, .caption_side },
-            .{ style.EmptyCells, .empty_cells },                                .{ text.bidi.UnicodeBidi, .unicode_bidi },
-            .{ style.Distance, .gap },                                          .{ []const style.Shadow, .shadows },
-            .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
-            .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
-            .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
-            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.Distance, .word_spacing },
-            .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
-            .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
-            .{ ?fonts.Slant, .font_style },                                     .{ ?text.Stretch, .font_stretch },
-            .{ ?fonts.Settings, .font_feature_settings },                       .{ ?fonts.Ligatures, .font_variant_ligatures },
-            .{ ?text.Features.Caps, .font_variant_caps },                       .{ ?fonts.Numeric, .font_variant_numeric },
-            .{ ?fonts.EastAsian, .font_variant_east_asian },                    .{ ?text.Features.Position, .font_variant_position },
-            .{ ?text.Features.Kerning, .font_kerning },                         .{ ?text.Synthesis, .font_synthesis },
-            .{ ?fonts.Alternates, .font_variant_alternates },                   .{ ?text.Features.Emoji, .font_variant_emoji },
-            .{ ?style.Translate, .translate },                                  .{ ?text_wrap.Collapse, .white_space_collapse },
-            .{ ?text_wrap.Mode, .text_wrap_mode },                              .{ ?text_wrap.Style, .text_wrap_style },
-            .{ ?text_wrap.OverflowWrap, .overflow_wrap },                       .{ ?text_wrap.WordBreak, .word_break },
-            .{ ?text_wrap.LineBreak, .line_break },                             .{ ?text_wrap.Hyphens, .hyphens },
-            .{ ?text_wrap.AlignLast, .text_align_last },                        .{ ?text_wrap.Justify, .text_justify },
-            .{ ?text_wrap.Overflow, .text_overflow },                           .{ ?text_wrap.Clamp, .line_clamp },
-            .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
-            .{ style.TransformBox, .transform_box },                            .{ ?*const style.Offset.Path, .offset_path },
-            .{ style.Offset.Rotation, .offset_rotate },                         .{ ?style.paint.Position, .offset_anchor },
-            .{ ?style.Visibility, .visibility },                                .{ style.Mixed(style.Length), .mixed },
-            .{ style.Mixed(style.Basis), .mixed_basis },                        .{ Padding, .padding },
-            .{ Ratio, .ratio },                                                 .{ scrollbar.Width, .scrollbar_width },
-            .{ ?scrollbar.Colors, .scrollbar_colors },                          .{ scrollbar.Gutter, .scrollbar_gutter },
-            .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },              .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
-            .{ scroll.Behavior, .scroll_behavior },                             .{ scroll.Overscroll, .overscroll },
-            .{ scroll.SnapType, .snap_type },                                   .{ scroll.SnapAlign, .snap_align },
-            .{ scroll.snap.Stop, .snap_stop },                                  .{ ?text.LanguageSystem, .font_language_override },
+            .{ style.Direction, .direction },                        .{ style.AlignMain, .align_main },
+            .{ style.AlignCross, .align_cross },                     .{ style.Sizing, .sizing },
+            .{ geometry.Edges, .edges },                             .{ f32, .length },
+            .{ Color, .color },                                      .{ ?style.Gradient, .gradient },
+            .{ geometry.Corners, .corners },                         .{ ?style.Shadow, .shadow },
+            .{ classes.Display, .display },                          .{ bool, .flag },
+            .{ style.FlexWrap, .wrap },                              .{ style.AlignContent, .align_content },
+            .{ style.AlignSelf, .align_self },                       .{ style.Basis, .basis },
+            .{ i32, .integer },                                      .{ style.Length, .size },
+            .{ style.BoxSizing, .box_sizing },                       .{ classes.Tracks, .tracks },
+            .{ []const []const u8, .areas },                         .{ []const grid.TrackSize, .track_sizes },
+            .{ classes.AutoFlow, .auto_flow },                       .{ grid.SelfAlignment, .self_alignment },
+            .{ grid.ContentAlignment, .content_alignment },          .{ grid.Line, .line },
+            .{ ?space.Mat4, .matrix },                               .{ style.Origin, .origin },
+            .{ style.TransformStyle, .transform_style },             .{ ?f32, .distance },
+            .{ style.BackfaceVisibility, .backface },                .{ classes.Overflow, .overflow },
+            .{ style.Position, .position },                          .{ ?i32, .level },
+            .{ style.BorderStyle, .border_style },                   .{ ?Color, .side_color },
+            .{ []const style.Background, .layers },                  .{ []const style.paint.Image, .images },
+            .{ []const style.paint.LayerSize, .layer_sizes },        .{ []const style.paint.Position, .positions },
+            .{ []const classes.Repeats, .repeats },                  .{ []const style.paint.BoxEdge, .box_edges },
+            .{ ?*const style.ClipPath, .clip_path },                 .{ []const style.Filter, .filters },
+            .{ ?*const style.paint.BorderShape, .border_shape },     .{ ?*const style.Images, .image_group },
+            .{ style.Blend, .blend },                                .{ []const style.paint.Attachment, .attachments },
+            .{ []const style.Blend, .blends },                       .{ []const style.Distance, .distances },
+            .{ []const style.paint.MaskMode, .mask_modes },          .{ []const style.paint.Composite, .composites },
+            .{ style.paint.Image, .image },                          .{ classes.Slice, .slice },
+            .{ classes.ImageWidths, .image_widths },                 .{ classes.ImageRepeats, .image_repeats },
+            .{ style.paint.MaskMode, .mask_mode },                   .{ ?pictures.Fit, .fit },
+            .{ ?pictures.Position, .object_position },               .{ ?style.paint.Rendering, .rendering },
+            .{ style.Float, .float },                                .{ ?pictures.Store.Turn, .turn },
+            .{ style.Clear, .clear },                                .{ style.Cursor, .cursor },
+            .{ inline_layout.TextAlign, .text_align },               .{ inline_layout.VerticalAlign, .vertical_align },
+            .{ Size, .extent },                                      .{ style.TableLayout, .table_layout },
+            .{ style.BorderCollapse, .border_collapse },             .{ style.BorderSpacing, .spacing },
+            .{ style.CaptionSide, .caption_side },                   .{ style.EmptyCells, .empty_cells },
+            .{ text.bidi.UnicodeBidi, .unicode_bidi },               .{ style.Distance, .gap },
+            .{ []const style.Shadow, .shadows },                     .{ style.text_decoration.Lines, .decoration_lines },
+            .{ style.text_decoration.LineStyle, .decoration_style }, .{ style.text_decoration.Thickness, .decoration_thickness },
+            .{ ?style.text_decoration.Offset, .underline_offset },   .{ ?style.text_decoration.UnderlinePosition, .underline_position },
+            .{ ?style.text_decoration.SkipInk, .skip_ink },          .{ ?[]const text_shadow.Shadow, .text_shadows },
+            .{ ?style.Distance, .word_spacing },                     .{ ?style.text_spacing.Indent, .text_indent },
+            .{ ?style.text_spacing.TabSize, .tab_size },             .{ ?style.text_spacing.Transform, .text_transform },
+            .{ ?text.Family, .font_family },                         .{ ?fonts.Slant, .font_style },
+            .{ ?text.Stretch, .font_stretch },                       .{ ?fonts.Settings, .font_feature_settings },
+            .{ ?fonts.Ligatures, .font_variant_ligatures },          .{ ?text.Features.Caps, .font_variant_caps },
+            .{ ?fonts.Numeric, .font_variant_numeric },              .{ ?fonts.EastAsian, .font_variant_east_asian },
+            .{ ?text.Features.Position, .font_variant_position },    .{ ?text.Features.Kerning, .font_kerning },
+            .{ ?text.Synthesis, .font_synthesis },                   .{ ?fonts.Alternates, .font_variant_alternates },
+            .{ ?text.Features.Emoji, .font_variant_emoji },          .{ ?style.Translate, .translate },
+            .{ ?text_wrap.Collapse, .white_space_collapse },         .{ ?text_wrap.Mode, .text_wrap_mode },
+            .{ ?text_wrap.Style, .text_wrap_style },                 .{ ?text_wrap.OverflowWrap, .overflow_wrap },
+            .{ ?text_wrap.WordBreak, .word_break },                  .{ ?text_wrap.LineBreak, .line_break },
+            .{ ?text_wrap.Hyphens, .hyphens },                       .{ ?text_wrap.AlignLast, .text_align_last },
+            .{ ?text_wrap.Justify, .text_justify },                  .{ ?text_wrap.Overflow, .text_overflow },
+            .{ ?text_wrap.Clamp, .line_clamp },                      .{ ?style.Rotate, .rotate },
+            .{ ?style.Scale, .scale },                               .{ style.TransformBox, .transform_box },
+            .{ ?*const style.Offset.Path, .offset_path },            .{ style.Offset.Rotation, .offset_rotate },
+            .{ ?style.paint.Position, .offset_anchor },              .{ ?style.Visibility, .visibility },
+            .{ style.Mixed(style.Length), .mixed },                  .{ style.Mixed(style.Basis), .mixed_basis },
+            .{ Padding, .padding },                                  .{ Ratio, .ratio },
+            .{ scrollbar.Width, .scrollbar_width },                  .{ ?scrollbar.Colors, .scrollbar_colors },
+            .{ scrollbar.Gutter, .scrollbar_gutter },                .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },
+            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },   .{ scroll.Behavior, .scroll_behavior },
+            .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
+            .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
+            .{ ?text.LanguageSystem, .font_language_override },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1383,6 +1387,14 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     layers.images = effect.images;
     layers.blend = effect.blend;
     try s.setRare(arena, .layers, layers);
+    const contour = (effect.images orelse return).contour orelse return;
+    var more_layers = s.rare(.more_layers).*;
+    more_layers.corner_top_left_shape = contour.shapes[0];
+    more_layers.corner_top_right_shape = contour.shapes[1];
+    more_layers.corner_bottom_right_shape = contour.shapes[2];
+    more_layers.corner_bottom_left_shape = contour.shapes[3];
+    more_layers.border_shape = contour.border_shape;
+    try s.setRare(arena, .more_layers, more_layers);
 }
 
 /// The decor of the element at `node` that this style computed, where
@@ -1445,7 +1457,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
             decor.effect.backgrounds = try rules.moving.intern(gpa, rules, current, made);
         }
     }
-    try composeImages(l, p, gpa, rules, &decor, painting, if (has_radii) computed.radius else .{});
+    try composeImages(l, p, gpa, rules, &decor, painting, computed, has_radii);
     if (decor.image) |*picture| {
         if (p.object_fit) |fit| picture.fit = fit;
         if (p.object_position) |place| picture.position = place;
@@ -1462,20 +1474,24 @@ fn hasRadii(radius: geometry.Corners) bool {
 /// Puts in `decor` the images that the sheet's longhands of the mask, the
 /// border image and the border of the mask give in place of the body's,
 /// kept in `rules` while the sheet stands. The mask's layers replace those
-/// `painting` paints when a motion moves them. `radius` is the style's
-/// where one of its corners is a number of `Rules.internRadius`.
-fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect, radius: geometry.Corners) Allocator.Error!void {
+/// `painting` paints when a motion moves them. `has_radii` says whether a
+/// corner of the radius of `computed` is a number of `Rules.internRadius`.
+fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect, computed: *const Style, has_radii: bool) Allocator.Error!void {
     const has_mask = l.mask_image.len != 0;
     const has_border = p.border_image_source != .none;
     const has_mask_border = p.mask_border_source != .none;
     // How the pictures of the layers are drawn goes with the group.
     const has_look = (p.image_rendering != null or p.image_orientation != null) and (has_mask or has_border or has_mask_border or decor.effect.backgrounds.len != 0);
-    var contour: style.paint.Contour = .{ .shapes = .{ p.corner_top_left_shape, p.corner_top_right_shape, p.corner_bottom_right_shape, p.corner_bottom_left_shape } };
-    for (&contour.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
+    var given: style.paint.Contour = .{
+        .shapes = .{ p.corner_top_left_shape, p.corner_top_right_shape, p.corner_bottom_right_shape, p.corner_bottom_left_shape },
+        .border_shape = p.border_shape,
+    };
+    const radius: geometry.Corners = if (has_radii) computed.radius else .{};
+    for (&given.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
         if (corner < 0) held.* = rules.radiusOf(corner);
     }
-    const has_contour = !std.meta.eql(contour, style.paint.Contour{});
-    if (!has_mask and !has_border and !has_mask_border and !has_look and !has_contour) return;
+    const contour = classes.withClip(given, computed.overflow_x, computed.overflow_y);
+    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null) return;
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
@@ -1496,7 +1512,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     }
     if (has_border) group.border = classes.borderImageOf(p.border_image_source, p.border_image_slice, p.border_image_width, p.border_image_outset, p.border_image_repeat, null, false);
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
-    if (has_contour) group.contour = contour;
+    if (contour) |held| group.contour = held;
     group.rendering = p.image_rendering orelse .auto;
     group.turn = p.image_orientation orelse .from_image;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
@@ -3166,6 +3182,7 @@ fn expectSameStyle(node: u32, want: *const Style, got: *const Style) !void {
         const b = got.get(property);
         const is_same = std.meta.activeTag(a) == std.meta.activeTag(b) and switch (a) {
             .clip_path => |shape| if (shape) |x| (if (b.clip_path) |y| eqlDeep(x.*, y.*) else false) else b.clip_path == null,
+            .border_shape => |shape| if (shape) |x| (if (b.border_shape) |y| eqlDeep(x.*, y.*) else false) else b.border_shape == null,
             .image_group => |group| if (group) |x| (if (b.image_group) |y| eqlDeep(x.*, y.*) else false) else b.image_group == null,
             else => eqlDeep(a, b),
         };

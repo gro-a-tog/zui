@@ -191,6 +191,118 @@ pub const Corners = struct {
     }
 };
 
+/// The edge of an element with a contour, and how far inside it the border
+/// ends.
+pub const Edge = struct {
+    corners: Corners,
+    widths: geometry.Edges,
+
+    /// The edge of the element at `rect` that declares `contour`, the radii
+    /// `own` of `Box.radius` and a border of `widths`. `insets` are its
+    /// border and its padding.
+    pub fn init(rect: Rect, contour: Contour, own: geometry.Corners, widths: geometry.Edges, insets: geometry.Edges) Edge {
+        const declared = contour.border_shape orelse return .{ .corners = .init(rect, contour, own), .widths = widths };
+        var outer = shaped(declared.outer, rect, widths, insets);
+        if (declared.inner) |edge| {
+            const from = outer.rect;
+            const to = shaped(edge, rect, widths, insets).rect;
+            return .{ .corners = outer, .widths = .{
+                .top = @max(to.y - from.y, 0),
+                .right = @max(from.x + from.w - to.x - to.w, 0),
+                .bottom = @max(from.y + from.h - to.y - to.h, 0),
+                .left = @max(to.x - from.x, 0),
+            } };
+        }
+        // css-borders-4 §border-shape-prop: the stroke is as wide as the
+        // first side that has a border.
+        const width = for ([_]f32{ widths.top, widths.left, widths.bottom, widths.right }) |width| {
+            if (width > 0) break width;
+        } else 0;
+        const half = width / 2;
+        outer.rect = .{ .x = outer.rect.x - half, .y = outer.rect.y - half, .w = outer.rect.w + width, .h = outer.rect.h + width };
+        for (&outer.radii) |*radius| {
+            if (radius.*[0] != 0) radius.* += @splat(half);
+        }
+        return .{ .corners = outer, .widths = .all(width) };
+    }
+
+    /// `Corners.plain` where the edge is that of the box `rect` with a
+    /// border of `widths`, or null.
+    pub fn plainOf(edge: Edge, rect: Rect, widths: geometry.Edges) ?geometry.Corners {
+        if (!std.meta.eql(edge.corners.rect, rect) or !std.meta.eql(edge.widths, widths)) return null;
+        return edge.corners.plain();
+    }
+
+    /// The rounded box that `edge` draws for the element at `rect`.
+    fn shaped(edge: style.paint.BorderShape.Edge, rect: Rect, widths: geometry.Edges, insets: geometry.Edges) Corners {
+        const box = switch (edge.box) {
+            .border_box => rect,
+            .padding_box => shrunk(rect, widths),
+            .content_box => shrunk(rect, insets),
+            .half_border_box => shrunk(rect, .{ .top = widths.top / 2, .right = widths.right / 2, .bottom = widths.bottom / 2, .left = widths.left / 2 }),
+        };
+        switch (edge.shape) {
+            .inset => |inset| return .init(shrunk(box, .{
+                .top = inset.top.resolve(box.h),
+                .right = inset.right.resolve(box.w),
+                .bottom = inset.bottom.resolve(box.h),
+                .left = inset.left.resolve(box.w),
+            }), .{}, inset.radius),
+            .circle => |circle| {
+                const x = circle.center.x.resolve(box.w);
+                const y = circle.center.y.resolve(box.h);
+                const radius = switch (circle.radius) {
+                    .closest_side => @min(nearSide(x, box.w), nearSide(y, box.h)),
+                    .farthest_side => @max(farSide(x, box.w), farSide(y, box.h)),
+                    // css-shapes-1 §funcdef-basic-shape-circle.
+                    .length => |length| length.resolve(std.math.hypot(box.w, box.h) / std.math.sqrt2),
+                };
+                return oval(box, x, y, .{ radius, radius });
+            },
+            .ellipse => |ellipse| {
+                const x = ellipse.center.x.resolve(box.w);
+                const y = ellipse.center.y.resolve(box.h);
+                return oval(box, x, y, .{ sideOf(ellipse.x, x, box.w), sideOf(ellipse.y, y, box.h) });
+            },
+            .polygon => return .init(box, .{}, .{}),
+        }
+    }
+
+    fn sideOf(radius: style.paint.ShapeRadius, at: f32, length: f32) f32 {
+        return switch (radius) {
+            .closest_side => nearSide(at, length),
+            .farthest_side => farSide(at, length),
+            .length => |given| given.resolve(length),
+        };
+    }
+
+    fn nearSide(at: f32, length: f32) f32 {
+        return @min(@abs(at), @abs(length - at));
+    }
+
+    fn farSide(at: f32, length: f32) f32 {
+        return @max(@abs(at), @abs(length - at));
+    }
+
+    fn oval(box: Rect, x: f32, y: f32, given: Vec2) Corners {
+        const radii = @max(given, zero2);
+        return .{
+            .rect = .{ .x = box.x + x - radii[0], .y = box.y + y - radii[1], .w = 2 * radii[0], .h = 2 * radii[1] },
+            .radii = @splat(if (radii[0] == 0 or radii[1] == 0) zero2 else radii),
+            .shapes = @splat(Contour.round),
+        };
+    }
+
+    fn shrunk(rect: Rect, by: geometry.Edges) Rect {
+        return .{
+            .x = rect.x + by.left,
+            .y = rect.y + by.top,
+            .w = @max(rect.w - by.left - by.right, 0),
+            .h = @max(rect.h - by.top - by.bottom, 0),
+        };
+    }
+};
+
 /// The convex polygon around what a corner cuts out, css-borders-4's
 /// "normalized inner corner hull" placed in its box.
 const Hull = struct {

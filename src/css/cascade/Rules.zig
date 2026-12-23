@@ -1350,7 +1350,7 @@ pub fn radiusOf(rules: *const Rules, corner: f32) style.paint.Contour.Radius {
 /// once its value is known.
 fn setsContour(rules: *const Rules) bool {
     if (rules.corner_radii.items.len != 0) return true;
-    for ([_]Style.Property{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape }) |property| {
+    for ([_]Style.Property{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape, .border_shape }) |property| {
         if (rules.sets.contains(property)) return true;
     }
     for (rules.contextual) |contextual| switch (contextual.property) {

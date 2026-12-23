@@ -573,6 +573,8 @@ pub const Longhands = struct {
     corner_bottom_right_shape: ?f32 = null,
     corner_bottom_left_shape: ?f32 = null,
     corner_radii: ?[4]?style.paint.Contour.Radius = null,
+    /// css-borders-4's `border-shape`, null within for `none`.
+    border_shape: ??*const style.paint.BorderShape = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
     /// properties of an underline that CSS inherits. No field of the box
     /// holds a decoration, which `Ui.decorateText` declares, so the
@@ -922,8 +924,23 @@ pub fn contourOf(l: Longhands) ?style.paint.Contour {
             l.corner_bottom_right_shape orelse style.paint.Contour.round,
             l.corner_bottom_left_shape orelse style.paint.Contour.round,
         },
+        .border_shape = l.border_shape orelse null,
     };
-    return if (std.meta.eql(contour, style.paint.Contour{})) null else contour;
+    return withClip(contour, l.overflow_x orelse .visible, l.overflow_y orelse .visible);
+}
+
+/// `contour` for an element of these overflows, or null where it says no
+/// more than `Box.radius`. A clip of one axis keeps the corners of what it
+/// clips (css-overflow-3 §corner-clipping).
+pub fn withClip(contour: style.paint.Contour, overflow_x: Overflow, overflow_y: Overflow) ?style.paint.Contour {
+    if (std.meta.eql(contour, style.paint.Contour{})) return null;
+    var held = contour;
+    held.cuts_content = switch (overflow_x) {
+        .clip => overflow_y != .visible,
+        .visible => overflow_y != .clip,
+        else => true,
+    };
+    return held;
 }
 
 /// `layers` less each layer of `none` that changes nothing, moved to its
@@ -3315,6 +3332,8 @@ const Builder = struct {
                 }) orelse return false, at);
             } else if (eql(u8, property, "image-orientation")) {
                 setLonghand(entry, .image_orientation, values.maybeKeyword(pictures.Store.Turn, &.{ .{ "from-image", .from_image }, .{ "none", .none } }) orelse return false, at);
+            } else if (eql(u8, property, "border-shape")) {
+                setLonghand(entry, .border_shape, values.borderShape() orelse return false, at);
             } else if (std.mem.startsWith(u8, property, "corner-")) {
                 const names = longhandsOf(property);
                 var shapes: [4]f32 = undefined;
@@ -3682,6 +3701,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
     .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
     .{ "corner-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
+    .{ "border-shape", &[_]Longhands.Name{.border_shape} },
     .{ "corner-top-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape } },
     .{ "corner-right-shape", &[_]Longhands.Name{ .corner_top_right_shape, .corner_bottom_right_shape } },
     .{ "corner-bottom-shape", &[_]Longhands.Name{ .corner_bottom_left_shape, .corner_bottom_right_shape } },
@@ -6009,6 +6029,50 @@ const Values = struct {
     fn clipPath(v: *Values) ??*const style.ClipPath {
         if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
         _ = v.isKeyword("border-box");
+        const shape = v.basicShape() orelse return null;
+        _ = v.isKeyword("border-box");
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+    }
+
+    /// A value of `border-shape`, kept (css-borders-4 §border-shape-prop).
+    /// A shape that is no `circle()`, `ellipse()` or `inset()`, and two
+    /// shapes that are not ovals around one center, read as null.
+    fn borderShape(v: *Values) ??*const style.paint.BorderShape {
+        if (v.isKeyword("none")) return @as(?*const style.paint.BorderShape, null);
+        const first = v.basicShape() orelse return null;
+        const first_box = v.shapeBox();
+        if (first == .polygon) return null;
+        var shape: style.paint.BorderShape = .{ .outer = .{ .shape = first, .box = first_box orelse .half_border_box } };
+        if (!v.isEnd()) {
+            const second = v.basicShape() orelse return null;
+            const outer_center = centerOf(first) orelse return null;
+            const inner_center = centerOf(second) orelse return null;
+            if (!std.meta.eql(outer_center, inner_center)) return null;
+            shape.outer.box = first_box orelse .border_box;
+            shape.inner = .{ .shape = second, .box = v.shapeBox() orelse .padding_box };
+        }
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.paint.BorderShape, shape) orelse null;
+    }
+
+    fn centerOf(shape: style.ClipPath) ?style.paint.Position {
+        return switch (shape) {
+            .circle => |circle| circle.center,
+            .ellipse => |ellipse| ellipse.center,
+            .inset, .polygon => null,
+        };
+    }
+
+    fn shapeBox(v: *Values) ?style.paint.BorderShape.Box {
+        return v.keyword(style.paint.BorderShape.Box, &.{
+            .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box }, .{ "half-border-box", .half_border_box },
+        });
+    }
+
+    /// One basic shape of css-shapes-1, but a path and one of `evenodd`,
+    /// whose points `Builder` keeps.
+    fn basicShape(v: *Values) ?style.ClipPath {
         const token = v.next() orelse return null;
         if (token.tag != .function) return null;
         const name = v.textOf(token);
@@ -6048,7 +6112,7 @@ const Values = struct {
             if (v.isKeyword("nonzero")) {
                 if (!v.isDelim(',')) return null;
             }
-            var points: [64]style.ClipPath.Point = undefined;
+            var points: [256]style.ClipPath.Point = undefined;
             var len: usize = 0;
             while (true) {
                 if (len == points.len) return null;
@@ -6062,9 +6126,7 @@ const Values = struct {
             shape = .{ .polygon = v.builder.keep(style.ClipPath.Point, points[0..len]) orelse return null };
         } else return null;
         if (!v.isClose()) return null;
-        _ = v.isKeyword("border-box");
-        if (!v.isEnd()) return null;
-        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+        return shape;
     }
 
     /// A value of `offset-path` but `none`: `ray()`, `path()` or `circle()`

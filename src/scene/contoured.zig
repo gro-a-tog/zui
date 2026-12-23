@@ -81,7 +81,9 @@ pub fn cut(target: *scene.Scene, gpa: Allocator, index: u32, corners: contour.Co
 
 /// What `paint` needs to know of an element.
 pub const Element = struct {
-    corners: contour.Corners,
+    edge: contour.Edge,
+    /// Its border box.
+    rect: Rect,
     look: Tape.Paint,
     /// The element's layout padding, which holds its border.
     insets: Edges,
@@ -89,6 +91,19 @@ pub const Element = struct {
     /// Whether a look rewrites the element's color, so that its quad is
     /// there even when it shows nothing.
     has_look: bool,
+
+    /// How far inside the edge its content box is.
+    fn content(element: Element) Edges {
+        const widths = element.edge.widths;
+        const declared = scene.borderWidthsOf(element.look.border_widths, element.decor.effect.border_styles);
+        const insets = element.insets;
+        return .{
+            .top = widths.top + insets.top - declared.top,
+            .right = widths.right + insets.right - declared.right,
+            .bottom = widths.bottom + insets.bottom - declared.bottom,
+            .left = widths.left + insets.left - declared.left,
+        };
+    }
 };
 
 /// The parts of a painted element that a look recolors.
@@ -104,7 +119,7 @@ pub const Painted = struct {
 };
 
 /// The runs of one element of segment `index` as they are painted.
-const Painter = struct {
+pub const Painter = struct {
     target: *scene.Scene,
     gpa: Allocator,
     segment: *Segment,
@@ -184,7 +199,7 @@ const Painter = struct {
     /// border box, one ring for each part of the sides' styles that lies
     /// between the same two edges. Returns the records of the ring when
     /// there is one.
-    fn border(painter: *Painter, base: Edges, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!struct { u32, u8 } {
+    pub fn border(painter: *Painter, base: Edges, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!struct { u32, u8 } {
         var rings: usize = 0;
         var first: u32 = Traces.none;
         var len: u8 = 0;
@@ -202,6 +217,12 @@ const Painter = struct {
             painter.close(outer);
         }
         return if (rings == 1) .{ first, len } else .{ Traces.none, 0 };
+    }
+
+    /// Draws the border of `widths` and `styles` in white, as the mask of
+    /// what is clipped to the border's area.
+    pub fn maskBorder(painter: *Painter, widths: Edges, styles: style.BorderStyles) Allocator.Error!void {
+        _ = try painter.border(.{}, widths, .{ .border_styles = styles }, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
     }
 
     fn sidesOf(painter: *Painter, base: Edges, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!void {
@@ -278,9 +299,10 @@ const Ring = struct {
 /// §shadow-layers: its outer shadows, its background, its inset shadows,
 /// its border and its outline.
 pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, index: u32, n: usize, element: Element) @TypeOf(system.*).Error!Painted {
-    const corners = element.corners;
+    const corners = element.edge.corners;
     const effect = element.decor.effect;
-    const widths = scene.borderWidthsOf(element.look.border_widths, effect.border_styles);
+    const widths = element.edge.widths;
+    const content = element.content();
     var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = corners };
     var painted: Painted = .{ .drawn = null };
 
@@ -302,15 +324,15 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     look.radius = .{};
     look.border_widths = widths;
     const bleed = bleedOf(element, target.scale);
-    const boxes = layers.Boxes.of(corners.rect, .{}, widths, element.insets).shrunk(bleed);
+    const boxes = layers.Boxes.of(element.rect, .{}, scene.borderWidthsOf(element.look.border_widths, effect.border_styles), element.insets).shrunk(bleed);
     const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
     const pictures: layers.Pictures = .of(target, &system.atlas, effect.images);
     const backgrounds = effect.backgrounds;
     if (element.has_look or element.look.background.a != 0 or element.decor.gradient != null) {
         const clip: style.paint.BoxEdge = if (backgrounds.len != 0) backgrounds[backgrounds.len - 1].clip else .border_box;
-        const run = try painter.open(edgeOf(clip, widths, element.insets, bleed), .{}, false);
+        const run = try painter.open(edgeOf(clip, widths, content, bleed), .{}, false);
         painted.quad = @intCast(segment.records.items.len);
-        try painter.append(quad.record(corners.rect, look, element.decor.gradient));
+        try painter.append(quad.record(filledBox(element.rect, corners, element.decor.gradient), look, element.decor.gradient));
         painter.close(run);
     }
     if (backgrounds.len != 0) switch (scene.LayerPaint.of(backgrounds)) {
@@ -318,14 +340,14 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
             var i = backgrounds.len;
             while (i > 0) {
                 i -= 1;
-                const run = try painter.open(edgeOf(backgrounds[i].clip, widths, element.insets, bleed), .{}, false);
+                const run = try painter.open(edgeOf(backgrounds[i].clip, widths, content, bleed), .{}, false);
                 if (try layers.appendLayer(gpa, &segment.records, pictures, boxes, backgrounds[i])) |rect| painter.reach(rect);
                 painter.close(run);
             }
         },
         .clipped_to_text => {
-            const run = try painter.open(.all(bleed), .{}, false);
-            if (try scene.appendClippedToText(target, gpa, system, frame, tape, segment, index, n, pictures, boxes, backgrounds, corners.rect, look, effect.border_styles)) |rect| painter.reach(rect);
+            const run = try painter.open(.{}, .{}, false);
+            if (try scene.appendClippedToText(target, gpa, system, frame, tape, segment, index, n, pictures, boxes, backgrounds, element.rect, look, effect.border_styles, &painter)) |rect| painter.reach(rect);
             painter.close(run);
         },
         .blended => {
@@ -367,8 +389,27 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
 /// Opens a run cut by the edge of the content box of `element`, for the
 /// picture it draws, and returns it for `closeRun`.
 pub fn openContent(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, element: Element) Allocator.Error!u32 {
-    const painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = element.corners };
-    return painter.open(element.insets, .{}, false);
+    const painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = element.edge.corners };
+    return painter.open(element.content(), .{}, false);
+}
+
+/// Draws the backdrop filter of the element at `rect` inside its edge
+/// `corners`, in a group that holds nothing else.
+pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, corners: contour.Corners, rect: Rect, filters: []const style.Filter) Allocator.Error!void {
+    var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = corners };
+    const groups = &target.effects.items[index].groups;
+    try groups.append(gpa, .{ .box = rect, .radii = .{}, .backdrop_filter = filters });
+    const group: u32 = @intCast(groups.items.len - 1);
+    const run = try painter.open(.{}, .{}, false);
+    try painter.append(.group(group, rect, .open));
+    try painter.append(.group(group, rect, .close));
+    painter.close(run);
+}
+
+/// The box that the color or the gradient of the element at `rect` fills:
+/// its own for a gradient, and that of its edge for a color.
+pub fn filledBox(rect: Rect, corners: contour.Corners, gradient: ?style.Gradient) Rect {
+    return if (gradient != null) rect else corners.rect;
 }
 
 pub fn closeRun(segment: *Segment, run: u32) void {

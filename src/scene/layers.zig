@@ -695,6 +695,9 @@ const RampOf = struct {
                 // A span between two stops at one place draws nothing.
                 if (placed[i + 1] <= placed[i] and !extends_before and !extends_after) continue;
                 const range: [2]f32 = .{ ramp.at(placed[i]), ramp.at(placed[i + 1]) };
+                const held: [2]f32 = .{ clampRange(range[0]), clampRange(range[1]) };
+                const from = colorOf(colors[i]);
+                const to = colorOf(colors[i + 1]);
                 records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
                     .shape = ramp.shape,
                     .repeating = ramp.repeating,
@@ -703,9 +706,9 @@ const RampOf = struct {
                     .origin = relative,
                     .size = ramp.size,
                     .angle = ramp.angle,
-                    .range = .{ clampRange(range[0]), clampRange(range[1]) },
-                    .from = colorAt(range, clampRange(range[0]), colorOf(colors[i]), colorOf(colors[i + 1])),
-                    .to = colorAt(range, clampRange(range[1]), colorOf(colors[i]), colorOf(colors[i + 1])),
+                    .range = held,
+                    .from = if (held[0] == range[0]) from else colorAt(range, held[0], from, to),
+                    .to = if (held[1] == range[1]) to else colorAt(range, held[1], from, to),
                     .cut = piece.cut,
                 }));
             }
@@ -717,11 +720,9 @@ const RampOf = struct {
         return if (ramp.repeating) (placed - ramp.first) / ramp.period else placed / ramp.unit;
     }
 
-    /// The color at `place` of a ramp from `from` to `to` over `range`, where
-    /// `place` is an end of it or where the record's range cuts it.
+    /// The color at `place_at` of a ramp from `from` to `to` over `range`,
+    /// where the record's range cuts it.
     fn colorAt(range: [2]f32, place_at: f32, from: geometry.Color, to: geometry.Color) geometry.Color {
-        if (place_at == range[0]) return from;
-        if (place_at == range[1]) return to;
         const share = (@as(f64, place_at) - range[0]) / (@as(f64, range[1]) - range[0]);
         const mix: Expanded.Mix = .{ .from = .fromColor(from), .to = .fromColor(to), .method = .{ .space = .srgb }, .hint = null };
         return mix.at(@floatCast(std.math.clamp(share, 0, 1)));
@@ -1143,6 +1144,24 @@ test "a tile smaller than the curve over it is cut by the box's curve, not round
     try testing.expectEqual(1, whole.len);
     try testing.expectEqual(null, whole[0].cut);
     try testing.expectEqual(30, whole[0].radii.top_left);
+}
+
+test "past two stops at one place a gradient has the color of the second (css-images-3 §3.4.1)" {
+    const red: geometry.Color = .rgb(0xff0000);
+    const lime: geometry.Color = .rgb(0x00ff00);
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(testing.allocator);
+    for ([_]f32{ -0.5, 0, 0.5, 1, 20 }) |at| {
+        records.clearRetainingCapacity();
+        const stops = [_]style.Stop{ .{ .color = red, .at = .share(at) }, .{ .color = lime, .at = .share(at) } };
+        try gradientRecords(&records, .{ .linear = .{ .angle = 90, .stops = &stops } });
+        const ramp = records.items[records.items.len - 1].rampOf();
+        try testing.expect(ramp.extends_before and ramp.extends_after);
+        // The record's range ends before a place 20 lines out, where the
+        // whole box still has the first color.
+        try testing.expectEqual(red, ramp.from);
+        try testing.expectEqual(if (at < 8) lime else red, ramp.to);
+    }
 }
 
 test "a gradient in oklch mixes its colors in Oklch, round the hue the shorter way, and one in sRGB straight" {

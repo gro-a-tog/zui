@@ -552,6 +552,12 @@ pub const Contour = struct {
     /// §corner-shape-value: `round`, `square`, `bevel`, `scoop`, `notch`,
     /// `squircle` or a number between.
     shapes: [4]f32 = @splat(round),
+    /// Whether the corners cut what the element clips, which those of one
+    /// that clips a single axis do not (css-overflow-3 §corner-clipping).
+    cuts_content: bool = true,
+    /// `border-shape`, which gives the element its edge in place of its
+    /// corners.
+    border_shape: ?*const BorderShape = null,
 
     pub const Radius = struct { x: Distance = .{}, y: Distance = .{} };
 
@@ -561,6 +567,19 @@ pub const Contour = struct {
     pub const bevel: f32 = 0;
     pub const scoop: f32 = -1;
     pub const notch: f32 = -std.math.inf(f32);
+};
+
+/// The edges of an element's border as `border-shape` of css-borders-4
+/// §border-shape-prop gives them: the border fills what is between `outer`
+/// and `inner`, or with no `inner` is a stroke along `outer`.
+pub const BorderShape = struct {
+    outer: Edge,
+    inner: ?Edge = null,
+
+    /// A shape that is no polygon, and the box it is of.
+    pub const Edge = struct { shape: ClipPath, box: Box };
+
+    pub const Box = enum { border_box, padding_box, content_box, half_border_box };
 };
 
 /// The images an element paints past its background layers, and the corners
