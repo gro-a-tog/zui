@@ -16,6 +16,7 @@ const inline_fragments = @import("scene/inline_fragments.zig");
 const layers = @import("scene/layers.zig");
 const contour = @import("scene/contour.zig");
 const contoured = @import("scene/contoured.zig");
+const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
@@ -2585,6 +2586,7 @@ fn paintStacked(
     if (isHiding(tape)) forgetHidden(tape, tape.layout_scratch.?.block.hidden.items);
     if (index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
     if (planes) if (spatial.segment < scene.effects.items.len) scene.effects.items[spatial.segment].groups.clearRetainingCapacity();
+    if (planes) if (spatial.segment < scene.contours.items.len) scene.contours.items[spatial.segment].clearRetainingCapacity();
     if (curves and index < scene.contours.items.len) scene.contours.items[index].clearRetainingCapacity();
 
     // Where the steps write: the view's segment, or the segment of what it
@@ -3175,12 +3177,16 @@ fn paintHeldStep(
             const rect = measureClip(scene, tape, clip);
             const placed = tape.clips.items[clip].placed(scene.scale);
             const is_slot = tape.nodes.items(.kind)[step.index] == .slot;
+            const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[clip], is_slot);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, clip, is_slot);
+            spatial.runs.items[spatial.runs.items.len - 1].group = group;
         },
         .copy => {
             const rect = measureClip(scene, tape, step.index);
             const placed = tape.clips.items[step.index].placed(scene.scale);
+            const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[step.index], false);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, step.index, false);
+            spatial.runs.items[spatial.runs.items.len - 1].group = group;
         },
         .sticky => {
             const sticky = scratch.stickies.items[step.index];
@@ -3194,6 +3200,7 @@ fn paintHeldStep(
             closed.end = @intCast(held.records.items.len);
             closed.end_child = @intCast(held.children.items.len);
             closed.end_run = @intCast(spatial.runs.items.len);
+            try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
         .plane_open => try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
@@ -4730,7 +4737,7 @@ fn indexOf(scene: *const Scene, segment: *Segment) u32 {
 }
 
 /// Makes room for the effect groups of segment `index`.
-noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+pub noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
     try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
     if (scene.spatial.items.len != 0) scene.extras.plane_groups = true;
 }
@@ -5382,7 +5389,7 @@ fn hasParagraphFloat(tape: *const Tape) bool {
 /// the elements of a tape that positions one in the order of its stacking
 /// contexts. Inlined, as a call costs each positioned box about twenty
 /// instructions.
-inline fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
+pub inline fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     const declared = tape.declaredParagraphs();
     if (declared.len == 0 or tape.nodes.items(.kind)[n] != .box) return null;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
@@ -7115,6 +7122,8 @@ pub const PlaneRun = struct {
     /// For a clip's run, nothing in it draws outside this, in the plane's
     /// coordinates before the scroll moves anything.
     rect: Rect,
+    /// For a clip's run, the group of `plane_clip.open` around it.
+    group: u32 = plane_clip.none,
 
     /// A plane's run, a clip's, or a sticky element's, which moves what it
     /// holds by the origin of its run in the view's segment, as a clip's
@@ -7449,6 +7458,7 @@ fn paintPlanes(
     for ([2]u32{ index, spatial.segment }) |segment| {
         if (segment < scene.effects.items.len) scene.effects.items[segment].groups.clearRetainingCapacity();
     }
+    if (spatial.segment < scene.contours.items.len) scene.contours.items[spatial.segment].clearRetainingCapacity();
     for ([2]*Segment{ view, held }) |segment| {
         segment.records.clearRetainingCapacity();
         segment.children.clearRetainingCapacity();
@@ -7540,6 +7550,7 @@ fn paintPlanes(
                     // Only a run of the view's own takes its curve.
                     view.records.shrinkRetainingCapacity(kept.first);
                     const is_slot = kinds[tape.clips.items[clip].node] == .slot;
+                    const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[clip], is_slot);
                     spatial.clip_runs.items[clip] = @intCast(spatial.runs.items.len);
                     try spatial.runs.append(gpa, .{
                         .first = @intCast(held.records.items.len),
@@ -7550,6 +7561,7 @@ fn paintPlanes(
                         .kind = .clip,
                         .index = clip,
                         .rect = rect,
+                        .group = group,
                     });
                     kept.* = .{
                         .first = kept.first,
@@ -7573,6 +7585,7 @@ fn paintPlanes(
                     closed.end = @intCast(held.records.items.len);
                     closed.end_child = @intCast(held.children.items.len);
                     closed.end_run = @intCast(spatial.runs.items.len);
+                    try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
                 } else {
                     const closed = &view.clips.items[clip];
                     closed.end = @intCast(view.records.items.len);
@@ -8598,6 +8611,7 @@ test {
     _ = @import("scene/text_shadow_test.zig");
     _ = @import("scene/text_decoration_motion_test.zig");
     _ = @import("scene/filter_reach_test.zig");
+    _ = @import("scene/plane_clip_test.zig");
     _ = @import("scene/round_clip_test.zig");
     _ = @import("scene/round_clip_repaint_test.zig");
 }

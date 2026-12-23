@@ -34,14 +34,28 @@ pub const Traces = struct {
     /// once, and used again by the next paint.
     blurs: std.ArrayList(*[1]style.Filter) = .empty,
     blurs_len: usize = 0,
+    /// The clip path of each rounded clip inside a plane, kept as `blurs` is.
+    paths: std.ArrayList(*Path) = .empty,
+    paths_len: usize = 0,
 
     pub const none = std.math.maxInt(u32);
+
+    /// A clip path and the points of it when it is a polygon.
+    pub const Path = struct {
+        shape: style.ClipPath = .{ .polygon = &.{} },
+        points: std.ArrayList(style.ClipPath.Point) = .empty,
+    };
 
     pub fn deinit(traces: *Traces, gpa: Allocator) void {
         traces.shapes.deinit(gpa);
         traces.points.deinit(gpa);
         for (traces.blurs.items) |filter| gpa.destroy(filter);
         traces.blurs.deinit(gpa);
+        for (traces.paths.items) |kept| {
+            kept.points.deinit(gpa);
+            gpa.destroy(kept);
+        }
+        traces.paths.deinit(gpa);
         traces.* = undefined;
     }
 
@@ -49,6 +63,19 @@ pub const Traces = struct {
         traces.shapes.clearRetainingCapacity();
         traces.points.clearRetainingCapacity();
         traces.blurs_len = 0;
+        traces.paths_len = 0;
+    }
+
+    /// The next clip path of the paint, for the caller to write.
+    pub fn path(traces: *Traces, gpa: Allocator) Allocator.Error!*Path {
+        if (traces.paths_len == traces.paths.items.len) {
+            try traces.paths.ensureUnusedCapacity(gpa, 1);
+            const made = try gpa.create(Path);
+            made.* = .{};
+            traces.paths.appendAssumeCapacity(made);
+        }
+        defer traces.paths_len += 1;
+        return traces.paths.items[traces.paths_len];
     }
 
     fn blur(traces: *Traces, gpa: Allocator, deviation: f32) Allocator.Error![]const style.Filter {
