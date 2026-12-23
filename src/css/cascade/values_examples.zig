@@ -305,6 +305,17 @@ test "a value keeps more precision than CSS asks, so a nearly opaque element and
     try testing.expect(a.flex_grow > 0);
 }
 
+test "a keyword of a size is a font size under a medium of 16px (css-fonts-4 §2.5.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{
+        .{ .box = .{ .id = .named("medium"), .classes = classes(&.{"medium"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("large"), .classes = classes(&.{"large"}) }, .text = "a" },
+    } };
+    var window = try open(&root, ".root { font-size: 4px } .medium { font-size: medium } .large { font-size: XX-Large }");
+    defer window.deinit();
+    try testing.expectEqual(16, inherited(&window, .named("medium")).size);
+    try testing.expectEqual(32, inherited(&window, .named("large")).size);
+}
+
 test "smaller and larger step from the parent's font size, and bolder from its weight (css-cascade-5 §computed)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"parent"}) }, .children = &.{
         .{ .box = .{ .id = .named("smaller"), .classes = classes(&.{"smaller"}) }, .text = "a" },

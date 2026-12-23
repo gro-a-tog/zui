@@ -2034,7 +2034,7 @@ const Builder = struct {
             // `currentcolor` in `color` is the inherited color.
             inherited.color = if (values.isKeyword("currentcolor")) null else values.color() orelse return false;
         } else if (eql(u8, property, "font-size")) {
-            inherited.size = values.length() orelse return false;
+            inherited.size = values.fontSize() orelse return false;
         } else if (eql(u8, property, "font-weight")) {
             // `bolder` and `lighter` step from the inherited weight, which
             // the cascade resolves for each element.
@@ -4330,11 +4330,10 @@ const Values = struct {
         return v.lengthOf(token);
     }
 
-    /// The size of a `font` shorthand, `<'font-size'>` of css-fonts-4 §2.5, in
-    /// pixels: an `<absolute-size>` keyword, or a length that is not negative.
-    /// A `<relative-size>` keyword waits for the parent's size, which only the
-    /// cascade knows, and so does a percentage where `percentages` is set. The
-    /// `font-size` longhand takes lengths alone.
+    /// A `<'font-size'>` of css-fonts-4 §2.5, in pixels: an `<absolute-size>`
+    /// keyword or a length. A `<relative-size>` keyword waits for the
+    /// parent's size, which only the cascade knows, and so does a percentage
+    /// where `percentages` is set.
     fn fontSize(v: *Values) ?f32 {
         const token = v.peek() orelse return null;
         if (token.tag != .ident) return v.length();
