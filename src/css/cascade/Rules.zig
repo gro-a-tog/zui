@@ -941,6 +941,9 @@ pub const Feature = enum {
     /// or `hyphenate-character`, which each element puts into the spacing of
     /// its texts with the language of its `lang`.
     hyphenation,
+    /// A rule gives a corner a radius that takes a share of the box, or may
+    /// once its value is known, which `Style.nextDecor` puts in a contour.
+    corner_radii,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -962,6 +965,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
         .hyphenation => hyphenation.isUsedBy(rules),
+        .corner_radii => rules.setsRadii(),
     });
     return features;
 }
@@ -1352,10 +1356,17 @@ pub fn radiusOf(rules: *const Rules, corner: f32) style.paint.Contour.Radius {
 /// Whether a declaration gives an element a `style.paint.Contour`, or may
 /// once its value is known.
 fn setsContour(rules: *const Rules) bool {
-    if (rules.corner_radii.items.len != 0) return true;
+    if (rules.setsRadii()) return true;
     for ([_]Style.Property{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape, .border_shape }) |property| {
         if (rules.sets.contains(property)) return true;
     }
+    return false;
+}
+
+/// Whether a declaration gives a corner more than one length for a radius,
+/// or may once its value is known.
+fn setsRadii(rules: *const Rules) bool {
+    if (rules.corner_radii.items.len != 0) return true;
     for (rules.contextual) |contextual| switch (contextual.property) {
         .radius, .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => return true,
         else => {},

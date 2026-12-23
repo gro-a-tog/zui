@@ -655,10 +655,12 @@ const Fill = struct {
     fn copy(filler: *Fill, value: anytype) Allocator.Error!@TypeOf(value) {
         const T = @TypeOf(value);
         if (T == Color or T == f32 or T == i32) {
-            const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
             const l = filler.leaf;
             filler.leaf += 1;
             const compiled = filler.compiled orelse return value;
+            // Most leaves have no move.
+            if (filler.cursor == compiled.moves.len or compiled.moves[filler.cursor].leaf != l) return value;
+            const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
             const leaf = compiled.leafAt(l, was, filler.values, &filler.cursor);
             return if (T == Color) leaf.color else if (T == f32) leaf.number else leaf.integer;
         }

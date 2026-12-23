@@ -1375,21 +1375,25 @@ fn setSideColors(s: *Style, colors: ?style.BorderColors) void {
     s.border_left_color = each.left;
 }
 
+/// Sets what an element's corners and the shape of its border hold. Out of
+/// line, as few elements have a contour.
+noinline fn setContour(s: *Style, arena: Allocator, contour: *const style.paint.Contour) Allocator.Error!void {
+    var more_layers = s.rare(.more_layers).*;
+    more_layers.corner_top_left_shape = contour.shapes[0];
+    more_layers.corner_top_right_shape = contour.shapes[1];
+    more_layers.corner_bottom_right_shape = contour.shapes[2];
+    more_layers.corner_bottom_left_shape = contour.shapes[3];
+    more_layers.border_shape = contour.border_shape;
+    try s.setRare(arena, .more_layers, more_layers);
+}
+
 /// Sets what an element's decor holds of `style/paint.zig`.
 fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!void {
     s.border_top_style = effect.border_styles.top;
     s.border_right_style = effect.border_styles.right;
     s.border_bottom_style = effect.border_styles.bottom;
     s.border_left_style = effect.border_styles.left;
-    if (effect.images) |images| if (images.contour) |contour| {
-        var more_layers = s.rare(.more_layers).*;
-        more_layers.corner_top_left_shape = contour.shapes[0];
-        more_layers.corner_top_right_shape = contour.shapes[1];
-        more_layers.corner_bottom_right_shape = contour.shapes[2];
-        more_layers.corner_bottom_left_shape = contour.shapes[3];
-        more_layers.border_shape = contour.border_shape;
-        try s.setRare(arena, .more_layers, more_layers);
-    };
+    if (effect.images) |images| if (images.contour) |*contour| try s.setContour(arena, contour);
     if (effect.outline == null and effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and effect.images == null and !effect.isContext()) return;
     var layers = s.rare(.layers).*;
     if (effect.outline) |outline| {
@@ -1414,9 +1418,10 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// decor: that one when the two paint the same, and otherwise one that
 /// keeps its picture and its path. A sheet's layers are kept in `rules`
 /// while the sheet stands. A decoration the sheet gives goes into `tape`'s
-/// decorations, with `current_color` beside one in `currentcolor`.
-pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
-    const has_radii = rules.corner_radii.items.len != 0 and hasRadii(computed.radius);
+/// decorations, with `current_color` beside one in `currentcolor`. Without
+/// `extended`, no radius is a number of `Rules.internRadius`.
+pub fn nextDecor(computed: *const Style, comptime extended: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
+    const has_radii = extended and rules.corner_radii.items.len != 0 and hasRadii(computed.radius);
     if (!has_radii and declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
@@ -1490,6 +1495,7 @@ fn hasRadii(radius: geometry.Corners) bool {
 /// corner of the radius of `computed` is a number of `Rules.internRadius`.
 fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect, computed: *const Style, has_radii: bool) Allocator.Error!void {
     const has_mask = l.mask_image.len != 0;
+    if (!has_mask and l.more_layers == null and !has_radii) return;
     const has_border = p.border_image_source != .none;
     const has_mask_border = p.mask_border_source != .none;
     // How the pictures of the layers are drawn goes with the group.
@@ -2272,15 +2278,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => try s.setWrap(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
-        .transform => {
-            const sized = if (value == .sized_transform) value.sized_transform else null;
-            const matrix = if (sized) |held| held.first else value.matrix;
-            if (s.transforms == null and matrix == null) return;
-            var group = s.rare(.transforms).*;
-            group.transform = matrix;
-            group.sized_transform = sized;
-            try s.setRare(arena, .transforms, group);
-        },
+        .transform => try s.setTransform(arena, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
@@ -2303,6 +2301,19 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(s, @tagName(tag)) = value.as(FieldOf(tag));
         },
     }
+}
+
+/// `set` for `transform`, whose value is of two kinds. Out of line, since a
+/// matrix in the registers of `set` costs every other property an
+/// instruction.
+noinline fn setTransform(s: *Style, arena: Allocator, value: Value) Allocator.Error!void {
+    const sized = if (value == .sized_transform) value.sized_transform else null;
+    const matrix = if (sized) |held| held.first else value.matrix;
+    if (s.transforms == null and matrix == null) return;
+    var group = s.rare(.transforms).*;
+    group.transform = matrix;
+    group.sized_transform = sized;
+    try s.setRare(arena, .transforms, group);
 }
 
 /// Whether two styles hold the same value of `property`. The values of a

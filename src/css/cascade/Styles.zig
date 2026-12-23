@@ -3780,8 +3780,6 @@ fn put(
     contain: Tape.RareLayout.Contain,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
-    // Which copy of the restyle calls it, as `restyleView` says.
-    _ = extended;
     const declared_style = &shared.declared;
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -3789,7 +3787,7 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
+    const next_decor = try computed.nextDecor(extended, gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
@@ -3859,7 +3857,7 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, current_color);
+    const next_decor = try computed.nextDecor(true, gpa, rules, tape, declared_style, node, declared.decor, current_color);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
