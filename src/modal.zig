@@ -569,10 +569,10 @@ test "a tool that reads the window finds a modal dialog by its name and reaches 
         \\window '' [active] at 0,0 300x200
         \\  button 'Open' [focusable] at 0,0 40x20 actions=click,focus
         \\  generic '' [] at 0,24 280x100
-        \\  dialog 'Recovery key' [focusable,modal] at 50,53 200x93 actions=focus
-        \\    label '' [] at 67,68 0x15
-        \\    button 'OK' [focusable] at 58,94 40x20 actions=click,focus
-        \\    button 'More' [focusable] at 58,118 40x20 actions=click,focus
+        \\  dialog 'Recovery key' [focusable,modal] at 50,54 200x93 actions=focus
+        \\    label '' [] at 67,69 0x15
+        \\    button 'OK' [focusable] at 58,95 40x20 actions=click,focus
+        \\    button 'More' [focusable] at 58,119 40x20 actions=click,focus
         \\
     );
     try driver.invoke(.{ .role = .button, .name = "Open" }, .click);
