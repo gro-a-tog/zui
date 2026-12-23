@@ -54,6 +54,12 @@ pub const Space = struct {
 /// was sized at it. A leaf of a context without one, and a leaf it answers
 /// null for, has its baseline at its bottom edge.
 ///
+/// A `context` with a `leastWidth` method, `fn leastWidth(context, node:
+/// Tape.Node) Error!?f32`, tells the least width the content of a slot can
+/// take, which a slot that fits its content is asked for where it has less
+/// room than that content. A slot it answers null for, or of a context
+/// without one, keeps its content's width.
+///
 /// A `context` with a `corner` method, `fn corner(context, node:
 /// Tape.Node) *LineCache.Corner`, hears for each text how far its
 /// corner stood from the device pixel its edges went on, so that paint
@@ -94,6 +100,21 @@ pub const Baselines = struct {
 pub fn leafBaselines(context: anytype, node: Tape.Node, width: f32) ?Baselines {
     if (comptime !std.meta.hasMethod(@TypeOf(context), "baseline")) return null;
     return context.baseline(node, width);
+}
+
+/// What `context` answers for the least width of the content of slot `node`,
+/// or null when it has no `leastWidth` method, so that a context that wraps
+/// another hands the question on as `run` asks it.
+pub fn slotLeastWidth(comptime Error: type, context: anytype, node: Tape.Node) Error!?f32 {
+    if (comptime !std.meta.hasMethod(@TypeOf(context), "leastWidth")) return null;
+    return context.leastWidth(node);
+}
+
+/// Whether `room` holds a view that is `taken` wide on device pixels, where the
+/// slot that the view sized may have lost up to a pixel to its own edges.
+pub fn hasRoom(taken: f32, room: f32, scale: f32) bool {
+    // A pixel is often the exact difference, and rounding puts it on either side.
+    return (taken - room) * scale < 1 + (1.0 / 64.0);
 }
 
 /// Whether `Context` keeps the corners of texts, as `run` says a context
@@ -2083,7 +2104,7 @@ fn Pass(
                 .percent => |fraction| @max(fraction * inner + columns.lengthsOf(flexbox).width, 0) + extra,
                 .grow => @max(available, 0),
                 // The pass going up left its content in its extent.
-                .fit => @min(@max(try pass.minContent(c), available), columns.rect[c].w),
+                .fit => if (columns.rect[c].w <= available) columns.rect[c].w else @min(@max(try pass.minContent(c), available), columns.rect[c].w),
                 .min_content, .max_content => columns.rect[c].w,
                 .fit_content => |limit| try pass.fitContentWidth(c, limit, inner, available),
             };
@@ -2712,7 +2733,10 @@ fn Pass(
             const layout = &columns.layout[0];
             if (!flexible or columns.flexbox[0] == Tape.RareLayout.none) {
                 axis.position(root).* = 0;
-                axis.extent(root).* = rootExtent(axis.sizing(layout), 0, available, axis.extent(root).*, content);
+                axis.extent(root).* = switch (axis.sizing(layout)) {
+                    .fit => |fit| if (axis == .horizontal and pass.isCramped(0, available)) atLeast(try pass.fitRoot(available), fit.min) else axis.extent(root).*,
+                    else => |sizing| rootExtent(sizing, 0, available, axis.extent(root).*, content),
+                };
                 return;
             }
             const flexbox = columns.rareLayoutOf(0);
@@ -2731,6 +2755,10 @@ fn Pass(
                 @branchHint(.unlikely);
                 extent = try pass.fitContentWidth(0, layout.width.fit_content, available, room);
             }
+            if (axis == .horizontal and layout.width == .fit and pass.isCramped(before, room)) {
+                @branchHint(.unlikely);
+                extent = atLeast(try pass.fitRoot(room), layout.width.fit.min);
+            }
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
             axis.position(root).* = before;
@@ -2740,6 +2768,23 @@ fn Pass(
                 return;
             }
             axis.extent(root).* = columns.clampLimits(axis, flexbox, extra, bound, extent);
+        }
+
+        /// Whether the root is wider than its `room`, going by the width it
+        /// comes out with on device pixels from its left edge at `x`, which is
+        /// what `hasRoom` is asked about once it is laid out.
+        fn isCramped(pass: Self, x: f32, room: f32) bool {
+            const width = pass.columns.rect[0].w;
+            if (width <= room) return false;
+            const taken = @floor((x + width) * pass.scale + 0.5) - @floor(x * pass.scale + 0.5);
+            return !hasRoom(taken / pass.scale, room, pass.scale);
+        }
+
+        /// The width of a root that fits its content and is wider than its
+        /// `room`: the room, but no less than its min-content width
+        /// (css-sizing-3 §5.1).
+        noinline fn fitRoot(pass: Self, room: f32) Error!f32 {
+            return atMost(pass.columns.rect[0].w, atLeast(try pass.minContent(0), room));
         }
 
         /// The height of a root `extent` high in a space `room` high, which
@@ -3098,10 +3143,12 @@ fn Pass(
             const mark = maxima.items.len;
             defer maxima.shrinkRetainingCapacity(mark);
             var each = items;
-            // Whether an item grows from nothing and keeps its content, as
-            // `automaticMinimum` leaves it.
+            // Whether an item grows from nothing and keeps its content, or
+            // holds a slot that does, as `automaticMinimum` leaves it.
             var is_held = false;
+            if (axis == .horizontal) pass.scratch.has_held_slot = false;
             while (each.next()) |c| try pass.prepare(axis, c, inner, basis, &is_held);
+            if (axis == .horizontal) is_held = is_held or pass.scratch.has_held_slot;
             // The pass going up noted whether any element of the tape has a limit
             // that is a size of content. A tape with none skips this, which keeps
             // `prepare`, `resolve` and `place` to one caller each, so LLVM inlines
@@ -3123,7 +3170,7 @@ fn Pass(
             const is_rare = maxima.items.len != mark or is_held;
             if (axis == .horizontal and is_held and is_multi) {
                 @branchHint(.unlikely);
-                is_held = !try pass.loosenLines(items, gap, inner, basis);
+                is_held = !try pass.loosenLines(items, gap, inner, basis) or pass.scratch.has_held_slot;
             }
             var line = items;
             var index: f32 = 0;
@@ -3317,7 +3364,8 @@ fn Pass(
         /// `loosen` lowers across a row that has less room. A scroll
         /// container has none, nor a box that clips, as `overflow: hidden`
         /// makes one. It is found only where it can matter: a child that
-        /// shrinks, or that starts from below its content.
+        /// shrinks, or that starts from below its content. The slots in it
+        /// hold their content, which `loosen` lowers too.
         fn automaticMinimum(pass: Self, comptime axis: Axis, c: usize, inner: f32, base: f32, measured: f32) Error!f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
@@ -3331,7 +3379,7 @@ fn Pass(
             if (flexbox.aspect_ratio > 0) pass.scratch.has_ratio = true;
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             var least = switch (axis) {
-                .horizontal => try pass.minContent(c),
+                .horizontal => try pass.leastContent(c),
                 .vertical => try pass.contentOf(.vertical, c),
             };
             least = @min(least, resolveLimit(axis.maximum(flexbox), axis.maximumOffset(columns.lengthsOf(flexbox)), extra, inner, std.math.inf(f32)));
@@ -3386,12 +3434,31 @@ fn Pass(
 
         /// The least width the content of element `c` and its padding can
         /// take without the content running out: CSS's min-content size,
-        /// which a text has at its longest word, whatever the width of `c`
-        /// says. It walks the subtree up, and leaves the least width each
-        /// descendant takes in its `x`, which nothing has placed yet. A
-        /// mounted view's is its content's, since zui asks a view for no
-        /// other.
+        /// which a text has at its longest word and a slot at the least
+        /// width of its view, whatever the width of `c` says.
         fn minContent(pass: Self, c: usize) Error!f32 {
+            if (!flexible) return pass.leastContent(c);
+            const was_asking = pass.scratch.asks_slots;
+            pass.scratch.asks_slots = true;
+            defer pass.scratch.asks_slots = was_asking;
+            return pass.leastContent(c);
+        }
+
+        /// `minContent` with the content of each slot for its least width,
+        /// as a grid sizes a track and a table a column: they ask for the
+        /// least width of every item, whether or not it has room.
+        fn heldContent(pass: Self, c: usize) Error!f32 {
+            const was_asking = pass.scratch.asks_slots;
+            pass.scratch.asks_slots = false;
+            defer pass.scratch.asks_slots = was_asking;
+            return pass.leastContent(c);
+        }
+
+        /// `minContent`, where a slot answers with its content and is noted as
+        /// held unless the scratch says to ask it. It walks the subtree up and
+        /// leaves the least width of each descendant in its `x`, which nothing
+        /// has placed yet.
+        fn leastContent(pass: Self, c: usize) Error!f32 {
             const columns = pass.columns;
             var i: usize = columns.end[c];
             while (i > c) {
@@ -3421,7 +3488,14 @@ fn Pass(
                         .grow, .fixed, .percent => if (flexible and pass.hasWordFloor(i, c)) (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w else 0,
                     },
                     .slot => switch (layout.width) {
-                        .fit, .min_content, .max_content, .fit_content => @max(columns.rect[i].w - padding, 0),
+                        .fit, .min_content, .max_content, .fit_content => slot: {
+                            const content = @max(columns.rect[i].w - padding, 0);
+                            if (flexible and !pass.scratch.asks_slots) {
+                                pass.scratch.has_held_slot = true;
+                                break :slot content;
+                            }
+                            break :slot try slotLeastWidth(Error, pass.context, @fromBackingInt(@intCast(i))) orelse content;
+                        },
                         .grow, .fixed, .percent => 0,
                     },
                 };
@@ -3491,7 +3565,7 @@ fn Pass(
                 limit.resolve(known) + pass.extraAcross(c)
             else
                 return most;
-            return @min(most, @max(try pass.minContent(c), bound));
+            return if (most <= bound) most else @min(most, @max(try pass.minContent(c), bound));
         }
 
         /// The flex base size along `axis` of child `c`, whose basis is a
@@ -3575,7 +3649,7 @@ fn Pass(
                 if (sizes.pass.transferred(.horizontal, c)) |extent| return extent;
                 if (known) |tall| if (sizes.pass.transferredFrom(c, tall)) |extent| return extent;
                 return switch (size) {
-                    .min_content => try sizes.pass.minContent(c),
+                    .min_content => try sizes.pass.heldContent(c),
                     .max_content => try sizes.pass.contentOf(.horizontal, c),
                 };
             }
@@ -3883,7 +3957,7 @@ fn Pass(
                         const around = pass.margins(.horizontal, k, null);
                         const own = columns.rect[k].w;
                         const min = switch (columns.layout[k].width) {
-                            .fit, .min_content, .fit_content => try pass.minContent(k),
+                            .fit, .min_content, .fit_content => try pass.heldContent(k),
                             .grow, .fixed, .percent, .max_content => own,
                         };
                         least = @max(least, min + around);
@@ -3895,7 +3969,7 @@ fn Pass(
                 }
                 const c = cell.node;
                 const adjust = (cell.used.left + cell.used.right) - (cell.insets.left + cell.insets.right);
-                const least = try pass.minContent(c) + adjust;
+                const least = try pass.heldContent(c) + adjust;
                 const most = try pass.contentOf(.horizontal, c) + adjust;
                 cell.min = least;
                 switch (cell.width) {
@@ -4127,20 +4201,35 @@ fn Pass(
         }
 
         /// Lowers the least width of item `c` of a row, which `prepare` left
-        /// in its extent, from its content to its automatic minimum, where it
-        /// grows from nothing and declares no minimum of its own.
+        /// in its extent, to its automatic minimum with the slots in it asked
+        /// for theirs. One that declares a minimum keeps it.
         noinline fn loosen(pass: Self, c: usize, inner: f32) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const rect = &columns.rect[c];
-            if (columns.layout[c].width != .grow or pass.factor(.horizontal, c, true) == 0) return;
-            if (flexbox.flex.basis != .auto or flexbox.min_width != .auto or !(rect.w > 0)) return;
-            rect.w = @min(rect.w, try pass.growingMinimum(c), pass.mainMaximum(.horizontal, c, inner));
+            if (flexbox.min_width != .auto or !(rect.w > 0)) return;
+            if (columns.layout[c].width == .grow and flexbox.flex.basis == .auto) {
+                if (pass.factor(.horizontal, c, true) == 0) return;
+                rect.w = @min(rect.w, try pass.growingMinimum(c), pass.mainMaximum(.horizontal, c, inner));
+            } else if (!(flexbox.aspect_ratio > 0)) {
+                const least = try pass.minContent(c);
+                rect.w = @min(rect.w, switch (columns.layout[c].width) {
+                    .fit => |fit| atLeast(least, fit.min),
+                    else => least,
+                });
+            }
         }
 
-        /// `loosen` for each of `items`, where they would take more than one
-        /// line, since they may still fit once none keeps more than its
-        /// automatic minimum. Returns whether they would.
+        /// Whether the least width of item `c` of a row is more than its base
+        /// size.
+        fn isRaised(pass: Self, c: usize) bool {
+            const rect = &pass.columns.rect[c];
+            return rect.x < rect.w;
+        }
+
+        /// `loosen` for each of `items` that `isRaised`, where they would
+        /// take more than one line, since they may still fit once none keeps
+        /// more than its automatic minimum. Returns whether they would.
         noinline fn loosenLines(pass: Self, items: Items, gap: f32, inner: f32, basis: ?f32) Error!bool {
             var used: f32 = 0;
             var probe = items;
@@ -4150,7 +4239,7 @@ fn Pass(
                 used += gap;
             } else return false;
             var each = items;
-            while (each.next()) |c| try pass.loosen(c, inner);
+            while (each.next()) |c| if (pass.isRaised(c)) try pass.loosen(c, inner);
             return true;
         }
 
@@ -4166,7 +4255,8 @@ fn Pass(
             for (0..count) |_| {
                 const c = items.next().?;
                 free -= pass.margins(.horizontal, c, basis);
-                if (pass.columns.layout[c].width == .grow) weight += pass.factor(.horizontal, c, true) else free -= pass.lineHypothetical(.horizontal, true, c, inner);
+                const is_sharing = pass.columns.layout[c].width == .grow or (pass.isRaised(c) and pass.factor(.horizontal, c, true) > 0);
+                if (is_sharing) weight += pass.factor(.horizontal, c, true) else free -= pass.lineHypothetical(.horizontal, true, c, inner);
             }
             var unit = if (weight > 0) @max(free, 0) / weight else 0;
             while (true) : (unit = 0) {
@@ -4174,7 +4264,7 @@ fn Pass(
                 items = first;
                 for (0..count) |_| {
                     const c = items.next().?;
-                    if (pass.columns.rect[c].w > unit * pass.factor(.horizontal, c, true) + wrap.tolerance) try pass.loosen(c, inner);
+                    if (pass.isRaised(c) and pass.columns.rect[c].w > unit * pass.factor(.horizontal, c, true) + wrap.tolerance) try pass.loosen(c, inner);
                     sum += pass.lineHypothetical(.horizontal, true, c, inner) + pass.margins(.horizontal, c, basis);
                 }
                 if (sum <= space + wrap.tolerance or unit == 0) return sum;
@@ -4300,7 +4390,7 @@ fn Pass(
                     const rect = &columns.rect[c];
                     if (std.math.isNan(axis.extent(rect).*)) continue;
                     const target = pass.share(axis, c, is_growing, free, factors, scaled);
-                    if (is_rare and axis == .horizontal and is_held and rect.w > pass.clampMost(axis, true, c, inner, target)) try pass.loosen(c, inner);
+                    if (is_rare and axis == .horizontal and is_held and rect.w > pass.clampMost(axis, true, c, inner, target) + wrap.tolerance) try pass.loosen(c, inner);
                     violation += pass.clampMain(axis, is_rare, c, inner, target) - target;
                 }
                 items = first;
@@ -5162,6 +5252,10 @@ fn FloatLeaf(
             return leafBaselines(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
         }
 
+        pub fn leastWidth(leaf: @This(), node: Tape.Node) Error!?f32 {
+            return slotLeastWidth(Error, leaf.context, @fromBackingInt(leaf.first + @backingInt(node)));
+        }
+
         pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
             return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width, around);
         }
@@ -5288,6 +5382,10 @@ fn ParagraphLeaf(
             const at = leaf.nodes[@backingInt(node)];
             const leaf_node: u32 = if (leaf.kinds[at] == .box) at + 1 else at;
             return leafBaselines(leaf.context, @fromBackingInt(leaf_node), width);
+        }
+
+        pub fn leastWidth(leaf: @This(), node: Tape.Node) Error!?f32 {
+            return slotLeastWidth(Error, leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]));
         }
 
         /// A paragraph lays its lines out around floats as `size` asks
@@ -5773,6 +5871,10 @@ fn BoxLeaf(
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
             return leafBaselines(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
+        }
+
+        pub fn leastWidth(leaf: @This(), node: Tape.Node) Error!?f32 {
+            return slotLeastWidth(Error, leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]));
         }
 
         pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
