@@ -1,9 +1,11 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Colors one pixel of a video's picture: samples its luma and its two
 // color differences, each from a texture of its own, turns them into red,
 // green and blue by the matrix of the file's color space and range, and
-// cuts the picture by the rounded corners of its box.
+// cuts the picture by the rounded corners of its box and by the curves of
+// the rounded clips around it.
 //
 // The two textures are the planes of a picture: the ones the renderer
 // uploaded, or the planes of the image a GPU decoder wrote, through a view
@@ -18,11 +20,16 @@
 
 layout(set = 0, binding = 0) uniform sampler2D luma;
 layout(set = 0, binding = 1) uniform sampler2D chroma;
+// The record pipeline's set, of which only the buffer is read.
+layout(std430, set = 1, binding = 4) readonly buffer Planes {
+    vec4 planes[];
+};
 
 layout(push_constant) uniform Frame {
     vec4 rect;
-    vec2 target;
-    float turns;
+    uint target;
+    uint curves;
+    uint turns;
     float alpha;
     vec4 part;
     vec4 radii;
@@ -37,6 +44,8 @@ layout(location = 1) in vec2 local;
 
 layout(location = 0) out vec4 color;
 
+#include "curves.glsl"
+
 void main() {
     // The picture is the top-left part of its planes, and a sample stays
     // half a texel inside it, so that it mixes in nothing of what a decoder
@@ -46,7 +55,7 @@ void main() {
     vec4 texel = texture(luma, min(within, extent - 0.5 / vec2(textureSize(luma, 0))));
     vec3 rgb = texel.rgb;
     float opacity = texel.a;
-    if (frame.turns < 4.0) {
+    if ((frame.turns & 4u) == 0u) {
         // The fourth of from_red and of offset say how far a pair lies
         // before the middle of its texels, across and down, in pairs.
         vec2 pairs = vec2(textureSize(chroma, 0));
@@ -67,6 +76,8 @@ void main() {
         float distance = length(max(from_corner, 0.0)) + min(max(from_corner.x, from_corner.y), 0.0) - radius;
         coverage = clamp(0.5 - distance, 0.0, 1.0);
     }
+    uint curves = frame.turns >> 3;
+    if (curves != 0u) coverage *= clipCoverage(uvec2(frame.curves, curves), gl_FragCoord.xy);
     // The target blends premultiplied colors.
     float alpha = frame.alpha * coverage * opacity;
     color = vec4(rgb * alpha, alpha);

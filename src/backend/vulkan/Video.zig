@@ -241,6 +241,8 @@ pub const Options = struct {
     instance: vk.Instance,
     device: vk.Device,
     sampler: vk.Sampler,
+    /// The renderer's pipeline of the records.
+    records: *const vk.Pipeline,
     target_format: vk.Format,
     /// The lock the renderer holds while it submits to the device's queue,
     /// which a decoder on the device takes too. It outlives every player.
@@ -270,6 +272,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     if (video.pipeline == null) video.pipeline = try .init(device, .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
+        .records = options.records,
         .target_format = options.target_format,
         .sets = max_sets,
     });
@@ -596,6 +599,13 @@ pub const Placed = struct {
     offset: geometry.Point,
     scale: f32,
     opacity: f32,
+    /// The curves of the rounded clips that cut the item: `curve_count` of
+    /// them from `first_curve` in the buffer of set `set` of `records`, the
+    /// renderer's pipeline of the records.
+    records: *const vk.Pipeline,
+    set: u32,
+    first_curve: u32,
+    curve_count: u32,
 };
 
 /// Records draw `index` of the frame with `pipeline`, the renderer's, inside
@@ -610,10 +620,9 @@ pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const
     const matrix = draw.color.matrix();
     const constants: ffi.Constants = .{
         .rect = .{ (draw.rect.x + placed.offset.x) * s, (draw.rect.y + placed.offset.y) * s, draw.rect.w * s, draw.rect.h * s },
-        .target = .{ @floatFromInt(placed.size[0]), @floatFromInt(placed.size[1]) },
-        // Four more than the turns says that the picture is stored as
-        // RGBA.
-        .turns = @floatFromInt(@as(u8, draw.turns) + @as(u8, if (draw.is_rgba) 4 else 0)),
+        .target = .{ .width = @intCast(placed.size[0]), .height = @intCast(placed.size[1]) },
+        .curves = placed.first_curve,
+        .how = .{ .turns = draw.turns, .is_rgba = draw.is_rgba, .curves = @intCast(placed.curve_count) },
         .alpha = alpha,
         .part = draw.part,
         .radii = .{ draw.radii[0] * s, draw.radii[1] * s, draw.radii[2] * s, draw.radii[3] * s },
@@ -622,5 +631,5 @@ pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const
         .from_red = matrix.columns[2] ++ .{draw.lies[0]},
         .offset = matrix.offset ++ .{draw.lies[1]},
     };
-    pipeline.?.draw(commands, draw.set, &constants);
+    pipeline.?.draw(commands, draw.set, placed.records, placed.set, &constants);
 }

@@ -1429,7 +1429,7 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
     var last: struct { owner: u32 = Effects.none, curve: u32 = scene.Curve.none, cuts: Snapshot.Cuts = .{} } = .{};
     for (plan.runs.items) |run| {
         const is_context = run.part == .context or run.part == .mask_context;
-        if (run.part != .records and run.part != .mask and !is_context) {
+        if (run.part != .records and run.part != .mask and run.part != .video and !is_context) {
             snapshot.run_cuts.appendAssumeCapacity(.{});
             continue;
         }
@@ -1473,6 +1473,7 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
         .instance = renderer.context.instance,
         .device = renderer.device,
         .sampler = renderer.sampler,
+        .records = &renderer.pipeline,
         .target_format = renderer.target.format(),
         .queue_lock = &renderer.context.queue_lock,
         .image_failures = renderer.image_failures,
@@ -2651,6 +2652,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         }
         if (run.part == .video) {
             if (run.first == Video.none) continue;
+            const cuts = drawn.runCutsOf(run_index);
             Video.record(renderer.video.pipeline, commands, &frame.video, run.first, .{
                 .size = layer_size,
                 .offset = .{
@@ -2659,6 +2661,10 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                 },
                 .scale = drawn.scale,
                 .opacity = placement.opacity,
+                .records = &renderer.pipeline,
+                .set = frame.set,
+                .first_curve = cuts.first,
+                .curve_count = cuts.len,
             });
             commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
             continue;
@@ -2817,7 +2823,16 @@ fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     const reach: scene.PixelRect = .of(context.box, drawn.scale, size);
     if (!reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) return;
     if (context.video != Video.none) {
-        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{ .size = size, .offset = constants.offset, .scale = constants.scale, .opacity = constants.opacity });
+        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{
+            .size = size,
+            .offset = constants.offset,
+            .scale = constants.scale,
+            .opacity = constants.opacity,
+            .records = &renderer.pipeline,
+            .set = frame.set,
+            .first_curve = constants.plane,
+            .curve_count = constants.half_planes,
+        });
         commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
         commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         return;

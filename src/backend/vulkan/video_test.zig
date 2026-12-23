@@ -740,21 +740,44 @@ const Grouped = struct {
     }
 };
 
-/// Where the left and the right half of the first video of `Grouped`
-/// show, in logical pixels.
-const grouped_spots = [2][2]f32{ .{ 26, 26 }, .{ 86, 26 } };
+/// The players of `Players`, each cut by a rounded clip around it: with no
+/// effect group, with a group around the clip, and with one inside it.
+const Rounded = struct {
+    pub const Props = struct { players: *const [3]*Player };
 
-/// Draws `Grouped` at `scale` with this renderer and with the software
+    pub fn render(_: *Rounded, ui: *zui.Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 10, .padding = .all(10) });
+        defer ui.close(page);
+        const card: zui.style.Box = .{ .clip = true, .radius = .all(16) };
+        const group: zui.style.Box = .{ .padding = .all(6), .background = mist, .filter = &faint };
+        const plain = ui.open(card);
+        ui.video(props.players[0], .{}, .{});
+        ui.close(plain);
+        for (props.players[1..], [2][2]zui.style.Box{ .{ group, card }, .{ card, group } }) |player, looks| {
+            const outer = ui.open(looks[0]);
+            defer ui.close(outer);
+            const inner = ui.open(looks[1]);
+            defer ui.close(inner);
+            ui.video(player, .{}, .{});
+        }
+    }
+};
+
+/// Where the left and the right half of the first video of `Grouped` and of
+/// `Rounded` show, in logical pixels.
+const first_spots = [2][2]f32{ .{ 26, 26 }, .{ 86, 26 } };
+
+/// Draws `View` at `scale` with this renderer and with the software
 /// one, each frame from `frames` milliseconds on its window's clock, and
 /// expects after each that the two are the same but at the seams of the
 /// pictures, and that the first video shows the two colors of the picture
 /// its player shows.
-fn expectGroupedAsSoftware(scale: f32, frames: []const i64) !void {
+fn expectViewAsSoftware(comptime View: type, scale: f32, frames: []const i64) !void {
     const io = testing.io;
     const size: zui.geometry.Size = .{ .w = 300, .h = 110 };
     var shown: Players = try .init();
     defer shown.deinit();
-    var window: zui.testing.Window = try .init(gpa, io, Grouped, .{ .players = &shown.players }, .{ .size = size, .scale = scale, .background = paper });
+    var window: zui.testing.Window = try .init(gpa, io, View, .{ .players = &shown.players }, .{ .size = size, .scale = scale, .has_damage = true, .background = paper });
     defer window.deinit();
     try window.frame();
     var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, window.core.scene.pixelSize());
@@ -762,7 +785,7 @@ fn expectGroupedAsSoftware(scale: f32, frames: []const i64) !void {
 
     var reference: Players = try .init();
     defer reference.deinit();
-    var mirror: zui.testing.Window = try .init(gpa, io, Grouped, .{ .players = &reference.players }, .{ .size = size, .scale = scale, .background = paper });
+    var mirror: zui.testing.Window = try .init(gpa, io, View, .{ .players = &reference.players }, .{ .size = size, .scale = scale, .has_damage = true, .background = paper });
     defer mirror.deinit();
     try mirror.frame();
     var software: zui.software.Renderer = try .init(gpa, io, .headless, mirror.core.scene.pixelSize());
@@ -815,7 +838,7 @@ fn expectGroupedAsSoftware(scale: f32, frames: []const i64) !void {
         const picture = shown.players[0].showing().?;
         const index: u32 = @intCast(@divFloor(picture.time.toMilliseconds(), 40));
         const colors = zui.video.Made.colorsOf(index);
-        for (grouped_spots, colors) |spot, color| {
+        for (first_spots, colors) |spot, color| {
             const x: usize = @intFromFloat(spot[0] * scale);
             const y: usize = @intFromFloat(spot[1] * scale);
             const pixel = vulkan_pixels[(y * width + x) * 4 ..][0..4];
@@ -827,7 +850,7 @@ fn expectGroupedAsSoftware(scale: f32, frames: []const i64) !void {
 }
 
 test "a video inside an effect group draws on the GPU as the software renderer draws it, at scales 1 and 2" {
-    for ([_]f32{ 1, 2 }) |scale| try expectGroupedAsSoftware(scale, &.{ 10, 50, 90, 130 });
+    for ([_]f32{ 1, 2 }) |scale| try expectViewAsSoftware(Grouped, scale, &.{ 10, 50, 90, 130 });
 }
 
 /// How many threads of this process belong to an FFmpeg decoder, which
@@ -849,6 +872,10 @@ fn decoderThreads(io: Io) !usize {
         if (std.mem.startsWith(u8, comm, "av:")) count += 1;
     }
     return count;
+}
+
+test "a rounded clip cuts the video it holds on the GPU as the software renderer cuts it" {
+    for ([_]f32{ 1, 2 }) |scale| try expectViewAsSoftware(Rounded, scale, &.{ 10, 50 });
 }
 
 test "a decoder on the GPU starts the threads that gpu_thread_count names, where a decoder in software starts one for each core" {
