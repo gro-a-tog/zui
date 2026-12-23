@@ -54,7 +54,8 @@ pub fn letterRange(bytes: []const u8, options: LetterOptions) ?[2]u32 {
             .punctuation_connector, .punctuation_dash, .punctuation_open, .punctuation_close, .punctuation_initial_quote, .punctuation_final_quote, .punctuation_other => end = clusters.index,
             .separator_space => if (isIdeographicSpace(cluster)) return null,
             // A line that ends before the letter leaves it off the first.
-            .other_control, .separator_line, .separator_paragraph => return null,
+            .separator_line, .separator_paragraph => return null,
+            .other_control => if (isLineEnd(cluster)) return null else break cluster,
             else => break cluster,
         }
     } else return if (options.goes_on and end != start) .{ @intCast(start), @intCast(end) } else null;
@@ -77,6 +78,15 @@ pub fn letterRange(bytes: []const u8, options: LetterOptions) ?[2]u32 {
 
 fn categoryOf(cluster: []const u8) uucode.types.GeneralCategory {
     return uucode.get(.general_category, utf8.decodeFirst(cluster).value);
+}
+
+/// Whether the control `cluster` ends a line (UAX #14, BK, CR, LF and NL).
+fn isLineEnd(cluster: []const u8) bool {
+    return switch (cluster[0]) {
+        '\n', '\r', std.ascii.control_code.vt, std.ascii.control_code.ff => true,
+        // U+0085, the one other control that does, is C2 85.
+        else => cluster.len > 1 and cluster[1] == 0x85,
+    };
 }
 
 fn isIdeographicSpace(cluster: []const u8) bool {
@@ -930,6 +940,11 @@ test "a first letter takes the punctuation before and after it, with the white s
         .{ "f(x)", "f" },
         .{ "_f_x", "_f_" },
         .{ "IJssel", "I" },
+        // A control is a letter as another character is, but for one that
+        // ends the line.
+        .{ "\x19Test", "\x19" },
+        .{ "\"\x0bTest", null },
+        .{ "\"\u{85}Test", null },
         .{ "...", null },
         .{ "", null },
     };

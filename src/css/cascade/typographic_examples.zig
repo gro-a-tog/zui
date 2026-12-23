@@ -82,6 +82,17 @@ test "a first line takes the font, color and background its rules give, and a fi
     try testing.expectEqual(null, letter.look.color);
 }
 
+test "a first letter inherits what its paragraph computed, which is its parent (css-pseudo-4 §2.2)" {
+    var window = try open(
+        \\.lead { float: right; padding: 7px }
+        \\.lead::first-letter { float: inherit; padding: inherit }
+    );
+    defer window.deinit();
+    const letter = firstsOf(&window)[0].letter.?;
+    try testing.expectEqual(.right, letter.float);
+    try testing.expectEqual(geometry.Edges.all(7), letter.padding);
+}
+
 test "a block that starts with a paragraph hands its first line to that paragraph, and one that does not hands it to none" {
     var window = try open(
         \\.outer { display: block }

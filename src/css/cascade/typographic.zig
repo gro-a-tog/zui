@@ -302,6 +302,9 @@ fn cascadeOf(
     }
     const declared: Style = .{};
     var up: Styles.Parent = .init(styles, core, element, around, customs);
+    // `inherit` takes what the element computed, as it is the parent of its
+    // pseudo-elements.
+    up.style = try .declared(up.arena, &core.views.items(.tape)[element.view], element.node);
     var computed: Style = undefined;
     try Styles.cascade(&styles.rules, entries[0..applicable], &declared, &up, &computed);
     if (up.failure) |err| return err;
