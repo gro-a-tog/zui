@@ -41,10 +41,10 @@ pub const Space = struct {
 /// `fit` is asked for its content size, with a null `width`. Every leaf is
 /// then asked once more, when its width is final, with the width of its
 /// content box, and only the height of that answer is read. A text whose
-/// least width a shrinking flex child needs is asked with a width of 0, and
-/// only the width is read. A leaf inside a column that wraps is asked again
-/// once its line gives it a new width. When `leafSize` fails with one of
-/// `Error`, the rectangles are left half written.
+/// least width a row with too little room needs is asked with a width of 0,
+/// and only the width is read. A leaf inside a column that wraps is asked
+/// again once its line gives it a new width. When `leafSize` fails with one
+/// of `Error`, the rectangles are left half written.
 ///
 /// A `context` with a `baseline` method, as std's hash map contexts have
 /// `hash` and `eql`, tells where a leaf's baselines lie when an element
@@ -2805,7 +2805,7 @@ fn Pass(
                         // Inlined, the loops keep the columns in registers.
                         if (@call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner })) {
                             @branchHint(.unlikely);
-                            try pass.shrinkRow(n, start, inner);
+                            try pass.squeezeRow(n, start, inner);
                         }
                     } else if (@call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner })) {
                         @branchHint(.unlikely);
@@ -2899,6 +2899,77 @@ fn Pass(
                     .baseline, .last_baseline => unreachable,
                 };
             }
+        }
+
+        /// Sizes and places the children of plain row `n`, whose content
+        /// box starts at `start` and is `inner` wide and has too little
+        /// room for the content of each. Out of line, as few rows do.
+        noinline fn squeezeRow(pass: Self, n: usize, start: f32, inner: f32) Error!void {
+            const columns = pass.columns;
+            if (try pass.growRow(n, inner) > inner + wrap.tolerance) return pass.shrinkRow(n, start, inner);
+            var cursor = start;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                columns.rect[c].x = cursor;
+                cursor += columns.rect[c].w + columns.layout[n].gap;
+            }
+        }
+
+        /// Gives each growing child of plain row `n` its share of the free
+        /// space of a content box `inner` wide by weight, and no less than
+        /// its automatic minimum, and returns how wide the children and
+        /// their gaps are. A minimum costs a walk of the child's content,
+        /// so only a child whose share is narrower than its content has it
+        /// worked out.
+        fn growRow(pass: Self, n: usize, inner: f32) Error!f32 {
+            const columns = pass.columns;
+            const end = columns.end[n];
+            var taken: f32 = 0;
+            var weight: f32 = 0;
+            var c = n + 1;
+            while (c < end) : (c = columns.end[c]) {
+                const rect = &columns.rect[c];
+                if (c != n + 1) taken += columns.layout[n].gap;
+                const w = growthOf(columns.layout[c].width);
+                weight += w;
+                if (w > 0) rect.x = 0 else taken += rect.w;
+            }
+            if (weight == 0) return taken;
+            const free = @max(inner - taken, 0);
+            var unit = free / weight;
+            // Each round lets the children that do not fit their share have
+            // less than their content, which NaN in their `x` marks.
+            while (true) {
+                var is_settled = true;
+                c = n + 1;
+                while (c < end) : (c = columns.end[c]) {
+                    const rect = &columns.rect[c];
+                    const w = growthOf(columns.layout[c].width);
+                    if (w == 0 or std.math.isNan(rect.x) or rect.w <= unit * w + wrap.tolerance) continue;
+                    rect.w = atMost(rect.w, try pass.growingMinimum(c));
+                    rect.x = std.math.nan(f32);
+                    is_settled = false;
+                }
+                if (is_settled) break;
+                unit = shareUnit(.horizontal, columns, n, free, free / weight);
+            }
+            c = n + 1;
+            while (c < end) : (c = columns.end[c]) {
+                const w = growthOf(columns.layout[c].width);
+                if (w == 0) continue;
+                columns.rect[c].w = atLeast(columns.rect[c].w, unit * w);
+                taken += columns.rect[c].w;
+            }
+            return taken;
+        }
+
+        /// The automatic minimum width of growing child `c` of a row: its
+        /// min-content width, or its padding where it is a scroll container
+        /// (css-flexbox-1 §4.5).
+        fn growingMinimum(pass: Self, c: usize) Error!f32 {
+            const layout = &pass.columns.layout[c];
+            const is_scroller = layout.scroll != .none or (flexible and pass.columns.rareLayoutOf(c).context == .scroll_container);
+            return if (is_scroller) layout.padding.left + layout.padding.right else pass.minContent(c);
         }
 
         /// Shares what the children of plain row `n` run past its content
@@ -3018,7 +3089,10 @@ fn Pass(
             const mark = maxima.items.len;
             defer maxima.shrinkRetainingCapacity(mark);
             var each = items;
-            while (each.next()) |c| try pass.prepare(axis, c, inner, basis);
+            // Whether an item grows from nothing and keeps its content, as
+            // `automaticMinimum` leaves it.
+            var is_held = false;
+            while (each.next()) |c| try pass.prepare(axis, c, inner, basis, &is_held);
             // The pass going up noted whether any element of the tape has a limit
             // that is a size of content. A tape with none skips this, which keeps
             // `prepare`, `resolve` and `place` to one caller each, so LLVM inlines
@@ -3052,14 +3126,25 @@ fn Pass(
                     // line, unless it is the first of its own. The tolerance
                     // keeps a sum of fractions from pushing out a child that
                     // fits exactly.
-                    if (is_multi and count > 0 and added > inner + 1e-3) break;
+                    if (is_multi and count > 0 and added > inner + 1e-3) {
+                        if (axis == .vertical or !is_held) break;
+                        // The items may still fit once none keeps more than
+                        // its automatic minimum.
+                        try pass.loosenAll(items, inner);
+                        is_held = false;
+                        after = line;
+                        probe = line;
+                        count = 0;
+                        used = 0;
+                        continue;
+                    }
                     used = added;
                     count += 1;
                     after = probe;
                     if (is_multi) (comptime axis.other()).position(&columns.rect[c]).* = index;
                 }
                 if (count == 0) break;
-                if (has_maxima) pass.resolveCapped(axis, line, count, gap, inner, basis) else pass.resolve(axis, false, line, count, gap, inner, basis);
+                if (has_maxima) try pass.resolveCapped(axis, line, count, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, gap, inner, basis, is_held);
                 pass.place(axis, n, line, count, start, inner, basis);
                 line = after;
             }
@@ -3077,8 +3162,9 @@ fn Pass(
         /// Leaves the flex base size of child `c` in its position and its
         /// least main size in its extent, as CSS Flexible Box Layout
         /// section 9.2 step 3 and section 4.5 find them. `basis` is what a
-        /// percent margin of `c` is a fraction of.
-        fn prepare(pass: Self, comptime axis: Axis, c: usize, inner: f32, basis: ?f32) Error!void {
+        /// percent margin of `c` is a fraction of. Sets `is_held` where the
+        /// least size of `c` in a row is its content, which `loosen` lowers.
+        fn prepare(pass: Self, comptime axis: Axis, c: usize, inner: f32, basis: ?f32, is_held: *bool) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const layout = &columns.layout[c];
@@ -3095,7 +3181,10 @@ fn Pass(
                     .fit => if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) measured else try pass.fitBase(axis, c),
                     .fixed => |length| @max(length, 0) + extra,
                     .percent => |fraction| @max(fraction * inner + axis.offset(columns.lengthsOf(flexbox)), 0) + extra,
-                    .grow => 0,
+                    .grow => grown: {
+                        if (axis == .horizontal) is_held.* = true;
+                        break :grown 0;
+                    },
                     .min_content, .max_content => measured,
                     .fit_content => |limit| if (axis == .horizontal) try pass.fitContentWidth(c, limit, inner, inner - pass.margins(axis, c, basis)) else measured,
                 },
@@ -3222,11 +3311,11 @@ fn Pass(
         /// The least main size that a minimum of `auto` gives child `c`: the
         /// content-based minimum of CSS Flexible Box Layout section 4.5, the
         /// smaller of its specified size and its least content. A `grow`
-        /// size keeps the rule of rows and columns, that it is never smaller
-        /// than its content, and a scroll container has none, nor a box
-        /// that clips, as `overflow: hidden` makes one. It is found
-        /// only where it can matter: a child that shrinks, or that starts
-        /// from below its content.
+        /// size has its content here, which is its least height, and which
+        /// `loosen` lowers across a row that has less room. A scroll
+        /// container has none, nor a box that clips, as `overflow: hidden`
+        /// makes one. It is found only where it can matter: a child that
+        /// shrinks, or that starts from below its content.
         fn automaticMinimum(pass: Self, comptime axis: Axis, c: usize, inner: f32, base: f32, measured: f32) Error!f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
@@ -3340,7 +3429,10 @@ fn Pass(
                     .fit => |fit| @max(@min(padded, fit.max), fit.min),
                     .fixed => |length| @max(length, 0) + extra,
                     .percent => 0,
-                    .grow, .min_content => padded,
+                    // As the pass going up has it, the content of one that
+                    // scrolls across gives it no width.
+                    .grow => if (layout.scroll.isHorizontal()) padding else padded,
+                    .min_content => padded,
                     // The pass going up measured these at their width,
                     // which no room changes.
                     .max_content => columns.rect[i].w,
@@ -4026,8 +4118,53 @@ fn Pass(
         /// `resolve` for a line with an item whose maximum is a size of content,
         /// which reads what `prepare` measured of it. Out of line, so that the
         /// lines without one pay nothing for it.
-        noinline fn resolveCapped(pass: Self, comptime axis: Axis, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32) void {
-            pass.resolve(axis, true, first, count, gap, inner, basis);
+        noinline fn resolveCapped(pass: Self, comptime axis: Axis, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
+            return pass.resolve(axis, true, first, count, gap, inner, basis, is_held);
+        }
+
+        /// Lowers the least width of item `c` of a row, which `prepare` left
+        /// in its extent, from its content to its automatic minimum, where it
+        /// grows from nothing and declares no minimum of its own.
+        noinline fn loosen(pass: Self, c: usize, inner: f32) Error!void {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            const rect = &columns.rect[c];
+            if (columns.layout[c].width != .grow or pass.factor(.horizontal, c, true) == 0) return;
+            if (flexbox.flex.basis != .auto or flexbox.min_width != .auto or !(rect.w > 0)) return;
+            rect.w = @min(rect.w, try pass.growingMinimum(c), pass.mainMaximum(.horizontal, c, inner));
+        }
+
+        /// `loosen` for each of `items`.
+        noinline fn loosenAll(pass: Self, items: Items, inner: f32) Error!void {
+            var each = items;
+            while (each.next()) |c| try pass.loosen(c, inner);
+        }
+
+        /// Lowers the least widths of the `count` items of a line from
+        /// `first` as `loosen` does, where they take more than the `space`
+        /// between its gaps, and returns what the items then take. An item
+        /// that fits what the others leave it keeps its own, unless they
+        /// still do not fit.
+        noinline fn loosenLine(pass: Self, comptime with_maxima: bool, first: Items, count: u32, space: f32, inner: f32, basis: ?f32) Error!f32 {
+            var free = space;
+            var weight: f32 = 0;
+            var items = first;
+            for (0..count) |_| {
+                const c = items.next().?;
+                free -= pass.margins(.horizontal, c, basis);
+                if (pass.columns.layout[c].width == .grow) weight += pass.factor(.horizontal, c, true) else free -= pass.lineHypothetical(.horizontal, with_maxima, c, inner);
+            }
+            var unit = if (weight > 0) @max(free, 0) / weight else 0;
+            while (true) : (unit = 0) {
+                var sum: f32 = 0;
+                items = first;
+                for (0..count) |_| {
+                    const c = items.next().?;
+                    if (pass.columns.rect[c].w > unit * pass.factor(.horizontal, c, true) + wrap.tolerance) try pass.loosen(c, inner);
+                    sum += pass.lineHypothetical(.horizontal, with_maxima, c, inner) + pass.margins(.horizontal, c, basis);
+                }
+                if (sum <= space + wrap.tolerance or unit == 0) return sum;
+            }
         }
 
         /// `hypothetical` in `resolve`, which reads the maxima of sizes of
@@ -4083,8 +4220,10 @@ fn Pass(
         /// each in the child's position. While it runs, a child that is
         /// still flexible holds its base size in its position and its least
         /// size in its extent, and a frozen one holds its size in its
-        /// position and NaN in its extent.
-        fn resolve(pass: Self, comptime axis: Axis, comptime with_maxima: bool, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32) void {
+        /// position and NaN in its extent. `is_held` says that a growing item
+        /// of a row holds its content as its least width, which costs less
+        /// than its automatic minimum and does as well where all have room.
+        fn resolve(pass: Self, comptime axis: Axis, comptime with_maxima: bool, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
             const columns = pass.columns;
             const space = inner - gap * @as(f32, @floatFromInt(count - 1));
 
@@ -4094,6 +4233,10 @@ fn Pass(
             for (0..count) |_| {
                 const c = items.next().?;
                 sum += pass.lineHypothetical(axis, with_maxima, c, inner) + pass.margins(axis, c, basis);
+            }
+            if (axis == .horizontal and is_held and sum >= space) {
+                @branchHint(.unlikely);
+                sum = try pass.loosenLine(with_maxima, first, count, space, inner, basis);
             }
             const is_growing = sum < space;
 
@@ -4142,7 +4285,12 @@ fn Pass(
                     const rect = &columns.rect[c];
                     if (std.math.isNan(axis.extent(rect).*)) continue;
                     const target = pass.share(axis, c, is_growing, free, factors, scaled);
-                    violation += pass.clampMain(axis, with_maxima, c, inner, target) - target;
+                    const most = pass.clampMost(axis, with_maxima, c, inner, target);
+                    if (axis == .horizontal and is_held and rect.w > most) {
+                        @branchHint(.unlikely);
+                        try pass.loosen(c, inner);
+                    }
+                    violation += @max(most, axis.extent(rect).*) - target;
                 }
                 items = first;
                 for (0..count) |_| {
@@ -4172,9 +4320,12 @@ fn Pass(
         /// `target` between the least main size of flexible child `c` and its
         /// maximum.
         fn clampMain(pass: Self, comptime axis: Axis, comptime with_maxima: bool, c: usize, inner: f32, target: f32) f32 {
-            const least = axis.extent(&pass.columns.rect[c]).*;
-            const most = if (with_maxima) pass.cappedMaximum(axis, c, inner) else pass.mainMaximum(axis, c, inner);
-            return @max(@min(target, most), least);
+            return @max(pass.clampMost(axis, with_maxima, c, inner, target), axis.extent(&pass.columns.rect[c]).*);
+        }
+
+        /// `target`, or the maximum of child `c` where that is smaller.
+        fn clampMost(pass: Self, comptime axis: Axis, comptime with_maxima: bool, c: usize, inner: f32, target: f32) f32 {
+            return @min(target, if (with_maxima) pass.cappedMaximum(axis, c, inner) else pass.mainMaximum(axis, c, inner));
         }
 
         /// Places the `count` children of one line from `first` along the
@@ -5792,6 +5943,14 @@ fn contentExtent(comptime flexible: bool, comptime axis: Axis, columns: Columns,
     return result;
 }
 
+/// The weight by which a child of size `sizing` takes free space.
+fn growthOf(sizing: style.Sizing) f32 {
+    return switch (sizing) {
+        .grow => |weight| @max(weight, 0),
+        .fit, .fixed, .percent, .min_content, .max_content, .fit_content => 0,
+    };
+}
+
 /// `x`, or `least` where that is larger: `@max` for lengths, none of which
 /// is NaN. A comparison is one instruction, where `@max` of two variables
 /// also handles NaN, which took three more on every element that the
@@ -5817,9 +5976,10 @@ fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, 
 }
 
 /// Sizes and places the children of `n` along its direction, in a content
-/// box that starts at `start` and is `inner` long, and returns whether they
-/// run past its width, which `Pass.shrinkRow` then shares among those that
-/// fit their content. Down, they never call for it.
+/// box that starts at `start` and is `inner` long. Returns true where a
+/// growing child of a row has less of it than its content needs, or the
+/// children run past its width, which `Pass.squeezeRow` then shares out.
+/// Down, they never call for it.
 ///
 /// A child here has no rare layout record, so its size is no size of
 /// content: `style.Box.hasRareLayout`, `Style.nextRecords` of the cascade
@@ -5869,7 +6029,10 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
         unit = free / weight;
         // No child keeps its content when the largest fits the smallest
         // share, and then the sharing is plain.
-        if (largest_minimum > unit * smallest_weight) unit = shareUnit(axis, columns, n, free, unit);
+        if (largest_minimum > unit * smallest_weight) {
+            if (axis == .horizontal) return true;
+            unit = shareUnit(axis, columns, n, free, unit);
+        }
     } else switch (layout.align_main) {
         .start => {},
         .center => offset = free / 2,
@@ -5908,10 +6071,10 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
 }
 
 /// The length one unit of weight is worth once the growing children of `n`
-/// whose share would be smaller than their content have kept their content
+/// whose share would be smaller than their extent have kept their extent
 /// and left `free` to the others. `unit` is the length before any has.
 ///
-/// A child that keeps its content makes the unit smaller, so it never comes
+/// A child that keeps its extent makes the unit smaller, so it never comes
 /// back, and each round but the last takes at least one child out.
 fn shareUnit(comptime axis: Axis, columns: Columns, n: usize, free: f32, unit: f32) f32 {
     const end = columns.end[n];
@@ -8210,6 +8373,139 @@ test "an item that holds a paragraph, or is a text of a set width, shrinks no fu
         .{ .x = 0, .y = 0, .w = 40, .h = 30 },
         .{ .x = 40, .y = 0, .w = 40, .h = 30 },
     }, tape);
+}
+
+/// `Words` that count how often layout asks a leaf for its least width.
+const CountedWords = struct {
+    words: Words,
+    asked: *u32,
+
+    fn size(counted: CountedWords, node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size {
+        if (width == 0) counted.asked.* += 1;
+        return counted.words.size(node, width);
+    }
+};
+
+/// Lays `tape` out with `words` in its texts, once as declared and once with
+/// a record for every box, expects the same rectangles of both, and returns
+/// how often the one that asked more asked for a least width.
+fn runWords(tape: *Tape, words: []const f32) !u32 {
+    const gpa = std.testing.allocator;
+    const space: Space = .{ .width = 800, .height = 600 };
+    var asked: u32 = 0;
+    _ = try run(Allocator.Error, tape, space, CountedWords{ .words = .{ .widths = words }, .asked = &asked }, CountedWords.size);
+
+    var forced: Tape = .{ .nodes = try tape.nodes.clone(gpa) };
+    defer forced.deinit(gpa);
+    for (tape.rare_layouts.items) |*flexbox| try forced.appendRareLayout(gpa, flexbox.*, tape.lengthsOf(flexbox));
+    for (0..forced.nodes.len) |i| {
+        // A text that fits shrinks only while it has no record.
+        if (forced.nodes.items(.kind)[i] == .text) continue;
+        for (tape.rare_layouts.items) |flexbox| {
+            if (flexbox.node == i) break;
+        } else try forced.appendRareLayout(gpa, .{ .node = @intCast(i) }, null);
+    }
+    var forced_asked: u32 = 0;
+    _ = try run(Allocator.Error, &forced, space, CountedWords{ .words = .{ .widths = words }, .asked = &forced_asked }, CountedWords.size);
+    try std.testing.expectEqualSlices(geometry.Rect, tape.nodes.items(.rect), forced.nodes.items(.rect));
+    return @max(asked, forced_asked);
+}
+
+test "a growing column in a row is as narrow as the widest child of a row that wraps in it (css-flexbox-1 §4.5, §9.9.1)" {
+    for ([_]f32{ 300, 100 }, [_]f32{ 300, 130 }) |room, width| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = room } });
+        const column = try append(&tape, .box, root, .{ .width = .fill });
+        const row = try append(&tape, .box, column, .{ .direction = .row, .wrap = .wrap, .gap = 8, .line_gap = 8 });
+        for (0..3) |_| _ = try append(&tape, .box, row, fixed(130, 20));
+        _ = try runAsFlexbox(&tape, .{ .width = 800, .height = 600 });
+        try std.testing.expectEqual(width, tape.nodes.items(.rect)[1].w);
+        try std.testing.expectEqual(width, tape.nodes.items(.rect)[2].w);
+        try std.testing.expectEqual(@as(f32, if (room == 300) 48 else 76), tape.nodes.items(.rect)[1].h);
+    }
+}
+
+test "growing columns of a row share it by weight down to their longest words (css-flexbox-1 §4.5, §9.7)" {
+    // Each text is 100 wide on one row, and its longest word 40.
+    const words = &.{ 30, 40, 20 };
+    for ([_]struct { room: f32, weights: [2]f32, held: [2]f32, is_asked: bool }{
+        // Each has its content, and no least width is asked for.
+        .{ .room = 200, .weights = .{ 1, 1 }, .held = .{ 100, 100 }, .is_asked = false },
+        .{ .room = 300, .weights = .{ 1, 1 }, .held = .{ 150, 150 }, .is_asked = false },
+        // One has less than its content.
+        .{ .room = 200, .weights = .{ 1, 3 }, .held = .{ 50, 150 }, .is_asked = true },
+        // Its longest word is wider than its share.
+        .{ .room = 200, .weights = .{ 1, 9 }, .held = .{ 40, 160 }, .is_asked = true },
+        // It leaves the other less than that one's content.
+        .{ .room = 130, .weights = .{ 1, 5 }, .held = .{ 40, 90 }, .is_asked = true },
+        .{ .room = 70, .weights = .{ 1, 1 }, .held = .{ 40, 40 }, .is_asked = true },
+    }) |case| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = case.room } });
+        for (case.weights) |weight| {
+            const column = try append(&tape, .box, root, .{ .width = .{ .grow = weight } });
+            _ = try append(&tape, .text, column, .{});
+        }
+        try std.testing.expectEqual(case.is_asked, try runWords(&tape, words) > 0);
+        const rects = tape.nodes.items(.rect);
+        try std.testing.expectEqual(case.held, [2]f32{ rects[1].w, rects[3].w });
+        try std.testing.expectEqual(case.held[0], rects[3].x);
+    }
+}
+
+test "a growing column takes what a text that shrinks beside it leaves, down to its longest word (css-flexbox-1 §9.7)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 120 }, .gap = 10 });
+    const column = try append(&tape, .box, root, .{ .width = .fill });
+    _ = try append(&tape, .text, column, .{});
+    _ = try append(&tape, .text, root, .{});
+    _ = try runWords(&tape, &.{ 30, 40, 20 });
+    // The text gives up what the column's longest word and the gap lack.
+    try expectRects(&.{
+        .{ .w = 120, .h = 30 },
+        .{ .w = 40, .h = 30 },
+        .{ .w = 40, .h = 30 },
+        .{ .x = 50, .w = 70, .h = 20 },
+    }, tape);
+}
+
+test "a growing child of a row keeps the minimum it declares, and one that scrolls keeps its padding alone (css-flexbox-1 §4.5)" {
+    for ([_]style.Box{
+        .{ .width = .fill, .min_width = .{ .fixed = 90 } },
+        .{ .width = .fill, .min_width = .zero },
+        .{ .width = .fill, .scroll = .vertical, .padding = .all(4) },
+        .{ .width = .fill, .scroll = .horizontal, .padding = .all(4) },
+        .{ .width = .fill, .max_width = .{ .percent = 0.5 } },
+    }, [_]f32{ 90, 0, 8, 8, 30 }) |declared, width| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 60 } });
+        const column = try append(&tape, .box, root, declared);
+        _ = try append(&tape, .box, column, fixed(40, 10));
+        _ = try append(&tape, .box, root, fixed(60, 10));
+        _ = try runAsFlexbox(&tape, .{ .width = 800, .height = 600 });
+        try std.testing.expectEqual(width, tape.nodes.items(.rect)[1].w);
+        try std.testing.expectEqual(width, tape.nodes.items(.rect)[3].x);
+    }
+}
+
+test "a row that wraps breaks its lines by the least widths of its growing children (css-flexbox-1 §9.3)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 100 }, .wrap = .wrap });
+    for (0..3) |_| {
+        const column = try append(&tape, .box, root, .{ .width = .fill });
+        _ = try append(&tape, .text, column, .{});
+    }
+    _ = try runWords(&tape, &.{ 30, 40, 20 });
+    const rects = tape.nodes.items(.rect);
+    // Each is 100 wide on one row and 40 at the least, so two share a line.
+    try std.testing.expectEqual(geometry.Rect{ .w = 50, .h = 30 }, rects[1]);
+    try std.testing.expectEqual(geometry.Rect{ .x = 50, .w = 50, .h = 30 }, rects[3]);
+    try std.testing.expectEqual(geometry.Rect{ .y = 30, .w = 100, .h = 10 }, rects[5]);
 }
 
 /// A view that declares a row that wraps, with margins, an order and an
