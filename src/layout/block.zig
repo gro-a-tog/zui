@@ -566,6 +566,18 @@ test "a text of its own starts at the right of a block that reads from right to 
     }
 }
 
+test "a text of its own fills the room beside a float in a block that reads from right to left (CSS 2.2 §9.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .flow_root, .width = .{ .fixed = 300 } });
+    try built.tape.declareDirection(testing.allocator, @backingInt(root), .right_to_left);
+    _ = try built.box(root, .{ .float = .right, .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 } });
+    const line = try built.add(.text, root, .{});
+    _ = try built.layOut(1000);
+    try testing.expectEqual(0, built.rect(line).x);
+    try testing.expectEqual(280, built.rect(line).w);
+}
+
 test "minimums and maximums bound a block, and box_sizing counts its padding (CSS 2.2 10.4, 10.7)" {
     var built: Built = .{};
     defer built.deinit();

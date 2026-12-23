@@ -2492,7 +2492,7 @@ fn Pass(
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         if (!pass.isFloat(c)) {
                             var declared = try pass.declaredAcross(c, inner);
-                            if (is_reversed and columns.kind[c] == .text and declared.width == null) declared.width = try pass.ownTextWidth(c, inner);
+                            if (is_reversed and columns.kind[c] == .text and declared.width == null) declared.width = try pass.ownTextWidth(n, c, inner, floats);
                             const used = if (is_reversed) block.widthsReversed(inner, declared) else block.widths(inner, declared);
                             columns.rect[c].x = start + used.margin_left;
                             columns.rect[c].w = used.width;
@@ -2531,11 +2531,15 @@ fn Pass(
             }
         }
 
-        /// How wide `c` is in a block container `inner` wide that reads from
-        /// right to left, where it is a text of its own: its widest line,
+        /// How wide `c` is in block container `n`, `inner` wide, that reads
+        /// from right to left, where it is a text of its own: its widest line,
         /// which starts at the right (css-text-3 §6.1). Null for a paragraph,
-        /// which fills the container and aligns its own lines.
-        noinline fn ownTextWidth(pass: *const Self, c: usize, inner: f32) Error!?f32 {
+        /// which fills the container and aligns its own lines, and among
+        /// floats, whose room a text cuts and aligns its rows in.
+        noinline fn ownTextWidth(pass: *const Self, n: usize, c: usize, inner: f32, floats: *const css_float.Scratch) Error!?f32 {
+            var root = n;
+            while (root != 0 and pass.continuesContext(root)) root = pass.scratch.parents[root];
+            if (floats.roots.items[root]) return null;
             const blocks = &pass.scratch.block;
             blocks.is_paragraph_heard = false;
             const held = try leafSize(pass.context, @fromBackingInt(@intCast(c)), inner);
