@@ -248,6 +248,48 @@ test "the static position of a box among lines is before the forced break after 
     }
 }
 
+test "an absolute box takes the inline blocks of its lines wherever it stands in its view (CSS 2.2 §9.2.4)" {
+    const Page = struct {
+        pub const Props = struct { before: usize };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            for (0..props.before) |i| ui.close(ui.open(.{ .id = .index(i) }));
+            const p = ui.openParagraph(.{ .id = .named("lines"), .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            part(ui, "first", "part");
+            part(ui, "out", "out");
+            part(ui, "last", "part");
+        }
+
+        fn part(ui: *Ui, comptime name: []const u8, comptime class: []const u8) void {
+            const node = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{class}) });
+            defer ui.close(node);
+            // Not a leaf, which another function places.
+            ui.close(ui.open(.{}));
+        }
+    };
+    const sheet =
+        \\.root { display: block; position: relative; width: 100px; height: 100px }
+        \\.lines { position: absolute; top: 10px; left: 10px; font-size: 10px; line-height: 20px }
+        \\.part, .out { display: inline-block; width: 8px; height: 8px }
+        \\.out { position: absolute; top: 4px; left: 40px }
+        \\
+    ;
+    for (0..8) |before| {
+        errdefer std.log.err("after {d} boxes", .{before});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .before = before }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(16, examples.rect(&window, .named("lines")).w);
+        inline for (.{ "first", "last", "out" }, .{ 10, 18, 50 }) |name, x| {
+            const rect = examples.rect(&window, .named(name));
+            try testing.expectEqual(.{ x, 8, 8 }, .{ rect.x, rect.w, rect.h });
+        }
+    }
+}
+
 test "`margin-trim` cuts the margins that adjoin the edges of a block container, and those that collapse with them (css-box-4 §margin-trim)" {
     const root = comptime box("root", &.{
         box("trims", &.{
