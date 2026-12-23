@@ -672,7 +672,7 @@ const Columns = struct {
     /// along `axis`, as `clampLimitsOf` puts it. Most boxes declare
     /// neither, and those look for no lengths.
     fn clampLimits(columns: Columns, comptime axis: Axis, flexbox: *const Tape.RareLayout, extra: f32, basis: ?f32, value: f32) f32 {
-        if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return @max(@min(value, std.math.inf(f32)), 0);
+        if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return atLeast(value, 0);
         return clampLimitsOf(axis, flexbox, columns.lengthsOf(flexbox), extra, basis, value);
     }
 
@@ -3108,10 +3108,14 @@ fn Pass(
                 pass.prepareRatios(axis, n, items, inner, basis);
             }
             if (axis == .vertical) pass.markDefiniteItems(n, items);
-            const has_maxima = maxima.items.len != mark;
 
             const is_multi = flexbox.wrap != .nowrap;
             const gap = pass.mainGap(n, inner);
+            const is_rare = maxima.items.len != mark or is_held;
+            if (axis == .horizontal and is_held and is_multi) {
+                @branchHint(.unlikely);
+                is_held = !try pass.loosenLines(items, gap, inner, basis);
+            }
             var line = items;
             var index: f32 = 0;
             while (true) : (index += 1) {
@@ -3126,25 +3130,14 @@ fn Pass(
                     // line, unless it is the first of its own. The tolerance
                     // keeps a sum of fractions from pushing out a child that
                     // fits exactly.
-                    if (is_multi and count > 0 and added > inner + 1e-3) {
-                        if (axis == .vertical or !is_held) break;
-                        // The items may still fit once none keeps more than
-                        // its automatic minimum.
-                        try pass.loosenAll(items, inner);
-                        is_held = false;
-                        after = line;
-                        probe = line;
-                        count = 0;
-                        used = 0;
-                        continue;
-                    }
+                    if (is_multi and count > 0 and added > inner + 1e-3) break;
                     used = added;
                     count += 1;
                     after = probe;
                     if (is_multi) (comptime axis.other()).position(&columns.rect[c]).* = index;
                 }
                 if (count == 0) break;
-                if (has_maxima) try pass.resolveCapped(axis, line, count, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, gap, inner, basis, is_held);
+                if (is_rare) try pass.resolveRare(axis, line, count, used, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, used, gap, inner, basis, false);
                 pass.place(axis, n, line, count, start, inner, basis);
                 line = after;
             }
@@ -4116,10 +4109,11 @@ fn Pass(
         }
 
         /// `resolve` for a line with an item whose maximum is a size of content,
-        /// which reads what `prepare` measured of it. Out of line, so that the
+        /// which reads what `prepare` measured of it, or in a row with one that
+        /// `is_held`, which it lowers with `loosen`. Out of line, so that the
         /// lines without one pay nothing for it.
-        noinline fn resolveCapped(pass: Self, comptime axis: Axis, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
-            return pass.resolve(axis, true, first, count, gap, inner, basis, is_held);
+        noinline fn resolveRare(pass: Self, comptime axis: Axis, first: Items, count: u32, used: f32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
+            return pass.resolve(axis, true, first, count, used, gap, inner, basis, is_held);
         }
 
         /// Lowers the least width of item `c` of a row, which `prepare` left
@@ -4134,10 +4128,20 @@ fn Pass(
             rect.w = @min(rect.w, try pass.growingMinimum(c), pass.mainMaximum(.horizontal, c, inner));
         }
 
-        /// `loosen` for each of `items`.
-        noinline fn loosenAll(pass: Self, items: Items, inner: f32) Error!void {
+        /// `loosen` for each of `items`, where they would take more than one
+        /// line, since they may still fit once none keeps more than its
+        /// automatic minimum. Returns whether they would.
+        noinline fn loosenLines(pass: Self, items: Items, gap: f32, inner: f32, basis: ?f32) Error!bool {
+            var used: f32 = 0;
+            var probe = items;
+            while (probe.next()) |c| {
+                used += pass.hypothetical(.horizontal, c, inner) + pass.margins(.horizontal, c, basis);
+                if (used > inner + 1e-3) break;
+                used += gap;
+            } else return false;
             var each = items;
             while (each.next()) |c| try pass.loosen(c, inner);
+            return true;
         }
 
         /// Lowers the least widths of the `count` items of a line from
@@ -4145,14 +4149,14 @@ fn Pass(
         /// between its gaps, and returns what the items then take. An item
         /// that fits what the others leave it keeps its own, unless they
         /// still do not fit.
-        noinline fn loosenLine(pass: Self, comptime with_maxima: bool, first: Items, count: u32, space: f32, inner: f32, basis: ?f32) Error!f32 {
+        noinline fn loosenLine(pass: Self, first: Items, count: u32, space: f32, inner: f32, basis: ?f32) Error!f32 {
             var free = space;
             var weight: f32 = 0;
             var items = first;
             for (0..count) |_| {
                 const c = items.next().?;
                 free -= pass.margins(.horizontal, c, basis);
-                if (pass.columns.layout[c].width == .grow) weight += pass.factor(.horizontal, c, true) else free -= pass.lineHypothetical(.horizontal, with_maxima, c, inner);
+                if (pass.columns.layout[c].width == .grow) weight += pass.factor(.horizontal, c, true) else free -= pass.lineHypothetical(.horizontal, true, c, inner);
             }
             var unit = if (weight > 0) @max(free, 0) / weight else 0;
             while (true) : (unit = 0) {
@@ -4161,7 +4165,7 @@ fn Pass(
                 for (0..count) |_| {
                     const c = items.next().?;
                     if (pass.columns.rect[c].w > unit * pass.factor(.horizontal, c, true) + wrap.tolerance) try pass.loosen(c, inner);
-                    sum += pass.lineHypothetical(.horizontal, with_maxima, c, inner) + pass.margins(.horizontal, c, basis);
+                    sum += pass.lineHypothetical(.horizontal, true, c, inner) + pass.margins(.horizontal, c, basis);
                 }
                 if (sum <= space + wrap.tolerance or unit == 0) return sum;
             }
@@ -4220,25 +4224,26 @@ fn Pass(
         /// each in the child's position. While it runs, a child that is
         /// still flexible holds its base size in its position and its least
         /// size in its extent, and a frozen one holds its size in its
-        /// position and NaN in its extent. `is_held` says that a growing item
-        /// of a row holds its content as its least width, which costs less
-        /// than its automatic minimum and does as well where all have room.
-        fn resolve(pass: Self, comptime axis: Axis, comptime with_maxima: bool, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
+        /// position and NaN in its extent. `used` is what the children and
+        /// their gaps take before they flex, where none has a maximum that
+        /// is a size of content. `is_held` says that a growing item of a row
+        /// holds its content as its least width, which costs less than its
+        /// automatic minimum and does as well where all have room.
+        fn resolve(pass: Self, comptime axis: Axis, comptime is_rare: bool, first: Items, count: u32, used: f32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
             const columns = pass.columns;
             const space = inner - gap * @as(f32, @floatFromInt(count - 1));
 
             // Step 1: grow when the hypothetical sizes leave room.
-            var sum: f32 = 0;
             var items = first;
-            for (0..count) |_| {
-                const c = items.next().?;
-                sum += pass.lineHypothetical(axis, with_maxima, c, inner) + pass.margins(axis, c, basis);
-            }
-            if (axis == .horizontal and is_held and sum >= space) {
-                @branchHint(.unlikely);
-                sum = try pass.loosenLine(with_maxima, first, count, space, inner, basis);
-            }
-            const is_growing = sum < space;
+            const is_growing = if (is_rare) growing: {
+                var sum: f32 = 0;
+                for (0..count) |_| {
+                    const c = items.next().?;
+                    sum += pass.lineHypothetical(axis, true, c, inner) + pass.margins(axis, c, basis);
+                }
+                if (axis == .horizontal and is_held and sum >= space) sum = try pass.loosenLine(first, count, space, inner, basis);
+                break :growing sum < space;
+            } else used < inner;
 
             // Steps 2 and 3: freeze what does not flex this way.
             var initial = space;
@@ -4247,7 +4252,7 @@ fn Pass(
                 const c = items.next().?;
                 const rect = &columns.rect[c];
                 const base = axis.position(rect).*;
-                const target = pass.lineHypothetical(axis, with_maxima, c, inner);
+                const target = pass.lineHypothetical(axis, is_rare, c, inner);
                 const flex = pass.factor(axis, c, is_growing);
                 if (flex == 0 or (is_growing and base > target) or (!is_growing and base < target)) {
                     axis.position(rect).* = target;
@@ -4285,12 +4290,8 @@ fn Pass(
                     const rect = &columns.rect[c];
                     if (std.math.isNan(axis.extent(rect).*)) continue;
                     const target = pass.share(axis, c, is_growing, free, factors, scaled);
-                    const most = pass.clampMost(axis, with_maxima, c, inner, target);
-                    if (axis == .horizontal and is_held and rect.w > most) {
-                        @branchHint(.unlikely);
-                        try pass.loosen(c, inner);
-                    }
-                    violation += @max(most, axis.extent(rect).*) - target;
+                    if (is_rare and axis == .horizontal and is_held and rect.w > pass.clampMost(axis, true, c, inner, target)) try pass.loosen(c, inner);
+                    violation += pass.clampMain(axis, is_rare, c, inner, target) - target;
                 }
                 items = first;
                 for (0..count) |_| {
@@ -4298,7 +4299,7 @@ fn Pass(
                     const rect = &columns.rect[c];
                     if (std.math.isNan(axis.extent(rect).*)) continue;
                     const target = pass.share(axis, c, is_growing, free, factors, scaled);
-                    const clamped = pass.clampMain(axis, with_maxima, c, inner, target);
+                    const clamped = pass.clampMain(axis, is_rare, c, inner, target);
                     if (violation == 0 or (violation > 0 and clamped > target) or (violation < 0 and clamped < target)) {
                         axis.position(rect).* = clamped;
                         axis.extent(rect).* = std.math.nan(f32);
