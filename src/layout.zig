@@ -746,6 +746,13 @@ const Columns = struct {
         return record == null or record.?.template == null;
     }
 
+    /// Whether a percent width of element `n` counts as `auto` while the
+    /// width around it is still being found (css-sizing-3 §5.2.1). A box
+    /// whose `display` is zui's own default adds nothing there.
+    fn isPercentAuto(columns: Columns, n: usize) bool {
+        return columns.rareLayoutOf(n).display != .flex;
+    }
+
     /// How child `c` aligns across the direction of `n`.
     fn alignOf(columns: Columns, n: usize, c: usize) style.AlignCross {
         return switch (columns.rareLayoutOf(c).align_self) {
@@ -1203,8 +1210,8 @@ fn Pass(
         /// which hold whole subtrees. It leaves in each `rect` the extent
         /// the element's own rule gives it before its parent has a say: the
         /// whole of it for `fit` and `fixed`, the least it can be for
-        /// `grow`, and nothing for `percent`, between its minimum and its
-        /// maximum. Returns the content and padding of the element at
+        /// `grow`, and nothing for `percent` but where `isPercentAuto` says
+        /// so, between its minimum and its maximum. Returns the content and padding of the element at
         /// `begin`. `context` is the one `pass` holds, handed over as `run`
         /// received it, which calls a leaf with it and copies nothing.
         fn measure(pass: Self, comptime axis: Axis, begin: usize, end: usize, context: Context) Error!f32 {
@@ -1242,13 +1249,13 @@ fn Pass(
                     // content.
                     .grow => if (axis.scrolls(layout.scroll)) padding else padded,
                     .fixed => |length| @max(length, 0),
-                    .percent => 0,
+                    .percent => if (axis == .horizontal and has_flexbox and columns.isPercentAuto(i)) padded else 0,
                     // Only an element with a rare layout record sizes to its
                     // content so.
                     .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
                 };
                 axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, extent, padded) else extent;
-                if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, if (axis == .horizontal and layout.width == .percent) pass.percentTableWidth(i, padded) else axis.extent(rect).*);
+                if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, if (axis == .horizontal and pass.isEndlessTable(i)) css_table.endless else axis.extent(rect).*);
             }
             // What a root that grows or is a percent takes where the space
             // has no bound.
@@ -1281,7 +1288,8 @@ fn Pass(
                     // of content, and passes of rows and columns lay out
                     // none, so that their switch tests one tag.
                     .min_content, .max_content, .fit_content => if (flexible) (try leafSize(context, node, null)).w else unreachable,
-                    .grow, .fixed, .percent => 0,
+                    .percent => if (flexible and pass.columns.isPercentAuto(i)) (try leafSize(context, node, null)).w else 0,
+                    .grow, .fixed => 0,
                 },
                 .vertical => (try leafSize(
                     context,
@@ -3403,7 +3411,7 @@ fn Pass(
                     },
                     .text => switch (layout.width) {
                         .fit, .min_content, .max_content, .fit_content => (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w,
-                        .grow, .fixed, .percent => if (flexible and pass.hasWordFloor(i, c)) (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w else 0,
+                        .grow, .fixed, .percent => if (flexible and ((layout.width == .percent and columns.isPercentAuto(i)) or pass.hasWordFloor(i, c))) (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w else 0,
                     },
                     .slot => switch (layout.width) {
                         .fit, .min_content, .max_content, .fit_content => @max(columns.rect[i].w - padding, 0),
@@ -3416,7 +3424,7 @@ fn Pass(
                 const own = switch (layout.width) {
                     .fit => |fit| @max(@min(padded, fit.max), fit.min),
                     .fixed => |length| @max(length, 0) + extra,
-                    .percent => 0,
+                    .percent => if (flexible and columns.isPercentAuto(i)) padded else 0,
                     .grow, .min_content => padded,
                     // The pass going up measured these at their width,
                     // which no room changes.
@@ -3827,13 +3835,11 @@ fn Pass(
             };
         }
 
-        /// What table `i`, whose width is a percentage, takes of a box that
-        /// shrinks to fit it, with its columns `largest` wide: the
-        /// percentage counts as `auto` there (css-sizing-3 §5.2.1), and a
-        /// table of fixed layout then fills the room that box has, in every
+        /// Whether table `i` fills the room of a box that shrinks to fit it,
+        /// as one of fixed layout whose width is a percentage does in every
         /// browser.
-        fn percentTableWidth(pass: Self, i: usize, largest: f32) f32 {
-            return if (pass.tables.?.tableOf(i).options.layout == .fixed) css_table.endless else largest;
+        fn isEndlessTable(pass: Self, i: usize) bool {
+            return pass.columns.layout[i].width == .percent and pass.tables.?.tableOf(i).options.layout == .fixed;
         }
 
         /// Holds a table among blocks to its least width, and gives one with

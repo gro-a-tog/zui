@@ -3583,6 +3583,46 @@ test "a percent width of a table counts as auto in a box that shrinks to fit it 
     try testing.expectEqual(300, (try driver.find(.{ .id = .named("fixed") })).rect.w);
 }
 
+/// Two tables of a cell that holds "ab cd" in a block of a percent width, half
+/// of the cell's in the second, and an empty cell beside it.
+const PercentInCell = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PercentInCell, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill });
+        defer ui.close(root);
+        inline for (.{ "whole", "half" }, .{ 1, 0.5 }) |name, share| {
+            const table = ui.open(.{ .display = .table });
+            defer ui.close(table);
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            {
+                const cell = ui.open(.{ .id = .named(name), .display = .table_cell });
+                defer ui.close(cell);
+                const block = ui.openParagraph(.{ .id = .named(name ++ " block"), .display = .block, .width = .{ .percent = share } }, .{});
+                defer ui.closeParagraph(block);
+                ui.write("ab cd", .{});
+            }
+            ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 10 } }));
+        }
+    }
+};
+
+test "a block of a percent width counts in the width of its cell as an auto one does (css-sizing-3 §5.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(PercentInCell, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    const whole = (try driver.find(.{ .id = .named("whole") })).rect;
+    const block = (try driver.find(.{ .id = .named("whole block") })).rect;
+    try testing.expectEqual(whole.w, block.w);
+    const half = (try driver.find(.{ .id = .named("half") })).rect;
+    const narrow = (try driver.find(.{ .id = .named("half block") })).rect;
+    try testing.expectEqual(whole.w, half.w);
+    try testing.expectApproxEqAbs(whole.w / 2, narrow.w, 1);
+    // Its text takes one line in the first and two in the second.
+    try testing.expectEqual(whole.h * 2, half.h);
+}
+
 /// A table whose column and group of columns hold text, and one whose column
 /// is a paragraph.
 const TextInColumns = struct {
