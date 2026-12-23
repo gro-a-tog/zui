@@ -1544,7 +1544,7 @@ pub const Lines = struct {
             const left = if (starts)
                 penAt(content, line, box.first, box.start_x) + box.margin_left - advancesIn(content, end, box.first)
             else
-                penAt(content, line, line.first, glyphs[line.first].x);
+                penAt(content, line, line.first, if (line.first < glyphs.len) glyphs[line.first].x else line.x);
             const right = if (ends)
                 penAt(content, line, box.end, box.end_x) - box.margin_right - advancesIn(content, end, box.end)
             else
@@ -3546,6 +3546,16 @@ pub fn isAtomic(tape: *const Tape, n: u32) bool {
     return tape.nodes.items(.kind)[n] == .box and levelOf(tape, n) == .atomic;
 }
 
+/// `isAtomic` for a tape being laid out, which may be a part of another tape. A
+/// box out of flow makes no box on a part, and the positions of the layout
+/// scratch it shares are those of the elements of the whole tape.
+pub fn isAtomicOnPart(tape: *const Tape, n: u32) bool {
+    if (tape.nodes.items(.kind)[n] != .box) return false;
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    return rare_layouts[found].display.isAtomicInline() and rare_layouts[found].float == .none;
+}
+
 /// What box `n` of `tape`, which a paragraph holds, is on its lines.
 pub fn levelOf(tape: *const Tape, n: u32) enum {
     /// An inline box.
@@ -4610,6 +4620,46 @@ test "a box out of flow among a paragraph's runs takes no room on its lines, and
     try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 8, .h = 12 }, glyphs[2]);
     try testing.expectEqual(Rect{ .x = 8, .y = 40, .w = 8, .h = 12 }, glyphs[4]);
     try testing.expectEqual(Rect{ .x = 8, .y = 56, .w = 8, .h = 12 }, glyphs[6]);
+}
+
+fn declareAtomicsInOut(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const placed = ui.openParagraph(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 40 }, .left = .{ .fixed = 8 } }, .width = .{ .fixed = 80 } }, .{});
+    for ([_]f32{ 8, 16, 24 }) |width| ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = width }, .height = .{ .fixed = 8 }, .background = blue }));
+    ui.closeParagraph(placed);
+}
+
+test "each atomic inline of a box out of flow is sized, whatever its place in the box (CSS 2.2 §9.2.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareAtomicsInOut), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The third is the fifth element of the box, as the box is of the page.
+    try testing.expectEqual(Rect{ .x = 8, .y = 44, .w = 8, .h = 8 }, rects[6]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 44, .w = 16, .h = 8 }, rects[7]);
+    try testing.expectEqual(Rect{ .x = 32, .y = 44, .w = 24, .h = 8 }, rects[8]);
+}
+
+fn declareEmptyEnd(ui: *Ui, _: TestProps) void {
+    const around = ui.open(.{ .background = blue });
+    ui.write("a\n", .{});
+    const inner = ui.open(.{});
+    ui.write("\n", .{});
+    ui.close(inner);
+    ui.close(around);
+}
+
+test "an inline box goes on over a last line that holds no glyph" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareEmptyEnd), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const paragraphs = window.core.views.items(.tape)[0].paragraphScratch().?;
+    const fragments = paragraphs.kept.items[0].lines.fragments.items;
+    // The paragraph has three lines, and the last holds no glyph.
+    for (fragments[fragments.len - 2 ..], [_]u32{ 1, 2 }) |fragment, box| {
+        try testing.expectEqual(box, fragment.box);
+        try testing.expectEqual(Rect{ .x = 0, .y = 32, .w = 0, .h = 16 }, fragment.rect);
+    }
 }
 
 fn declareStaticOuts(ui: *Ui, _: TestProps) void {
