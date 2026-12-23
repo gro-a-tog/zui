@@ -2119,13 +2119,13 @@ fn prepareTables(tape: *Tape, scale: f32) Allocator.Error!bool {
     return tables.preparePaint(tape, scale);
 }
 
-/// How many records element `n` of `tape` paints its background with, when
-/// it is a part of a table that paints it under each cell it holds, or
-/// null for any other element.
+/// How many records element `n` of `tape` paints its background color with,
+/// when it is a table or a part of one that paints a substitute, or null for
+/// any other element.
 pub fn tablePieces(tape: *const Tape, n: u32) ?u32 {
     const tables = substitutesOf(tape) orelse return null;
     const substitute = tables.substituteOf(n) orelse return null;
-    return if (substitute.kind == .cells) substitute.backgroundCount() else null;
+    return substitute.backgroundCount();
 }
 
 /// What the elements of the tables of `tape` paint in place of what they
@@ -2172,7 +2172,7 @@ fn paintSubstitute(
     has_look: bool,
     room: usize,
 ) Allocator.Error!?Rect {
-    const borders = tables.segments.items[substitute.first..substitute.end];
+    const borders = tables.bordersAfter(substitute);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + substitute.backgroundCount() + borders.len + room);
     var drawn: ?Rect = null;
     switch (substitute.kind) {
@@ -2194,6 +2194,114 @@ fn paintSubstitute(
         segment.records.appendAssumeCapacity(collapsedBorder(border));
         drawn = if (drawn) |inside| hull(inside, border.rect) else border.rect;
     }
+    return drawn;
+}
+
+/// `paintSubstitute` for element `n` of `tape`, a table or a part of one with
+/// `decor`, whose shadows, background images and outline it paints too. A
+/// row, a group of rows, a column or a group of columns places its images in
+/// its own rectangle and shows them under each cell it holds (CSS 2.2
+/// §17.5.1), and one of the last two has no outline. A shadow goes around a
+/// row or a table and around no part of a table whose borders collapse
+/// (css-backgrounds-3 §box-shadow).
+noinline fn paintSubstituteDecor(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    n: usize,
+    substitute: *const css_table.Substitute,
+    decor: Tape.Decor,
+    has_look: bool,
+    room: usize,
+) @TypeOf(system.*).Error!?Rect {
+    const tables = substitutesOf(tape).?;
+    var look = tape.nodes.items(.paint)[n];
+    if (substitute.kind == .hidden) return paintSubstitute(gpa, segment, tables, substitute, look, has_look, room);
+    var bare = decor;
+    bare.effect.border_styles = .solid;
+    bare.effect.border_colors = null;
+    var images: style.Images = undefined;
+    if (decor.effect.images) |own| {
+        images = own.*;
+        images.border = null;
+        bare.effect.images = &images;
+    }
+    if (substitute.part == .column or (substitute.is_collapsed and substitute.part != .table)) {
+        bare.shadow = null;
+        bare.effect.more_shadows_len = 0;
+    }
+    if (substitute.part == .column) bare.effect.outline = null;
+    look.border_color = .transparent;
+    var drawn: ?Rect = null;
+    if (substitute.kind == .background) {
+        look.border_widths = substitute.halves;
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
+        drawn = if (hasOwnEffect(bare.effect))
+            try appendEffect(scene, gpa, system, frame, tape, segment, index, n, substitute.rect, look, tape.nodes.items(.layout)[n].padding, bare, has_look)
+        else
+            appendDecorated(&segment.records, substitute.rect, look, bare.shadow, bare.gradient, has_look);
+        const borders = tables.bordersAfter(substitute);
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + borders.len + room);
+        for (borders) |border| {
+            segment.records.appendAssumeCapacity(collapsedBorder(border));
+            drawn = if (drawn) |inside| hull(inside, border.rect) else border.rect;
+        }
+        return drawn;
+    }
+    look.border_widths = .{};
+    const rect = substitute.rect;
+    const more = bare.effect.moreShadows();
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + more.len + 1);
+    var at = more.len;
+    while (at > 0) {
+        at -= 1;
+        if (more[at].inset) continue;
+        const shadow_rect = appendShadow(&segment.records, rect, look, more[at], true);
+        drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
+    }
+    if (bare.shadow) |cast| if (!cast.inset) {
+        const shadow_rect = appendShadow(&segment.records, rect, look, cast, false);
+        drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
+    };
+    if (try paintSubstitute(gpa, segment, tables, substitute, look, has_look, 0)) |under| {
+        drawn = if (drawn) |inside| hull(inside, under) else under;
+    }
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
+    for (tables.pieces.items[substitute.first_piece..substitute.end_piece]) |piece| {
+        if (bare.gradient) |gradient| {
+            const stops: [2]style.Stop = .{ .{ .color = gradient.from }, .{ .color = gradient.to } };
+            const layer: style.Background = .{ .image = .{ .linear = .{ .angle = gradient.angle, .stops = &stops } } };
+            _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
+        }
+        var layer = bare.effect.backgrounds.len;
+        while (layer > 0) {
+            layer -= 1;
+            _ = try layers.appendPlaced(gpa, &segment.records, pictures, bare.effect.backgrounds[layer], rect, piece, .{});
+        }
+        drawn = if (drawn) |inside| hull(inside, piece) else piece;
+    }
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + room);
+    if (bare.effect.outline) |outline| if (appendOutline(&segment.records, rect, look, outline)) |outer| {
+        drawn = if (drawn) |inside| hull(inside, outer) else outer;
+    };
+    return drawn;
+}
+
+/// Appends the collapsed borders of the table of element `n`, faded by
+/// `alpha`, and returns a rectangle that holds them, or null for none.
+noinline fn paintBorders(gpa: Allocator, tape: *const Tape, segment: *Segment, n: u32, alpha: f32) Allocator.Error!?Rect {
+    const borders = (substitutesOf(tape) orelse return null).bordersOf(n) orelse return null;
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + borders.len);
+    var drawn: ?Rect = null;
+    for (borders) |border| {
+        segment.records.appendAssumeCapacity(collapsedBorder(border).faded(alpha));
+        drawn = if (drawn) |inside| hull(inside, border.rect) else border.rect;
+    }
+    try reserveAll(gpa, tape, segment);
     return drawn;
 }
 
@@ -2358,6 +2466,7 @@ fn paintStacked(
         }
         const drawn: ?Rect = switch (step.kind) {
             .own => try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
+            .borders => try paintBorders(gpa, tape, out, step.index, step.alpha),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
                 const rect = if (curves) try openCurvedClip(scene, gpa, tape, out, clip) else openClip(scene, tape, out, clip);
@@ -2723,7 +2832,7 @@ const StackedGroup = struct {
         const node = tape.decors.items[group.decor].node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own => step.index,
+            .own, .borders => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
@@ -2786,6 +2895,7 @@ fn paintHeldStep(
             _ = try paintOwn(scene, gpa, system, frame, tape, held, segments, step.index, step.alpha);
             forgetHeld(tape, step.index);
         },
+        .borders => _ = try paintBorders(gpa, tape, held, step.index, step.alpha),
         .open => {
             const clip = scratch.clip_of.items[step.index];
             const rect = measureClip(scene, tape, clip);
@@ -2873,8 +2983,11 @@ fn paintOwn(
     var drawn: ?Rect = null;
     const substitute = if (substitutesOf(tape)) |tables| tables.substituteOf(n) else null;
     if (substitute != null and (tape.decorOf(n) == null or !tape.decors.items[tape.decorOf(n).?].isGroup())) {
-        if (tape.decorOf(n)) |found| tape.decors.items[found].alpha = alpha;
-        drawn = try paintSubstitute(gpa, segment, substitutesOf(tape).?, substitute.?, nodes.items(.paint)[n], has_look, nodes.len + tape.decors.items.len);
+        if (tape.decorOf(n)) |found| {
+            tape.decors.items[found].alpha = alpha;
+            drawn = try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, 0, n, substitute.?, tape.decors.items[found], has_look, 0);
+            try reserveAll(gpa, tape, segment);
+        } else drawn = try paintSubstitute(gpa, segment, substitutesOf(tape).?, substitute.?, nodes.items(.paint)[n], has_look, nodes.len + tape.decors.items.len);
     } else if (tape.decorOf(n)) |found| {
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
@@ -3116,7 +3229,7 @@ fn paintTape(
             .decor => if (decorated) {
                 const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
                 const drawn = if (substitute) |found|
-                    try paintSubstitute(gpa, segment, substitutes.tables, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
+                    try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, index, run.start, found, tape.decors.items[run.decor], run.has_look, nodes.len - run.start + tape.decors.items.len)
                 else
                     try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
                 if (drawn) |rect| {
@@ -3440,27 +3553,34 @@ fn appendEffect(
     }
     if (looked) |found| try segment.effect_looks.append(gpa, found);
     if (effect.outline) |outline| {
-        if (outline.width > 0 and !outline.style.isNone() and outline.color.a != 0) {
-            // css-ui-4 §outline-props: the outline follows the border box's
-            // corners, out by its offset.
-            const grow = outline.offset + outline.width;
-            const outer: Rect = .{ .x = rect.x - grow, .y = rect.y - grow, .w = @max(rect.w + 2 * grow, 0), .h = @max(rect.h + 2 * grow, 0) };
-            const r = look.radius;
-            records.appendAssumeCapacity(.styledQuad(.{
-                .rect = outer,
-                .border_color = outline.color,
-                .border_widths = .all(outline.width),
-                .corner_radii = .{
-                    .top_left = grownRadius(r.top_left, grow),
-                    .top_right = grownRadius(r.top_right, grow),
-                    .bottom_right = grownRadius(r.bottom_right, grow),
-                    .bottom_left = grownRadius(r.bottom_left, grow),
-                },
-            }, .all(outline.style)));
+        if (appendOutline(records, rect, look, outline)) |outer| {
             drawn = if (drawn) |inside| hull(inside, outer) else outer;
         }
     }
     return drawn;
+}
+
+/// Appends `outline` around `rect` to `out`, which has room for one record,
+/// and returns the rectangle it fills, or null for one that shows nothing. It
+/// follows the corners of the border box, out by its offset (css-ui-4
+/// §outline-props).
+fn appendOutline(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, outline: style.Outline) ?Rect {
+    if (!(outline.width > 0) or outline.style.isNone() or outline.color.a == 0) return null;
+    const grow = outline.offset + outline.width;
+    const outer: Rect = .{ .x = rect.x - grow, .y = rect.y - grow, .w = @max(rect.w + 2 * grow, 0), .h = @max(rect.h + 2 * grow, 0) };
+    const r = look.radius;
+    out.appendAssumeCapacity(.styledQuad(.{
+        .rect = outer,
+        .border_color = outline.color,
+        .border_widths = .all(outline.width),
+        .corner_radii = .{
+            .top_left = grownRadius(r.top_left, grow),
+            .top_right = grownRadius(r.top_right, grow),
+            .bottom_right = grownRadius(r.bottom_right, grow),
+            .bottom_left = grownRadius(r.bottom_left, grow),
+        },
+    }, .all(outline.style)));
+    return outer;
 }
 
 /// How paint draws an element's background layers, which one walk of them

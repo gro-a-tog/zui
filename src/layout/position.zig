@@ -1729,6 +1729,9 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
+        /// Paint the collapsed borders of the table of element `index`, faded by
+        /// `alpha`.
+        borders,
         /// Close the innermost run open.
         close,
         /// Open the run of an anchored element, which src/scene.zig
@@ -2436,7 +2439,8 @@ const Planner = struct {
 
     /// Step 4 inside block container or table `n`: the backgrounds of its
     /// blocks in flow and of those inside them, in tree order, which sets the
-    /// floats among them aside, and those among the runs of its paragraphs.
+    /// floats among them aside, and those among the runs of its paragraphs. The
+    /// collapsed borders of a table go over the backgrounds in it.
     fn blockBackgrounds(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const scratch = planner.scratch;
@@ -2462,6 +2466,10 @@ const Planner = struct {
                 try planner.blockBackgrounds(c, alpha);
             }
         }
+        const tables = tape.layout_scratch.?.tables orelse return;
+        if (tables.bordersOf(n) == null) return;
+        tables.has_border_steps = true;
+        try scratch.steps.append(scratch.gpa, .{ .kind = .borders, .index = n, .alpha = alpha });
     }
 
     /// Sets aside the floats among the runs of paragraph `n`.
@@ -2558,12 +2566,14 @@ fn isParagraphBox(tape: *const Tape, n: u32) bool {
 
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
 /// 2.2 Appendix E, by `plan`: an element floats, a negative margin pulls a
-/// block, or a paragraph reaches out of its box. A tape with neither a float
-/// nor a block container pays three tests.
+/// block, a paragraph reaches out of its box, or a block over the collapsed
+/// borders around it. A tape with neither a float nor a block container pays
+/// three tests.
 pub fn isLayered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats != null and hasFloat(tape)) return true;
     if (!scratch.has_block) return false;
+    if (scratch.tables) |tables| if (tables.has_covered_borders) return true;
     if (scratch.may_overlap and hasPulledBlock(tape)) return true;
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
 }

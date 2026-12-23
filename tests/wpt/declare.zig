@@ -311,11 +311,12 @@ fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allo
             // table cuts a longer span at.
             box.row_span = span(document.attribute(node, "rowspan"), 65534, 65534);
         }
+        if (std.mem.eql(u8, name, "col") or std.mem.eql(u8, name, "colgroup")) box.column_span = span(document.attribute(node, "span"), 1, 1000);
     }
     return box;
 }
 
-/// The value of a `colspan` or `rowspan` attribute, as HTML §4.9.11 reads it,
+/// The value of a `span`, `colspan` or `rowspan` attribute, as HTML §4.9 reads it,
 /// where 0 stands for `zero`.
 fn span(value: ?[]const u8, zero: u16, max: u16) u16 {
     const text = std.mem.trim(u8, value orelse return 1, " \t\n\r\x0c");
