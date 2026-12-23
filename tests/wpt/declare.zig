@@ -87,7 +87,7 @@ const tag_displays = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "colgroup", .table_column_group }, .{ "col", .table_column },         .{ "thead", .table_header_group },
     .{ "tbody", .table_row_group },       .{ "tfoot", .table_footer_group }, .{ "tr", .table_row },
     .{ "td", .table_cell },               .{ "th", .table_cell },            .{ "details", .block },
-    .{ "summary", .list_item },           .{ "search", .block },
+    .{ "summary", .list_item },           .{ "search", .block },             .{ "slot", .contents },
 });
 
 /// The elements of a page as zui declares them, and what the walk takes

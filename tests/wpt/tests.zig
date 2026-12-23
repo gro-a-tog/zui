@@ -18,6 +18,8 @@ test {
     _ = @import("fuzzy.zig");
     _ = @import("html.zig");
     _ = @import("manifest.zig");
+    _ = @import("rewrite.zig");
+    _ = @import("shadow.zig");
 }
 
 const Backend = struct {
@@ -197,4 +199,27 @@ test "a sheet that its end cuts off inside a url or a string" {
     defer page.deinit();
     try testing.expect(page.blocker == null);
     try testing.expect(std.mem.find(u8, page.sheet, "url(\"green.png\")") != null);
+}
+
+test "a sheet comes from a data url, and a style attribute drops a declaration with a stray brace (css-style-attr §syntax)" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source =
+        \\<!DOCTYPE html>
+        \\<link rel="match" href="ref.html">
+        \\<link rel="stylesheet" href="data:text/css,p%7Bcolor:green%7D">
+        \\<link rel="stylesheet" href="data:text/css;base64,ZGl2e2NvbG9yOmxpbWV9">
+        \\<link rel="stylesheet" href="data:text/plain,b%7B%7D">
+        \\<p style="color: red }; width: 1px; {height: 2px} height: 3px; content: '}'">Text</p>
+    ;
+    const document = try html.parse(gpa, source);
+    var page: Page = try .init(gpa, testing.io, tmp.dir, "test.html", document);
+    defer page.deinit();
+    try testing.expect(page.blocker == null);
+    for ([_][]const u8{ "p{color:green}", "div{color:lime}", ") {  width: 1px; content: '}'}" }) |part| {
+        errdefer std.debug.print("{s}\n", .{page.sheet});
+        try testing.expect(std.mem.find(u8, page.sheet, part) != null);
+    }
+    try testing.expectEqual(null, std.mem.find(u8, page.sheet, "b{}"));
 }
