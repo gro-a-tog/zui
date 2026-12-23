@@ -4707,7 +4707,7 @@ fn sizeFloats(
                 }
             }
             if (at == 0) break;
-            if (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at)) {
+            if (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomicInPart(tape, at)) {
                 if (paragraph == null) break;
                 is_past_part = true;
             }
@@ -4716,7 +4716,7 @@ fn sizeFloats(
         const p = paragraph orelse continue;
         at = paragraph_node;
         const is_float = inline_layout.floatOf(tape, n) != .none;
-        if (!is_float and !inline_layout.isAtomic(tape, n)) continue;
+        if (!is_float and !inline_layout.isAtomicInPart(tape, n)) continue;
         const kept = &paragraphs.kept.items[p];
         if (reset != at) {
             if (current) |done| {
