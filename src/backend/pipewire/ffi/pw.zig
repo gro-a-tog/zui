@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const c = @import("pipewire_c");
 
 pub const Error = error{

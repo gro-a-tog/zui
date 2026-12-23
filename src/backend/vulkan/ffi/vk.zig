@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const c = @import("vulkan_c");
 const zui = @import("zui");
 const video = @import("video.zig");

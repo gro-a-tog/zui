@@ -121,7 +121,7 @@ const List = struct {
 
 fn render(library: freetype.Library, outline: *c.FT_Outline, bitmap: Bitmap) Error!void {
     if (outline.n_points == 0) return;
-    std.lang.assert(bitmap.pixels.len == @as(usize, bitmap.width) * bitmap.height);
+    std.safety.assert(bitmap.pixels.len == @as(usize, bitmap.width) * bitmap.height);
     const target: c.FT_Bitmap = .{
         .rows = bitmap.height,
         .width = bitmap.width,

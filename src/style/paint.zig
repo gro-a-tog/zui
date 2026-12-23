@@ -358,7 +358,7 @@ pub const BoxEdge = enum(u3) {
 
     comptime {
         for (std.enums.values(BoxEdge)) |edge| {
-            std.lang.assert(edge.isShape() == (edge.isText() or edge.isBorderArea()));
+            std.safety.assert(edge.isShape() == (edge.isText() or edge.isBorderArea()));
         }
     }
 };

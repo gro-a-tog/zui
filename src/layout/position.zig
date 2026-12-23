@@ -5,7 +5,7 @@
 //! stacked elements to the view around it as `Lift`s, and `reach` hit-tests.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");

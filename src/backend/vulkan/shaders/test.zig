@@ -82,10 +82,10 @@ const Pass = extern struct {
 };
 
 comptime {
-    std.lang.assert(@sizeOf(Pass) == @sizeOf(Record));
-    std.lang.assert(@offsetOf(Pass, "kind") == @offsetOf(Record, "kind"));
-    std.lang.assert(@offsetOf(Pass, "flags") == @offsetOf(Record, "padding"));
-    std.lang.assert(@offsetOf(Pass, "b") == @offsetOf(Record, "b"));
+    std.safety.assert(@sizeOf(Pass) == @sizeOf(Record));
+    std.safety.assert(@offsetOf(Pass, "kind") == @offsetOf(Record, "kind"));
+    std.safety.assert(@offsetOf(Pass, "flags") == @offsetOf(Record, "padding"));
+    std.safety.assert(@offsetOf(Pass, "b") == @offsetOf(Record, "b"));
 }
 
 /// A pixel a test expects: x, y, then red, green, blue and alpha as the
