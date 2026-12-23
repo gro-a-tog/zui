@@ -82,22 +82,23 @@ pub fn ofMain(alignment: style.AlignMain, way: Way) Shares {
     };
 }
 
-/// Of `align-items` and `align-self` in a flexbox. A baseline gives what it
-/// falls back to (css-align-3 §4.2).
+/// Of `align-items` and `align-self` in a flexbox. A baseline that finds
+/// none to align by is `flex-start`, and a last one `flex-end`
+/// (css-flexbox-1 §8.3).
 pub fn ofCross(alignment: style.AlignCross, way: Way) Shares {
     return switch (alignment) {
-        .start, .stretch, .fill => .{},
+        .start, .stretch, .fill, .baseline => .{},
         .start_safe => .safe(0, way),
         .center => .safe(0.5, way),
         .center_unsafe => .unsafe(0.5),
-        .end => .safe(1, way),
+        .end, .last_baseline => .safe(1, way),
         .end_unsafe => .unsafe(1),
         .flow_start => .safe(flowStart(way), way),
         .flow_end => .safe(1 - flowStart(way), way),
         .flow_end_unsafe => .unsafe(1 - flowStart(way)),
-        .self_start, .baseline => .safe(selfStart(way), way),
+        .self_start => .safe(selfStart(way), way),
         .self_start_unsafe => .unsafe(selfStart(way)),
-        .self_end, .last_baseline => .safe(1 - selfStart(way), way),
+        .self_end => .safe(1 - selfStart(way), way),
         .self_end_unsafe => .unsafe(1 - selfStart(way)),
     };
 }

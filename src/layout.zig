@@ -15,6 +15,7 @@ const Ui = @import("Ui.zig");
 const block = @import("layout/block.zig");
 const css_float = @import("layout/float.zig");
 const css_alignment = @import("layout/alignment.zig");
+const css_baseline = @import("layout/baseline.zig");
 const css_grid = @import("layout/grid.zig");
 const css_grid_area = @import("layout/grid_area.zig");
 const css_position = @import("layout/position.zig");
@@ -157,13 +158,7 @@ fn edgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: 
     var e = n;
     while (kinds[e] == .box and ends[e] > e + 1) {
         if (isLaidOutBlock(tape, e)) return blockEdgeBaseline(tape, context, e, is_first) orelse (rects[e].y + rects[e].h);
-        if (is_first) {
-            e += 1;
-        } else {
-            var last = e + 1;
-            while (ends[last] < ends[e]) last = ends[last];
-            e = last;
-        }
+        e = css_baseline.edgeItem(tape, rects, 0, e, is_first) orelse break;
     }
     return leafEdgeBaseline(tape, context, e, is_first) orelse (rects[e].y + rects[e].h);
 }
@@ -1251,12 +1246,13 @@ const LineCross = struct {
     /// The largest outer size of an item that does not align by baseline.
     size: f32 = 0,
     /// The most any item that aligns its first baseline has before and
-    /// after it.
-    ascent: f32 = 0,
-    descent: f32 = 0,
+    /// after it, which is negative where the baseline lies outside it, and
+    /// minus infinity where no item does.
+    ascent: f32 = -std.math.inf(f32),
+    descent: f32 = -std.math.inf(f32),
     /// The same for items that align their last baseline.
-    last_ascent: f32 = 0,
-    last_descent: f32 = 0,
+    last_ascent: f32 = -std.math.inf(f32),
+    last_descent: f32 = -std.math.inf(f32),
 
     fn total(line: LineCross) f32 {
         return @max(line.size, line.ascent + line.descent, line.last_ascent + line.last_descent);
@@ -2729,15 +2725,18 @@ fn Pass(
 
         /// How far below its top edge the first baseline of `c` lies, as
         /// its own layout at its measured size puts it. A box takes the
-        /// baseline of its first child, a text that of its first line, and
-        /// a leaf that reports none has one at its bottom edge, as CSS Box
+        /// baseline of a child, a text that of its first line, and a leaf
+        /// that reports none has one at its bottom edge, as CSS Box
         /// Alignment section 9.1 synthesizes one.
         fn ascentOf(pass: Self, c: usize) f32 {
             const columns = pass.columns;
             var e = c;
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
-                if (flexible and columns.isBlock(e)) return offset + (pass.blockBaseline(e, .first) orelse columns.rect[e].h);
+                if (flexible) {
+                    if (columns.isBlock(e)) return offset + (pass.blockBaseline(e, .first) orelse columns.rect[e].h);
+                    if (!gridded or !isGridContainer(columns, e)) return offset + pass.flexBaseline(e, true);
+                }
                 const layout = &columns.layout[e];
                 const first = e + 1;
                 const flexbox = columns.rareLayoutOf(first);
@@ -2777,9 +2776,12 @@ fn Pass(
             var e = c;
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
-                if (flexible and columns.isBlock(e)) {
-                    const found = pass.blockBaseline(e, .last) orelse return offset;
-                    return offset + @max(columns.rect[e].h - found, 0);
+                if (flexible) {
+                    if (columns.isBlock(e)) {
+                        const found = pass.blockBaseline(e, .last) orelse return offset;
+                        return offset + @max(columns.rect[e].h - found, 0);
+                    }
+                    if (!gridded or !isGridContainer(columns, e)) return offset + columns.rect[e].h - pass.flexBaseline(e, false);
                 }
                 const layout = &columns.layout[e];
                 var last = e + 1;
@@ -2802,6 +2804,135 @@ fn Pass(
             }
             const found = pass.baselinesOf(e) orelse return offset;
             return offset + @max(columns.rect[e].h - columns.layout[e].padding.top - found.last, 0);
+        }
+
+        /// How far below the top edge of flex container `n` its first
+        /// baseline lies, or its last where `is_first` is false, with its
+        /// items at their measured sizes (css-flexbox-1 §8.5): that of the
+        /// top item of a column, and in a row the one that the items of the
+        /// top line share, or else that of the item the line starts with.
+        /// Out of line, as few rows align a container by its baseline.
+        noinline fn flexBaseline(pass: Self, n: usize, is_first: bool) f32 {
+            const columns = pass.columns;
+            const layout = &columns.layout[n];
+            const inner = @max(columns.rect[n].h - layout.padding.top - layout.padding.bottom, 0);
+            const basis = pass.marginBasis(.vertical, n, inner);
+            const item: ItemPlace = if (layout.direction == .column) pass.columnEdge(n, inner, basis, is_first) else row: {
+                const line = pass.edgeLine(n, inner, basis, is_first);
+                if (pass.sharedBaseline(n, inner, line, is_first)) |shared| return layout.padding.top + shared;
+                break :row pass.rowEdge(n, inner, basis, line, is_first);
+            };
+            const own = if (is_first) pass.ascentOf(item.node) else item.extent - pass.descentOf(item.node);
+            return layout.padding.top + item.top + own;
+        }
+
+        /// An item of a flex container, how far below the top of the
+        /// container's content box it starts, and its height.
+        const ItemPlace = struct { node: usize, top: f32, extent: f32 };
+
+        /// The top item of column `n`, or its bottom one, where
+        /// `justify-content` puts it. A column that wraps has no lines yet,
+        /// so its items count as at the start.
+        fn columnEdge(pass: Self, n: usize, inner: f32, basis: ?f32, is_first: bool) ItemPlace {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(n);
+            const gap = pass.mainGap(n, inner);
+            const takes_first = is_first != flexbox.reverse;
+            var items: Items = .init(columns, n);
+            var edge = n + 1;
+            var count: u32 = 0;
+            var used: f32 = -gap;
+            var grow: f32 = 0;
+            while (items.next()) |c| {
+                if (count == 0 or !takes_first) edge = c;
+                count += 1;
+                used += columns.rect[c].h + pass.margins(.vertical, c, basis) + gap;
+                grow += columns.rareLayoutOf(c).flex.grow;
+            }
+            const own = columns.rareLayoutOf(edge);
+            const free = inner - used;
+            var extent = columns.rect[edge].h;
+            // The space before the first item, and what follows the last.
+            var spread: Spread = .{};
+            if (grow > 0 and free > 0) {
+                extent += free * own.flex.grow / @max(grow, 1);
+            } else if (flexbox.wrap == .nowrap) {
+                spread = spreadMain(columns.layout[n].align_main, free, count) orelse .{ .offset = css_alignment.ofMain(columns.layout[n].align_main, mainWay(.vertical, flexbox)).offset(free) };
+            }
+            const rest = if (takes_first) spread.offset else if (grow > 0 and free > 0) 0 else free - spread.offset - spread.between * @as(f32, @floatFromInt(count - 1));
+            return .{
+                .node = edge,
+                .extent = extent,
+                .top = if (!is_first) inner - rest - columns.marginOn(own, .bottom, basis, 0) - extent else rest + columns.marginOn(own, .top, basis, 0),
+            };
+        }
+
+        /// A line of a row, from the side of the row that its lines start
+        /// at.
+        const PlacedLine = struct { first: Items, cross: LineCross, start: f32, size: f32 };
+
+        /// The top line of row `n`, or its bottom one.
+        fn edgeLine(pass: Self, n: usize, inner: f32, basis: ?f32, is_first: bool) PlacedLine {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(n);
+            var items: Items = .init(columns, n);
+            if (flexbox.wrap == .nowrap) {
+                var line: PlacedLine = .{ .first = items, .cross = .{}, .start = 0, .size = inner };
+                while (items.next()) |c| pass.addToLine(.vertical, n, c, basis, inner, false, &line.cross);
+                return line;
+            }
+            const mirror = isCrossMirrored(.vertical, flexbox);
+            const lines = pass.linesAcross(.vertical, n, inner, basis, mirror);
+            var line: PlacedLine = .{ .first = items, .cross = .{}, .start = lines.start, .size = inner };
+            var at = lines.start;
+            while (true) {
+                const first = items;
+                const cross = pass.nextLine(.vertical, n, &items, basis, inner, mirror) orelse return line;
+                line = .{ .first = first, .cross = cross, .start = at, .size = cross.total() + lines.stretch };
+                if (is_first != mirror) return line;
+                at += line.size + lines.between;
+            }
+        }
+
+        /// How far below the top of the content box of row `n` the baseline
+        /// lies that items of `line` share, the first before the last where
+        /// `is_first` says so, or null when none aligns by a baseline.
+        fn sharedBaseline(pass: Self, n: usize, inner: f32, line: PlacedLine, is_first: bool) ?f32 {
+            const has_first = line.cross.ascent != -std.math.inf(f32);
+            const has_last = line.cross.last_descent != -std.math.inf(f32);
+            if (!has_first and !has_last) return null;
+            const at = line.start + if (has_first and (is_first or !has_last)) line.cross.ascent else line.size - line.cross.last_descent;
+            return if (isCrossMirrored(.vertical, pass.columns.rareLayoutOf(n))) inner - at else at;
+        }
+
+        /// The item that `line` of row `n` starts with, or ends with, where
+        /// its alignment puts it.
+        fn rowEdge(pass: Self, n: usize, inner: f32, basis: ?f32, line: PlacedLine, is_first: bool) ItemPlace {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(n);
+            const takes_first = is_first != flexbox.reverse;
+            var items = line.first;
+            var edge = n + 1;
+            for (0..line.cross.count) |index| {
+                const c = items.next() orelse break;
+                if (index == 0 or !takes_first) edge = c;
+            }
+            const own = columns.rareLayoutOf(edge);
+            const mirror = isCrossMirrored(.vertical, flexbox);
+            const extent = pass.crossSize(.vertical, edge, inner);
+            const top = columns.marginOn(own, .top, basis, 0);
+            const bottom = columns.marginOn(own, .bottom, basis, 0);
+            const free = line.size - extent - top - bottom;
+            const before_length = if (mirror) own.margin.bottom else own.margin.top;
+            const after_length = if (mirror) own.margin.top else own.margin.bottom;
+            const offset = if (before_length == .auto)
+                (if (after_length == .auto) @max(free, 0) / 2 else @max(free, 0))
+            else if (after_length == .auto)
+                0
+            else
+                crossOffset(.vertical, columns.alignOf(n, edge), flexbox, own, free);
+            const at = line.start + offset;
+            return .{ .node = edge, .extent = extent, .top = if (mirror) inner - at - bottom - extent else at + top };
         }
 
         /// How far below the top edge of block container `n` its first or
@@ -4473,8 +4604,28 @@ fn Pass(
         /// Sizes and places the lines of `n`, which wraps, across its
         /// direction, and the children in each.
         fn alignLines(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32, basis: ?f32) Error!void {
+            const mirror = isCrossMirrored(axis, pass.columns.rareLayoutOf(n));
+            const lines = pass.linesAcross(axis, n, inner, basis, mirror);
+            var cursor = start + lines.start;
+            var items: Items = .init(pass.columns, n);
+            while (true) {
+                const first = items;
+                const line = pass.nextLine(axis, n, &items, basis, inner, mirror) orelse break;
+                const size = line.total() + lines.stretch;
+                try pass.alignLine(axis, n, first, line, cursor, size, .{ .start = start, .inner = inner }, basis, mirror);
+                cursor += size + lines.between;
+            }
+        }
+
+        /// Where the lines of a container that wraps go across it: how far
+        /// after the start of its content box the first one starts, what
+        /// each takes past its own size, and the space between two.
+        const LinesAcross = struct { start: f32 = 0, stretch: f32 = 0, between: f32 = 0 };
+
+        /// The `LinesAcross` of `n`, whose content box is `inner` across, by
+        /// its `align_content` (css-flexbox-1 §9.4 step 9 and §9.6).
+        fn linesAcross(pass: Self, comptime axis: Axis, n: usize, inner: f32, basis: ?f32, mirror: bool) LinesAcross {
             const flexbox = pass.columns.rareLayoutOf(n);
-            const mirror = isCrossMirrored(axis, flexbox);
             var lines: u32 = 0;
             var total: f32 = 0;
             var items: Items = .init(pass.columns, n);
@@ -4482,7 +4633,7 @@ fn Pass(
                 total += line.total();
                 lines += 1;
             }
-            if (lines == 0) return;
+            if (lines == 0) return .{};
             const line_gap = flexbox.line_gap + flexbox.line_gap_percent * inner;
             var free = inner - total - line_gap * @as(f32, @floatFromInt(lines - 1));
             var stretch: f32 = 0;
@@ -4491,15 +4642,7 @@ fn Pass(
                 free = 0;
             }
             const spread = spreadLines(flexbox.align_content, free, lines, .{ .is_reversed = flexbox.wrap == .wrap_reverse });
-            var cursor = start + spread.offset;
-            items = .init(pass.columns, n);
-            while (true) {
-                const first = items;
-                const line = pass.nextLine(axis, n, &items, basis, inner, mirror) orelse break;
-                const size = line.total() + stretch;
-                try pass.alignLine(axis, n, first, line, cursor, size, .{ .start = start, .inner = inner }, basis, mirror);
-                cursor += size + line_gap + spread.between;
-            }
+            return .{ .start = spread.offset, .stretch = stretch, .between = line_gap + spread.between };
         }
 
         /// The content box of a container across its direction.
@@ -4739,6 +4882,8 @@ fn runParagraphs(
         const hidden = &tape.layout_scratch.?.block.hidden;
         if (copy.rare_layouts.items.len == 0) hidden.clearRetainingCapacity();
         try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, hidden);
+        // Each part's layout wrote the flag for its own items alone.
+        tape.layout_scratch.?.is_ordered = css_position.declaresOrder(tape);
     }
     return size;
 }
@@ -8216,6 +8361,66 @@ test "last_baseline lines up the last baselines at the end of the line" {
         .{ .x = 30, .y = 85, .w = 10, .h = 15 },
         .{ .x = 30, .y = 85, .w = 10, .h = 10 },
     }, tape);
+}
+
+test "a flex container takes its baselines from the items of its top and bottom line that share one, or from the items at either end (css-flexbox-1 §8.5)" {
+    const Case = struct { container: style.Box, items: [2]style.Box, first: f32, last: f32 };
+    const cases = [_]Case{
+        // The second item aligns by its baseline, and the first does not.
+        .{ .container = .{ .direction = .row }, .items = .{ fixed(10, 10), boxOf(10, 30, .{ .align_self = .baseline }) }, .first = 30, .last = 30 },
+        .{ .container = .{ .direction = .row }, .items = .{ boxOf(10, 10, .{ .order = 1 }), fixed(10, 20) }, .first = 20, .last = 10 },
+        .{ .container = .{ .direction = .row, .height = .{ .fixed = 40 }, .align_cross = .center_unsafe }, .items = .{ fixed(10, 10), fixed(10, 20) }, .first = 25, .last = 30 },
+        .{ .container = .{ .height = .{ .fixed = 40 }, .align_main = .center }, .items = .{ fixed(10, 10), boxOf(10, 6, .{ .align_self = .end_unsafe }) }, .first = 22, .last = 28 },
+        .{ .container = .{ .reverse = true }, .items = .{ fixed(10, 10), fixed(10, 6) }, .first = 6, .last = 16 },
+        .{ .container = .{ .direction = .row, .reverse = true }, .items = .{ fixed(10, 10), fixed(10, 6) }, .first = 6, .last = 10 },
+        .{ .container = .{ .direction = .row, .width = .{ .fixed = 20 }, .wrap = .wrap }, .items = .{ fixed(20, 10), fixed(20, 30) }, .first = 10, .last = 40 },
+        .{ .container = .{ .direction = .row, .width = .{ .fixed = 20 }, .wrap = .wrap_reverse }, .items = .{ fixed(20, 10), fixed(20, 30) }, .first = 30, .last = 40 },
+    };
+    for (cases) |case| {
+        for ([_]style.AlignCross{ .baseline, .last_baseline }, [_]f32{ case.first, case.last }) |alignment, baseline| {
+            var tape: Tape = .empty;
+            defer tape.deinit(std.testing.allocator);
+            const root = try append(&tape, .box, null, .{ .direction = .row, .align_cross = alignment });
+            _ = try append(&tape, .box, root, fixed(10, 100));
+            const container = try append(&tape, .box, root, case.container);
+            for (case.items) |item| _ = try append(&tape, .box, container, item);
+            _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+            try std.testing.expectEqual(100 - baseline, tape.nodes.items(.rect)[@backingInt(container)].y);
+        }
+        // The same container as the root of a view, once laid out.
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, case.container);
+        for (case.items) |item| _ = try append(&tape, .box, root, item);
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+        try std.testing.expectEqual(Baselines{ .first = case.first, .last = case.last }, laidOutBaselines(&tape, {}));
+    }
+}
+
+test "a baseline outside its item takes no more of the line than the item (css-flexbox-1 §9.4 step 8)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .align_cross = .baseline });
+    const low = try append(&tape, .box, root, .{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 20 } });
+    _ = try append(&tape, .box, low, boxOf(10, 10, .{ .margin = .{ .top = .{ .fixed = 50 } }, .flex = .{ .shrink = 0 } }));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try std.testing.expectEqual(geometry.Rect{ .w = 10, .h = 20 }, tape.nodes.items(.rect)[@backingInt(low)]);
+    try std.testing.expectEqual(20, tape.nodes.items(.rect)[@backingInt(root)].h);
+}
+
+test "a baseline across a column is flex-start, and a last one flex-end (css-flexbox-1 §8.3)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .wrap = .wrap_reverse });
+    const first = try append(&tape, .box, root, boxOf(10, 10, .{ .align_self = .baseline }));
+    const last = try append(&tape, .box, root, boxOf(10, 10, .{ .align_self = .last_baseline }));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try std.testing.expectEqual(90, tape.nodes.items(.rect)[@backingInt(first)].x);
+    try std.testing.expectEqual(0, tape.nodes.items(.rect)[@backingInt(last)].x);
 }
 
 /// Texts, one for each leaf in declaration order, that each wrap to as

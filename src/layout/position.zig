@@ -1924,6 +1924,12 @@ fn lessOrderedStacked(sorting: OrderedStacked, a: u32, b: u32) bool {
 fn hasOrder(tape: *const Tape) bool {
     const scratch = tape.positionScratch() orelse return isOrdered(tape);
     if (scratch.records.items.len == 0) return isOrdered(tape);
+    return declaresOrder(tape);
+}
+
+/// Whether some element of `tape` declares an `order`, in whatever part it
+/// lays out.
+pub fn declaresOrder(tape: *const Tape) bool {
     for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.order != 0) return true;
     }
@@ -1945,8 +1951,18 @@ fn isOrdering(tape: *const Tape, n: u32) bool {
     return tape.nodes.items(.kind)[n] == .box and !isBlockContainer(tape, n);
 }
 
+/// The `order` that paint gives child `n` of a flex or a grid container: a
+/// box out of flow is no item, and counts as 0 (css-flexbox-1 section 5.4).
+fn paintOrder(tape: *const Tape, n: u32) i32 {
+    if (tape.positionScratch()) |scratch| if (scratch.records.items.len != 0) switch (scratch.positionOf(n)) {
+        .absolute, .fixed, .anchored => return 0,
+        .static, .relative, .sticky => {},
+    };
+    return rareLayoutOf(tape, n).order;
+}
+
 fn lessOrder(tape: *const Tape, a: u32, b: u32) bool {
-    return rareLayoutOf(tape, a).order < rareLayoutOf(tape, b).order;
+    return paintOrder(tape, a) < paintOrder(tape, b);
 }
 
 /// Pushes the children of element `n` onto `Scratch.children`, in the
@@ -3340,6 +3356,25 @@ test "flex and grid items paint and take the pointer in the order their `order` 
         const over_blue = hit.find(&window.core, .{ .x = 45, .y = 10 }, .pointer).?;
         try testing.expectEqual(1, tape.targets.items[over_blue.target].node);
     }
+}
+
+/// A row whose first item is out of flow and declares an `order`.
+const OrderedOut = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OrderedOut, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        declare(ui, sized(30, 20, red, .{ .order = 2, .position = .absolute }));
+        declare(ui, sized(30, 20, green, .{ .order = 1, .position = .relative }));
+    }
+};
+
+test "a box out of flow paints as if its order were 0 (css-flexbox-1 §5.4.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, OrderedOut, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{ .{ red, .{ .w = 30, .h = 20 } }, .{ green, .{ .w = 30, .h = 20 } } });
 }
 
 /// The anchor of `Anchored`, with two boxes anchored to it that declare

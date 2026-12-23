@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
+const css_baseline = @import("baseline.zig");
 const float = @import("float.zig");
 const geometry = @import("../geometry.zig");
 const bidi = @import("../text/bidi.zig");
@@ -3101,8 +3102,6 @@ pub fn isAtomic(tape: *const Tape, n: u32) bool {
 /// `system` is the text system, which gives a font's metrics.
 pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
     const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const ends = nodes.items(.end);
     const layouts = nodes.items(.layout);
     if (layouts[n].scroll != .none) return null;
     const rare_layouts = tape.rare_layouts.items;
@@ -3113,6 +3112,16 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     // section 10.8.1). A flex or a grid container takes its baseline from
     // what it holds all the same (css-align-3 section 9.1).
     if (takes_last and tape.clipOf(n) != null) return null;
+    return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, takes_last, scale);
+}
+
+/// The first baseline inside element `n` of an atomic inline, or the last
+/// where `takes_last` is true, as `atomicBaseline` measures it.
+fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, takes_last: bool, scale: f32) @TypeOf(system.*).Error!?f32 {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    const layouts = nodes.items(.layout);
     var baseline: ?f32 = null;
     var c = n;
     while (c < ends[n]) {
@@ -3138,7 +3147,19 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
                     }
                 }
                 const q = scratch.paragraphOfNode(c) orelse {
-                    c += 1;
+                    if (!css_baseline.hasItems(tape, c)) {
+                        c += 1;
+                        continue;
+                    }
+                    // A flex or a grid container has the baseline of one
+                    // item, whose bottom edge stands in for one it has not
+                    // (css-align-3 section 9.1).
+                    if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, !takes_last)) |item| {
+                        const own = kept.float_rects.items[item - paragraph - 1];
+                        baseline = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item, takes_last, scale) orelse ((own.y + own.h) * scale);
+                        if (!takes_last) break;
+                    }
+                    c = ends[c];
                     continue;
                 };
                 const lines = scratch.kept.items[q].lines.lines.items;
@@ -3912,6 +3933,30 @@ test "an inline-block and an inline-flex are atomic inlines that stand on the ba
         try testing.expectEqual(glyphs[0].y, glyphs[2].y);
         try testing.expectEqual(18, glyphs[2].x);
     }
+}
+
+fn declareFlexOrder(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const flex = ui.open(.{ .display = .inline_flex, .direction = .row });
+    const late = ui.open(.{ .order = 1 });
+    ui.write("cd", .{});
+    ui.close(late);
+    const tall = ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 40 } });
+    ui.close(tall);
+    ui.close(flex);
+}
+
+test "an inline-flex stands on the baseline of its first item in order, whose bottom edge is one where it holds no line (css-flexbox-1 §8.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareFlexOrder), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(4, glyphs.len);
+    // "ab" stands on the bottom edge of the box 40 high, 12 above it, and
+    // "cd" at the top of its item.
+    try testing.expectEqual(28, glyphs[0].y);
+    try testing.expectEqual(0, glyphs[2].y);
 }
 
 fn declareNestedAtomic(ui: *Ui, _: TestProps) void {
