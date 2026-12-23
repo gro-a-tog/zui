@@ -4660,8 +4660,9 @@ fn boundParts(
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
-        const padding = layouts[found.node].padding;
-        const width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[found.node].padding;
+        const at = paragraphs.before.items[found.node] + @intFromBool(found.is_table_part);
+        const width = @max(copy_rects[at].w - padding.left - padding.right, 0);
         const height = definiteHeight(paragraphs, tape, found.node) orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
         kept.part_limit = width;
@@ -5004,8 +5005,23 @@ fn FloatLeaf(
 /// paragraph is a leaf with nothing inside it, and notes the paragraphs.
 /// A paragraph is a box whose first child is the anchor of a paragraph the
 /// tape declared with the box's key, which holds in a part of the tape as
-/// in the tape itself.
+/// in the tape itself. A table cell that is a paragraph stays a box, with a
+/// leaf for its lines inside it, so that the table places them in it.
 fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Allocator.Error!void {
+    const has_parts = for (tape.rare_layouts.items) |*record| {
+        if (isTablePart(record.display)) break true;
+    } else false;
+    return if (has_parts) gatherParagraphsOf(true, paragraphs, tape) else gatherParagraphsOf(false, paragraphs, tape);
+}
+
+/// Whether a paragraph of this `display` is a cell or a caption of a table.
+fn isTablePart(display: style.Display) bool {
+    return display == .table_cell or display == .table_caption;
+}
+
+/// `gatherParagraphs` for a tape with parts of a table when `tabled` is true,
+/// and with none otherwise.
+fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch, tape: *const Tape) Allocator.Error!void {
     const gpa = paragraphs.gpa;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -5017,15 +5033,23 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
     paragraphs.found.clearRetainingCapacity();
     try paragraphs.before.resize(gpa, nodes.len + 1);
     const before = paragraphs.before.items;
+    if (tabled) {
+        @memset(before, 0);
+        for (tape.rare_layouts.items) |*record| {
+            if (isTablePart(record.display)) before[record.node] = 1;
+        }
+    }
     var inside_end: u32 = 0;
     for (0..nodes.len) |i| {
+        const is_part = tabled and before[i] == 1;
         before[i] = @intCast(kept.items.len);
         if (i < inside_end) continue;
         try kept.append(gpa, @intCast(i));
         if (kinds[i] != .box or i + 1 >= ends[i] or kinds[i + 1] != .text) continue;
         const p = paragraphs.paragraphOfAnchor(payloads[i + 1]) orelse continue;
         if (paragraphs.declared.items[p].key != keys[i]) continue;
-        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p });
+        if (is_part) try kept.append(gpa, @intCast(i));
+        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p, .is_table_part = is_part });
         inside_end = ends[i];
     }
     before[nodes.len] = @intCast(kept.items.len);
@@ -5041,8 +5065,20 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         element.end = before[element.end];
         element.parent = before[element.parent];
         if (next_found < paragraphs.found.items.len and paragraphs.found.items[next_found].node == n) {
+            const at: u32 = @intCast(copy.nodes.len);
+            if (tabled and paragraphs.found.items[next_found].is_table_part and at == before[n]) {
+                copy.nodes.appendAssumeCapacity(element);
+                continue;
+            }
             // A leaf of the passes, which `ParagraphLeaf` hands to the anchor.
             element.kind = .text;
+            if (tabled and at != before[n]) {
+                element.parent = before[n];
+                element.layout.width = .{ .fit = .{} };
+                element.layout.height = .{ .fit = .{} };
+                element.layout.padding = .{};
+                element.layout.scroll = .none;
+            }
             next_found += 1;
         }
         copy.nodes.appendAssumeCapacity(element);
@@ -5303,8 +5339,11 @@ fn placeParagraphs(
     const ends = nodes.items(.end);
     for (paragraphs.found.items) |found| {
         const n = found.node;
-        const padding = layouts[n].padding;
+        const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[n].padding;
+        // The leaf of a cell, whose lines go in it, is the last that the
+        // copy gave the cell's element.
         const rect = rects[n];
+        if (found.is_table_part) rects[n] = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
         const width = @max(rect.w - padding.left - padding.right, 0);
         const kept = &paragraphs.kept.items[found.paragraph];
         // What is inside rounds from where the paragraph stands on the
