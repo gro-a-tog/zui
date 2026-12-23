@@ -1656,7 +1656,9 @@ fn Pass(
         /// What the items of `n` need on one line along its direction.
         inline fn sumContent(pass: *const Self, comptime axis: Axis, n: usize, basis: ?f32) Error!f32 {
             const columns = pass.columns;
-            const gap = columns.layout[n].gap;
+            // The length of a sum with a share, which is of nothing here, can
+            // be negative.
+            const gap = atLeast(columns.layout[n].gap, 0);
             var result: f32 = 0;
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
@@ -1697,7 +1699,7 @@ fn Pass(
             const whole = try pass.sumContent(.vertical, n, basis);
             const inner = columns.lineRoom(pass.scratch, n) orelse return whole;
             if (whole <= inner or columns.definiteHeight(pass.scratch, n) != null) return whole;
-            const gap = columns.layout[n].gap;
+            const gap = atLeast(columns.layout[n].gap, 0);
             var longest: f32 = 0;
             var used: f32 = 0;
             var is_empty = true;
@@ -2777,7 +2779,7 @@ fn Pass(
                 total += line.total();
                 count += 1;
             }
-            if (count > 1) total += flexbox.line_gap * @as(f32, @floatFromInt(count - 1));
+            if (count > 1) total += atLeast(flexbox.line_gap, 0) * @as(f32, @floatFromInt(count - 1));
             return total;
         }
 
@@ -3502,7 +3504,7 @@ fn Pass(
             const percent = columns.rareLayoutOf(n).gap_percent;
             if (percent == 0) return columns.layout[n].gap;
             const is_definite = columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1);
-            return columns.layout[n].gap + if (is_definite) percent * inner else 0;
+            return @max(columns.layout[n].gap + if (is_definite) percent * inner else 0, 0);
         }
 
         /// Leaves the flex base size of child `c` in its position and its
@@ -3766,7 +3768,7 @@ fn Pass(
                         var k = i + 1;
                         while (k < columns.end[i]) : (k = columns.end[k]) {
                             const outer = columns.rect[k].x + (if (flexible) pass.margins(.horizontal, k, null) else 0);
-                            if (k != i + 1) sum += layout.gap;
+                            if (k != i + 1) sum += if (flexible) atLeast(layout.gap, 0) else layout.gap;
                             sum += outer;
                             most = @max(most, outer);
                         }
@@ -4782,7 +4784,7 @@ fn Pass(
                 lines += 1;
             }
             if (lines == 0) return .{};
-            const line_gap = flexbox.line_gap + flexbox.line_gap_percent * inner;
+            const line_gap = @max(flexbox.line_gap + flexbox.line_gap_percent * inner, 0);
             var free = inner - total - line_gap * @as(f32, @floatFromInt(lines - 1));
             var stretch: f32 = 0;
             if (flexbox.align_content == .stretch and free > 0) {
@@ -8833,6 +8835,39 @@ test "a percentage gap is of the content box along the direction, and of nothing
         .{ .x = 0, .y = 70, .w = 20, .h = 10 },
         .{ .x = 40, .y = 70, .w = 20, .h = 10 },
     }, tape);
+}
+
+test "a gap of a share less a length is never below none, measured or laid out (css-values-4 §10.12)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .align_cross = .start });
+    const cases = [_]struct { style.Box, f32, f32 }{
+        // A tenth of 200 is 20, and 5 less is 15.
+        .{ .{ .direction = .row, .width = .{ .fixed = 200 }, .gap = -5, .gap_percent = 0.1 }, 45, 0 },
+        // A tenth of 40 is less than 5.
+        .{ .{ .direction = .row, .width = .{ .fixed = 40 }, .gap = -5, .gap_percent = 0.1 }, 30, 0 },
+        // A row as wide as its content measures no gap, and lays out half
+        // of its 60 less 10.
+        .{ .{ .direction = .row, .gap = -10, .gap_percent = 0.5 }, 50, 0 },
+        .{ .{ .direction = .row, .width = .{ .fixed = 40 }, .height = .{ .fixed = 100 }, .wrap = .wrap, .align_content = .start, .line_gap = -5, .line_gap_percent = 0.1 }, 0, 15 },
+        .{ .{ .direction = .row, .width = .{ .fixed = 40 }, .wrap = .wrap, .align_content = .start, .line_gap = -5, .line_gap_percent = 0.1 }, 0, 10 },
+    };
+    var rows: [cases.len]Tape.Node = undefined;
+    for (cases, &rows) |case, *row| {
+        row.* = try append(&tape, .box, root, case[0]);
+        for (0..2) |_| _ = try append(&tape, .box, row.*, fixed(30, 10));
+    }
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    const rects = tape.nodes.items(.rect);
+    for (cases, rows) |case, row| {
+        const second = rects[@backingInt(row) + 2];
+        try std.testing.expectEqual(case[1], second.x);
+        try std.testing.expectEqual(case[2], second.y - rects[@backingInt(row)].y);
+    }
+    try std.testing.expectEqual(60, rects[@backingInt(rows[2])].w);
+    try std.testing.expectEqual(20, rects[@backingInt(rows[4])].h);
 }
 
 test "a flexbox layout reads nothing from the time before" {

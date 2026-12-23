@@ -2776,7 +2776,7 @@ const Builder = struct {
             },
             .order => box.order = values.integer() orelse return false,
             .@"flex-grow", .@"flex-shrink" => {
-                const weight = values.number() orelse return false;
+                const weight = values.flexFactor() orelse return false;
                 if (property == .@"flex-grow") setLonghand(entry, .flex_grow, weight, at) else setLonghand(entry, .flex_shrink, weight, at);
             },
             .@"flex-basis" => setLonghand(entry, .flex_basis, values.flexBasis() orelse return false, at),
@@ -4502,11 +4502,14 @@ const Values = struct {
         return result;
     }
 
+    /// Which numbers a property takes.
+    const Sign = enum { any, non_negative };
+
     /// A length or a percentage, or a calculation that mixes the two, as a
     /// `T` that holds either and the length that a percentage adds, as
     /// css-values-4 §10.9 computes `calc(50% - 20px)`. A sum is clamped to
     /// what the property allows once layout resolves it (§10.12).
-    fn mixed(v: *Values, comptime T: type, sign: enum { any, non_negative }) ?style.Mixed(T) {
+    fn mixed(v: *Values, comptime T: type, sign: Sign) ?style.Mixed(T) {
         _ = v.next() orelse return null;
         if (v.calcSum()) |sum| return .{ .length = .{ .percent = @floatCast(sum.fraction) }, .offset = @floatCast(sum.length) };
         const accepts: css_values.Accepts = if (sign == .any) .length_percentage else css_values.Accepts.length_percentage.nonNegative();
@@ -4517,8 +4520,8 @@ const Values = struct {
 
     /// A length or a percentage, or a calculation that mixes the two, as
     /// `style.Distance` holds one.
-    fn mixedDistance(v: *Values) ?style.Distance {
-        const read = v.mixed(style.Length, .any) orelse return null;
+    fn mixedDistance(v: *Values, sign: Sign) ?style.Distance {
+        const read = v.mixed(style.Length, sign) orelse return null;
         return switch (read.length) {
             .fixed => |px| .pixels(px),
             .percent => |share| .{ .px = read.offset, .percent = share },
@@ -5005,7 +5008,7 @@ const Values = struct {
                 indent.each_line = true;
             } else {
                 if (has_length) return null;
-                indent.length = v.mixedDistance() orelse return null;
+                indent.length = v.mixedDistance(.any) orelse return null;
                 has_length = true;
             }
         }
@@ -6507,6 +6510,13 @@ const Values = struct {
         return v.mixed(style.Basis, .non_negative);
     }
 
+    /// A flex factor, held where the sum of the factors of a line and the
+    /// product of a factor and a size stay finite, so that an infinite one
+    /// takes all of the space.
+    fn flexFactor(v: *Values) ?f32 {
+        return @min(v.number() orelse return null, 1e20);
+    }
+
     /// A value of the `flex` shorthand, with what it leaves out as
     /// css-flexbox-1 §flex-common gives it: a factor left out is 1 and a
     /// basis left out is 0. A bare zero after the factors is the basis.
@@ -6519,18 +6529,15 @@ const Values = struct {
         // Whether the token before was the grow factor, which a shrink
         // factor must follow.
         var after_grow = false;
-        while (v.peek()) |token| {
-            if (token.tag == .number and !(grow != null and shrink != null)) {
-                if (grow == null) {
-                    grow = v.number() orelse return null;
-                    after_grow = true;
+        while (!v.isEnd()) {
+            if (grow == null or after_grow) {
+                const start = v.index;
+                if (v.flexFactor()) |factor| {
+                    if (after_grow) shrink = factor else grow = factor;
+                    after_grow = !after_grow;
                     continue;
                 }
-                if (after_grow) {
-                    shrink = v.number() orelse return null;
-                    after_grow = false;
-                    continue;
-                }
+                v.index = start;
             }
             if (found_basis != null) return null;
             found_basis = v.flexBasis() orelse return null;
@@ -6541,12 +6548,11 @@ const Values = struct {
     }
 
     /// A gap: `normal`, which is none, or a length or a percentage that is not
-    /// negative.
+    /// negative, or a calculation of both, which layout clamps.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
-        const gap = v.mixedDistance() orelse return null;
-        if (gap.px == 0 and gap.percent == 0) return .{ .px = -0.0 };
-        return if (gap.px < 0 or gap.percent < 0) null else gap;
+        const gap = v.mixedDistance(.non_negative) orelse return null;
+        return if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap;
     }
 
     /// One value of CSS Box Alignment: a keyword, `first baseline`, `last
@@ -8033,6 +8039,26 @@ test "a percentage gap is a share of the content box, along the direction and be
     const template = app.class("grid").box.grid.?.?;
     try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.row_gap);
     try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.column_gap);
+}
+
+test "a sum of a share and a negative length is a gap, and an infinite flex factor is finite (css-values-4 §10.12, css-flexbox-1 §9.7)" {
+    const app = comptime sheet(
+        \\.row { display: flex; gap: calc(10% - 8px) }
+        \\.least { display: flex; gap: calc(-8px) }
+        \\.whole { flex: calc(infinity) 0 0px }
+        \\.shrink { flex-shrink: calc(infinity) }
+        \\.sums { flex: calc(1 + 1) calc(3) calc(10% + 4px) }
+    );
+    try expectReasons(app, &.{});
+    const row = app.class("row").box;
+    try expectSome(f32, -8, row.gap);
+    try expectSome(f16, 0.1, row.gap_percent);
+    try expectSome(f32, -8, row.line_gap);
+    try expectSome(f16, 0.1, row.line_gap_percent);
+    try expectSome(f32, 0, app.class("least").box.gap);
+    try std.testing.expectEqual(1e20, app.class("whole").box.flex.?.grow);
+    try std.testing.expectEqual(1e20, app.class("shrink").box.flex.?.shrink);
+    try std.testing.expectEqual(style.Flex{ .grow = 2, .shrink = 3, .basis = .{ .percent = 0.1 } }, app.class("sums").box.flex.?);
 }
 
 test "display maps each box zui lays out, the inline kinds among them and a list item, and lists an inline list item" {
