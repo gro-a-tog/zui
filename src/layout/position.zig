@@ -1187,7 +1187,7 @@ fn placeOut(
     };
     var static = (if (across_static or down_static) lineStatic(scratch, tape, n, outer.w, space) else null) orelse
         staticPosition(scratch, tape, n, parent, content, outer, across_static, down_static);
-    if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
+    if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0, space.scale) orelse static.y;
     const x = cb.x + placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
     const y = cb.y + placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
@@ -1424,7 +1424,7 @@ fn isMarkerOnRight(tape: *const Tape, n: u32) bool {
 /// outside marker on its item's first line box (css-lists-3 §3.4). A line box
 /// that holds nothing gives no baseline (CSS 2.2 §9.4.2). Null when the item
 /// holds no text in flow, or `context` gives no baseline for it.
-fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32) ?f32 {
+fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32, scale: f32) ?f32 {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const payloads = nodes.items(.payload);
@@ -1449,7 +1449,9 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
             }
             const padding = layouts[c].padding;
             const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
-            return rects[c].y + padding.top + line.first - below_top - margin_top;
+            // Paint puts each baseline on the nearest device pixel.
+            const baseline = (rects[c].y + padding.top + line.first) * scale + tape.cornerOf(c).offset().y;
+            return (@floor(baseline + 0.5) - @floor(below_top * scale + 0.5)) / scale - margin_top;
         }
         c += 1;
     }

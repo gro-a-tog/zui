@@ -538,6 +538,26 @@ test "an outside marker hangs before the border box, wherever padding, text-alig
     }
 }
 
+test "an outside marker draws its text on the baseline of its item's, whatever part of a pixel each line starts at (css-lists-3 §3.4)" {
+    const BlockItem = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const item = ui.open(.{ .classes = comptime &.{.fromName("item")} });
+            defer ui.close(item);
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+        }
+    };
+    // Half a pixel is above the marker's text, whose baseline goes to 13
+    // pixels from its top, and none above the item's, whose baseline is at 12.
+    var window: Window = try .init(testing.allocator, testing.io, BlockItem, .{}, .{ .sheet = ".item { display: list-item; list-style-type: decimal; font-size: 16px; line-height: 17px } .p { line-height: 16px }" });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(-1, rectOf(&window, 1).y);
+}
+
 test "an outside marker stays before the border box when the padding alone changes" {
     var window: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = ".outer { width: 200px } .item { display: list-item; list-style-type: decimal; font-size: 16px; width: 50px; box-sizing: content-box; padding-left: 10px } .item:hover { padding-left: 30px }" });
     defer window.deinit();
