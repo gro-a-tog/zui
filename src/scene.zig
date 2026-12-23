@@ -5592,6 +5592,7 @@ pub const ClipShape = struct {
             result.radii = .{};
             result.edge = null;
         }
+        if (clip.edge.kind == .table) return .{ .rect = position.tableWrapperOf(tape, clip.node), .radii = .{}, .widths = .{} };
         if (clip.edge.kind != .margin) return result;
         const margin = position.clipMarginOf(tape, clip.node);
         // How far each side cuts inside the border edge, or out of it.
@@ -5938,7 +5939,7 @@ noinline fn moveEdge(tape: *const Tape, clip: *Tape.Clip) void {
             clip.rect.h = 0;
             return;
         },
-        .margin => {
+        .margin, .table => {
             const shape: ClipShape = .of(tape, clip);
             clip.rect = .{
                 .x = shape.rect.x + shape.widths.left,

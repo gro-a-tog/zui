@@ -1156,6 +1156,8 @@ pub const Clip = struct {
         kind: enum(u2) {
             /// Its element's padding edge.
             padding,
+            /// The box around its table and the captions of the table.
+            table,
             /// Where its element's `style.Lengths.clip_margin` says.
             margin,
             /// It cuts everything inside it away.

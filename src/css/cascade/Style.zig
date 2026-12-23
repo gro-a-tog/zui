@@ -2832,7 +2832,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
         // A clip along one axis alone leaves the other to containment.
         if (records.clip) |found| if (!found.edge.isOpen()) return;
         const has_margin = if (records.lengths) |lengths| lengths.clip_margin.isSet() else false;
-        clip.edge = .{ .kind = if (has_margin) .margin else .padding };
+        clip.edge = .{ .kind = if (display.isTable()) .table else if (has_margin) .margin else .padding };
     }
     records.clip = try Records.copyOne(arena, clip);
 }

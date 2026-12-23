@@ -392,6 +392,25 @@ pub fn clipMarginOf(tape: *const Tape, n: u32) style.ClipMargin {
     return lengthsOf(tape, &record).clip_margin;
 }
 
+/// The box around table `n` of `tape` that holds its captions and their
+/// margins (CSS 2.2 §17.4).
+pub fn tableWrapperOf(tape: *const Tape, n: u32) Rect {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    var top = rects[n].y;
+    var bottom = rects[n].y + rects[n].h;
+    var c = n + 1;
+    while (c < ends[n]) : (c = ends[c]) {
+        const caption = rareLayoutOf(tape, c);
+        if (caption.display != .table_caption) continue;
+        const offsets = lengthsOf(tape, &caption).margin;
+        top = @min(top, rects[c].y - (resolveLength(caption.margin.top, offsets.top, rects[n].w) orelse 0));
+        bottom = @max(bottom, rects[c].y + rects[c].h + (resolveLength(caption.margin.bottom, offsets.bottom, rects[n].w) orelse 0));
+    }
+    return .{ .x = rects[n].x, .y = top, .w = rects[n].w, .h = bottom - top };
+}
+
 /// Whether the lines of element `n` of `tape` are of another formatting
 /// context than those around it.
 pub fn hasOwnLines(tape: *const Tape, n: u32) bool {
