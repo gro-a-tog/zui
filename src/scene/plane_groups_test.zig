@@ -95,6 +95,7 @@ fn sized(box: style.Box) style.Box {
 
 const shift: style.Inset = .{ .left = .{ .fixed = 12 }, .top = .{ .fixed = 7 } };
 const moved: space.Mat4 = .translation(.{ .x = 12, .y = 7, .z = 0 });
+const shift_by: geometry.Point = .{ .x = 12, .y = 7 };
 
 test "an effect of an element that a transform moves draws as at the place it moves to" {
     for (effects) |effect| for ([_]bool{ false, true }) |is_positioned| {
@@ -163,6 +164,18 @@ test "a group reaches as far as what a transform moves inside it" {
         try testing.expectEqual(Color.rgb(0x800000), at(&window, 71 - back, 41));
         try testing.expectEqual(Color.rgb(0x800000), at(&window, 88 - back, 58));
         try testing.expectEqual(white, at(&window, 91 - back, 58));
+    }
+}
+
+test "a group reaches as far as the filter of a group inside it" {
+    const cast: style.Box = sized(.{ .filter = &.{.{ .drop_shadow = .{ .offset = .{ .x = 6, .y = 4 }, .color = green } }} });
+    for ([_]style.Box{ .{ .filter = &.{.{ .brightness = 0.5 }} }, .{ .filter = &.{.{ .brightness = 0.5 }}, .transform = moved } }, [2]geometry.Point{ .{}, shift_by }) |around, by| {
+        var window = try open(.{ .box = &cast, .around = &around, .has_child = false });
+        defer window.deinit();
+        const x: usize = @round(by.x);
+        const y: usize = @round(by.y);
+        try testing.expectEqual(Color.rgb(0x008000), at(&window, 64 + x, 42 + y));
+        try testing.expectEqual(Color.rgb(0x000080), at(&window, 40 + x, 20 + y));
     }
 }
 

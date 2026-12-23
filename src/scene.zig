@@ -4581,7 +4581,13 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, group: u32, n: usiz
     const rects = nodes.items(.rect);
     var bounds = rects[n];
     for (records[open + 1 ..]) |record| {
-        if (record.groupOf() != null or record.contextIndex() != null) continue;
+        if (record.contextIndex() != null) continue;
+        // A group inside has closed, so its open record holds what its
+        // filter draws around it too.
+        if (record.groupOf()) |mark| {
+            if (mark.part == .open) bounds = hull(bounds, record.rect);
+            continue;
+        }
         bounds = hull(bounds, drawnRect(record));
     }
     for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
