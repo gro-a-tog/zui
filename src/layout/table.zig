@@ -1822,9 +1822,12 @@ pub const Source = struct {
         return visibility.visibilityOf(tape, @intCast(n)) == .collapse;
     }
 
+    /// What element `n` displays as. A paragraph is a leaf of kind `text`
+    /// in the tape that `layout.gatherParagraphs` copies, which keeps its
+    /// record, and a text of its own has `flex` in one.
     fn displayOf(source: Source, n: usize) style.Display {
         const index = source.flexbox[n];
-        return if (index == Tape.RareLayout.none or source.kinds[n] != .box) .flex else source.rare_layouts[index].display;
+        return if (index == Tape.RareLayout.none or source.kinds[n] == .slot) .flex else source.rare_layouts[index].display;
     }
 
     fn rareLayoutOf(source: Source, n: usize) ?*const Tape.RareLayout {
@@ -1975,7 +1978,7 @@ fn markBlocks(places: []Place, source: *const Source) void {
         if (source.kinds[n] != .box or source.ends[n] == n + 1 or source.displayOf(n) != .flex) continue;
         var children: Children = .init(source, n);
         while (children.next()) |c| {
-            if (source.kinds[c] == .box and source.displayOf(c).isTablePart()) places[c].role = .block;
+            if (source.displayOf(c).isTablePart()) places[c].role = .block;
         }
     }
 }
@@ -1990,7 +1993,6 @@ fn isHost(source: *const Source, places: []const Place, n: usize) bool {
     var children: Children = .init(source, n);
     var has_part = false;
     while (children.next()) |c| {
-        if (source.kinds[c] != .box) return false;
         const display = source.displayOf(c);
         if (!display.isTablePart()) return false;
         has_part = true;
@@ -2570,6 +2572,34 @@ test "CSS makes the rows, groups, cells and table that stray parts lack (CSS 2.2
     try expectRect(driver, .named("host"), .{ .y = 25, .w = 200, .h = 30 });
     try expectRect(driver, .named("r1"), .{ .x = 5, .y = 30, .w = 70, .h = 10 });
     try expectRect(driver, .named("r2"), .{ .x = 5, .y = 40, .w = 70, .h = 10 });
+}
+
+const TextCells = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TextCells, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        inline for (.{ "one", "two" }) |name| {
+            const cell = ui.openParagraph(.{ .id = .named(name), .display = .table_cell, .width = .{ .fixed = 40 } }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write(name, .{});
+        }
+    }
+};
+
+test "a cell that is a paragraph takes a column of its own (css-tables-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextCells, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const one = (try driver.find(.{ .id = .named("one") })).rect;
+    const two = (try driver.find(.{ .id = .named("two") })).rect;
+    try testing.expectEqual(one.x + one.w, two.x);
+    try testing.expectEqual(one.y, two.y);
 }
 
 const Spans = struct {
