@@ -2130,9 +2130,12 @@ const Builder = struct {
                     const start = values.index;
                     if (name != .@"column-width" and count == 0) {
                         if (values.integer()) |found| {
-                            if (found < 1) return false;
-                            count = found;
-                            continue;
+                            if (found > 0) {
+                                count = found;
+                                continue;
+                            }
+                            // The 0 of `columns` is a length.
+                            if (found < 0 or name == .@"column-count") return false;
                         }
                         values.index = start;
                     }
@@ -8525,6 +8528,19 @@ test "a grid's longhands wait for a class that makes a grid" {
     // part waits in the longhands.
     try expectSome(style.AlignCross, .center, app.class("items").box.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.grid_align_items.?);
+}
+
+test "columns takes a count and a width in either order, and its 0 is a width (css-multicol-1 §3.3)" {
+    const app = comptime sheet(
+        \\.a { columns: 3 100px } .b { columns: 100px 3 } .c { columns: 0 } .d { columns: auto }
+        \\.e { column-count: 0 } .f { columns: -1 }
+    );
+    const Case = struct { ?f32, i32 };
+    for ([_]Case{ .{ 100, 3 }, .{ 100, 3 }, .{ 0, 0 }, .{ null, 0 } }, app.classes[0..4]) |expected, class| {
+        try std.testing.expectEqual(expected, .{ class.longhands.column_width.?, class.longhands.column_count.? });
+    }
+    // The first four wait for a class that makes a block.
+    try expectReasons(app, &.{ .context, .context, .context, .context, .value, .value });
 }
 
 test "transform composes its functions into the box's matrix" {

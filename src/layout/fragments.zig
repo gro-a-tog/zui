@@ -253,8 +253,9 @@ const Item = struct {
     end: ?End = null,
 };
 
-/// How well a break keeps the rules, the best last.
-const Appeal = enum { last_resort, violates_avoid, perfect };
+/// How well a break keeps the rules, the best last. Those for lines go
+/// before those of `avoid` where not all can be kept (css-break-3 §4.4).
+const Appeal = enum { last_resort, violates_avoid, violates_lines, perfect };
 
 const Candidate = struct { node: u32, line: u32, appeal: Appeal };
 
@@ -1033,7 +1034,11 @@ const Walk = struct {
             }
         }
         if (end.column > inner.column and end.bottom + tolerance < content_end.bottom) end = walk.settled(end, inner.column);
-        end = walk.pastSpan(try walk.slide(end), rows);
+        // The end of a column cuts the margin of the last child off
+        // (css-break-3 §5.2).
+        const margin = if (content == .children and found.has_content and !walk.hasOwnHeight(n)) @max(walk.bottomMargin(n), 0) else 0;
+        const is_margin = margin > tolerance and @abs(found.natural + found.shift + margin - end.bottom) <= tolerance;
+        end = walk.pastSpan(if (is_margin) try walk.slideWithMargin(end.bottom - margin, end.bottom, end.column) else try walk.slide(end), rows);
         walk.state.over, walk.state.under, walk.state.until = outer;
         end.bottom += padding.bottom;
         end = try walk.slide(end);
@@ -2387,6 +2392,13 @@ const Walk = struct {
         return pieces[pieces.len - 1];
     }
 
+    /// How good a break between two lines is, which `keeps` to the orphans and
+    /// the widows or not.
+    fn appealOfLines(walk: *const Walk, keeps: bool) Appeal {
+        if (walk.state.is_avoiding) return .violates_avoid;
+        return if (keeps) .perfect else .violates_lines;
+    }
+
     /// Places the lines of `n`, moved by `shift`, from column `k` on, with no
     /// break that leaves fewer than `orphans` before it or `widows` after it
     /// where another keeps to them (css-break-3 §3.3). Null where the first
@@ -2400,7 +2412,6 @@ const Walk = struct {
         var is_moved = false;
         const orphans = walk.state.orphans;
         const widows = walk.state.widows;
-        const appeal: Appeal = if (walk.state.is_avoiding) .violates_avoid else .perfect;
         const pieces = &walk.cutOf().pieces;
         const mark = pieces.items.len;
         if (all.trims.is_first_row and all.count != 0 and @abs(all.top + by - walk.startOf(k)) <= tolerance) {
@@ -2410,6 +2421,18 @@ const Walk = struct {
         var i: u32 = 0;
         while (i < all.count) {
             const line = all.of(i, walk.scale);
+            if (i > first and !walk.state.is_whole) {
+                if (walk.isEarly(n, i)) {
+                    try pieces.append(walk.gpaOf(), .{ .node = n, .first = first, .end = i, .flow = walk.state.flow, .column = column, .by = .{ .y = by }, .top = all.top });
+                    column = try walk.next(column, line[0] + by);
+                    walk.state.best = null;
+                    by = walk.shiftTo(all, i, column);
+                    first = i;
+                    pinned = true;
+                    continue;
+                }
+                walk.offer(n, i, walk.appealOfLines(i >= first + orphans and all.count - i >= widows));
+            }
             const hang = all.below(i, walk.scale);
             const cut = hang + all.above(i, walk.scale);
             walk.state.hang = @max(walk.state.hang, cut);
@@ -2440,6 +2463,16 @@ const Walk = struct {
             const keeps = at >= first + orphans and at > first;
             if (!keeps) {
                 if (first == 0 and !pinned) {
+                    if (i == 0 and line[0] > all.top + tolerance) {
+                        // A float holds the line below the top of its box, and
+                        // the column may end between the two.
+                        try walk.takeBreak(walk.appealOfLines(true));
+                        column = try walk.next(column, line[0] + by);
+                        by = walk.shiftTo(all, 0, column);
+                        pinned = true;
+                        is_moved = true;
+                        continue;
+                    }
                     pieces.shrinkRetainingCapacity(mark);
                     return null;
                 }
@@ -2457,7 +2490,7 @@ const Walk = struct {
                     continue;
                 }
             }
-            try walk.takeBreak(if (keeps) appeal else .last_resort);
+            try walk.takeBreak(walk.appealOfLines(keeps));
             try pieces.append(walk.gpaOf(), .{ .node = n, .first = first, .end = at, .flow = walk.state.flow, .column = column, .by = .{ .y = by }, .top = all.top });
             column = try walk.next(column, all.of(at, walk.scale)[0] + by);
             by = walk.shiftTo(all, at, column);
@@ -3112,6 +3145,15 @@ test "an unforced break cuts the margin before it off, css-break-3 §5.2" {
     try expectCut(&.{ &.{.{ 0, 0, 100, 60 }}, &.{.{ 100, 0, 100, 20 }} }, .block(.{ .height = .{ .fixed = 80 } }, &two_filled, &.{ .high(60), apart }));
 }
 
+test "the end of a column cuts the margin of the last child of a formatting context off, css-break-3 §5.2" {
+    const context: Tree = .{ .box = .{ .display = .flow_root }, .of = &.{.{ .box = .{ .display = .block, .height = .{ .fixed = 40 }, .margin = .{ .bottom = .{ .fixed = 50 } } } }} };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 60 }},
+        &.{.{ 0, 0, 100, 40 }},
+        &.{.{ 100, 0, 100, 10 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ context, .high(10) }));
+}
+
 test "a box that spans the columns ends a row of them, css-multicol-1 §6" {
     const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{});
     try expectCut(&.{
@@ -3322,6 +3364,9 @@ const FourLines = struct {
         widows: i32 = 1,
         line_height: f32 = 20,
         text: []const u8 = "aaaa bbbb cccc dddd eeee ffff gggg hhhh",
+        /// How high a float as wide as the column is above them.
+        float: f32 = 0,
+        avoids_before: bool = false,
         /// The classes of the columns, and those of the paragraph.
         columns: []const Tape.Class = &.{},
         block: []const Tape.Class = &.{},
@@ -3335,8 +3380,9 @@ const FourLines = struct {
             .widows = props.widows,
         } } });
         defer ui.close(page);
+        if (props.float != 0) ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = 100 }, .height = .{ .fixed = props.float } }));
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.top } }));
-        const paragraph = ui.openParagraph(.{ .classes = props.block, .display = .block }, .{});
+        const paragraph = ui.openParagraph(.{ .classes = props.block, .display = .block, .lengths = if (props.avoids_before) &.{ .columns = .{ .break_before = .avoid } } else null }, .{});
         defer ui.closeParagraph(paragraph);
         ui.write(props.text, .{ .size = 20, .line_height = props.line_height, .wrap = .words });
     }
@@ -3349,6 +3395,11 @@ test "a break leaves as many lines before it as orphans asks and after it as wid
         .{ .props = .{ .top = 0, .orphans = 1, .widows = 2 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         .{ .props = .{ .top = 20, .orphans = 2, .widows = 2 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
         .{ .props = .{ .top = 20, .orphans = 3, .widows = 1 }, .pieces = &.{ .{ 0, 3, 1 }, .{ 3, 4, 2 } } },
+        // The rule for lines goes before the one of `avoid` (§4.4).
+        .{ .props = .{ .top = 20, .orphans = 3, .widows = 1, .avoids_before = true }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } } },
+        // The box stays above a break between its top and the line that a
+        // float holds down (§4.1).
+        .{ .props = .{ .top = 10, .float = 55 }, .pieces = &.{ .{ 0, 3, 1 }, .{ 3, 4, 2 } } },
     }) |case| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();
