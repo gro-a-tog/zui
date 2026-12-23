@@ -1281,6 +1281,16 @@ const Walk = struct {
         const stop = if (walk.hasOwnHeight(n) and walk.rowUnderSpan() != row_before) end.bottom + padding.bottom else inf;
         end = walk.pastSpan(if (is_margin) try walk.slideWithMargin(end.bottom - margin, end.bottom, end.column) else try walk.slide(end), row_before);
         walk.state.over, walk.state.under, walk.state.until = outer;
+        if (found.has_content and walk.state.best != null and !walk.state.is_whole and padding.bottom > tolerance) {
+            // No break goes between the content and an edge that touches it
+            // (css-break-3 §4.1).
+            const over = end.bottom + padding.bottom - walk.endOf(end.column);
+            const is_apart = found.natural + found.shift + margin + tolerance < end.bottom;
+            if (over > tolerance and !is_apart and padding.bottom <= walk.container().columns.items[end.column].height) {
+                walk.noteShortage(over);
+                try walk.takeBreak(.last_resort);
+            }
+        }
         end.bottom += padding.bottom;
         end = try walk.slide(end);
         walk.put(n, top, end.bottom, k, end.column);
@@ -4035,6 +4045,14 @@ test "what goes past a column does not move the end of the box beside it, css-br
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ past, beside } }}));
 }
 
+test "no break parts the last child from the bottom padding that it touches, css-break-3 §4.1" {
+    const tall: Tree = .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{ .padding = .{ .bottom = 50 } }, &.{}, &.{ .high(50), .high(50) })});
+    try expectCut(&.{ &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 100 } }, &.{.{ 0, 0, 100, 50 }}, &.{.{ 100, 0, 100, 50 }} }, tall);
+    // The room under the last child is a place to break.
+    const roomy: Tree = .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{ .padding = .{ .bottom = 50 }, .height = .{ .fixed = 130 } }, &.{}, &.{ .high(50), .high(10) })});
+    try expectCut(&.{ &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 30 } }, &.{.{ 0, 0, 100, 50 }}, &.{.{ 0, 50, 100, 10 }} }, roomy);
+}
+
 test "break-before and break-after start a column, css-break-3 §3.1" {
     const before: Tree = .block(.{ .height = .{ .fixed = 20 } }, &.{ .columns = .{ .break_before = .column } }, &.{});
     try expectCut(&.{ &.{.{ 0, 0, 100, 10 }}, &.{.{ 100, 0, 100, 20 }} }, .block(.{}, &two, &.{ .high(10), before }));
@@ -4933,6 +4951,7 @@ const ShortRow = struct {
         is_kept: bool = false,
         /// Whether no break may go before the columns.
         is_held: bool = false,
+        line_height: f32 = 20,
     };
 
     pub fn render(_: *ShortRow, ui: *Ui, props: Props) !void {
@@ -4944,7 +4963,7 @@ const ShortRow = struct {
         if (props.above != 0) ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.above }, .lengths = if (props.is_kept) &.{ .columns = .{ .break_inside = .avoid } } else null }));
         const paragraph = ui.openParagraph(.{ .display = .block }, .{});
         defer ui.closeParagraph(paragraph);
-        ui.write("aa\nbb\ncc", .{ .size = 20, .line_height = 20 });
+        ui.write("aa\nbb\ncc", .{ .size = 20, .line_height = props.line_height });
     }
 };
 
@@ -4953,7 +4972,10 @@ test "lines go to the next column around where a short row keeps too few of them
     for ([_]Case{
         // A break before the columns keeps every rule.
         .{ .props = .{}, .pieces = &.{}, .first_row = 100 },
-        .{ .props = .{ .above = 50 }, .pieces = &.{.{ 0, 3, 3 }}, .first_row = 40 },
+        // The row goes on without lines to its third column.
+        .{ .props = .{ .above = 30 }, .pieces = &.{.{ 0, 3, 3 }}, .first_row = 40 },
+        // No column holds three of these.
+        .{ .props = .{ .line_height = 40 }, .pieces = &.{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 3, 2 } }, .first_row = 40 },
         // No break between the rows keeps the rule that the box above broke.
         .{ .props = .{ .above = 50, .is_kept = true, .is_held = true }, .pieces = &.{ .{ 0, 2, 2 }, .{ 2, 3, 3 } }, .first_row = 40 },
     }) |case| {
