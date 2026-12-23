@@ -443,7 +443,7 @@ fn runAs(
         .tables = if (flexible) null else {},
         .has_padding_share = if (flexible) has_share else {},
         .has_contain = if (flexible) has_contain else {},
-        .corner_column = if (corners == .column) try context.corners() else {},
+        .corner_column = if (corners == .column) (try context.corners()).ptr else {},
     };
     if (flexible and scratch.has_natural_width) {
         @branchHint(.unlikely);
@@ -972,9 +972,9 @@ const no_lengths: style.Lengths = .{};
 /// Modelled on `std.mem.TokenIterator`: `next` returns the next child or
 /// null, and the state is a few indices.
 const Items = struct {
-    end: []const u32,
-    flexbox: []const u32,
-    rare_layouts: []const Tape.RareLayout,
+    end: [*]const u32,
+    flexbox: [*]const u32,
+    rare_layouts: [*]const Tape.RareLayout,
     first: u32,
     last: u32,
     at: u32,
@@ -987,9 +987,9 @@ const Items = struct {
     /// The children of `n`.
     fn init(columns: Columns, n: usize) Items {
         const items: Items = .{
-            .end = columns.end,
-            .flexbox = columns.flexbox,
-            .rare_layouts = columns.rare_layouts,
+            .end = columns.end.ptr,
+            .flexbox = columns.flexbox.ptr,
+            .rare_layouts = columns.rare_layouts.ptr,
             .first = @intCast(n + 1),
             .last = columns.end[n],
             .at = @intCast(n + 1),
@@ -1020,7 +1020,7 @@ const Items = struct {
         return result;
     }
 
-    fn orderOf(flexbox: []const u32, rare_layouts: []const Tape.RareLayout, c: u32) i32 {
+    fn orderOf(flexbox: [*]const u32, rare_layouts: [*]const Tape.RareLayout, c: u32) i32 {
         const index = flexbox[c];
         return if (index == Tape.RareLayout.none) 0 else rare_layouts[index].order;
     }
@@ -1436,8 +1436,8 @@ fn Pass(
         /// none, which is most, asks no element.
         has_contain: if (flexible) bool else void,
         /// Where each leaf's corner goes, by its node, in passes that
-        /// write them into the context's column.
-        corner_column: if (corners == .column) []LineCache.Corner else void = if (corners == .column) undefined else {},
+        /// write them into the context's column, which has one for each node.
+        corner_column: if (corners == .column) [*]LineCache.Corner else void = if (corners == .column) undefined else {},
 
         // A method that is called out of line takes the pass by pointer, since
         // a call by value copies all of it, some 250 bytes. The loops over
@@ -1467,42 +1467,64 @@ fn Pass(
                 const layout = &columns.layout[i];
                 const rect = &columns.rect[i];
                 const has_flexbox = flexible and columns.flexbox[i] != Tape.RareLayout.none;
-                const is_table = flexible and pass.isTableBox(i);
+                if (flexible and pass.tables != null and pass.isTableBox(i)) {
+                    @branchHint(.unlikely);
+                    padded = try pass.whole.measureTable(axis, i);
+                    continue;
+                }
                 const measured = switch (columns.kind[i]) {
                     .box, .icon => if (gridded and columns.isGridRoot(i))
                         try pass.gridContent(axis, i)
-                    else if (is_table)
-                        try pass.tableContent(axis, i)
                     else if (has_flexbox) (if (columns.end[i] == i + 1) pass.childlessContent(axis, i) else if (axis == .horizontal and columns.isWrappedColumn(i)) try pass.columnsContent(i) else try pass.ownContent(axis, i)) else contentExtent(flexible, axis, columns, i) orelse try pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
                 // A grid still places its items, and a leaf still sizes
                 // itself, inside an element whose size is contained. Only a
-                // tape with such an element looks for one.
-                const content = try pass.containedOr(axis, i, measured);
-                const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
-                padded = content + padding;
-                const extent: f32 = switch (axis.sizing(layout)) {
-                    .fit => |fit| atLeast(atMost(padded, fit.max), fit.min),
-                    // Only here does a scroll container's content count, since
-                    // the others are no smaller where they scroll.
-                    .grow => if (axis.scrolls(layout.scroll)) padding else padded,
-                    .fixed => |length| @max(length, 0),
-                    // A share of what the content decides counts as `auto`
-                    // (css-sizing-3 §5.2.1). A table takes the least of its
-                    // columns, which `tableExtent` gives it.
-                    .percent => @max(padded, 0),
-                    // Only an element with a rare layout record sizes to its
-                    // content so.
-                    .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
-                };
+                // tape with such an element looks for one, and only an element
+                // with a rare layout record is one.
+                const content = if (has_flexbox) try pass.containedOr(axis, i, measured) else measured;
+                padded = content + axis.leading(layout.padding) + axis.trailing(layout.padding);
+                const extent = try pass.extentOf(axis, i, padded);
                 axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, extent, padded) else extent;
-                if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, axis.extent(rect).*);
             }
             // What a root that grows or is a percent takes where the space
             // has no bound.
             const root = &columns.layout[begin];
             if (axis.scrolls(root.scroll) and axis.sizing(root) != .fit) return axis.leading(root.padding) + axis.trailing(root.padding);
+            return padded;
+        }
+
+        /// The extent that the size of element `i` gives it along `axis`, whose
+        /// content and padding are `padded`.
+        inline fn extentOf(pass: anytype, comptime axis: Axis, i: usize, padded: f32) Error!f32 {
+            const layout = &pass.columns.layout[i];
+            return switch (axis.sizing(layout)) {
+                .fit => |fit| atLeast(atMost(padded, fit.max), fit.min),
+                // Only here does a scroll container's content count, since
+                // the others are no smaller where they scroll.
+                .grow => if (axis.scrolls(layout.scroll)) axis.leading(layout.padding) + axis.trailing(layout.padding) else padded,
+                .fixed => |length| @max(length, 0),
+                // A share of what the content decides counts as `auto`
+                // (css-sizing-3 §5.2.1). A table takes the least of its
+                // columns, which `tableExtent` gives it.
+                .percent => @max(padded, 0),
+                // Only an element with a rare layout record sizes to its
+                // content so.
+                .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
+            };
+        }
+
+        /// What `measure` does for element `i`, a table or the box around the
+        /// table that its children make: leaves its extent, and returns its
+        /// content and padding. Out of line, as few tapes have a table.
+        noinline fn measureTable(pass: *const Self, comptime axis: Axis, i: usize) Error!f32 {
+            const columns = pass.columns;
+            const layout = &columns.layout[i];
+            const content = try pass.containedOr(axis, i, try pass.tableContent(axis, i));
+            const padded = content + axis.leading(layout.padding) + axis.trailing(layout.padding);
+            const extent = try pass.extentOf(axis, i, padded);
+            const held = if (columns.flexbox[i] != Tape.RareLayout.none) try pass.heldExtent(axis, i, extent, padded) else extent;
+            axis.extent(&columns.rect[i]).* = pass.tableExtent(axis, i, held);
             return padded;
         }
 
@@ -1714,7 +1736,7 @@ fn Pass(
         /// by its content: along the direction, every child on one line;
         /// across it, the lines that the pass along the direction made, or
         /// the largest child where that pass has not run yet.
-        fn flexContent(pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
+        fn flexContent(noalias pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const flexbox = columns.rareLayoutOf(n);
@@ -1769,7 +1791,7 @@ fn Pass(
         /// What the children of element `n`, which declared a flexbox
         /// record, need along `axis`: as blocks when it stacks them, and as
         /// flex items otherwise.
-        fn ownContent(pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
+        fn ownContent(noalias pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
             return if (pass.columns.isBlock(n)) pass.blockContent(axis, n) else pass.flexContent(axis, n);
         }
 
@@ -1948,7 +1970,7 @@ fn Pass(
         /// which a `flow_root` and a scroll container do.
         const Joins = struct { top: bool, bottom: bool, through: bool, has_ratio: bool = false };
 
-        fn blockJoins(pass: *const Self, n: usize) Joins {
+        fn blockJoins(noalias pass: *const Self, n: usize) Joins {
             if (flexible and pass.has_contain) {
                 @branchHint(.unlikely);
                 return pass.rareJoins(n);
@@ -1999,7 +2021,7 @@ fn Pass(
         /// with its own margins, and the height of each child whose height
         /// is a percent, which is of the height of `n` where that is fixed
         /// and is its content otherwise, as CSS 2.2 section 10.5 has it.
-        fn blockHeight(pass: *const Self, n: usize) Error!f32 {
+        fn blockHeight(noalias pass: *const Self, n: usize) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const padding = layout.padding.top + layout.padding.bottom;
@@ -2014,13 +2036,14 @@ fn Pass(
                 @branchHint(.unlikely);
                 if (known) |inner| pass.holdHeights(n, inner);
             }
+            const entries = pass.scratch.block.entries.items;
             var stack: block.Stack = .init(joins.top, .empty);
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (floats != null and pass.isFloat(c)) continue;
                 if (columns.kind[c] == .text) try pass.cutExactly(c);
                 if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, known);
-                _ = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+                _ = stack.place(marginsIn(columns, entries, c, width), columns.rect[c].h);
             }
             if (floats) |found| {
                 if (found.roots.items[n]) return pass.walkFloats(n, found);
@@ -2037,7 +2060,7 @@ fn Pass(
                 };
                 if (joins.has_ratio or pass.ownExtent(.vertical, n, extent) > padded) kept.bottom = .empty;
             }
-            pass.scratch.block.entries.items[n].margins = kept;
+            entries[n].margins = kept;
             return finished.content;
         }
 
@@ -2194,10 +2217,15 @@ fn Pass(
         /// `blockHeight` left for a block container and which no other
         /// element has.
         fn marginsOf(pass: *const Self, c: usize, width: f32) block.Margins {
-            const flexbox = pass.columns.rareLayoutOf(c);
-            var result = pass.scratch.block.entries.items[c].margins;
-            result.top.add(pass.columns.marginOn(flexbox, .top, width, 0));
-            result.bottom.add(pass.columns.marginOn(flexbox, .bottom, width, 0));
+            return marginsIn(pass.columns, pass.scratch.block.entries.items, c, width);
+        }
+
+        /// `marginsOf` for a loop that holds the columns and the entries.
+        inline fn marginsIn(columns: Columns, entries: []const block.Entry, c: usize, width: f32) block.Margins {
+            const flexbox = columns.rareLayoutOf(c);
+            var result = entries[c].margins;
+            result.top.add(columns.marginOn(flexbox, .top, width, 0));
+            result.bottom.add(columns.marginOn(flexbox, .bottom, width, 0));
             return result;
         }
 
@@ -2207,7 +2235,7 @@ fn Pass(
         /// 10.3.3 and 10.4 give it in the width of the content box. Down,
         /// each goes under the one before it, after the margins that
         /// collapse between them, as `blockHeight` stacked them.
-        fn blockArrange(pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
+        fn blockArrange(noalias pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             if (pass.floatScratch()) |floats| return pass.floatsArrange(axis, n, start, inner, floats);
             switch (axis) {
@@ -2228,10 +2256,11 @@ fn Pass(
                     const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
                     if (pass.isDefiniteLate(n)) try pass.resolvePercentHeights(n, inner);
                     const from = if (columns.rareLayoutOf(n).align_content == .stretch) start else start + pass.contentShift(n, pass.stackHeight(n));
+                    const entries = pass.scratch.block.entries.items;
                     var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
-                        columns.rect[c].y = from + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+                        columns.rect[c].y = from + stack.place(marginsIn(columns, entries, c, width), columns.rect[c].h);
                     }
                 },
             }
@@ -3089,7 +3118,7 @@ fn Pass(
         /// Adds child `c` of `n` to `line`, with the size across that it
         /// has before any stretch. `inner` is the content box of `n` across,
         /// or null while it is not known.
-        fn addToLine(pass: *const Self, comptime axis: Axis, n: usize, c: usize, basis: ?f32, inner: ?f32, mirror: bool, line: *LineCross) void {
+        fn addToLine(noalias pass: *const Self, comptime axis: Axis, n: usize, c: usize, basis: ?f32, inner: ?f32, mirror: bool, line: *LineCross) void {
             const columns = pass.columns;
             line.count += 1;
             const size = pass.crossSize(axis, n, c, inner);
@@ -4004,7 +4033,7 @@ fn Pass(
         /// Layout section 4.5: the smaller of its specified size and its
         /// least content. Out of line, so that the loop over the items holds
         /// no measure of content.
-        noinline fn contentMinimum(pass: *const Self, comptime axis: Axis, c: usize, inner: f32, measured: f32) Error!f32 {
+        noinline fn contentMinimum(noalias pass: *const Self, comptime axis: Axis, c: usize, inner: f32, measured: f32) Error!f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const layout = &columns.layout[c];
@@ -5058,7 +5087,7 @@ fn Pass(
         /// children are placed across, so they go to the start at their
         /// hypothetical width, and `alignColumns` places them once it has
         /// lines.
-        fn flexCross(pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
+        fn flexCross(noalias pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(n);
             const basis = pass.marginBasis(axis, n, inner);
