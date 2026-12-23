@@ -130,6 +130,40 @@ test "a scroll container scrolls to what a clip inside it leaves past its box, a
     try testing.expectEqual(geometry.Size{ .w = 300, .h = 100 }, clipOf(&window, "open").content);
 }
 
+test "a vertical scroll container scrolls to what stands past a box inside it (css-overflow-3 §scrollable)" {
+    const inside = comptime box("content", &.{});
+    const root = box("root", &.{
+        box("past", &.{box("short", &.{inside})}),
+        box("cut", &.{box("clip", &.{inside})}),
+        box("held", &.{box("contained", &.{inside})}),
+        box("wide", &.{box("short", &.{inside})}),
+        box("above", &.{ box("short", &.{inside}), box("tall", &.{}) }),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.root > * { display: block; width: 100px; height: 100px; padding-bottom: 7px; overflow-x: hidden; overflow-y: auto }
+        \\.root > .wide { overflow-x: auto; overflow-y: hidden }
+        \\.short, .clip, .contained { display: block; height: 50% }
+        \\.clip { overflow: hidden }
+        \\.contained { contain: layout }
+        \\.content { display: block; width: 150px; height: 300px }
+        \\.tall { display: block; height: 400px }
+    );
+    defer window.deinit();
+    inline for ([_]struct { []const u8, geometry.Size }{
+        .{ "past", .{ .w = 150, .h = 300 } },
+        .{ "cut", .{ .w = 100, .h = 100 } },
+        .{ "held", .{ .w = 100, .h = 100 } },
+        .{ "wide", .{ .w = 150, .h = 300 } },
+        // The padding after the last box counts, and none after what stands
+        // past one.
+        .{ "above", .{ .w = 150, .h = 454 } },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        try testing.expectEqual(case[1], clipOf(&window, case[0]).content);
+    }
+}
+
 test "a sharp corner that a clip margin moves out stays one, and a circle stays a circle (css-borders-4 §corner-shaping)" {
     const ClipShape = @import("../../scene.zig").ClipShape;
     const root = box("root", &.{ box("round", &.{}), box("sharp", &.{}), box("square", &.{}), box("circle", &.{}) });

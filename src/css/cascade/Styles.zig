@@ -37,6 +37,7 @@ const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
+const scene = @import("../../scene.zig");
 const classes = @import("../classes.zig");
 const color_scheme = @import("../color_scheme.zig");
 const hyphenation = @import("../hyphenation.zig");
@@ -1454,35 +1455,26 @@ fn unpack(element: u64) tree.Element {
 }
 
 /// Where the scroll container `element` can scroll from its offset, with
-/// its content measured from the last layout as paint measures it in
-/// `scene.measureClip`, so that a query reads the layout that follows a
-/// restyle before any paint.
+/// its content measured from the last layout, so that a query reads the layout
+/// that follows a restyle before any paint.
 fn scrollableOf(core: *const Core, element: tree.Element) query.evaluate.Scrollable {
     const tape = &core.views.items(.tape)[element.view];
-    const clip = tape.clips.items[tape.clipOf(element.node) orelse return .{}];
+    const index = tape.clipOf(element.node) orelse return .{};
+    const clip = &tape.clips.items[index];
     if (clip.scroll == .none) return .{};
     const nodes = tape.nodes.slice();
     const n = element.node;
     const rect = nodes.items(.rect)[n];
     const widths = nodes.items(.paint)[n].border_widths;
-    const padding = nodes.items(.layout)[n].padding;
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    const inner_w = @max(rect.w - widths.left - widths.right, 0);
-    const inner_h = @max(rect.h - widths.top - widths.bottom, 0);
-    var right = rect.x + widths.left + inner_w;
-    var bottom = rect.y + widths.top + inner_h;
-    var child = n + 1;
-    while (child < ends[n]) : (child = ends[child]) {
-        right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
-        bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
-    }
-    if (clip.list) |list| {
-        const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
-        bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
-    }
-    const most_x = if (clip.scroll.isHorizontal()) @max(right - rect.x - widths.left - inner_w, 0) else 0;
-    const most_y = if (clip.scroll.isVertical()) @max(bottom - rect.y - widths.top - inner_h, 0) else 0;
+    const inner: geometry.Rect = .{
+        .x = rect.x + widths.left,
+        .y = rect.y + widths.top,
+        .w = @max(rect.w - widths.left - widths.right, 0),
+        .h = @max(rect.h - widths.top - widths.bottom, 0),
+    };
+    const content = scene.contentOf(tape, index, inner);
+    const most_x = if (clip.scroll.isHorizontal()) @max(content.w - inner.w, 0) else 0;
+    const most_y = if (clip.scroll.isVertical()) @max(content.h - inner.h, 0) else 0;
     const offset: geometry.Point = .{ .x = std.math.clamp(clip.offset.x, 0, most_x), .y = std.math.clamp(clip.offset.y, 0, most_y) };
     return .{ .top = offset.y > 0, .left = offset.x > 0, .bottom = offset.y < most_y, .right = offset.x < most_x };
 }

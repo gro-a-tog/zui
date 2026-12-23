@@ -5080,6 +5080,65 @@ noinline fn farCornerPast(tape: *const Tape, index: u32) geometry.Point {
     };
 }
 
+/// The size of the scrollable overflow of clip `index` of `tape`, a scroll
+/// container whose padding box is `inner`, by the last layout, from the corner
+/// of `inner`, which it covers (css-overflow-3 §2.2).
+pub inline fn contentOf(tape: *const Tape, index: u32, inner: Rect) geometry.Size {
+    const nodes = tape.nodes.slice();
+    const clip = &tape.clips.items[index];
+    const n = clip.node;
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const padding = nodes.items(.layout)[n].padding;
+    const widths = nodes.items(.paint)[n].border_widths;
+    var right = inner.x + inner.w;
+    var bottom = inner.y + inner.h;
+    var child = n + 1;
+    while (child < ends[n]) : (child = ends[child]) {
+        // The layout's padding holds the border, which is outside the
+        // clip.
+        right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
+        bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
+    }
+    if (clip.list) |list| {
+        // A virtual list holds every row, declared or not.
+        const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
+        bottom = @max(bottom, inner.y - widths.top + padding.top + rows + padding.bottom - widths.bottom);
+    } else if (reachPast(rects[n + 1 .. ends[n]], right, bottom)) {
+        const far = farCornerInside(tape, index);
+        right = @max(right, far.x);
+        bottom = @max(bottom, far.y);
+    }
+    // So does an absolute box placed against the container or against
+    // a box inside it.
+    if (tape.positionScratch()) |positions| {
+        // A tape whose render declared no position keeps the boxes the
+        // layout before it placed, since `position.run` lays out only
+        // a tape that declares one.
+        if (positions.records.items.len != 0 and positions.outs.items.len != 0) {
+            if (position.farCornerOut(positions, tape, n)) |far| {
+                right = @max(right, far.x);
+                bottom = @max(bottom, far.y);
+            }
+        }
+    }
+    return .{ .w = right - inner.x, .h = bottom - inner.y };
+}
+
+/// Whether one of `rects` reaches past `right` or past `bottom`. The one pass
+/// over what a scroll container holds has no branch in it, so that a long
+/// page pays a few instructions for each box.
+fn reachPast(rects: []const Rect, right: f32, bottom: f32) bool {
+    const limit: @Vector(2, f32) = .{ right, bottom };
+    var is_past: @Vector(2, bool) = @splat(false);
+    for (rects) |rect| {
+        const corner: @Vector(2, f32) = .{ rect.x, rect.y };
+        const size: @Vector(2, f32) = .{ rect.w, rect.h };
+        is_past = is_past | (corner + size > limit);
+    }
+    return @reduce(.Or, is_past);
+}
+
 /// Measures clip `index` of `tape` from the last layout: the rectangle its
 /// run is cut by, which it returns, and for a scroll container, its
 /// content, within which it keeps its offset, and notes in `scene` that a
@@ -5098,45 +5157,7 @@ inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     };
     if (clip.scroll != .none) {
         scene.has_scroller = true;
-        const ends = nodes.items(.end);
-        const rects = nodes.items(.rect);
-        const padding = nodes.items(.layout)[n].padding;
-        var right = clip.rect.x + clip.rect.w;
-        var bottom = clip.rect.y + clip.rect.h;
-        var child = n + 1;
-        while (child < ends[n]) : (child = ends[child]) {
-            // The layout's padding holds the border, which is outside the
-            // clip.
-            right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
-            bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
-        }
-        // A child may be smaller than what it holds across the container's
-        // direction, where it fills the container.
-        if (clip.scroll.isHorizontal() or nodes.items(.layout)[n].direction == .row) {
-            @branchHint(.unlikely);
-            const far = farCornerInside(tape, index);
-            right = @max(right, far.x);
-            bottom = @max(bottom, far.y);
-        }
-        // So does an absolute box placed against the container or against
-        // a box inside it (css-overflow-3 section 2.2).
-        if (tape.positionScratch()) |positions| {
-            // A tape whose render declared no position keeps the boxes the
-            // layout before it placed, since `position.run` lays out only
-            // a tape that declares one.
-            if (positions.records.items.len != 0 and positions.outs.items.len != 0) {
-                if (position.farCornerOut(positions, tape, n)) |far| {
-                    right = @max(right, far.x);
-                    bottom = @max(bottom, far.y);
-                }
-            }
-        }
-        // A virtual list holds every row, declared or not.
-        if (clip.list) |list| {
-            const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
-            bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
-        }
-        clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
+        clip.content = contentOf(tape, index, clip.rect);
     } else if (clip.edge != Tape.Clip.Edge{}) moveEdge(tape, clip);
     clip.offset = clip.clamp(clip.offset);
     return clip.rect;
