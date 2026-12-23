@@ -23,32 +23,81 @@ const Firsts = inline_layout.Firsts;
 const Typographic = inline_layout.Typographic;
 const Unit = inline_layout.Unit;
 
+/// How `letterRange` reads a run.
+const LetterOptions = struct {
+    /// Whether the letters I and J that start a word are one letter, as in
+    /// Dutch.
+    has_digraph: bool = false,
+    /// Whether a run goes on after `bytes`, so that punctuation alone is the
+    /// first letter's part of this one.
+    goes_on: bool = false,
+};
+
 /// The first letter of `bytes`, the text of a paragraph's first run, as
 /// the offset of its first byte and one past its last: the punctuation
 /// before the first typographic letter unit, the unit, which is one
-/// grapheme cluster, and the punctuation after it (css-pseudo-4 §2.4), with
-/// the white space between them but none before or after. Punctuation is
-/// what WebKit takes: the General_Category Ps, Pe, Pi, Pf and Po. Null when
-/// no letter unit follows the punctuation.
-pub fn letterRange(bytes: []const u8) ?[2]u32 {
+/// grapheme cluster, and the punctuation after it but for a dash or an
+/// opening one, with the typographic space between them (css-pseudo-4
+/// §2.2.1). Null when no letter unit follows the punctuation. The part of a
+/// first letter that another run holds is none of it, as §2.2.3 allows.
+pub fn letterRange(bytes: []const u8, options: LetterOptions) ?[2]u32 {
     var clusters = grapheme.iterator(bytes);
     while (clusters.peek()) |cluster| {
         if (!isSpace(cluster)) break;
         _ = clusters.next();
     }
     const start = clusters.index;
-    while (clusters.peek()) |cluster| {
-        if (!isSpace(cluster) and !isPunctuation(cluster)) break;
-        _ = clusters.next();
+    var end = start;
+    const letter = while (clusters.next()) |cluster| {
+        switch (categoryOf(cluster)) {
+            .punctuation_connector, .punctuation_dash, .punctuation_open, .punctuation_close, .punctuation_initial_quote, .punctuation_final_quote, .punctuation_other => end = clusters.index,
+            .separator_space => if (isIdeographicSpace(cluster)) return null,
+            // A line that ends before the letter leaves it off the first.
+            .separator_line, .separator_paragraph => return null,
+            .other_control => if (isLineEnd(cluster)) return null else break cluster,
+            else => break cluster,
+        }
+    } else return if (options.goes_on and end != start) .{ @intCast(start), @intCast(end) } else null;
+    if (options.has_digraph) {
+        if (clusters.peek()) |after| {
+            if (isDigraph(letter, after)) _ = clusters.next();
+        }
     }
-    _ = clusters.next() orelse return null;
-    var end = clusters.index;
+    end = clusters.index;
     while (clusters.next()) |cluster| {
-        if (isPunctuation(cluster)) {
-            end = clusters.index;
-        } else if (!isSpace(cluster)) break;
+        switch (categoryOf(cluster)) {
+            .punctuation_connector, .punctuation_close, .punctuation_initial_quote, .punctuation_final_quote, .punctuation_other => end = clusters.index,
+            // A word separator ends the letter (css-text-4 §8.2 names them).
+            .separator_space => if (isSpace(cluster) or isIdeographicSpace(cluster)) break,
+            else => break,
+        }
     }
     return .{ @intCast(start), @intCast(end) };
+}
+
+fn categoryOf(cluster: []const u8) uucode.types.GeneralCategory {
+    return uucode.get(.general_category, utf8.decodeFirst(cluster).value);
+}
+
+/// Whether the control `cluster` ends a line and shows no glyph. A vertical tab
+/// and a form feed end one too, and show theirs.
+fn isLineEnd(cluster: []const u8) bool {
+    return switch (cluster[0]) {
+        '\n', '\r' => true,
+        // U+0085 is C2 85.
+        else => cluster.len > 1 and cluster[1] == 0x85,
+    };
+}
+
+fn isIdeographicSpace(cluster: []const u8) bool {
+    return utf8.decodeFirst(cluster).value == 0x3000;
+}
+
+/// Whether `first` and `second` are the two letters of the Dutch digraph,
+/// both in one case.
+fn isDigraph(first: []const u8, second: []const u8) bool {
+    return (std.mem.eql(u8, first, "I") and std.mem.eql(u8, second, "J")) or
+        (std.mem.eql(u8, first, "i") and std.mem.eql(u8, second, "j"));
 }
 
 /// Whether `cluster` is white space as WebKit skips it before a first
@@ -57,19 +106,6 @@ pub fn letterRange(bytes: []const u8) ?[2]u32 {
 fn isSpace(cluster: []const u8) bool {
     return switch (utf8.decodeFirst(cluster).value) {
         ' ', '\t', '\n', '\r', 0xa0 => true,
-        else => false,
-    };
-}
-
-/// Whether `cluster` is punctuation a first letter takes with it.
-fn isPunctuation(cluster: []const u8) bool {
-    return switch (uucode.get(.general_category, utf8.decodeFirst(cluster).value)) {
-        .punctuation_open,
-        .punctuation_close,
-        .punctuation_initial_quote,
-        .punctuation_final_quote,
-        .punctuation_other,
-        => true,
         else => false,
     };
 }
@@ -104,7 +140,7 @@ pub fn lineRun(look: inline_layout.FirstLook, anchor: Tape.Text, paragraph: u32,
 fn lineSpacing(look: inline_layout.FirstLook, anchor: style.TextSpacing, run: style.TextSpacing) style.TextSpacing {
     var made = run;
     if (look.letter_spacing) |letter| {
-        if (run.letter_spacing == anchor.letter_spacing) made.letter_spacing = letter;
+        if (std.meta.eql(run.letterSpacing(), anchor.letterSpacing())) made = made.withLetterSpacing(letter);
     }
     if (look.word_spacing) |word| {
         if (std.meta.eql(run.word_spacing, anchor.word_spacing)) made.word_spacing = word;
@@ -159,16 +195,18 @@ pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Para
     const on_line = if (firsts.line) |line| lineSpacing(line.look, anchor, own) else own;
     const text_out = &shaped.text;
     var from: usize = 0;
-    if (text_out.items.len == 0 and firsts.letter != null) {
-        if (letterRange(bytes)) |range| {
+    const units = shaped.units.items;
+    // The text of the run at hand is not in `text_out` yet.
+    if (firsts.letter != null and LetterPlace.of(tape, declared, units[0 .. units.len - 1], text_out.items) == .open) {
+        if (letterRange(bytes, .{ .has_digraph = firsts.letter.?.has_digraph })) |range| {
             const letter = firsts.letter.?.look.spacingOver(on_line);
-            try transform.append(gpa, text_out, bytes[0..range[0]], on_line.text_transform);
-            try transform.append(gpa, text_out, bytes[range[0]..range[1]], letter.text_transform);
+            try transform.appendAfter(gpa, text_out, text_out.items.len, bytes[0..range[0]], on_line.text_transform);
+            try transform.appendAfter(gpa, text_out, text_out.items.len, bytes[range[0]..range[1]], letter.text_transform);
             from = range[1];
         }
     }
     if (text_out.items.len < line_end) {
-        var it: transform.Iterator = .init(bytes[from..], on_line.text_transform);
+        var it: transform.Iterator = .initAfter(text_out.items, bytes[from..], on_line.text_transform);
         var to = bytes.len;
         while (it.next()) |mapped| {
             if (text_out.items.len >= line_end) {
@@ -179,7 +217,7 @@ pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Para
         }
         from = to;
     }
-    try transform.append(gpa, text_out, bytes[from..], own.text_transform);
+    try transform.appendAfter(gpa, text_out, text_out.items.len, bytes[from..], own.text_transform);
     shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(text_out.items.len);
 }
 
@@ -230,9 +268,12 @@ pub noinline fn splitUnits(
     typographic.letter_unit = Typographic.none;
     typographic.letter_glyphs.clearRetainingCapacity();
     if (firsts.letter != null) {
-        if (firstRun(shaped.units.items)) |u| {
+        const place_of: LetterPlace = .of(tape, declared, shaped.units.items, shaped.text.items);
+        if (place_of == .unit) {
+            const u = place_of.unit;
             const unit = shaped.units.items[u];
-            if (letterRange(shaped.text.items[unit.text_start..unit.text_end])) |range| {
+            const options: LetterOptions = .{ .has_digraph = firsts.letter.?.has_digraph, .goes_on = goesOn(shaped.units.items[u + 1 ..]) };
+            if (letterRange(shaped.text.items[unit.text_start..unit.text_end], options)) |range| {
                 var at = u;
                 if (range[0] != 0) {
                     try split(own_gpa, shaped, at, unit.text_start + range[0]);
@@ -270,6 +311,40 @@ pub noinline fn splitUnits(
         try floatLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
     } else if (letter.hasBox() or hasFrame(letter)) {
         try boxLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
+    }
+}
+
+/// Sets `Lines.first_boxes` of paragraph `p`, whose boxes stand, where the
+/// look of its first line changes their metrics: the strut of the root inline
+/// box, and that of each inline box, which inherits what the look sets
+/// (css-pseudo-4 §2.1.3). Out of line, as `runOf` says.
+pub noinline fn sizeBoxes(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *inline_layout.Scratch,
+    p: u32,
+    firsts: Firsts,
+    scale: f32,
+) @TypeOf(system.*).Error!void {
+    const line = firsts.line orelse return;
+    if (!line.look.isSized()) return;
+    const declared = paragraphs.declared.items[p];
+    const kept = &paragraphs.kept.items[p];
+    const anchor = tape.texts.items[declared.anchor];
+    const boxes = &kept.lines.first_boxes;
+    try boxes.appendSlice(paragraphs.gpa, kept.shaped.boxes.items);
+    for (boxes.items, 0..) |*box, b| {
+        const n = declared.node + box.element;
+        // The box of the first letter has the letter's own look.
+        if (b != 0 and tape.nodes.items(.kind)[n] != .box) continue;
+        const run = if (b == 0) anchor else element.boxRun(tape, n) orelse continue;
+        const metrics = try element.boxMetrics(system, gpa, lineRun(line.look, anchor, declared.node, run), scale);
+        box.ascent = metrics.ascent;
+        box.descent = metrics.descent;
+        box.line_height = metrics.line_height;
+        box.x_height = metrics.x_height;
+        box.size = metrics.size;
     }
 }
 
@@ -327,18 +402,79 @@ fn boxLetter(
     try edges.insert(own_gpa, at, .{ .offset = unit.text_end, .box = index, .is_start = false });
 }
 
-/// The first unit of a paragraph that is a run, or null: a first letter is
-/// the first letter of the first run only, since an atomic inline before
-/// it leaves the paragraph none (§2.4.2).
-fn firstRun(units: []const Unit) ?usize {
-    for (units, 0..) |unit, u| {
-        if (unit.is_atomic) {
-            if (unit.float != .none) continue;
-            return null;
+/// Where the first letter of a paragraph is among the units at its start.
+const LetterPlace = union(enum) {
+    /// In a run after them.
+    open,
+    /// Nowhere, since an atomic inline or a forced break comes first.
+    none,
+    /// In the run at this index.
+    unit: usize,
+
+    /// The place of the first letter in `units` of the paragraph `declared`
+    /// of `tape`, whose text is `bytes`. Markers, boxes out of the flow and
+    /// runs of white space are passed over (css-pseudo-4 §2.2.2).
+    fn of(tape: *const Tape, declared: Tape.Paragraph, units: []const Unit, bytes: []const u8) LetterPlace {
+        for (units, 0..) |unit, u| {
+            if (unit.float != .none or isMarker(tape, declared.node, unit.element)) continue;
+            if (unit.is_atomic) return .none;
+            const run = bytes[unit.text_start..unit.text_end];
+            if (std.mem.findNone(u8, run, " \t\r\n") != null) return .{ .unit = u };
+            if (std.mem.findScalar(u8, run, '\n') != null) return .none;
         }
-        if (unit.text_end > unit.text_start) return u;
+        return .open;
     }
-    return null;
+};
+
+/// Whether element `offset` of the paragraph at element `paragraph` is a
+/// `::marker` or inside one.
+fn isMarker(tape: *const Tape, paragraph: u32, offset: u32) bool {
+    const nodes = tape.nodes.slice();
+    var n = paragraph + offset;
+    while (n != paragraph) : (n = nodes.items(.parent)[n]) {
+        if (Tape.generatedOf(nodes, n) == .marker) return true;
+    }
+    return false;
+}
+
+/// Whether text goes on in `units`, which follow a run, before an atomic
+/// inline.
+fn goesOn(units: []const Unit) bool {
+    for (units) |unit| {
+        if (unit.float != .none) continue;
+        if (unit.is_atomic) return false;
+        if (unit.text_end > unit.text_start) return true;
+    }
+    return false;
+}
+
+/// Whether the first letter of a paragraph shapes with the text beside it,
+/// so that the two are kerned: whether unit `u` of `shaped` or the one before
+/// it is a first letter whose look changes no glyph, and no glyph stands for
+/// both. A ligature keeps them apart, since it takes one color. Out of line,
+/// as `runOf` says.
+pub noinline fn joinsLetter(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    declared: Tape.Paragraph,
+    firsts: Firsts,
+    shaped: *const inline_layout.Shaped,
+    u: usize,
+    scale: f32,
+) @TypeOf(system.*).Error!bool {
+    const before = shaped.units.items[u - 1];
+    const after = shaped.units.items[u];
+    if (before.pseudo != .first_letter and after.pseudo != .first_letter) return false;
+    if (firsts.letter.?.look.isSized()) return false;
+    const run = runOf(tape, declared, firsts, before);
+    const bytes = shaped.text.items[before.text_start..after.text_end];
+    // Inlined here, as in `floatLetter`.
+    const ref = try @call(.always_inline, @TypeOf(system.*).item, .{ system, gpa, bytes, run.font, run.size * scale, &.{}, 0, &.{} });
+    for (system.lines.at(ref).glyphs) |glyph| {
+        if (glyph.cluster == before.text_end - before.text_start) return true;
+    }
+    return false;
 }
 
 /// Splits unit `u` of `shaped` at byte `at`, which is inside it, into a
@@ -374,7 +510,7 @@ fn floatLetter(
     const run = runOf(tape, declared, firsts, unit.*);
     const px = run.size * scale;
     const bytes = kept.shaped.text.items[unit.text_start..unit.text_end];
-    const device: text_spacing.Device = .of(spacingOf(tape, declared, firsts, unit.*), scale);
+    const device: text_spacing.Device = .of(spacingOf(tape, declared, firsts, unit.*), run.size, scale);
     // Inlined here, so that `buildParagraph` stays the one caller of
     // `System.item` that LLVM sees, and inlines it there as before.
     const ref = if (!device.isNone())
@@ -582,15 +718,19 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
 /// glyphs too.
 fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
     const no_size = std.math.nan(f32);
-    const word: style.Distance = look.word_spacing orelse .{ .px = no_size, .percent = no_size };
+    const none: style.Distance = .{ .px = no_size, .percent = no_size };
+    const letter = look.letter_spacing orelse none;
+    const word = look.word_spacing orelse none;
     const transform_of: style.text_spacing.Transform = look.text_transform orelse .{};
-    sinkValue(sink, [7]u32{
+    sinkValue(sink, [8]u32{
         if (look.family) |family| @backingInt(family) else std.math.maxInt(u32),
-        @bitCast(look.letter_spacing orelse no_size),
+        @bitCast(letter.px),
+        @bitCast(letter.percent),
         @bitCast(word.px),
         @bitCast(word.percent),
         @intFromBool(look.text_transform != null),
-        @backingInt(transform_of.case) | (@as(u32, @intFromBool(transform_of.full_width)) << 8),
+        @backingInt(transform_of.case) | (@as(u32, @intFromBool(transform_of.full_width)) << 8) |
+            (@as(u32, @intFromBool(transform_of.full_size_kana)) << 9) | (@as(u32, @intFromBool(transform_of.math_auto)) << 10),
         @backingInt(transform_of.language),
     });
 }
@@ -634,8 +774,7 @@ pub noinline fn appendLetterRecords(
 /// `text/element.zig`'s `paintRun` for a run of a paragraph in a tape whose
 /// paragraphs have a first line or a first letter: each unit of the run
 /// copies its records in the color of the line or the letter they stand
-/// for, and the paragraph's first run paints the first line's background
-/// and the box of a floating first letter under them.
+/// for, over the box of a floating first letter.
 pub noinline fn paintRun(
     gpa: Allocator,
     tape: *Tape,
@@ -661,11 +800,11 @@ pub noinline fn paintRun(
     // The records before this one are those of the first line.
     const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
     const line_color = if (firsts.line) |line| lineRun(line.look, tape.texts.items[declared.anchor], declared.node, run.*).color else run.color;
-    const letter_color = if (firsts.letter) |letter| letter.look.color orelse line_color else line_color;
+    const letter_color = if (firsts.letter) |letter| faded(letter.look.color orelse line_color, letter.opacity) else line_color;
     const letter_unit = typographic.letter_unit;
     const is_floating = typographic.isLetterFloating();
 
-    var count: usize = 2;
+    var count: usize = 1;
     for (start..end) |u| count += kept.unit_records.items[u][1] - kept.unit_records.items[u][0];
     if (is_floating) count += typographic.letter_records[1] - typographic.letter_records[0];
     const letter_box = if (!is_floating and letter_unit >= start and letter_unit < end) letterBox(kept) else null;
@@ -676,28 +815,14 @@ pub noinline fn paintRun(
     // text: a second caller kept LLVM from inlining it there, and cost the
     // benchmark's text scene 1.8% a frame, as `element.paintRun` says.
     try out.ensureTotalCapacity(gpa, out.items.len + count);
-    const first = firstRun(units) orelse 0;
-    if (firsts.line) |line| {
-        if (line.background.a != 0 and lines.len != 0 and first >= start and first < end) {
-            const top = lines[0].top + lines[0].baseline - typographic.line_ascent;
-            out.appendAssumeCapacity(.quad(.{
-                .rect = .{
-                    .x = origin.x + lines[0].offset / scale,
-                    .y = origin.y + top / scale,
-                    .w = lines[0].width / scale,
-                    .h = (typographic.line_ascent + typographic.line_descent) / scale,
-                },
-                .background = line.background,
-            }));
-        }
-    }
     if (firsts.letter) |letter| {
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
+            // The box covers whole pixels, as that of a float of text does.
             const rect = element.snapped(typographic.letter_rect, scale, kept.corner.offset());
             out.appendAssumeCapacity(.quad(.{
                 .rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .w = rect.w, .h = rect.h },
-                .background = letter.background,
-                .border_color = letter.border_color,
+                .background = faded(letter.background, letter.opacity),
+                .border_color = faded(letter.border_color, letter.opacity),
                 .border_widths = letter.border_widths,
                 .corner_radii = letter.radius,
             }));
@@ -707,8 +832,8 @@ pub noinline fn paintRun(
                 if (fragment.box != b) continue;
                 out.appendAssumeCapacity(.quad(.{
                     .rect = inline_layout.Fragments.rectOf(fragment, origin, kept.corner.offset(), scale),
-                    .background = letter.background,
-                    .border_color = letter.border_color,
+                    .background = faded(letter.background, letter.opacity),
+                    .border_color = faded(letter.border_color, letter.opacity),
                     .border_widths = letter.border_widths,
                     .corner_radii = letter.radius,
                 }));
@@ -729,6 +854,41 @@ pub noinline fn paintRun(
         place(out, kept.records.items[middle..range[1]], origin, run.color);
     }
     run.end_record = @intCast(out.items.len);
+}
+
+/// Appends the background that the first line of paragraph `p` of `tape` has,
+/// if any, to `out`, under all that the line holds, and leaves room there for
+/// `room` records after it. Returns the rectangle it fills, or an empty one.
+pub noinline fn paintLine(gpa: Allocator, tape: *Tape, p: u32, scale: f32, room: usize, out: *std.ArrayList(scene.Record)) Allocator.Error!geometry.Rect {
+    const paragraphs = tape.paragraphScratch().?;
+    const kept = &paragraphs.kept.items[p];
+    const node = paragraphs.declared.items[p].node;
+    const firsts = paragraphs.firstsOf(node) orelse return .{};
+    const line = firsts.line orelse return .{};
+    if (line.background.a == 0 or !kept.is_shaped or std.math.isNan(kept.limit) or kept.lines.lines.items.len == 0) return .{};
+    const first = kept.lines.lines.items[0];
+    const typographic = &kept.typographic;
+    const root: inline_layout.Fragment = .{ .box = 0, .rect = .{
+        .x = first.offset,
+        .y = first.top + first.baseline - typographic.line_ascent,
+        .w = first.width,
+        .h = typographic.line_ascent + typographic.line_descent,
+    } };
+    const box = tape.nodes.items(.rect)[node];
+    const padding = tape.nodes.items(.layout)[node].padding;
+    const origin: geometry.Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const rect = inline_layout.Fragments.rectOf(root, origin, kept.corner.offset(), scale);
+    try out.ensureTotalCapacity(gpa, out.items.len + 1 + room);
+    out.appendAssumeCapacity(.quad(.{ .rect = rect, .background = line.background }));
+    return rect;
+}
+
+/// `color` under an opacity, which fades each record, as an element's does.
+fn faded(color: geometry.Color, opacity: f32) geometry.Color {
+    if (opacity == 1) return color;
+    var result = color;
+    result.a = @trunc(@as(f32, @floatFromInt(color.a)) * opacity + 0.5);
+    return result;
 }
 
 /// The box that `boxLetter` gave the first letter of the paragraph `kept`
@@ -765,17 +925,29 @@ test "a first letter takes the punctuation before and after it, with the white s
         .{ "(A) letter", "(A)" },
         .{ "  Spaced", "S" },
         .{ "\u{201c} Q", "\u{201c} Q" },
-        .{ "A , b", "A ," },
+        // A space ends it, since it is a word separator, and an em space is
+        // none.
+        .{ "A , b", "A" },
+        .{ "A\u{2003}.b", "A\u{2003}." },
         .{ "A.\u{201d} more", "A.\u{201d}" },
         // A letter with its accent is one grapheme cluster.
         .{ "e\u{301}t\u{e9}", "e\u{301}" },
-        // A dash is no punctuation WebKit takes, and is the letter itself.
-        .{ "-dash", "-" },
+        // A dash and an opening mark go with the letter after them alone.
+        .{ "-dash", "-d" },
+        .{ "a-b", "a" },
+        .{ "f(x)", "f" },
+        .{ "_f_x", "_f_" },
+        .{ "IJssel", "I" },
+        // A control is a letter as another character is, but for one that
+        // ends the line.
+        .{ "\x19Test", "\x19" },
+        .{ "\"\x0bTest", "\"\x0b" },
+        .{ "\"\u{85}Test", null },
         .{ "...", null },
         .{ "", null },
     };
     for (cases) |case| {
-        const found = letterRange(case[0]);
+        const found = letterRange(case[0], .{});
         const expected = case[1] orelse {
             try testing.expectEqual(null, found);
             continue;
@@ -783,6 +955,10 @@ test "a first letter takes the punctuation before and after it, with the white s
         const range = found orelse return error.TestExpectedLetter;
         try testing.expectEqualStrings(expected, case[0][range[0]..range[1]]);
     }
+    try testing.expectEqual([2]u32{ 0, 2 }, letterRange("IJssel", .{ .has_digraph = true }).?);
+    try testing.expectEqual([2]u32{ 0, 1 }, letterRange("Ijota", .{ .has_digraph = true }).?);
+    // Punctuation alone is the letter's part of a run that another follows.
+    try testing.expectEqual([2]u32{ 1, 2 }, letterRange(" \"", .{ .goes_on = true }).?);
 }
 
 /// A paragraph of one run in a column, which a sheet styles with `.para`.
@@ -811,6 +987,84 @@ fn open(gpa: Allocator, comptime words: []const u8, sheet: []const u8) !TestWind
 
 fn keptOf(window: *TestWindow) *inline_layout.Kept {
     return &window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[0];
+}
+
+test "the first letter comes after a marker and in the first run alone, and is kerned with the text after it (css-pseudo-4 §2.2.2)" {
+    const Marked = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = &.{.fromName("para")} }, .{});
+            defer ui.closeParagraph(p);
+            {
+                const box = ui.open(.{});
+                defer ui.close(box);
+                ui.write("\u{201c}", .{});
+            }
+            ui.write("abc", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Marked, .{}, .{ .sheet =
+        \\.para { display: list-item; list-style: inside decimal }
+        \\.para::first-letter { color: #00ff00 }
+    });
+    defer window.deinit();
+    try window.frame();
+    const shaped = &keptOf(&window).shaped;
+    var letters: usize = 0;
+    for (shaped.units.items) |unit| {
+        if (unit.pseudo != .first_letter) continue;
+        letters += 1;
+        try testing.expectEqualStrings("\u{201c}", shaped.text.items[unit.text_start..unit.text_end]);
+    }
+    try testing.expectEqual(1, letters);
+}
+
+test "the strut of a first line and of the boxes on it takes the line's look (css-pseudo-4 §2.1.3)" {
+    const Boxed = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = &.{.fromName("para")} }, .{});
+            defer ui.closeParagraph(p);
+            const box = ui.open(.{ .background = .rgb(0x00ff00) });
+            defer ui.close(box);
+            ui.write("aaaa bbbb", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .sheet =
+        \\.para { font-size: 20px; line-height: 60px; width: 40px }
+        \\.para::first-line { font-size: 10px; line-height: 12px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const lines = &keptOf(&window).lines;
+    try testing.expectEqual(2, lines.lines.items.len);
+    try testing.expectEqual(12, lines.lines.items[0].height);
+    try testing.expectEqual(60, lines.lines.items[1].height);
+    // Each fragment is as tall as the font its line shows it in, 11 at 10
+    // pixels.
+    try testing.expectEqual(2, lines.fragments.items.len);
+    try testing.expectEqual(11, lines.fragments.items[0].rect.h);
+    try testing.expectEqual(20, lines.fragments.items[1].rect.h);
+}
+
+test "a first letter fades by its opacity" {
+    var window = try open(testing.allocator, "abc",
+        \\.para { color: #000000 }
+        \\.para::first-letter { opacity: 0.5 }
+    );
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var alphas: [3]u8 = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        alphas[count] = record.color.a;
+        count += 1;
+    }
+    try testing.expectEqualSlices(u8, &.{ 128, 255, 255 }, &alphas);
 }
 
 test "a first line in a larger size breaks where that size breaks it, and the runs after it keep the paragraph's size" {
@@ -897,6 +1151,23 @@ test "a first letter that floats is a float of its own that the lines beside it 
     try testing.expectEqual(geometry.Point{ .x = 0, .y = 22.5 }, typographic.letter_pens.items[0]);
     // The lines start after the letter.
     try testing.expectEqual('n', kept.shaped.text.items[kept.shaped.glyphs.items[lines[0].first + 1].cluster]);
+}
+
+test "the float of a first letter is as wide as its glyphs, under a background of whole pixels" {
+    // The letter is 15.5 wide at 31 pixels.
+    var window = try open(testing.allocator, "Once upon",
+        \\.para { font-size: 10px; width: 100px }
+        \\.para::first-letter { float: left; font-size: 31px; background: #00ff00 }
+    );
+    defer window.deinit();
+    try testing.expectEqual(15.5, keptOf(&window).lines.own.items[0].right);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (!std.meta.eql(record.color, geometry.Color.rgb(0x00ff00))) continue;
+        try testing.expectEqual(16, record.rect.w);
+        break;
+    } else return error.TestExpectedBackground;
 }
 
 test "a first letter that does not float is an inline box whose edges push the text after it along, under its background (css-pseudo-4 2.2)" {
@@ -996,6 +1267,32 @@ test "the first line's records take its color and the first letter's its own, an
     const rect = background orelse return error.TestExpectedBackground;
     try testing.expectEqual(45, rect.w);
     try testing.expectEqual(11, rect.h);
+}
+
+test "the background of a first line goes under an atomic inline that starts it, and under the boxes of its runs" {
+    const Mixed = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = &.{.fromName("para")} }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 4 }, .background = .rgb(0x0000ff) }));
+            const run = ui.open(.{ .background = .rgb(0xff0000) });
+            defer ui.close(run);
+            ui.write("aa", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Mixed, .{}, .{ .sheet =
+        \\.para { font-size: 10px; width: 100px }
+        \\.para::first-line { background-color: #00ff00 }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const colors = [_]u24{ 0x00ff00, 0x0000ff, 0xff0000 };
+    for (colors, records[0..3]) |color, record| try testing.expectEqual(geometry.Color.rgb(color), record.color);
+    try testing.expectEqual(20, records[0].rect.w);
 }
 
 test "a warm frame of a paragraph with a first line and a floating first letter allocates nothing" {

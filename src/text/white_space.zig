@@ -13,6 +13,9 @@ const Collapse = @import("wrapping.zig").Collapse;
 /// collapsible space goes.
 pub const State = struct {
     is_after_space: bool = true,
+    /// Whether a run of white space went whole after a space before it,
+    /// which leaves its soft wrap opportunity (css-text-3 §4.1.1).
+    has_lost_space: bool = false,
 };
 
 /// Appends to `out` what `bytes` shows under `collapse`, after what
@@ -52,6 +55,8 @@ fn appendRun(out: *std.ArrayList(u8), run: []const u8, collapse: Collapse, state
         .collapse => if (!state.is_after_space) {
             out.appendAssumeCapacity(' ');
             state.is_after_space = true;
+        } else {
+            state.has_lost_space = true;
         },
         .preserve_breaks => {
             const breaks = segmentBreaks(run);
@@ -61,6 +66,8 @@ fn appendRun(out: *std.ArrayList(u8), run: []const u8, collapse: Collapse, state
             } else if (!state.is_after_space) {
                 out.appendAssumeCapacity(' ');
                 state.is_after_space = true;
+            } else {
+                state.has_lost_space = true;
             }
         },
         .preserve_spaces => {
@@ -135,6 +142,33 @@ fn runLength(run: []const u8, collapse: Collapse, state: *State) usize {
     return run.len;
 }
 
+/// Whether the character that starts at byte `at` of `bytes` hangs at the
+/// end of a line where nothing keeps its room: a space, a tab, or one of
+/// the other space separators of css-text-3 §4. False past the end.
+pub inline fn isHanging(bytes: []const u8, at: usize) bool {
+    if (at >= bytes.len) return false;
+    const byte = bytes[at];
+    // One comparison settles most letters, since the lines of a text ask of
+    // every glyph. The others start in the bytes 0xe1 to 0xe3.
+    if (byte -% 0x21 < 0xe1 - 0x21) return false;
+    if (byte >= 0xe1) {
+        @branchHint(.unlikely);
+        return isOtherSeparator(bytes[at..]);
+    }
+    return byte == ' ' or byte == '\t';
+}
+
+/// Whether `bytes` starts with a character of the general category Zs that
+/// is neither U+0020 nor U+00A0. In line, since a call would have the loops
+/// over the glyphs of a text keep what they hold in memory.
+inline fn isOtherSeparator(bytes: []const u8) bool {
+    if (bytes.len < 3) return false;
+    return switch (std.mem.readInt(u24, bytes[0..3], .big)) {
+        0xe19a80, 0xe28080...0xe2808a, 0xe280af, 0xe2819f, 0xe38080 => true,
+        else => false,
+    };
+}
+
 const white = " \t\n\r";
 
 fn isWhite(byte: u8) bool {
@@ -168,6 +202,11 @@ test "a collapsible space carries across texts" {
     try append(gpa, &out, "one ", .collapse, &state);
     try append(gpa, &out, " two", .collapse, &state);
     try std.testing.expectEqualStrings("one two", out.items);
+}
+
+test isHanging {
+    for ([_][]const u8{ " ", "\t", "\u{1680}", "\u{2003}", "\u{202f}", "\u{205f}", "\u{3000}" }) |space| try std.testing.expect(isHanging(space, 0));
+    for ([_][]const u8{ "", "a", "\u{a0}", "\u{200b}", "\u{2010}", "\u{3001}", "\xe3" }) |other| try std.testing.expect(!isHanging(other, 0));
 }
 
 test shownOffset {

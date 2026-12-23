@@ -23,6 +23,7 @@ const css_position = @import("layout/position.zig");
 const css_ratio = @import("layout/ratio.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
+const phantom = @import("layout/phantom.zig");
 const margin_trim = @import("layout/margin_trim.zig");
 const wrap = @import("text/wrap.zig");
 const LineCache = @import("text/LineCache.zig");
@@ -2135,7 +2136,7 @@ fn Pass(
         /// before its edges moved to device pixels. Snapping can make a box hold a
         /// line the line cache would cut, so a box that was narrower than the line
         /// before snapping is cut again at that width and takes it, so that paint
-        /// cuts it alike.
+        /// cuts it alike, and so is one that was wider and held more of a line.
         fn cutExactly(pass: *const Self, c: usize) Error!void {
             const columns = pass.columns;
             const rect = &columns.rect[c];
@@ -2148,8 +2149,15 @@ fn Pass(
             // cuts it.
             const blocks = &pass.scratch.block;
             blocks.is_paragraph_heard = false;
-            const held = try leafSize(pass.context, node, @max(rect.w - extra, 0));
-            if (blocks.is_paragraph_heard or held.w <= exact + wrap.tolerance) return;
+            const snapped = @max(rect.w - extra, 0);
+            const is_wider = exact > snapped;
+            const held = try leafSize(pass.context, node, if (is_wider) exact else snapped);
+            if (blocks.is_paragraph_heard) return;
+            if (held.w <= exact + wrap.tolerance) {
+                rect.w = exact + extra;
+                if (is_wider) rect.h = pass.flowExtent(c, held.h);
+                return;
+            }
             const whole = (try leafSize(pass.context, node, null)).w;
             if (exact + wrap.tolerance >= whole) return;
             const cut = @max(@min(exact, whole - (wrap.snap + wrap.tolerance) / pass.scale), 0);
@@ -2483,7 +2491,8 @@ fn Pass(
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         if (!pass.isFloat(c)) {
-                            const declared = try pass.declaredAcross(c, inner);
+                            var declared = try pass.declaredAcross(c, inner);
+                            if (is_reversed and columns.kind[c] == .text and declared.width == null) declared.width = try pass.ownTextWidth(c, inner);
                             const used = if (is_reversed) block.widthsReversed(inner, declared) else block.widths(inner, declared);
                             columns.rect[c].x = start + used.margin_left;
                             columns.rect[c].w = used.width;
@@ -2520,6 +2529,17 @@ fn Pass(
                     while (c < columns.end[n]) : (c = columns.end[c]) columns.rect[c].y = from + offsets[c];
                 },
             }
+        }
+
+        /// How wide `c` is in a block container `inner` wide that reads from
+        /// right to left, where it is a text of its own: its widest line,
+        /// which starts at the right (css-text-3 §6.1). Null for a paragraph,
+        /// which fills the container and aligns its own lines.
+        noinline fn ownTextWidth(pass: *const Self, c: usize, inner: f32) Error!?f32 {
+            const blocks = &pass.scratch.block;
+            blocks.is_paragraph_heard = false;
+            const held = try leafSize(pass.context, @fromBackingInt(@intCast(c)), inner);
+            return if (blocks.is_paragraph_heard) null else held.w;
         }
 
         /// `contentShift` for a block container whose content is as high as
@@ -5349,7 +5369,7 @@ fn runParagraphs(
 
     const copy = &paragraphs.copy;
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.? };
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.?, .copy = copy };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     const floats = tape.layout_scratch.?.floats;
@@ -5498,6 +5518,11 @@ fn sizeFloats(
             const count = ends[at] - at - 1;
             try kept.float_rects.resize(paragraphs.gpa, count);
             try kept.float_extents.resize(paragraphs.gpa, count);
+            const padding = tape.nodes.items(.layout)[at].padding;
+            if (!std.meta.eql(kept.padding, padding)) {
+                kept.padding = padding;
+                kept.is_shaped = false;
+            }
         }
         const offset = n - at;
         // A float or an atomic inline its content does not hold where it
@@ -5883,6 +5908,8 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         if (before[flexbox.node + 1] == before[flexbox.node]) continue;
         var record = flexbox;
         record.node = before[flexbox.node];
+        if (record.display == .@"inline" and isInBlock(tape, flexbox.node)) record.display = .block;
+        if (record.display == .inline_block) record.display = .flow_root;
         try copy.rare_layouts.append(gpa, record);
     }
     for (tape.grids.items) |grid| {
@@ -5892,6 +5919,22 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         try copy.grids.append(gpa, record);
     }
     try copy.copyDirections(gpa, tape, .{ .nodes = kept.items });
+}
+
+/// Whether the parent of element `n` is a block container, or an inline box
+/// in one, where an inline box that no paragraph holds is a block. An item
+/// of a flex or a grid container is none.
+noinline fn isInBlock(tape: *const Tape, n: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) {
+        at = parents[at];
+        const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return false;
+        const display = tape.rare_layouts.items[found].display;
+        if (display != .@"inline" and display != .contents) return display.isBlockContainer();
+    }
+    // The root is a block, whatever it displays as (css-display-3 §2.8).
+    return true;
 }
 
 /// The leaf callback of the copy that `gatherParagraphs` makes, which hands
@@ -5912,6 +5955,8 @@ fn ParagraphLeaf(
         /// What the tape keeps for layout, whose float scratch says which
         /// floats a paragraph lays out around.
         scratch: *Tape.LayoutScratch,
+        /// The tape laid out, on which a paragraph is one leaf.
+        copy: *const Tape,
 
         fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             const at = leaf.nodes[@backingInt(node)];
@@ -5919,7 +5964,9 @@ fn ParagraphLeaf(
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
-            return leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            const held = try leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            if (held.h == 0 and leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]].shaped.is_phantom) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
+            return held;
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
@@ -5996,8 +6043,8 @@ pub fn leastWidth(
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
     const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .payloads = paragraphs.copy.nodes.items(.payload), .scratch = tape.layout_scratch.? };
     const copy = &paragraphs.copy;
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.?, .copy = copy };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     return leastOfBoxes(Error, copy, space, leaf, Leaf.size);

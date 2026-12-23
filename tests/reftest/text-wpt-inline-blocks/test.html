@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 8px; font-size: 16px }
+.line { display: block; background: #fecaca; line-height: 20px }
+.odd { width: 101px }
+.length { width: 115.2px }
+.row { flex-direction: row }
+.part { display: inline-block; vertical-align: top; height: 20px; background: #334155 }
+.half { width: 50% }
+.third { width: 33.333% }
+.less { width: calc(50% - 4px); margin-right: 4px }
+.fixed { width: 57.6px }
+.more { width: 57.7px }
+</style>
+<div class="column">
+<p class="line odd"><span class="part half"></span><span class="part half"></span></p>
+<p class="line odd"><span class="part third"></span><span class="part third"></span><span class="part third"></span></p>
+<p class="line odd"><span class="part less"></span><span class="part less"></span></p>
+<p class="line length"><span class="part fixed"></span><span class="part fixed"></span></p>
+<div class="row"><p class="line length"><span class="part fixed"></span><span class="part fixed"></span></p></div>
+<p class="line length"><span class="part more"></span><span class="part more"></span></p>
+</div>
