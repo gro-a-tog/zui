@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const Strut = @import("block.zig").Strut;
 const inline_layout = @import("inline.zig");
 const LineCache = @import("../text/LineCache.zig");
 const layout = @import("../layout.zig");
@@ -99,6 +100,10 @@ pub const Scratch = struct {
     /// `fixed` element of a nested view is placed against, or null for a
     /// root view, whose space is the window's.
     viewport: ?geometry.Size = null,
+    /// Written by `run`: the inline boxes of paragraphs that are `relative`
+    /// and that their insets move, whose runs paint reads the place of from
+    /// the paragraph's lines.
+    shifts: std.ArrayList(Shift) = .empty,
     /// Written by `plan`: what the view hands to the view around it, in
     /// the order of the steps `lift_open` and `forward` that name them.
     lifts: std.ArrayList(Lift) = .empty,
@@ -131,6 +136,7 @@ pub const Scratch = struct {
         scratch.children.deinit(gpa);
         scratch.sequence.deinit(gpa);
         scratch.proxies.deinit(gpa);
+        scratch.shifts.deinit(gpa);
         scratch.lifts.deinit(gpa);
         scratch.proxy_rank.deinit(gpa);
         scratch.* = undefined;
@@ -189,6 +195,37 @@ pub const Scratch = struct {
         return @intCast(index);
     }
 };
+
+/// An inline box and how far its insets move it.
+pub const Shift = struct {
+    node: u32,
+    by: Point,
+};
+
+/// Where the lines of paragraph box `paragraph` of `tape` start for element
+/// `n` among its runs: at the corner of the content box, moved with each
+/// `relative` inline box around `n` (CSS 2.2 §9.4.3).
+pub inline fn lineOrigin(tape: *const Tape, paragraph: u32, n: u32) Point {
+    const nodes = tape.nodes.slice();
+    const box = nodes.items(.rect)[paragraph];
+    const padding = nodes.items(.layout)[paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const scratch = tape.positionScratch() orelse return origin;
+    return if (scratch.shifts.items.len == 0) origin else shiftedOrigin(scratch, tape, paragraph, n, origin);
+}
+
+noinline fn shiftedOrigin(scratch: *const Scratch, tape: *const Tape, paragraph: u32, n: u32, origin: Point) Point {
+    // A view that positions nothing any more is laid out without `run`.
+    if (scratch.records.items.len == 0) return origin;
+    const ends = tape.nodes.items(.end);
+    var result = origin;
+    for (scratch.shifts.items) |shift| {
+        if (shift.node <= paragraph or shift.node > n or ends[shift.node] <= n) continue;
+        result.x += shift.by.x;
+        result.y += shift.by.y;
+    }
+    return result;
+}
 
 /// A positioned element or a stacking context of a view mounted in a slot,
 /// which that view hands to the view around it to order among its own.
@@ -477,12 +514,14 @@ pub fn run(
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
     scratch.outs.clearRetainingCapacity();
+    scratch.shifts.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
     for (scratch.records.items, 0..) |*record, i| {
+        // An element that makes no box has nothing to place, and is no
+        // containing block (css-display-3 §2.5).
+        if (record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
         scratch.index.items[record.node] = @intCast(i);
         if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
-        // An element that makes no box has nothing to place.
-        if (rareLayoutOf(tape, record.node).display == .contents) continue;
         scratch.outs.appendAssumeCapacity(record.node);
     }
 
@@ -493,11 +532,11 @@ pub fn run(
         // scene about 2,000 instructions a frame, on tapes that position nothing.
         const Leaf = Whole(Error, @TypeOf(context), leafSize);
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
-        moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
+        try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
-        moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
+        try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
         for (scratch.outs.items) |n| try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
         try hideCutAway(scratch, tape);
     }
@@ -1005,7 +1044,7 @@ fn placeOut(
     }
 
     const placed = scratch.part.nodes.items(.rect)[0];
-    var static = (if (across_static or down_static) lineStatic(tape, n, space.scale) else null) orelse staticPosition(scratch, tape, n, parent, content, .{
+    var static = (if (across_static or down_static) lineStatic(scratch, tape, n, space) else null) orelse staticPosition(scratch, tape, n, parent, content, .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
     }, across_static, down_static);
@@ -1015,7 +1054,7 @@ fn placeOut(
     // Moved by whole device pixels, the edges layout snapped stay snapped.
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((x - placed.x) * scale) / scale, .y = @round((y - placed.y) * scale) / scale });
-    moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// Lays out element `n`, which is anchored and stands against the window,
@@ -1072,7 +1111,7 @@ fn placeAnchored(
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((at.x - placed.x) * scale) / scale, .y = @round((at.y - placed.y) * scale) / scale });
-    moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// The insets and the margins that anchored element `n` keeps from its
@@ -1109,10 +1148,11 @@ pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
 
 /// The static position of element `n`, out of flow among the runs of a
 /// paragraph, in the view's coordinates: where the paragraph's lines would
-/// have put it, as `inline_layout.Scratch.staticOf` finds it. Null for an
+/// have put it, as `inline_layout.Scratch.staticOf` finds it, moved with the
+/// `relative` inline boxes around it. Null for an
 /// element that no paragraph holds among its runs, and where the lines say
 /// nothing of it.
-fn lineStatic(tape: *const Tape, n: u32, scale: f32) ?Point {
+fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, space: layout.Space) ?Point {
     const paragraphs = tape.paragraphScratch() orelse return null;
     if (paragraphs.declared.items.len == 0) return null;
     const standing = paragraphs.standingOf(tape, n) orelse return null;
@@ -1126,7 +1166,17 @@ fn lineStatic(tape: *const Tape, n: u32, scale: f32) ?Point {
     const node = paragraphs.declared.items[standing.paragraph].node;
     const nodes = tape.nodes.slice();
     const content = inside(nodes.items(.rect)[node], nodes.items(.layout)[node].padding);
-    return .{ .x = content.x + at.x / scale, .y = content.y + at.y / scale };
+    var static: Point = .{ .x = content.x + at.x / space.scale, .y = content.y + at.y / space.scale };
+    const parents = nodes.items(.parent);
+    var around = parents[n];
+    while (around != node) : (around = parents[around]) {
+        const record = scratch.recordOf(around) orelse continue;
+        if (record.position != .relative) continue;
+        const shift = relativeShift(scratch, tape, record, space);
+        static.x += shift.x;
+        static.y += shift.y;
+    }
+    return static;
 }
 
 /// Whether the clamp of a block hides element `n`, out of flow: its
@@ -1212,7 +1262,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     // A box its insets place along both axes reads no static position, and the
     // call alone costs each such box about forty instructions.
     const static: Point = if (across_static or down_static)
-        lineStatic(tape, n, space.scale) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
+        lineStatic(scratch, tape, n, space) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
     const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, isContainerReversed(scratch, tape, n, record.position));
@@ -1260,6 +1310,83 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
     return null;
 }
 
+/// The bottom border edge of the boxes that a walk down a block container
+/// passed, or null where the margins of each collapse through it, and the
+/// margins that wait below it (CSS 2.2 §8.3.1).
+const Passed = struct {
+    bottom: ?f32 = null,
+    margins: Strut = .empty,
+};
+
+/// Walks the boxes in flow from element `begin` up to `end`, which stand in
+/// a block container whose content box is `width` wide.
+fn passBlocks(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32, width: f32) Passed {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    var passed: Passed = .{};
+    var c = begin;
+    while (c < end) {
+        const flexbox = rareLayoutOf(tape, c);
+        if (flexbox.display == .contents) {
+            // It makes no box, so its children stand here.
+            c += 1;
+            continue;
+        }
+        defer c = ends[c];
+        if (scratch.positionOf(c).isOutOfFlow() or flexbox.float != .none or scratch.isHidden(ends, c)) continue;
+        const rect = nodes.items(.rect)[c];
+        const own = &nodes.items(.layout)[c];
+        const offsets = lengthsOf(tape, &flexbox).margin;
+        const is_open = flexbox.display.isPlainBlock() and own.scroll == .none and own.height != .fixed and own.height != .percent;
+        const inner: Passed = if (is_open and own.padding.bottom == 0) passBlocks(scratch, tape, c + 1, ends[c], inside(rect, own.padding).w) else .{};
+        var margins: Strut = .of(resolveLength(flexbox.margin.bottom, offsets.bottom, width) orelse 0);
+        margins.join(inner.margins);
+        if (rect.h == 0 and inner.bottom == null and flexbox.display.isPlainBlock()) {
+            margins.add(resolveLength(flexbox.margin.top, offsets.top, width) orelse 0);
+            passed.margins.join(margins);
+        } else passed = .{ .bottom = rect.y + rect.h, .margins = margins };
+    }
+    return passed;
+}
+
+/// Where a line at `y` before element `n` of block container `parent`
+/// starts beside the floats of `parent`, for a box `width` wide (CSS 2.2
+/// §9.5).
+fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f32, y: f32) f32 {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    var left = content.x;
+    var right = content.x + content.w;
+    var c = parent + 1;
+    while (c < n) : (c = if (ends[c] > n) c + 1 else ends[c]) {
+        const flexbox = rareLayoutOf(tape, c);
+        if (flexbox.float == .none) continue;
+        const rect = nodes.items(.rect)[c];
+        const lengths = lengthsOf(tape, &flexbox).margin;
+        if (rect.y > y or rect.y + rect.h + (resolveLength(flexbox.margin.bottom, lengths.bottom, content.w) orelse 0) <= y) continue;
+        if (flexbox.float == .left) {
+            left = @max(left, rect.x + rect.w + (resolveLength(flexbox.margin.right, lengths.right, content.w) orelse 0));
+        } else {
+            right = @min(right, rect.x - (resolveLength(flexbox.margin.left, lengths.left, content.w) orelse 0));
+        }
+    }
+    return if (tape.isRightToLeft(parent)) right - width else left;
+}
+
+/// Where the top of a box with no margin would be before element `n` in
+/// block container `parent`, whose content box is `content`: under the
+/// margins of the boxes before it, which collapse, and at the top where
+/// they all collapse out of it.
+fn flowPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect) f32 {
+    const passed = passBlocks(scratch, tape, parent + 1, n, content.w);
+    if (passed.bottom) |bottom| return bottom + passed.margins.collapsed();
+    const own = &tape.nodes.items(.layout)[parent];
+    const flexbox = rareLayoutOf(tape, parent);
+    const is_joined = parent != 0 and own.padding.top == 0 and own.scroll == .none and flexbox.float == .none and
+        flexbox.display.isPlainBlock() and !scratch.positionOf(parent).isOutOfFlow() and isBlockContainer(tape, boxParent(tape, parent));
+    return content.y + if (is_joined) 0 else passed.margins.collapsed();
+}
+
 /// The static position of element `n`, out of flow, whose margin box is
 /// `outer`: the top left corner of its margin box if it were in flow, in the
 /// view's coordinates (CSS 2.2 §10.3.7). In a flex or a grid container it is
@@ -1271,30 +1398,14 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
     // test for a marker below hashes three keys.
     if (!across and !down) return .{ .x = content.x, .y = content.y };
     const nodes = tape.nodes.slice();
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
     // The outside marker of a list item that is no paragraph stands before
     // the item's content box, beside its first line (css-lists-3 §3.4).
     if (Tape.generatedOf(nodes, n) == .marker) return .{ .x = content.x - outer.w, .y = content.y };
     if (isBlockContainer(tape, parent)) {
         const x = if (tape.isRightToLeft(parent)) content.x + content.w - outer.w else content.x;
-        var y = content.y;
-        if (!down) return .{ .x = x, .y = y };
-        var c = parent + 1;
-        while (c < n) {
-            if (ends[c] > n) {
-                // A wrapper whose `display` is `contents` holds `n`.
-                c += 1;
-                continue;
-            }
-            const is_in_flow = !scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and rareLayoutOf(tape, c).display != .contents;
-            if (is_in_flow) {
-                const flexbox = rareLayoutOf(tape, c);
-                const below = resolveLength(flexbox.margin.bottom, lengthsOf(tape, &flexbox).margin.bottom, content.w) orelse 0;
-                y = rects[c].y + rects[c].h + below;
-            }
-            c = ends[c];
-        }
+        const y = if (down) flowPosition(scratch, tape, n, parent, content) else content.y;
+        const display = rareLayoutOf(tape, n).display;
+        if (display == .@"inline" or display.isAtomicInline()) return .{ .x = besideFloats(tape, n, parent, content, outer.w, y), .y = y };
         return .{ .x = x, .y = y };
     }
     const own = &nodes.items(.layout)[parent];
@@ -1336,7 +1447,7 @@ fn share(alignment: style.AlignMain, reverse: bool) f32 {
 /// the parent's height comes from its content (CSS 2.2 §9.3.2). An outer
 /// element moves first, so an inner one moves from where the outer one took
 /// it.
-fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, space: layout.Space) void {
+fn moveRelative(scratch: *Scratch, tape: *Tape, begin: u32, end: u32, space: layout.Space) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
@@ -1347,28 +1458,50 @@ fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, spac
         if (record.position != .relative) continue;
         const n = record.node;
         if (scratch.isHidden(ends, n)) continue;
-        const basis = if (n == 0) initialBlock(space, rects[0]) else blk: {
-            const parent = boxParent(tape, n);
-            break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
-        };
-        const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
-        const left = resolveLength(record.inset.left, offsets.left, basis.w);
-        const right = resolveLength(record.inset.right, offsets.right, basis.w);
-        const has_percent = record.inset.top == .percent or record.inset.bottom == .percent;
-        const height = if (has_percent and n != 0) heightBasis(scratch, tape, boxParent(tape, n)) else basis.h;
-        const top = if (record.inset.top == .percent and height == null) null else resolveLength(record.inset.top, offsets.top, height orelse 0);
-        const bottom = if (record.inset.bottom == .percent and height == null) null else resolveLength(record.inset.bottom, offsets.bottom, height orelse 0);
-        const prefers_right = left != null and right != null and tape.isRightToLeft(if (n == 0) 0 else boxParent(tape, n));
-        const dx = if (prefers_right) -right.? else left orelse if (right) |distance| -distance else 0;
-        const dy = top orelse if (bottom) |distance| -distance else 0;
-        const x = @round(dx * space.scale) / space.scale;
-        const y = @round(dy * space.scale) / space.scale;
-        if (x == 0 and y == 0) continue;
+        const shift = relativeShift(scratch, tape, &record, space);
+        if (shift.x == 0 and shift.y == 0) continue;
+        if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{ .node = n, .by = shift });
         for (rects[n..ends[n]]) |*rect| {
-            rect.x += x;
-            rect.y += y;
+            rect.x += shift.x;
+            rect.y += shift.y;
         }
     }
+}
+
+/// Whether the lines of a paragraph of `tape` hold element `n`.
+fn isInlineBox(tape: *const Tape, n: u32) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    const ends = tape.nodes.items(.end);
+    for (paragraphs.declared.items, 0..) |declared, p| {
+        if (declared.node >= n) return false;
+        if (n < ends[declared.node]) return paragraphs.holderOf(tape, @intCast(p), n) != null;
+    }
+    return false;
+}
+
+/// How far the insets of the `relative` element of `record` move it, in
+/// whole device pixels.
+inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *const Tape.Position, space: layout.Space) Point {
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const n = record.node;
+    const basis = if (n == 0) initialBlock(space, rects[0]) else blk: {
+        const parent = boxParent(tape, n);
+        break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
+    };
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
+    const left = resolveLength(record.inset.left, offsets.left, basis.w);
+    const right = resolveLength(record.inset.right, offsets.right, basis.w);
+    const has_percent = record.inset.top == .percent or record.inset.bottom == .percent;
+    const height = if (has_percent and n != 0) heightBasis(scratch, tape, boxParent(tape, n)) else basis.h;
+    const top = if (record.inset.top == .percent and height == null) null else resolveLength(record.inset.top, offsets.top, height orelse 0);
+    const bottom = if (record.inset.bottom == .percent and height == null) null else resolveLength(record.inset.bottom, offsets.bottom, height orelse 0);
+    const prefers_right = left != null and right != null and tape.isRightToLeft(if (n == 0) 0 else boxParent(tape, n));
+    const dx = if (prefers_right) -right.? else left orelse if (right) |distance| -distance else 0;
+    const dy = top orelse if (bottom) |distance| -distance else 0;
+    const x = @round(dx * space.scale) / space.scale;
+    const y = @round(dy * space.scale) / space.scale;
+    return .{ .x = x, .y = y };
 }
 
 /// The height that a percentage down is of for a child of element `n`: of
@@ -3036,6 +3169,172 @@ test "an absolute element with auto insets keeps its static position, in block f
         .{ green, .{ .x = 10, .y = 35, .w = 30, .h = 30 } },
         .{ red, .{ .x = 140, .y = 20, .w = 20, .h = 10 } },
     });
+}
+
+/// Block containers side by side whose absolute red boxes have auto insets:
+/// after a block and an empty one whose margins collapse, after a block whose
+/// last child's margin comes out of it, first in a block whose margins come
+/// out of it, and beside a float, one at block level and one at inline level.
+const StaticInFlow = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *StaticInFlow, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const column: style.Box = .{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 100 } };
+        {
+            const blocks = ui.open(column);
+            defer ui.close(blocks);
+            declare(ui, sized(40, 10, blue, .{ .display = .block, .margin = .{ .bottom = fixed(5) } }));
+            declare(ui, .{ .display = .block, .margin = .{ .top = fixed(8), .bottom = fixed(12) } });
+            declare(ui, sized(10, 10, red, .{ .position = .absolute }));
+        }
+        {
+            const blocks = ui.open(column);
+            defer ui.close(blocks);
+            {
+                const holder = ui.open(.{ .display = .block });
+                defer ui.close(holder);
+                declare(ui, sized(40, 10, blue, .{ .display = .block, .margin = .{ .bottom = fixed(20) } }));
+            }
+            declare(ui, sized(10, 10, red, .{ .position = .absolute }));
+        }
+        {
+            const blocks = ui.open(column);
+            defer ui.close(blocks);
+            const holder = ui.open(.{ .display = .block });
+            defer ui.close(holder);
+            declare(ui, .{ .display = .block, .margin = .{ .top = fixed(30) } });
+            declare(ui, sized(10, 10, red, .{ .position = .absolute }));
+            declare(ui, sized(40, 10, blue, .{ .display = .block }));
+        }
+        const blocks = ui.open(column);
+        defer ui.close(blocks);
+        declare(ui, sized(15, 50, blue, .{ .float = .left }));
+        declare(ui, sized(10, 10, red, .{ .position = .absolute }));
+        declare(ui, sized(10, 10, green, .{ .display = .inline_block, .position = .absolute }));
+    }
+};
+
+test "a static position is under the margins that collapse before it, past no float, and beside one for a box at inline level (CSS 2.2 8.3.1, 9.5, 10.3.7, 10.6.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, StaticInFlow, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ blue, .{ .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 40, .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 80, .y = 30, .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 120, .w = 15, .h = 50 } },
+        .{ red, .{ .y = 22, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 40, .y = 30, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 80, .y = 30, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 120, .w = 10, .h = 10 } },
+        .{ green, .{ .x = 135, .w = 10, .h = 10 } },
+    });
+}
+
+/// A paragraph 80 wide whose green span breaks across two lines, moves by
+/// insets that follow the body's state, and holds an absolute box with auto
+/// insets.
+const RelativeSpan = struct {
+    pub const Props = struct { top: *const f32 };
+
+    pub fn render(_: *RelativeSpan, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab ", .{});
+        {
+            const span = ui.open(.{
+                .id = .named("span"),
+                .display = .@"inline",
+                .position = .relative,
+                .inset = &.{ .top = fixed(props.top.*), .left = fixed(props.top.* * 2) },
+                .background = yellow,
+                .clickable = true,
+            });
+            defer ui.close(span);
+            {
+                const lined = ui.open(.{ .display = .@"inline" });
+                defer ui.close(lined);
+                ui.styleText(.{ .size = 16, .color = green });
+                ui.decorateText(.{ .line = .{ .underline = true } });
+                ui.write("cd ef gh", .{});
+            }
+            declare(ui, sized(4, 4, red, .{ .display = .@"inline", .position = .absolute }));
+        }
+        ui.write(" ij", .{});
+    }
+};
+
+test "a relative inline box moves its text, its lines and the static positions inside it with its background, and takes the pointer there (CSS 2.2 9.4.3)" {
+    var top: f32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, RelativeSpan, .{ .top = &top }, small);
+    defer window.deinit();
+    try window.frame();
+    const still = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(still);
+    top = 5;
+    window.invalidate();
+    try window.frame();
+    const moved = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(moved);
+    try testing.expectEqual(still.len, moved.len);
+    var count: u32 = 0;
+    for (still, moved) |before, after| {
+        if (std.meta.eql(before.color, yellow)) {
+            try testing.expect(null == hit.find(&window.core, .{ .x = before.rect.x + 1, .y = before.rect.y + 1 }, .{ .clickable = true }));
+            try testing.expect(null != hit.find(&window.core, .{ .x = after.rect.x + 1, .y = after.rect.y + after.rect.h - 1 }, .{ .clickable = true }));
+        }
+        const is_inside = std.meta.eql(before.color, green) or std.meta.eql(before.color, yellow) or std.meta.eql(before.color, red);
+        count += @intFromBool(is_inside);
+        const by: Point = if (is_inside) .{ .x = 10, .y = 5 } else .{};
+        try testing.expectEqual(Rect{ .x = before.rect.x + by.x, .y = before.rect.y + by.y, .w = before.rect.w, .h = before.rect.h }, after.rect);
+    }
+    // Six letters, two pieces of the background, two of the underline, and
+    // the absolute box.
+    try testing.expectEqual(11, count);
+}
+
+/// A paragraph with a `contents` element that would float and one that would
+/// be absolute.
+const ContentsInParagraph = struct {
+    pub const Props = struct { display: style.Display };
+
+    pub fn render(_: *ContentsInParagraph, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab", .{});
+        {
+            const floated = ui.open(.{ .display = props.display, .float = if (props.display == .contents) .right else .none, .background = if (props.display == .contents) red else .transparent });
+            defer ui.close(floated);
+            ui.write("cd", .{});
+        }
+        const absolute = ui.open(.{ .display = props.display, .position = if (props.display == .contents) .absolute else .static, .padding = if (props.display == .contents) .all(9) else .{} });
+        defer ui.close(absolute);
+        ui.write("ef", .{});
+    }
+};
+
+test "an element inside a paragraph that makes no box floats nowhere, is placed nowhere and paints nothing (css-display-3 2.5)" {
+    var plain: TestWindow = try .init(testing.allocator, testing.io, ContentsInParagraph, .{ .display = .@"inline" }, small);
+    defer plain.deinit();
+    try plain.frame();
+    var window: TestWindow = try .init(testing.allocator, testing.io, ContentsInParagraph, .{ .display = .contents }, small);
+    defer window.deinit();
+    try window.frame();
+    const expected = try plain.renderer.records(testing.allocator);
+    defer testing.allocator.free(expected);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(6, records.len);
+    try testing.expectEqual(expected.len, records.len);
+    for (expected, records) |wanted, record| try testing.expectEqual(wanted.rect, record.rect);
 }
 
 const Levels = struct {

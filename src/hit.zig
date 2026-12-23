@@ -299,10 +299,7 @@ noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u3
 fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     const paragraphs = tape.paragraphScratch() orelse return false;
     const fragments = paragraphs.fragmentsOf(tape, n) orelse return false;
-    const nodes = tape.nodes.slice();
-    const box = nodes.items(.rect)[fragments.paragraph];
-    const padding = nodes.items(.layout)[fragments.paragraph].padding;
-    return fragments.holds(.{ .x = box.x + padding.left, .y = box.y + padding.top }, scale, point);
+    return fragments.holds(position.lineOrigin(tape, fragments.paragraph, n), scale, point);
 }
 
 /// `findIn` for a view that hides elements, or whose slot hands it a hidden
@@ -361,7 +358,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
         if (place == position.none or (own != null and place < best)) continue;
         if (has_lifts and scratch.liftOf(ends, target.node) != lift) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
-        if (contains(rects[target.node], at)) {
+        if (contains(rects[target.node], at) or isOnFragment(tape, target.node, at, scale)) {
             own = @intCast(i);
             best = place;
         }
@@ -474,7 +471,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
         const node = targets[i].node;
         if (!targets[i].flags.hasAny(wanted) or position.planeAround(declared, ends, node) != Tape.Transform.none) continue;
         const at = reacher.reach(true, node) orelse continue;
-        if (contains(rects[node], at)) {
+        if (contains(rects[node], at) or isOnFragment(tape, node, at, scale)) {
             best = .{ .view = index, .target = @intCast(i) };
             best_node = node;
             break;
@@ -542,7 +539,7 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
         if (has_lifts and scratch.liftOf(ends, target.node) != position.none) continue;
         if (position.planeAround(declared, ends, target.node) != none) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
-        if (contains(rects[target.node], at)) {
+        if (contains(rects[target.node], at) or isOnFragment(tape, target.node, at, scale)) {
             best = .{ .view = index, .target = @intCast(i) };
             best_place = place;
         }
@@ -654,7 +651,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
         if (!targets[i].flags.hasAny(wanted)) continue;
         const at = pointIn(spatial.planes.items, declared, ends, plane, node, device, local) orelse continue;
         const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
-        if (contains(rects[node], reached)) {
+        if (contains(rects[node], reached) or isOnFragment(tape, node, reached, scale)) {
             own = @intCast(i);
             lowest_slot = node;
             break;
@@ -701,7 +698,7 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
         if (place == position.none or (best != null and place < best_place)) continue;
         const at = pointIn(planes, declared, ends, plane, target.node, device, local) orelse continue;
         const reached = position.reachWithin(tape, target.node, at.point, scale, at.element) orelse continue;
-        if (contains(rects[target.node], reached)) {
+        if (contains(rects[target.node], reached) or isOnFragment(tape, target.node, reached, scale)) {
             best = .{ .view = index, .target = @intCast(i) };
             best_place = place;
         }

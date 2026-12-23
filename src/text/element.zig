@@ -1377,6 +1377,9 @@ fn buildParagraph(
                     floated_end = ends[n];
                     continue;
                 }
+                // It makes no box, and what is inside it is in the box
+                // around it (css-display-3 §2.5).
+                if (inline_layout.isContents(tape, n)) continue;
                 var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 // A box out of flow is a block container of its own, which
                 // takes no room on the line (CSS 2.2 sections 9.6 and

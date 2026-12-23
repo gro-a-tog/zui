@@ -3032,14 +3032,14 @@ pub const Scratch = struct {
 };
 
 /// The side element `n` of `tape`, inside a paragraph, floats to: what its
-/// box declares, or `none` for an element that is no box. A float is a
+/// box declares, or `none` for an element that makes no box. A float is a
 /// block container of its own (CSS 2.2 §9.5), which layout sizes on its
 /// own with the paragraphs it holds.
 pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     if (tape.nodes.items(.kind)[n] != .box) return .none;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
-    return rare_layouts[found].float;
+    return if (rare_layouts[found].display == .contents) .none else rare_layouts[found].float;
 }
 
 /// Adds element `n`, whose subtree ends before `ends[n]`, to `hidden`, a
@@ -3072,7 +3072,15 @@ pub fn isOutOfFlow(tape: *const Tape, n: u32) bool {
     const positions = tape.declaredPositions();
     if (positions.len == 0) return false;
     const found = std.sort.binarySearch(Tape.Position, positions, n, orderPosition) orelse return false;
-    return positions[found].position.isOutOfFlow();
+    return positions[found].position.isOutOfFlow() and !isContents(tape, n);
+}
+
+/// Whether element `n` of `tape` makes no box, and the elements inside it do
+/// (css-display-3 §2.5).
+pub fn isContents(tape: *const Tape, n: u32) bool {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    return rare_layouts[found].display == .contents;
 }
 
 fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
@@ -3081,7 +3089,7 @@ fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
 
 /// Whether element `n` of `tape` is an atomic inline where a paragraph's
 /// lines hold it: a box whose `display` is `inline_block`, `inline_flex` or
-/// `inline_table`, which floats nowhere (css-display-3 §2.1). An
+/// `inline_table`, in flow and floating nowhere (css-display-3 §2.1). An
 /// `inline_block` is a block container of its own (CSS 2.2 §9.2.4), which
 /// layout sizes on its own with the paragraphs it holds, as it sizes a
 /// float.
@@ -3090,7 +3098,7 @@ pub fn isAtomic(tape: *const Tape, n: u32) bool {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     const record = rare_layouts[found];
-    return record.display.isAtomicInline() and record.float == .none;
+    return record.display.isAtomicInline() and record.float == .none and !isOutOfFlow(tape, n);
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`

@@ -10,6 +10,7 @@ const geometry = @import("../geometry.zig");
 const Rect = geometry.Rect;
 const Color = geometry.Color;
 const inline_layout = @import("../layout/inline.zig");
+const lineOrigin = @import("../layout/position.zig").lineOrigin;
 const scene = @import("../scene.zig");
 const Record = scene.Record;
 const style = @import("../style.zig");
@@ -527,9 +528,8 @@ const Painter = struct {
                     }
                 }
             }
-            const box = nodes.items(.rect)[paragraph];
-            const padding = nodes.items(.layout)[paragraph].padding;
-            const origin: geometry.Point = .{ .x = (box.x + padding.left) * painter.scale, .y = (box.y + padding.top) * painter.scale };
+            const corner = lineOrigin(tape, paragraph, n);
+            const origin: geometry.Point = .{ .x = corner.x * painter.scale, .y = corner.y * painter.scale };
             // The lines stand where the glyphs do, which round from where
             // the paragraph stood before layout put it on a device pixel.
             const at = kept.corner.offset();
