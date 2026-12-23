@@ -1886,13 +1886,15 @@ fn hangOf(content: Content, line: Line) f32 {
 
 /// The glyph after the last one of `line` that is not white space that
 /// hangs.
-fn contentEnd(content: Content, line: Line) u32 {
-    var end = line.end;
-    while (end > line.first) : (end -= 1) {
-        const cluster = content.glyphs[end - 1].cluster;
-        if (white_space.isHanging(content.text, cluster)) continue;
-        break;
-    }
+inline fn contentEnd(content: Content, line: Line) u32 {
+    return hangStart(content.text, content.glyphs, line.first, line.end);
+}
+
+/// `contentEnd` of the line from glyph `first` to `last`. It takes no
+/// `Content`, whose address would have each line of `Lines.layOut` copy it.
+fn hangStart(bytes: []const u8, glyphs: []const text.ShapedGlyph, first: u32, last: u32) u32 {
+    var end = last;
+    while (end > first and white_space.isHanging(bytes, glyphs[end - 1].cluster)) end -= 1;
     return end;
 }
 

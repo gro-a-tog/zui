@@ -3007,7 +3007,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
     try declared.setRare(arena, .text_spacing, .of(spacing.*));
     try declared.setRare(arena, .text_wrap, .of(spacing.wrapping));
-    if (spacing.emphasis) |emphasis| try declared.setRare(arena, .emphasis, .of(emphasis.*));
+    if (spacing.emphasis) |emphasis| try declared.setRare(arena, .emphasis, .of(emphasis));
 }
 
 /// What the element `element` hands down over its parent's group `outer`:

@@ -620,7 +620,7 @@ pub const Longhands = struct {
     text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
     line_clamp: ?text_wrap.Clamp = null,
     white_space_trim: ?text.white_space_trim.Trim = null,
-    text_emphasis_style: ?text.emphasis.Mark = null,
+    text_emphasis_style: ?*const text.emphasis.Mark = null,
     text_emphasis_color: ?EmphasisTint = null,
     text_emphasis_position: ?text.emphasis.Position = null,
     text_emphasis_skip: ?text.emphasis.Skip = null,
@@ -2247,7 +2247,7 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values) orelse applyEmphasis(entry, property, values);
+        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values) orelse b.applyEmphasis(entry, property, values);
     }
 
     /// Reads `text-shadow`, as css-text-decor-3 §4.1 writes it, into its
@@ -2300,7 +2300,7 @@ const Builder = struct {
     /// `text-emphasis-skip` (css-text-decor-4 §3) into the longhands. Returns
     /// null when `property` is none of them, and false when zui cannot read the
     /// value.
-    fn applyEmphasis(entry: *Entry, property: []const u8, values: *Values) ?bool {
+    fn applyEmphasis(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "text-emphasis")) {
@@ -2315,14 +2315,14 @@ const Builder = struct {
                 tint = values.emphasisTint() orelse return false;
             }
             if (mark == null and tint == null) return false;
-            setLonghand(entry, .text_emphasis_style, mark orelse .none, at);
+            setLonghand(entry, .text_emphasis_style, b.keepOne(text.emphasis.Mark, mark orelse .none) orelse return false, at);
             setLonghand(entry, .text_emphasis_color, tint orelse .{}, at);
             return true;
         }
         if (eql(u8, property, "text-emphasis-style")) {
             const mark = values.emphasisMark() orelse return false;
             if (!values.isEnd()) return false;
-            setLonghand(entry, .text_emphasis_style, mark, at);
+            setLonghand(entry, .text_emphasis_style, b.keepOne(text.emphasis.Mark, mark) orelse return false, at);
         } else if (eql(u8, property, "text-emphasis-color")) {
             const tint = values.emphasisTint() orelse return false;
             if (!values.isEnd()) return false;

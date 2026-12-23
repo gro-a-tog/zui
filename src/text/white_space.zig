@@ -148,9 +148,10 @@ fn runLength(run: []const u8, collapse: Collapse, state: *State) usize {
 pub inline fn isHanging(bytes: []const u8, at: usize) bool {
     if (at >= bytes.len) return false;
     const byte = bytes[at];
-    if (byte == ' ' or byte == '\t') return true;
-    // The first bytes of U+1680, of U+2000 to U+205F and of U+3000.
-    return byte -% 0xe1 <= 2 and isOtherSeparator(bytes[at..]);
+    // The others start in the bytes 0xe1 to 0xe3. One comparison settles a
+    // space and two a letter, since the lines of a text ask of every glyph.
+    if (byte <= ' ') return byte == ' ' or byte == '\t';
+    return byte >= 0xe1 and isOtherSeparator(bytes[at..]);
 }
 
 /// Whether `bytes` starts with a character of the general category Zs that

@@ -1960,7 +1960,6 @@ fn resolveLevels(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) 
     const controls = &paragraphs.controls;
     controls.clearRetainingCapacity();
     const end: u32 = @intCast(shaped.text.items.len);
-    if (std.mem.findAny(u8, shaped.text.items, "\n\r") != null) return resolveSplitLevels(paragraphs, p, properties);
     var block: [2]bidi.Control = undefined;
     const around = properties.blockControls(0, end, &block);
     if (around.len != 0) try controls.append(own_gpa, around[0]);
@@ -1969,6 +1968,8 @@ fn resolveLevels(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) 
     }
     if (around.len != 0) try controls.append(own_gpa, around[1]);
     shaped.base_level = try bidi.resolve(own_gpa, &paragraphs.bidi, shaped.text.items, properties.base(), controls.items, &paragraphs.byte_levels);
+    // Where every level is 0, a break leaves each side of it as it is.
+    if (paragraphs.byte_levels.items.len != 0 and std.mem.findAny(u8, shaped.text.items, "\n\r") != null) return resolveSplitLevels(paragraphs, p, properties);
     if (controls.items.len != 0) try bidi.appendIsolates(own_gpa, &paragraphs.bidi, 0, end, &shaped.isolates);
 }
 
@@ -2529,12 +2530,16 @@ fn makeParagraphRecords(
                     continue;
                 }
             }
-            const hides = has_marks and line.hides_glyphs;
-            if (hides and (!try appendShownGlyphs(system, gpa, kept, line, on, positions, scale, target, made) or system.atlas.generation != generation)) {
-                can_keep = false;
-                continue :attempt;
+            var units = content_view.units[on.first..on.end];
+            if (line.hides_glyphs) {
+                @branchHint(.unlikely);
+                if (!try appendShownGlyphs(system, gpa, kept, line, on, positions, scale, target, made) or system.atlas.generation != generation) {
+                    can_keep = false;
+                    continue :attempt;
+                }
+                units = &.{};
             }
-            for (content_view.units[on.first..if (hides) on.first else on.end]) |unit| {
+            for (units) |unit| {
                 const first = @max(unit.first, line.first);
                 const end = @min(unit.end, line.end);
                 if (first >= end) continue;
@@ -2551,7 +2556,8 @@ fn makeParagraphRecords(
                     continue :attempt;
                 }
             }
-            if (has_marks and line.mark != .none) {
+            if (line.mark != .none) {
+                @branchHint(.unlikely);
                 if (!try appendMark(system, gpa, kept, line, scale, target, made) or system.atlas.generation != generation) {
                     can_keep = false;
                     continue :attempt;

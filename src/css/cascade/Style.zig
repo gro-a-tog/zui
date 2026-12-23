@@ -1127,7 +1127,7 @@ pub const Value = union(enum) {
     text_overflow_strings: ?*const OverflowSides,
     line_clamp: ?text_wrap.Clamp,
     white_space_trim: ?text.white_space_trim.Trim,
-    text_emphasis_style: ?text.emphasis.Mark,
+    text_emphasis_style: ?*const text.emphasis.Mark,
     text_emphasis_color: ?Emphasis.Tint,
     text_emphasis_position: ?text.emphasis.Position,
     text_emphasis_skip: ?text.emphasis.Skip,
@@ -1269,7 +1269,7 @@ pub const Value = union(enum) {
             .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
             .{ ?text.LanguageSystem, .font_language_override },      .{ ?text.white_space_trim.Trim, .white_space_trim },
             .{ style.text_decoration.Inset, .decoration_inset },     .{ ?*const OverflowSides, .text_overflow_strings },
-            .{ ?text.emphasis.Mark, .text_emphasis_style },          .{ ?Emphasis.Tint, .text_emphasis_color },
+            .{ ?*const text.emphasis.Mark, .text_emphasis_style },   .{ ?Emphasis.Tint, .text_emphasis_color },
             .{ ?text.emphasis.Position, .text_emphasis_position },   .{ ?text.emphasis.Skip, .text_emphasis_skip },
         };
         inline for (kinds) |kind| {
@@ -2474,8 +2474,9 @@ fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*c
 /// that layout and paint write it keeps. A declared record stays, at its
 /// defaults where this style sets none, so that putting the declared records
 /// back never adds one. `extended` says whether the restyle reads the features
-/// of `rules`.
-pub fn nextRecords(
+/// of `rules`. Out of line, since LLVM takes the one call of the plain restyle
+/// in line, where it costs each element more.
+pub noinline fn nextRecords(
     s: *const Style,
     comptime extended: bool,
     gpa: Allocator,
