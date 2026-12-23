@@ -1,6 +1,7 @@
 //! `text-emphasis` puts a mark over or under each character but a space or a
-//! punctuation mark, and each line makes room for its marks
-//! (css-text-decor-4 §3).
+//! punctuation mark, and each line makes room for its marks (css-text-decor-4 §3). The
+//! letters are as wide left of their middle as right of it, since WebKitGTK centers a
+//! mark over the ink of a glyph and zui over its advance, as ruby is centered.
 
 const zui = @import("zui");
 
@@ -22,18 +23,18 @@ fn paragraph(ui: *zui.Ui, comptime class: []const zui.Tape.Class, words: []const
 pub fn declare(ui: *zui.Ui) void {
     const column = ui.open(.{ .classes = classes(&.{"column"}) });
     defer ui.close(column);
-    paragraph(ui, classes(&.{ "line", "circle" }), "Marks, and none over a comma");
+    paragraph(ui, classes(&.{ "line", "circle" }), "HOHOH, OH.");
     {
         const p = ui.openParagraph(.{ .classes = classes(&.{ "line", "tint" }) }, .{});
         defer ui.closeParagraph(p);
-        ui.write("One word ", .{});
+        ui.write("ono ", .{});
         {
             const span = ui.open(.{ .classes = classes(&.{"none"}) });
             defer ui.close(span);
-            ui.write("without", .{});
+            ui.write("non", .{});
         }
-        ui.write(" any", .{});
+        ui.write(" onno", .{});
     }
-    paragraph(ui, classes(&.{ "line", "under" }), "Marks under the line");
-    paragraph(ui, classes(&.{ "line", "narrow", "circle" }), "Each line of the text makes room");
+    paragraph(ui, classes(&.{ "line", "under" }), "onno HOH");
+    paragraph(ui, classes(&.{ "line", "narrow", "circle" }), "HOHO onono HOH");
 }
