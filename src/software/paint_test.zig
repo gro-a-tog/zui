@@ -112,6 +112,26 @@ test "a dotted side lays dots as long as it is wide, a dot at each corner" {
     try drawn.expect(6, 0, white);
 }
 
+test "a border turned with its box draws the styles of its sides" {
+    // Each pixel of a square turned by a right angle is one of the square
+    // that stands as it was declared.
+    for ([_]style.BorderStyle{ .dashed, .dotted, .double, .groove, .ridge, .inset, .outset }) |look| {
+        errdefer std.debug.print("the style is {t}\n", .{look});
+        var box = sized(40, 40, .{ .background = green, .radius = .all(12), .border = .{ .widths = .{ .top = 3, .right = 6, .bottom = 9, .left = 4 }, .color = red, .styles = .all(look) } });
+        var standing = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+        defer standing.deinit();
+        box.transform = .rotationZ(std.math.pi / 2.0);
+        var turned = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+        defer turned.deinit();
+        for ([_]usize{ 1, 13, 16, 19, 22, 25, 28, 38 }) |along| {
+            for ([_]usize{ 1, 4, 7, 20, 32, 35, 38 }) |across| {
+                if (@max(along, 39 - along) > 27 and @max(across, 39 - across) > 27) continue;
+                try expectNear(standing.at(along, across), turned.at(39 - across, along), 2);
+            }
+        }
+    }
+}
+
 test "a double side draws two lines, a third of its width each, the outer one rounded down and the gap rounded up" {
     // Nine wide: lines 0 to 3 and 6 to 9 from the edge.
     const box = sized(60, 40, .{ .background = white, .border = .{ .widths = .all(9), .color = black, .styles = .all(.double) } });

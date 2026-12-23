@@ -127,6 +127,31 @@ const Scaled = struct {
     }
 };
 
+/// Two turned cards that each clip a child by round corners, with borders
+/// of gaps and of two lines. The second child has a plane of its own.
+const Turned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Turned, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(16), .gap = 20, .direction = .row, .backgrounds = &stripes });
+        defer ui.close(root);
+        for ([_]style.BorderStyle{ .dashed, .double }, [_]f32{ 0, 4 }) |look, lift| {
+            const card = ui.open(.{
+                .width = .{ .fixed = 50 },
+                .height = .fill,
+                .clip = true,
+                .radius = .{ .top_left = 18, .top_right = 10, .bottom_right = 24 },
+                .border = .{ .widths = .all(4), .color = ink, .styles = .all(look) },
+                .transform = .rotationZ(0.37),
+            });
+            defer ui.close(card);
+            var child: style.Box = .{ .width = .fill, .height = .fill, .background = amber };
+            if (lift != 0) child.transform = .translation(.{ .x = lift, .y = 0, .z = 0 });
+            ui.close(ui.open(child));
+        }
+    }
+};
+
 /// Boxes whose corners a contour gives: one with shadows, a border, an
 /// outline and a clip, one with a border of gaps inside a group, and an
 /// ellipse with a double border.
@@ -303,6 +328,23 @@ test "a rounded clip cuts what a transform draws through a plane, as the softwar
         failed = failed or difference.isFailure();
     }
     try finish(report.written(), "round-clip-scaled-vs-software.txt", failed);
+}
+
+test "a turned box cuts by its round corners and draws its border as the software renderer does" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Turned, .{}, .{ .size = .{ .w = 150, .h = 90 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "turned-scale-{d}", .{scale}), null, &report.writer);
+        failed = failed or difference.isFailure();
+    }
+    try finish(report.written(), "round-clip-turned-vs-software.txt", failed);
 }
 
 test "rounded clips and groups nested in each other cut as the software renderer cuts them" {

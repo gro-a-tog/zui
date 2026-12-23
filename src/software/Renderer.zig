@@ -1047,6 +1047,19 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
         switch (record.kind) {
             .quad => {
                 const quad: Projected = .init(record);
+                if (record.page != 0) {
+                    // Its styles are measured in the device pixels of the
+                    // plane, as `styledBorder` in `record.frag` does.
+                    const placed: Box = .init(record.rect, .{}, scene.scale);
+                    const styled: Styled = .init(record, .init(record, placed, scene.scale), placed);
+                    while (it.next()) |pixel| {
+                        const local = planeAt(back, pixel.center) orelse continue;
+                        if (!holds(item.half_planes, local.point)) continue;
+                        const color = quad.styledColorAt(local, styled, local.point * @as(Vec2, @splat(scene.scale)));
+                        if (color[3] > 0) renderer.blend(pixel, color * opacity);
+                    }
+                    continue;
+                }
                 while (it.next()) |pixel| {
                     const local = planeAt(back, pixel.center) orelse continue;
                     if (!holds(item.half_planes, local.point)) continue;
@@ -1295,9 +1308,24 @@ const Projected = struct {
     /// `background` in place of its own, the border over it, and the share
     /// of the pixel it covers in its alpha.
     fn colorAt(quad: Projected, local: Local, background: Premultiplied) Premultiplied {
-        const outer = coverage(local, quad.center, quad.half, quad.radii);
-        const inner = @min(outer, coverage(local, quad.inner_center, quad.inner_half, quad.inner_radii));
+        const outer, const inner = quad.coverageAt(local);
         return background * splat4(inner) + over(quad.edge, background) * splat4(outer - inner);
+    }
+
+    /// As `colorAt` over the quad's own background, with the border that
+    /// `styled` gives `point`, which is `local` in its device pixels.
+    fn styledColorAt(quad: Projected, local: Local, styled: Styled, point: Vec2) Premultiplied {
+        const outer, const inner = quad.coverageAt(local);
+        const band = outer - inner;
+        if (band <= 0) return quad.background * splat4(outer);
+        return quad.background * splat4(inner) + styled.borderAt(point) * splat4(band);
+    }
+
+    /// The share of the pixel over `local` that the quad covers, and the
+    /// share that what its border surrounds covers.
+    fn coverageAt(quad: Projected, local: Local) [2]f32 {
+        const outer = coverage(local, quad.center, quad.half, quad.radii);
+        return .{ outer, @min(outer, coverage(local, quad.inner_center, quad.inner_half, quad.inner_radii)) };
     }
 
     /// The share of a pixel that a rectangle with rounded corners covers:
