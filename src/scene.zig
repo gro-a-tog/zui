@@ -537,6 +537,56 @@ pub const Record = extern struct {
         };
     }
 
+    /// The video record `record` cut by `box`, which holds its rectangle,
+    /// in place of the rectangle. A side of `box` past the picture's edge
+    /// has a bit in `padding`, left, top, right and bottom from the lowest,
+    /// and in `b` how far past it is, in fixed point: the picture ends
+    /// there, so its part needs no number. A distance that saturates is
+    /// longer than any radius.
+    pub fn videoCutBy(record: Record, box: Rect) Record {
+        const rect = record.rect;
+        const past = [4]f32{ rect.x - box.x, rect.y - box.y, box.x + box.w - rect.x - rect.w, box.y + box.h - rect.y - rect.h };
+        var result = record;
+        for (past, &result.b, 0..) |distance, *side, index| {
+            const steps = fixed(distance);
+            if (steps == 0) continue;
+            side.* = steps;
+            result.padding |= @as(u8, 1) << @intCast(index);
+        }
+        return result;
+    }
+
+    /// What a video record shows and what cuts it.
+    pub const VideoCut = struct {
+        /// The box whose corners the record's `a` rounds.
+        box: Rect,
+        /// The left, top, right and bottom of the part of the video in the
+        /// record's rectangle, each as a fraction of the video.
+        part: [4]f32,
+        /// Whether `box` reaches past the record's rectangle.
+        is_larger: bool,
+    };
+
+    /// The part and the box of a video record.
+    pub fn videoCut(record: Record) VideoCut {
+        var part: [4]f32 = undefined;
+        var past: [4]f32 = @splat(0);
+        for (record.b, &part, &past, 0..) |side, *share, *distance, index| {
+            if (record.padding & (@as(u8, 1) << @intCast(index)) == 0) {
+                share.* = @as(f32, @floatFromInt(side)) / 65535;
+            } else {
+                share.* = if (index < 2) 0 else 1;
+                distance.* = @as(f32, @floatFromInt(side)) / fixed_steps;
+            }
+        }
+        const rect = record.rect;
+        return .{
+            .box = .{ .x = rect.x - past[0], .y = rect.y - past[1], .w = rect.w + past[0] + past[2], .h = rect.h + past[1] + past[3] },
+            .part = part,
+            .is_larger = record.padding != 0,
+        };
+    }
+
     /// The `end_color` of a video record, whose red, green and blue no
     /// other quad has. Its alpha is how opaque the video draws, which
     /// `faded` scales as it scales a color's.
@@ -8189,6 +8239,23 @@ test "a quad keeps radii and border widths to a sixty-fourth of a pixel" {
     try std.testing.expectEqual(.quad, record.kind);
     try std.testing.expectEqual([4]u16{ 288, 288, 288, 288 }, record.a);
     try std.testing.expectEqual([4]u16{ 64, 0, 0, 16 }, record.b);
+}
+
+test "a video record keeps the box that cuts it, and the part of the video at the sides where the two end together" {
+    const record: Record = .video(3, .{ .x = 10, .y = 30, .w = 100, .h = 40 }, .{ 0, 0, 32768, 65535 }, @splat(Record.fixed(24)));
+    try testing.expectEqual(Record.VideoCut{ .box = record.rect, .part = .{ 0, 0, 32768.0 / 65535.0, 1 }, .is_larger = false }, record.videoCut());
+    // The box is as wide as the picture and reaches above and below it.
+    const cut = record.videoCutBy(.{ .x = 10, .y = 5.5, .w = 100, .h = 2000 });
+    try testing.expectEqual(3, cut.videoIndex().?);
+    try testing.expectEqual(record.rect, cut.rect);
+    const read = cut.videoCut();
+    try testing.expect(read.is_larger);
+    try testing.expectEqual([4]f32{ 0, 0, 32768.0 / 65535.0, 1 }, read.part);
+    try testing.expectEqual(5.5, read.box.y);
+    try testing.expectEqual(100, read.box.w);
+    // Past the longest radius a distance stops.
+    try testing.expectEqual(@as(f32, 65535.0 / 64.0), read.box.y + read.box.h - 70);
+    try testing.expectEqual(record, record.videoCutBy(record.rect));
 }
 
 test "a length too large for fixed point saturates" {

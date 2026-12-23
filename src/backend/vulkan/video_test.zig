@@ -763,8 +763,28 @@ const Rounded = struct {
     }
 };
 
-/// Where the left and the right half of the first video of `Grouped` and of
-/// `Rounded` show, in logical pixels.
+/// The players of `Players`, the first two in boxes whose round corners cut
+/// a picture that ends inside them, by itself and in an effect group, and
+/// the third in one that a rounded clip cuts too.
+const Letterboxed = struct {
+    pub const Props = struct { players: *const [3]*Player };
+
+    pub fn render(_: *Letterboxed, ui: *zui.Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 10, .padding = .all(10) });
+        defer ui.close(page);
+        const box: zui.style.Box = .{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 64 }, .radius = .all(26), .background = mist };
+        ui.video(props.players[0], box, .{ .fit = .contain });
+        var faint_box = box;
+        faint_box.filter = &faint;
+        ui.video(props.players[1], faint_box, .{ .fit = .contain, .position = .top_left });
+        const clip = ui.open(.{ .clip = true, .radius = .all(24) });
+        defer ui.close(clip);
+        ui.video(props.players[2], .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 80 }, .radius = .{ .top_left = 0, .top_right = 30, .bottom_right = 12, .bottom_left = 30 } }, .{ .fit = .contain });
+    }
+};
+
+/// Where the left and the right half of the first video of `Grouped`, of
+/// `Rounded` and of `Letterboxed` show, in logical pixels.
 const first_spots = [2][2]f32{ .{ 26, 26 }, .{ 86, 26 } };
 
 /// Draws `View` at `scale` with this renderer and with the software
@@ -876,6 +896,10 @@ fn decoderThreads(io: Io) !usize {
 
 test "a rounded clip cuts the video it holds on the GPU as the software renderer cuts it" {
     for ([_]f32{ 1, 2 }) |scale| try expectViewAsSoftware(Rounded, scale, &.{ 10, 50 });
+}
+
+test "the round corners of a box cut a video that ends inside it on the GPU as the software renderer cuts it" {
+    for ([_]f32{ 1, 2 }) |scale| try expectViewAsSoftware(Letterboxed, scale, &.{ 10, 50, 90 });
 }
 
 test "a decoder on the GPU starts the threads that gpu_thread_count names, where a decoder in software starts one for each core" {

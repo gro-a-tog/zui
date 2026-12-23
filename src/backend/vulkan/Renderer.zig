@@ -2665,6 +2665,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                 .set = frame.set,
                 .first_curve = cuts.first,
                 .curve_count = cuts.len,
+                .scissor = shown,
             });
             commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
             continue;
@@ -2823,6 +2824,7 @@ fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     const reach: scene.PixelRect = .of(context.box, drawn.scale, size);
     if (!reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) return;
     if (context.video != Video.none) {
+        const placement = drawn.placements.items[drawn.items.items[context.item].placement];
         Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{
             .size = size,
             .offset = constants.offset,
@@ -2832,6 +2834,8 @@ fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
             .set = frame.set,
             .first_curve = constants.plane,
             .curve_count = constants.half_planes,
+            // The item shows, so the two meet.
+            .scissor = meetArea(scissor(placement.clip, drawn.scale, size).?, area).?,
         });
         commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
         commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));

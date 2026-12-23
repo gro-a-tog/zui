@@ -328,6 +328,73 @@ const Cornered = struct {
     }
 };
 
+/// What a window of 100 by 100 device pixels, `scale` to a logical one,
+/// shows of the first picture of a video 40 by 20 in a `Cornered` under
+/// `sheet`. The caller owns the pixels.
+fn drawCornered(scale: f32, look: style.Box, clip: ?style.Box, fit: video.Look, sheet: []const u8) ![]u8 {
+    const gpa = testing.allocator;
+    const player = try Player.createMade(gpa, testing.io, .{ .width = 40, .height = 20, .count = 1 });
+    defer player.destroy();
+    const side = 100 / scale;
+    var window: DrawnWindow = try .init(gpa, testing.io, Cornered, .{ .player = player, .look = &look, .clip = if (clip) |*around| around else null, .fit = &fit }, .{ .size = .{ .w = side, .h = side }, .scale = scale, .background = .rgb(0xffffff), .sheet = sheet });
+    defer window.deinit();
+    try testing.expect(try frameAt(&window, at(0)));
+    // The first frame that shows a video starts its decoding, and a wait for
+    // the picture of one that shows nowhere never ends.
+    try testing.expect(player.task != null);
+    player.waitQueued(1);
+    try testing.expect(try frameAt(&window, at(10)));
+    return gpa.dupe(u8, window.renderer.pixels());
+}
+
+/// Expects that a video in a box of `rounded` shows as it does in a square
+/// box inside a rounded clip of that box, and that the corners cut it.
+fn expectCutAsClipped(scale: f32, rounded: style.Box, fit: video.Look, sheet: []const u8, clip_sheet: []const u8) !void {
+    const gpa = testing.allocator;
+    var box = rounded;
+    box.radius = .{};
+    var clip = rounded;
+    clip.clip = true;
+    const drawn = try drawCornered(scale, rounded, null, fit, sheet);
+    defer gpa.free(drawn);
+    const expected = try drawCornered(scale, box, clip, fit, clip_sheet);
+    defer gpa.free(expected);
+    const square = try drawCornered(scale, box, null, fit, "");
+    defer gpa.free(square);
+    var cut: usize = 0;
+    for (drawn, expected, square) |got, want, uncut| {
+        try testing.expect(@max(got, want) - @min(got, want) <= 1);
+        if (want != uncut) cut += 1;
+    }
+    try testing.expect(cut > 0);
+}
+
+test "a video that does not fill its box is cut by the box's round corners, as a rounded clip of that box cuts it" {
+    const cases = [_]struct { fit: video.Look, height: f32 = 40, radius: geometry.Corners }{
+        // Bars of 10 above and below it, and corners that reach past them.
+        .{ .fit = .{ .fit = .contain }, .radius = .all(20) },
+        .{ .fit = .{ .fit = .contain }, .radius = .{ .top_left = 16, .top_right = 9, .bottom_right = 20, .bottom_left = 0 } },
+        // A bar on one side of it.
+        .{ .fit = .{ .fit = .contain, .position = .top_left }, .radius = .all(14) },
+        .{ .fit = .{ .fit = .none }, .height = 30, .radius = .all(15) },
+        // It fills the box.
+        .{ .fit = .{ .fit = .cover }, .radius = .all(16) },
+        .{ .fit = .{ .fit = .fill }, .radius = .all(20) },
+    };
+    for (cases, 0..) |case, index| for ([_]f32{ 1, 2 }) |scale| {
+        errdefer std.debug.print("case {d} at scale {d}\n", .{ index, scale });
+        try expectCutAsClipped(scale, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = case.height }, .radius = case.radius }, case.fit, "", "");
+    };
+}
+
+test "the corners that a sheet rounds by an ellipse cut a video that does not fill its box" {
+    const box: style.Box = .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 } };
+    for ([_]f32{ 1, 2 }) |scale| {
+        try expectCutAsClipped(scale, box, .{ .fit = .contain }, ".picture { border-radius: 20px / 16px }", ".clip { border-radius: 20px / 16px }");
+        try expectCutAsClipped(scale, box, .{ .fit = .contain }, ".picture { border-radius: 50% }", ".clip { border-radius: 50% }");
+    }
+}
+
 test "a warm frame of a playing video allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var decoding: testing.FailingAllocator = .init(testing.allocator, .{});

@@ -236,8 +236,8 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Erro
 }
 
 /// Draws the picture of the video that `record` stands for, entry `index`
-/// of the scene's videos, over the record's rectangle, cut by its rounded
-/// corners, as `video.zig` reads it from the player.
+/// of the scene's videos, over the record's rectangle, cut by the rounded
+/// corners of its box, as `video.zig` reads it from the player.
 fn drawVideo(renderer: *Renderer, scene: *const Scene, record: Record, index: u32, placement: Placement) void {
     const sampler = video.Sampler.init(scene, record, index) orelse return;
     const box: Box = .init(record.rect, placement.offset, scene.scale);
@@ -247,8 +247,10 @@ fn drawVideo(renderer: *Renderer, scene: *const Scene, record: Record, index: u3
     var it = renderer.pixelsInside(box, clip);
     if (!std.mem.allEqual(u16, &record.a, 0)) {
         var shape = record;
+        shape.rect = record.videoCut().box;
         shape.b = @splat(0);
-        const corners: Quad = .init(shape, box, scene.scale);
+        shape.padding = 0;
+        const corners: Quad = .init(shape, .init(shape.rect, placement.offset, scene.scale), scene.scale);
         while (it.next()) |pixel| {
             const covered, _ = corners.coverageAt(pixel.center);
             const straight = sampler.colorAt((pixel.center - box.min) / extent);
