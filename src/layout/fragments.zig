@@ -227,8 +227,8 @@ const Early = struct { flow: u32, node: u32, line: u32 };
 
 /// A float that the walk placed, whose bottom margin edge was `natural`
 /// before the cut and is `bottom` in `column` after it. The flow met it in
-/// column `from`.
-const Float = struct { side: style.Float, natural: f32, bottom: f32, from: u32, column: u32 };
+/// column `from`, when there were `pieces` pieces and `floats` floats.
+const Float = struct { node: u32, side: style.Float, natural: f32, bottom: f32, from: u32, column: u32, pieces: usize, floats: usize };
 
 /// Boxes that stand beside each other and go on by themselves: a line of a
 /// flex container, or a row of a grid or a table.
@@ -1638,6 +1638,7 @@ const Walk = struct {
         }
         if (walk.isMonolithic(c)) walk.noteWhole(rect.h + margin[0] + margin[1]);
         const best = walk.state.best;
+        const mark = .{ walk.cutOf().pieces.items.len, floats.items.len };
         var k = cursor.column;
         const slack: f32 = if (rect.h > tolerance) tolerance else -tolerance;
         while (!walk.state.is_whole and top > walk.endOf(k) - slack and k + 1 < walk.container().columns.items.len) {
@@ -1651,7 +1652,16 @@ const Walk = struct {
         const end = (if (is_past) null else try walk.box(c, top, k, is_pinned or (!walk.state.is_whole and top <= walk.startOf(k) + tolerance))) orelse try walk.afterBreak(c, k, top);
         walk.state.best = best;
         const bottom = end.bottom + margin[1];
-        try floats.append(walk.gpaOf(), .{ .side = walk.floatOf(c), .natural = rect.y + rect.h + margin[1], .bottom = bottom, .from = cursor.column, .column = end.column });
+        try floats.append(walk.gpaOf(), .{
+            .node = c,
+            .side = walk.floatOf(c),
+            .natural = rect.y + rect.h + margin[1],
+            .bottom = bottom,
+            .from = cursor.column,
+            .column = end.column,
+            .pieces = mark[0],
+            .floats = mark[1],
+        });
         walk.state.lowest = @max(walk.state.lowest, bottom);
     }
 
@@ -2271,6 +2281,8 @@ const Walk = struct {
         items: []const inline_layout.Line = &.{},
         bottom: f32 = inf,
         trims: Trims = .{},
+        /// The floats among them, as how far each is from the paragraph.
+        floats: []const u32 = &.{},
 
         fn of(all: Lines, i: u32, scale: f32) [2]f32 {
             if (all.items.len == 0) {
@@ -2370,20 +2382,28 @@ const Walk = struct {
             .items = kept.lines.lines.items[0..count],
             .bottom = if (kept.lines.trim.under != null) top + kept.lines.size.h / walk.scale else inf,
             .trims = walk.trimsOf(n, p),
+            .floats = kept.floats.items,
         };
         const cursor = try walk.lines(n, all, shift, k, is_pinned) orelse return null;
         // What is on the lines goes with them.
-        const pieces = walk.cutOf().pieces.items[first_piece..];
+        const is_cut = for (walk.cutOf().pieces.items[first_piece..]) |piece| {
+            if (piece.node == n) break true;
+        } else false;
         const places = walk.cutOf().places.items;
-        if (pieces.len == 0) {
-            for (n + 1..walk.ends[n]) |i| {
-                const rect = walk.rects[i];
-                walk.put(@intCast(i), rect.y + shift, rect.y + rect.h + shift, k, k);
+        var i = n + 1;
+        while (i < walk.ends[n]) : (i += 1) {
+            if (walk.floatOf(i) != .none and !walk.isOut(i)) {
+                i = walk.ends[i] - 1;
+                continue;
             }
-        } else for (places[n + 1 .. walk.ends[n]], walk.rects[n + 1 .. walk.ends[n]]) |*place, rect| {
-            const first = walk.pieceAt(first_piece, all, rect.y);
-            const last = walk.pieceAt(first_piece, all, @max(rect.y + rect.h - 2 * tolerance, rect.y));
-            place.* = .{
+            const rect = walk.rects[i];
+            if (!is_cut) {
+                walk.put(i, rect.y + shift, rect.y + rect.h + shift, k, k);
+                continue;
+            }
+            const first = walk.pieceAt(n, first_piece, all, rect.y);
+            const last = walk.pieceAt(n, first_piece, all, @max(rect.y + rect.h - 2 * tolerance, rect.y));
+            places[i] = .{
                 .flow = walk.state.flow,
                 .first = first.column,
                 .last = last.column,
@@ -2393,33 +2413,55 @@ const Walk = struct {
             };
         }
         for (kept.outs.items) |offset| {
-            const piece = walk.pieceAt(first_piece, all, walk.rects[n + offset].y);
-            walk.putOut(n + offset, if (pieces.len == 0) k else piece.column, if (pieces.len == 0) 0 else piece.by.y - shift);
+            const piece = walk.pieceAt(n, first_piece, all, walk.rects[n + offset].y);
+            walk.putOut(n + offset, if (is_cut) piece.column else k, if (is_cut) piece.by.y - shift else 0);
         }
         for (kept.atomics.items) |offset| {
-            const piece = walk.pieceAt(first_piece, all, walk.rects[n + offset].y);
-            const by = if (pieces.len == 0) shift else piece.by.y;
-            try walk.putWhole(n + offset, by, if (pieces.len == 0) k else piece.column);
-        }
-        for (kept.floats.items) |offset| {
-            const f = n + offset;
-            if (walk.isOut(f)) continue;
-            const piece = walk.pieceAt(first_piece, all, walk.rects[f].y);
-            const at: Cursor = .{ .shift = if (pieces.len == 0) shift else piece.by.y, .column = if (pieces.len == 0) k else piece.column, .natural = 0 };
-            try walk.floating(f, at, false);
+            const piece = walk.pieceAt(n, first_piece, all, walk.rects[n + offset].y);
+            try walk.putWhole(n + offset, if (is_cut) piece.by.y else shift, if (is_cut) piece.column else k);
         }
         return cursor;
     }
 
-    /// The piece, of those from `first` on, whose lines hold `y` before the
-    /// cut.
-    fn pieceAt(walk: *const Walk, first: usize, all: Lines, y: f32) Piece {
-        const pieces = walk.cutOf().pieces.items[first..];
-        if (pieces.len == 0) return .{ .node = 0, .first = 0, .end = 0, .flow = 0, .column = 0, .by = .{}, .top = 0 };
-        for (pieces) |piece| {
-            if (piece.end > piece.first and y < all.of(piece.end - 1, walk.scale)[1] - tolerance) return piece;
+    /// The piece of paragraph `n`, of those from `first` on, whose lines hold
+    /// `y` before the cut.
+    fn pieceAt(walk: *const Walk, n: u32, first: usize, all: Lines, y: f32) Piece {
+        var found: Piece = .{ .node = n, .first = 0, .end = 0, .flow = 0, .column = 0, .by = .{}, .top = 0 };
+        for (walk.cutOf().pieces.items[first..]) |piece| {
+            if (piece.node != n) continue;
+            found = piece;
+            if (piece.end > piece.first and y < all.of(piece.end - 1, walk.scale)[1] - tolerance) break;
         }
-        return pieces[pieces.len - 1];
+        return found;
+    }
+
+    /// Places the floats of paragraph `n` from the one at `from` on whose top
+    /// is above `y` before the cut, moved by `shift` from column `k` on.
+    /// Returns the first that is not.
+    fn floatsAbove(walk: *Walk, n: u32, all: Lines, from: usize, y: f32, shift: f32, k: u32) Error!usize {
+        for (all.floats[from..], from..) |offset, i| {
+            const f = n + offset;
+            if (walk.isOut(f)) continue;
+            if (walk.rects[f].y - walk.marginOf(f, .top) > y - tolerance) return i;
+            try walk.floating(f, .{ .shift = shift, .column = k, .natural = 0 }, false);
+        }
+        return all.floats.len;
+    }
+
+    /// Takes back the floats of paragraph `n`, of the first `count`, that
+    /// `floatsAbove` does not place for `y`. Returns the first of them.
+    fn takeBackFloats(walk: *Walk, n: u32, all: Lines, count: usize, y: f32) usize {
+        const cut = walk.cutOf();
+        var i = count;
+        while (i > 0) : (i -= 1) {
+            const f = n + all.floats[i - 1];
+            if (walk.isOut(f)) continue;
+            if (walk.rects[f].y - walk.marginOf(f, .top) <= y - tolerance) break;
+            const placed = cut.floats.items[cut.floats.items.len - 1];
+            cut.pieces.shrinkRetainingCapacity(placed.pieces);
+            cut.floats.shrinkRetainingCapacity(placed.floats);
+        }
+        return i;
     }
 
     /// How good a break between two lines is, which `keeps` to the orphans and
@@ -2443,7 +2485,10 @@ const Walk = struct {
         const orphans = walk.state.orphans;
         const widows = walk.state.widows;
         const pieces = &walk.cutOf().pieces;
-        const mark = pieces.items.len;
+        const floats = &walk.cutOf().floats;
+        const mark = .{ pieces.items.len, floats.items.len };
+        // The first of its floats that is not placed yet.
+        var float: usize = 0;
         if (all.trims.is_first_row and all.count != 0 and @abs(all.top + by - walk.startOf(k)) <= tolerance) {
             by = walk.shiftTo(all, 0, k);
             is_moved = by != shift;
@@ -2463,6 +2508,7 @@ const Walk = struct {
                 }
                 walk.offer(n, i, walk.appealOfLines(i >= first + orphans and all.count - i >= widows));
             }
+            if (float < all.floats.len) float = try walk.floatsAbove(n, all, float, line[0], by, column);
             const hang = all.below(i, walk.scale);
             const cut = hang + all.above(i, walk.scale);
             walk.state.hang = @max(walk.state.hang, cut);
@@ -2503,7 +2549,8 @@ const Walk = struct {
                         is_moved = true;
                         continue;
                     }
-                    pieces.shrinkRetainingCapacity(mark);
+                    pieces.shrinkRetainingCapacity(mark[0]);
+                    floats.shrinkRetainingCapacity(mark[1]);
                     return null;
                 }
                 // Not all can have their number of lines, so those above the break
@@ -2523,6 +2570,7 @@ const Walk = struct {
                 }
             }
             try walk.takeBreak(walk.appealOfLines(keeps));
+            if (at < i) float = walk.takeBackFloats(n, all, float, all.of(at, walk.scale)[0]);
             try pieces.append(walk.gpaOf(), .{ .node = n, .first = first, .end = at, .flow = walk.state.flow, .column = column, .by = .{ .y = by }, .top = all.top });
             column = try walk.next(column, all.of(at, walk.scale)[0] + by);
             by = walk.shiftTo(all, at, column);
@@ -2530,6 +2578,7 @@ const Walk = struct {
             i = at;
             pinned = true;
         }
+        _ = try walk.floatsAbove(n, all, float, inf, by, column);
         // Paint takes a text with no piece from the corner around every fragment
         // of its box, so one whose box goes on under it needs a piece too.
         const goes_on = !walk.state.is_whole and walk.rects[n].y + walk.rects[n].h + by > walk.endOf(column) + tolerance;
@@ -3572,6 +3621,42 @@ test "text-box-trim cuts the lines at both ends of every column of the container
         errdefer std.debug.print("columns {d}, block {d}\n", .{ case.props.columns.len, case.props.block.len });
         try testing.expectEqual(case.pieces.len, pieces.len);
         for (case.pieces, pieces) |expected, piece| try testing.expectEqual(expected, .{ piece.first, piece.end, piece.column });
+    }
+}
+
+const FloatInLines = struct {
+    pub const Props = struct { before: []const u8, after: []const u8, float: [2]f32 };
+
+    pub fn render(_: *FloatInLines, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 300 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto, .orphans = 1, .widows = 2 } } });
+        defer ui.close(page);
+        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.write(props.before, .{ .size = 20, .line_height = 20, .wrap = .words });
+        ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = props.float[0] }, .height = .{ .fixed = props.float[1] } }));
+        ui.write(props.after, .{ .size = 20, .line_height = 20, .wrap = .words });
+    }
+};
+
+test "a float in a paragraph goes with the lines around it, and the lines that it leaves no room stand under it" {
+    for ([_]struct { props: FloatInLines.Props, pieces: []const [3]u32, float: [2]u32 }{
+        .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 90 } }, .pieces = &.{ .{ 0, 1, 1 }, .{ 1, 3, 2 } }, .float = .{ 0, 1 } },
+        // The widows take the third line over, and the float beside it.
+        .{ .props = .{ .before = "aaaa bbbb cccc dddd eeee ", .after = "ffff gggg hhhh", .float = .{ 0, 10 } }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } }, .float = .{ 1, 1 } },
+    }) |case| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(FloatInLines, case.props, .{ .size = .{ .w = 300, .h = 200 } });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const cut = &tape.columnScratch().?.cut;
+        const n = tape.paragraphScratch().?.declared.items[0].node;
+        const pieces = cut.piecesOf(n);
+        try testing.expectEqual(case.pieces.len, pieces.len);
+        for (case.pieces, pieces) |expected, piece| try testing.expectEqual(expected, .{ piece.first, piece.end, piece.column });
+        const f = for (tape.nodes.items(.kind)[n + 1 ..], n + 1..) |kind, i| {
+            if (kind == .box) break i;
+        } else return error.TestUnexpectedResult;
+        try testing.expectEqual(case.float, .{ cut.places.items[f].first, cut.places.items[f].last });
     }
 }
 
