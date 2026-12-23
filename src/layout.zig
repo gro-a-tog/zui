@@ -283,7 +283,7 @@ inline fn runWith(
             @branchHint(.unlikely);
             return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
         }
-        if (tape.grids.items.len != 0) {
+        if (isGridded(tape)) {
             @branchHint(.unlikely);
             return runScratch(positioned, true, Error, tape, space, context, leafSize);
         }
@@ -303,6 +303,12 @@ inline fn runWith(
     return runAs(false, false, .none, Error, tape, space, context, leafSize);
 }
 
+/// Whether the passes of `tape`, which has scratch, are those that look for
+/// grids. They alone look for columns too, so that the others pay for neither.
+inline fn isGridded(tape: *const Tape) bool {
+    return (tape.grids.items.len | tape.layout_scratch.?.columns_running) != 0;
+}
+
 /// `run` for a tape that lays an element's content out in columns: as one
 /// tall column first, which `layout/fragments.zig` then cuts, and again where
 /// a container turns out to have another height than the passes took for it.
@@ -315,8 +321,13 @@ fn runColumns(
 ) Error!geometry.Size {
     const columns = try css_columns.prepare(tape);
     defer css_columns.restore(tape);
+    const scratch = tape.layout_scratch.?;
     columns.is_running = true;
-    defer columns.is_running = false;
+    scratch.columns_running = 1;
+    defer {
+        columns.is_running = false;
+        scratch.columns_running = 0;
+    }
     var rounds: u32 = 0;
     while (true) : (rounds += 1) {
         columns.is_changed = false;
@@ -325,10 +336,8 @@ fn runColumns(
             try @call(.never_inline, runParagraphs, .{ true, Error, tape, space, context, leafSize })
         else if (tape.declaredPositions().len != 0)
             try @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize })
-        else if (tape.grids.items.len != 0)
-            try runScratch(true, true, Error, tape, space, context, leafSize)
         else
-            try runScratch(true, false, Error, tape, space, context, leafSize);
+            try runScratch(true, true, Error, tape, space, context, leafSize);
         // A tape that positions an element is cut before what is out of flow
         // is placed.
         if (tape.declaredPositions().len == 0) try css_fragments.cutFlow(tape, space.scale, &.{});
@@ -483,23 +492,13 @@ fn runAs(
     try pass.placeRoot(.vertical, space.height, content, space.width);
     // The cut of a tape with columns rounds its heights, and needs the
     // fractions of a device pixel that this pass would drop.
-    if (flexible) if (scratch.columns) |found| if (found.is_running) {
+    if (gridded) if (scratch.columns) |found| if (found.is_running) {
         @branchHint(.unlikely);
         pass.scale *= css_columns.detail;
     };
     try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
 
     return pass.rootSize(space.width);
-}
-
-/// The width of the element of `record`, whose size is contained along the
-/// horizontal axis: what it takes with nothing in it (css-contain-3
-/// §containment-size), which is nothing but for the gaps and the declared
-/// widths of its columns.
-noinline fn emptyWidth(scratch: *const Tape.LayoutScratch, record: *const Tape.RareLayout) f32 {
-    @branchHint(.cold);
-    const found = scratch.columns orelse return 0;
-    return if (found.is_running) found.contentWidth(record, 0, false) else 0;
 }
 
 /// `runAs` for a tape with a picture whose width is its natural one and
@@ -2014,9 +2013,9 @@ fn Pass(
         }
 
         /// What the tape keeps for its containers of columns, or null where
-        /// it has none. Each of them is the root of a block formatting context
-        /// that `floatScratch` holds, so only a pass with that asks.
+        /// it has none.
         fn columnScratch(pass: Self) ?*css_columns.Scratch {
+            if (!gridded) return null;
             const found = pass.scratch.columns orelse return null;
             return if (found.is_running) found else null;
         }
@@ -3422,7 +3421,7 @@ fn Pass(
                         if (flexible and pass.isTableBox(i)) break :blk try pass.tableMinContent(i);
                         var sum: f32 = 0;
                         var most: f32 = 0;
-                        const spanned = if (flexible) pass.columnScratch() else null;
+                        const spanned = pass.columnScratch();
                         var k = i + 1;
                         while (k < columns.end[i]) : (k = columns.end[k]) {
                             const outer = columns.rect[k].x + (if (flexible) pass.margins(.horizontal, k, null) else 0);
@@ -3432,7 +3431,7 @@ fn Pass(
                             most = @max(most, outer);
                         }
                         if (layout.direction == .row and flexbox.wrap == .nowrap and !(flexible and columns.isBlock(i))) break :blk sum;
-                        break :blk if (flexible and pass.floatScratch() != null) pass.widthOfContent(i, most, true) else most;
+                        break :blk pass.widthOfContent(i, most, true);
                     },
                     .text => switch (layout.width) {
                         .fit, .min_content, .max_content, .fit_content => (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w,
@@ -3673,7 +3672,8 @@ fn Pass(
         /// grid, or the columns that it declares (css-contain-2
         /// §containment-size).
         noinline fn bareContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
-            if (!gridded or !pass.columns.isGridRoot(n)) return if (axis == .horizontal) emptyWidth(pass.scratch, pass.columns.rareLayoutOf(n)) else 0;
+            if (!gridded) return 0;
+            if (!pass.columns.isGridRoot(n)) return if (axis == .horizontal) pass.widthOfContent(n, 0, false) else 0;
             const gpa = pass.scratch.gpa;
             const template = pass.columns.gridOf(n).?.template.?;
             const spaces = pass.gridSpaces(n, null);
@@ -5240,7 +5240,7 @@ fn runCopy(
     leaf: anytype,
     comptime leafSize: fn (@TypeOf(leaf), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    if (copy.grids.items.len != 0) return runScratch(false, true, Error, copy, space, leaf, leafSize);
+    if (isGridded(copy)) return runScratch(false, true, Error, copy, space, leaf, leafSize);
     if (copy.rare_layouts.items.len != 0) return runScratch(false, false, Error, copy, space, leaf, leafSize);
     return runAs(false, false, comptime Corners.of(@TypeOf(leaf)), Error, copy, space, leaf, leafSize);
 }
@@ -5617,7 +5617,7 @@ fn runBoxes(
     const leaf: Leaf = .{ .context = context, .nodes = kept.nodes.items };
     boxes.layout_scratch = scratch;
     defer boxes.layout_scratch = null;
-    const size = if (boxes.grids.items.len != 0)
+    const size = if (isGridded(boxes))
         try runAs(true, true, comptime Corners.of(Leaf), Error, boxes, space, leaf, Leaf.size)
     else
         try runAs(true, false, comptime Corners.of(Leaf), Error, boxes, space, leaf, Leaf.size);

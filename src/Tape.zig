@@ -1874,6 +1874,9 @@ pub const LayoutScratch = struct {
     has_natural_width: bool = false,
     /// Whether a rare layout record lays its content out in columns.
     has_columns: bool = false,
+    /// Written by layout: 1 while the passes lay a tape with columns out, and
+    /// 0 otherwise.
+    columns_running: u32 = 0,
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
