@@ -1620,8 +1620,8 @@ fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
 /// break, as `line_break.opportunities` finds them with each float's
 /// placeholder left out, since out-of-flow elements introduce no soft wrap
 /// opportunity (css-text-3 §5.1). A place where a float stood comes after it,
-/// so the float stays on the line before. Returns what
-/// `line_break.opportunities` returns. Out of line, as few paragraphs hold a
+/// so the float stays on the line before, and a forced break comes before the
+/// float that follows it. Returns what `line_break.opportunities` returns. Out of line, as few paragraphs hold a
 /// float.
 noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!bool {
     const text_bytes = shaped.text.items;
@@ -1646,7 +1646,9 @@ noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shap
     var hole: usize = 0;
     var shift: u32 = 0;
     for (out.items[first..]) |*opportunity| {
-        while (hole < holes.items.len and holes.items[hole][0] <= opportunity.offset) : (hole += 1) shift = holes.items[hole][1];
+        const is_forced = opportunity.mandatory and wrap.terminatorLength(flowing.items[0..opportunity.offset]) != 0;
+        const past = opportunity.offset + @intFromBool(!is_forced);
+        while (hole < holes.items.len and holes.items[hole][0] < past) : (hole += 1) shift = holes.items[hole][1];
         opportunity.offset += shift;
     }
     return has_after_solidus;

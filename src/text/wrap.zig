@@ -573,7 +573,7 @@ pub const SegmentIterator = struct {
 };
 
 /// The length of the line terminator that `bytes` ends in, or 0.
-fn terminatorLength(bytes: []const u8) u32 {
+pub fn terminatorLength(bytes: []const u8) u32 {
     const terminators = [_][]const u8{ "\r\n", "\n", "\r", "\x0b", "\x0c", "\u{85}", "\u{2028}", "\u{2029}" };
     for (terminators) |terminator| {
         if (std.mem.endsWith(u8, bytes, terminator)) return @intCast(terminator.len);

@@ -1106,11 +1106,14 @@ pub const Lines = struct {
             }
         }
         lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
-        const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
+        const held = lines.own.items.len;
         while (floats.peek()) |unit| {
             lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
             floats.advance();
         }
+        // A float after the forced break that ends the last line is on none.
+        const counted = if (cutter.isDone()) lines.own.items else lines.own.items[0..held];
+        const total = if (lines.is_asked) top else @max(top, float.lowest(counted));
         lines.size = .{ .w = widest, .h = total };
     }
 
@@ -2172,6 +2175,15 @@ pub const Shaped = struct {
         return if (next < units.len) units[next].text_start else shaped.text.items.len;
     }
 
+    /// Whether nothing but floats stands from glyph `first` on, which make no
+    /// line (CSS 2.2 §9.4.2).
+    fn holdsOnlyFloats(shaped: *const Shaped, first: u32) bool {
+        for (shaped.owners.items[first..]) |owner| {
+            if (shaped.units.items[owner].float == .none) return false;
+        }
+        return true;
+    }
+
     /// Empties every list and keeps its room.
     pub fn clearRetainingCapacity(shaped: *Shaped) void {
         shaped.text.clearRetainingCapacity();
@@ -2359,7 +2371,7 @@ pub const Builder = struct {
         try builder.reach(gpa, @intCast(shaped.text.items.len), @intCast(shaped.glyphs.items.len));
         if (builder.ends_at_break and shaped.breaks.items.len != 0) {
             const last = shaped.breaks.items[shaped.breaks.items.len - 1];
-            if (last.mandatory and last.glyph == shaped.glyphs.items.len) return;
+            if (last.mandatory and shaped.holdsOnlyFloats(last.glyph)) return;
         }
         try shaped.breaks.append(gpa, .{
             .glyph = @intCast(shaped.glyphs.items.len),
@@ -4991,6 +5003,37 @@ test "a float among a paragraph's runs leaves the line and goes to the top of it
         try testing.expectEqual(Rect{ .y = 16, .w = 8, .h = 12 }, glyphs[6]);
         try testing.expectEqual(Rect{ .y = 32, .w = 8, .h = 12 }, glyphs[9]);
         try testing.expectEqual(Rect{ .y = 48, .w = 8, .h = 12 }, glyphs[12]);
+    }
+}
+
+test "a float after a forced break goes to the top of the line that the break starts (CSS 2.2 §9.5.1)" {
+    // The text before the float and the text after it, and where the float
+    // and the glyph after it stand.
+    const Case = struct { before: []const u8, after: []const u8, y: f32, next: ?Rect };
+    inline for ([_]Case{
+        .{ .before = "aaa\n", .after = "bbb", .y = 16, .next = .{ .x = 16, .y = 16, .w = 8, .h = 12 } },
+        .{ .before = "aaa\n", .after = "", .y = 16, .next = null },
+        .{ .before = "aaa\n\n", .after = "bbb", .y = 32, .next = .{ .x = 16, .y = 32, .w = 8, .h = 12 } },
+        .{ .before = "aaa\nb", .after = "bb", .y = 16, .next = .{ .x = 24, .y = 16, .w = 8, .h = 12 } },
+    }) |case| {
+        const declare = struct {
+            fn declare(ui: *Ui, _: TestProps) void {
+                ui.write(case.before, .{});
+                ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 20 }, .background = red }));
+                if (case.after.len != 0) ui.write(case.after, .{});
+            }
+        }.declare;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declare), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        const rects = rectsOf(&window);
+        try testing.expectEqual(Rect{ .y = case.y, .w = 16, .h = 20 }, rects[4]);
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        // No glyph stands for the line feed.
+        const count = comptime case.before.len - std.mem.countScalar(u8, case.before, '\n') + case.after.len;
+        try testing.expectEqual(count, glyphs.len);
+        if (case.next) |next| try testing.expectEqual(next, glyphs[count - case.after.len]);
     }
 }
 
