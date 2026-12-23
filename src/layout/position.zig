@@ -374,6 +374,12 @@ fn lengthsOf(tape: *const Tape, flexbox: *const Tape.RareLayout) *const style.Le
 
 const no_lengths: style.Lengths = .{};
 
+/// Where the clip of element `n` of `tape` cuts, for one that says so.
+pub fn clipMarginOf(tape: *const Tape, n: u32) style.ClipMargin {
+    const record = rareLayoutOf(tape, n);
+    return lengthsOf(tape, &record).clip_margin;
+}
+
 /// Whether element `n` lays out its children as blocks: a `block` or a
 /// `flow_root` with no grid template.
 fn isBlockContainer(tape: *const Tape, n: u32) bool {

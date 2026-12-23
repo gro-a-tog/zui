@@ -474,6 +474,8 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
+    /// Where a clip of the element that does not scroll cuts.
+    clip_margin: ClipMargin = .{},
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call
@@ -501,6 +503,26 @@ pub const Lengths = struct {
         if (lengths.basis != 0 and partial.flex != null) return false;
         if (lengths.is_ratio_auto and partial.aspect_ratio != null) return false;
         return true;
+    }
+};
+
+/// Where each side of a box that clips and does not scroll cuts what is
+/// inside it (css-overflow-4 §overflow-clip-margin).
+pub const ClipMargin = struct {
+    top: Side = .{},
+    right: Side = .{},
+    bottom: Side = .{},
+    left: Side = .{},
+
+    /// `length` out from the edge `box` of the element.
+    pub const Side = struct {
+        box: enum(u8) { padding, content, border } = .padding,
+        length: f32 = 0,
+    };
+
+    /// Whether a side cuts elsewhere than at the padding edge.
+    pub fn isSet(margin: *const ClipMargin) bool {
+        return !std.meta.eql(margin.*, ClipMargin{});
     }
 };
 

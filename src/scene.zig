@@ -4809,9 +4809,9 @@ fn openClip(scene: *Scene, tape: *Tape, segment: *Segment, index: u32) Rect {
 fn openCurvedClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!Rect {
     const rect = openClip(scene, tape, segment, index);
     const clip = &tape.clips.items[index];
-    const look = &tape.nodes.items(.paint)[clip.node];
-    clip.is_round = hasPaddingCurve(look.radius, look.border_widths);
-    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, clip.node);
+    const shape: ClipShape = .of(tape, clip);
+    clip.is_round = hasPaddingCurve(shape.radii, shape.widths);
+    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, shape);
     return rect;
 }
 
@@ -4820,20 +4820,82 @@ fn openCurvedClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment,
 /// its padding edge curves, which `openCurvedClip` noted when it opened the
 /// clip's own run.
 fn curveRun(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!void {
-    const clip = tape.clips.items[index];
-    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, clip.node);
+    const clip = &tape.clips.items[index];
+    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, .of(tape, clip));
 }
 
-/// Adds the curve record of the element at `n` of `tape` to `segment`, and
-/// makes room for the records of the elements after it as the paint
-/// reserved it.
-fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, n: u32) Allocator.Error!void {
-    const nodes = tape.nodes.slice();
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len + tape.decors.items.len);
-    const look = nodes.items(.paint)[n];
-    segment.records.appendAssumeCapacity(.curve(nodes.items(.rect)[n], look.radius, look.border_widths));
+/// Adds the curve record of a clip of `tape` that cuts along `shape` to
+/// `segment`, and makes room for the records of the elements after it as the
+/// paint reserved it.
+fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, shape: ClipShape) Allocator.Error!void {
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
+    segment.records.appendAssumeCapacity(.curve(shape.rect, shape.radii, shape.widths));
     scene.extras.curves = true;
 }
+
+/// The box along whose padding edge a clip cuts: its element's own, or one
+/// that `overflow-clip-margin` moves (css-overflow-4 §overflow-clip-margin).
+pub const ClipShape = struct {
+    rect: Rect,
+    radii: geometry.Corners,
+    widths: geometry.Edges,
+
+    pub fn of(tape: *const Tape, clip: *const Tape.Clip) ClipShape {
+        const nodes = tape.nodes.slice();
+        const look = &nodes.items(.paint)[clip.node];
+        const shape: ClipShape = .{ .rect = nodes.items(.rect)[clip.node], .radii = look.radius, .widths = look.border_widths };
+        return if (clip.edge == Tape.Clip.Edge{}) shape else shape.moved(tape, clip);
+    }
+
+    /// The shape that `clip` cuts along, whose element's own is `shape`.
+    noinline fn moved(shape: ClipShape, tape: *const Tape, clip: *const Tape.Clip) ClipShape {
+        var result = shape;
+        // A clip along one axis has no corners (css-overflow-3 §corner-clipping).
+        if (clip.edge.isOpen()) result.radii = .{};
+        if (clip.edge.kind != .margin) return result;
+        const margin = position.clipMarginOf(tape, clip.node);
+        // How far each side cuts inside the border edge, or out of it.
+        // The layout's padding holds the border.
+        const padding = tape.nodes.items(.layout)[clip.node].padding;
+        var inset: geometry.Edges = .{};
+        inline for (.{ "top", "right", "bottom", "left" }) |side| {
+            const at: style.ClipMargin.Side = @field(margin, side);
+            @field(inset, side) = switch (at.box) {
+                .padding => @field(shape.widths, side),
+                .content => @field(padding, side),
+                .border => 0,
+            } - at.length;
+            @field(result.widths, side) = @max(@field(inset, side), 0);
+        }
+        const out: geometry.Edges = .{ .top = @max(-inset.top, 0), .right = @max(-inset.right, 0), .bottom = @max(-inset.bottom, 0), .left = @max(-inset.left, 0) };
+        const rect = shape.rect;
+        result.rect = .{ .x = rect.x - out.left, .y = rect.y - out.top, .w = rect.w + out.left + out.right, .h = rect.h + out.top + out.bottom };
+        const radii = fitCorners(result.radii, .{ .w = rect.w, .h = rect.h });
+        const edge = @min(rect.w, rect.h);
+        result.radii = .{
+            .top_left = outset(radii.top_left, edge, @max(out.left, out.top)),
+            .top_right = outset(radii.top_right, edge, @max(out.right, out.top)),
+            .bottom_right = outset(radii.bottom_right, edge, @max(out.right, out.bottom)),
+            .bottom_left = outset(radii.bottom_left, edge, @max(out.left, out.bottom)),
+        };
+        return result;
+    }
+
+    /// The radius of a corner of `radius` moved `distance` out of a box whose
+    /// shorter side is `edge`. A sharp corner follows less, so that it stays
+    /// one, and a circle stays a circle (css-borders-4 §corner-shaping).
+    fn outset(radius: f32, edge: f32, distance: f32) f32 {
+        if (distance <= 0) return radius;
+        const coverage = 2 * radius / edge;
+        if (radius > distance or coverage > 1) return radius + distance;
+        const short = 1 - (radius / distance);
+        return radius + distance * (1 - (short * short * short * (1 - (coverage * coverage * coverage))));
+    }
+
+    pub fn curve(shape: ClipShape) PaddingCurve {
+        return .ofBox(shape.rect, shape.radii, shape.widths);
+    }
+};
 
 /// Whether the padding edge of a clip of `tape` curves, and `Tape.markRoundClip`
 /// has not marked the tape. A tape stays marked. Inlined, as it calls
@@ -4848,7 +4910,8 @@ inline fn hasUnmarkedCurve(tape: *const Tape) bool {
         const radii = look.radius;
         const corners: @Vector(4, f32) = .{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left };
         if (!@reduce(.Or, corners != @as(@Vector(4, f32), @splat(0)))) continue;
-        if (hasPaddingCurve(look.radius, look.border_widths)) return true;
+        // A margin moves the edge, and the clip finds its curve as it opens.
+        if (clip.edge.kind == .margin or hasPaddingCurve(look.radius, look.border_widths)) return true;
     }
     return false;
 }
@@ -4982,11 +5045,30 @@ noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
         far.y = @max(far.y, rects[at].y + rects[at].h);
         while (next < clips.len and clips[next].node < at) next += 1;
         const is_cut = next < clips.len and clips[next].node == at;
+        if (is_cut and clips[next].edge != Tape.Clip.Edge{}) {
+            const past = farCornerPast(tape, @intCast(next));
+            far.x = @max(far.x, past.x);
+            far.y = @max(far.y, past.y);
+        }
         while (transforms.len != 0 and transforms[0].node < at) transforms = transforms[1..];
         const is_contained = transforms.len != 0 and transforms[0].node == at and transforms[0].is_contained;
         at = if (is_cut or (is_contained and position.isLayoutContained(tape, at))) ends[at] else at + 1;
     }
     return far;
+}
+
+/// The farthest right and the farthest down that clip `index` of `tape`, whose
+/// edge is another than its element's padding edge, leaves of what is inside
+/// it.
+noinline fn farCornerPast(tape: *const Tape, index: u32) geometry.Point {
+    const clip = &tape.clips.items[index];
+    if (clip.edge.kind == .nothing) return .{};
+    const far = farCornerInside(tape, index);
+    const shape: ClipShape = .of(tape, clip);
+    return .{
+        .x = if (clip.edge.is_open_across) far.x else @min(far.x, shape.rect.x + shape.rect.w - shape.widths.right),
+        .y = if (clip.edge.is_open_down) far.y else @min(far.y, shape.rect.y + shape.rect.h - shape.widths.bottom),
+    };
 }
 
 /// Measures clip `index` of `tape` from the last layout: the rectangle its
@@ -5046,12 +5128,39 @@ inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
             bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
         }
         clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
-    } else if (clip.is_empty) {
-        clip.rect.w = 0;
-        clip.rect.h = 0;
-    }
+    } else if (clip.edge != Tape.Clip.Edge{}) moveEdge(tape, clip);
     clip.offset = clip.clamp(clip.offset);
     return clip.rect;
+}
+
+/// Writes the rectangle of a clip of `tape` that cuts at another edge than
+/// its element's padding edge.
+noinline fn moveEdge(tape: *const Tape, clip: *Tape.Clip) void {
+    switch (clip.edge.kind) {
+        .padding => {},
+        .nothing => {
+            clip.rect.w = 0;
+            clip.rect.h = 0;
+            return;
+        },
+        .margin => {
+            const shape: ClipShape = .of(tape, clip);
+            clip.rect = .{
+                .x = shape.rect.x + shape.widths.left,
+                .y = shape.rect.y + shape.widths.top,
+                .w = @max(shape.rect.w - shape.widths.left - shape.widths.right, 0),
+                .h = @max(shape.rect.h - shape.widths.top - shape.widths.bottom, 0),
+            };
+        },
+    }
+    if (clip.edge.is_open_across) {
+        clip.rect.x = everywhere.x;
+        clip.rect.w = everywhere.w;
+    }
+    if (clip.edge.is_open_down) {
+        clip.rect.y = everywhere.y;
+        clip.rect.h = everywhere.h;
+    }
 }
 
 fn hasBorder(widths: geometry.Edges) bool {

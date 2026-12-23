@@ -652,6 +652,12 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
+    /// css-overflow-4's `overflow-clip-margin` (§3.2), by side. No field of
+    /// the box holds it: the cascade writes it beside the element's clip.
+    overflow_clip_margin_top: ?style.ClipMargin.Side = null,
+    overflow_clip_margin_right: ?style.ClipMargin.Side = null,
+    overflow_clip_margin_bottom: ?style.ClipMargin.Side = null,
+    overflow_clip_margin_left: ?style.ClipMargin.Side = null,
     /// How a scroll container scrolls and where it rests: `scroll-behavior`,
     /// `overscroll-behavior` by axis, and css-scroll-snap-1's
     /// `scroll-snap-type`, `scroll-snap-align`, `scroll-snap-stop`,
@@ -694,7 +700,9 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter } ++ of_clip_margin;
+    /// The sides of `overflow-clip-margin`.
+    pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
     /// The longhands of scrolling, which the cascade gives the window and
     /// no class composes.
     pub const of_scrolling = [_]Name{
@@ -959,8 +967,9 @@ pub fn gapsOf(direction: style.Direction, row_gap: style.Distance, column_gap: s
 
 /// How a box clips and scrolls for `overflow-x` and `overflow-y`. One that
 /// clips or scrolls on one axis makes `visible` on the other `auto` and
-/// `clip` there `hidden`, as css-overflow-3 computes them. zui clips both
-/// axes or none, so `clip` beside `visible` clips both.
+/// `clip` there `hidden`, as css-overflow-3 computes them. A box holds one
+/// `clip` for both axes, so of a `clip` beside `visible` the cascade opens the
+/// other axis (`Tape.Clip.Edge`), which a class cannot.
 pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.Scroll } {
     const scrolls = x.isScrolling() or y.isScrolling();
     const used_x = if (scrolls) computedOverflow(x) else x;
@@ -2065,6 +2074,11 @@ const Builder = struct {
             setLonghand(entry, .scrollbar_color, values.scrollbarColor() orelse return false, values.declaration);
         } else if (eql(u8, property, "scrollbar-gutter")) {
             setLonghand(entry, .scrollbar_gutter, values.scrollbarGutter() orelse return false, values.declaration);
+        } else if (std.mem.startsWith(u8, property, "overflow-clip-margin")) {
+            const side = values.clipMarginSide() orelse return false;
+            inline for (Longhands.of_clip_margin) |name| {
+                if (std.mem.findScalar(Longhands.Name, longhandsOf(property), name) != null) setLonghand(entry, name, side, values.declaration);
+            }
         } else if (applyScrolling(entry, property, values)) |done| {
             return done;
         } else if (eql(u8, property, "font")) {
@@ -3498,6 +3512,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "scrollbar-width")) return &.{.scrollbar_width};
     if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
+    if (clip_margin_longhands.get(property)) |names| return names;
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
@@ -3565,6 +3580,18 @@ const pair_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(
     .{ "border-inline-style", &[_]Longhands.Name{ .border_left_style, .border_right_style } },
     .{ "border-block-color", &[_]Longhands.Name{ .border_top_color, .border_bottom_color } },
     .{ "border-inline-color", &[_]Longhands.Name{ .border_left_color, .border_right_color } },
+    .{ "overflow-clip-margin-block", &[_]Longhands.Name{ .overflow_clip_margin_top, .overflow_clip_margin_bottom } },
+    .{ "overflow-clip-margin-inline", &[_]Longhands.Name{ .overflow_clip_margin_left, .overflow_clip_margin_right } },
+});
+
+/// The longhands of `overflow-clip-margin` and of its physical sides, as
+/// `longhandsOf` reads them.
+const clip_margin_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "overflow-clip-margin", &Longhands.of_clip_margin },
+    .{ "overflow-clip-margin-top", &[_]Longhands.Name{.overflow_clip_margin_top} },
+    .{ "overflow-clip-margin-right", &[_]Longhands.Name{.overflow_clip_margin_right} },
+    .{ "overflow-clip-margin-bottom", &[_]Longhands.Name{.overflow_clip_margin_bottom} },
+    .{ "overflow-clip-margin-left", &[_]Longhands.Name{.overflow_clip_margin_left} },
 });
 
 /// The longhands that the properties of paint set, as `longhandsOf` reads
@@ -4735,6 +4762,27 @@ const Values = struct {
         if (v.isKeyword("both-edges")) return if (v.isKeyword("stable")) .stable_both_edges else null;
         if (!v.isKeyword("stable")) return null;
         return if (v.isKeyword("both-edges")) .stable_both_edges else .stable;
+    }
+
+    /// `<visual-box> || <length>`.
+    fn clipMarginSide(v: *Values) ?style.ClipMargin.Side {
+        var read: style.ClipMargin.Side = .{};
+        var has_box = false;
+        var has_length = false;
+        while (v.peek()) |token| {
+            if (token.tag == .ident) {
+                if (has_box) return null;
+                has_box = true;
+                read.box = v.keyword(@FieldType(style.ClipMargin.Side, "box"), &.{
+                    .{ "padding-box", .padding }, .{ "content-box", .content }, .{ "border-box", .border },
+                }) orelse return null;
+            } else {
+                if (has_length) return null;
+                has_length = true;
+                read.length = v.signedLength() orelse return null;
+            }
+        }
+        return if (has_box or has_length) read else null;
     }
 
     fn cursor(v: *Values) ?style.Cursor {

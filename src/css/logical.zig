@@ -39,6 +39,10 @@ const physical = std.StaticStringMap([]const u8).initComptime(.{
     .{ "border-start-end-radius", "border-top-right-radius" },
     .{ "border-end-start-radius", "border-bottom-left-radius" },
     .{ "border-end-end-radius", "border-bottom-right-radius" },
+    .{ "overflow-clip-margin-block-start", "overflow-clip-margin-top" },
+    .{ "overflow-clip-margin-block-end", "overflow-clip-margin-bottom" },
+    .{ "overflow-clip-margin-inline-start", "overflow-clip-margin-left" },
+    .{ "overflow-clip-margin-inline-end", "overflow-clip-margin-right" },
 });
 
 /// A flow-relative shorthand of both sides of one axis: the physical
@@ -66,6 +70,8 @@ pub const pair_list = [_]struct { []const u8, Pair }{
     .{ "border-inline-style", .{ .start = "border-left-style", .end = "border-right-style" } },
     .{ "border-block-color", .{ .start = "border-top-color", .end = "border-bottom-color" } },
     .{ "border-inline-color", .{ .start = "border-left-color", .end = "border-right-color" } },
+    .{ "overflow-clip-margin-block", .{ .start = "overflow-clip-margin-top", .end = "overflow-clip-margin-bottom", .is_one_value = true } },
+    .{ "overflow-clip-margin-inline", .{ .start = "overflow-clip-margin-left", .end = "overflow-clip-margin-right", .is_one_value = true } },
 };
 
 const pairs = std.StaticStringMap(Pair).initComptime(pair_list);
@@ -77,15 +83,16 @@ pub fn isMirrored(name: []const u8) bool {
 }
 
 const mirrored = std.StaticStringMap(void).initComptime(.{
-    .{"margin-inline"},             .{"margin-inline-start"},       .{"margin-inline-end"},
-    .{"padding-inline"},            .{"padding-inline-start"},      .{"padding-inline-end"},
-    .{"inset-inline"},              .{"inset-inline-start"},        .{"inset-inline-end"},
-    .{"border-inline"},             .{"border-inline-start"},       .{"border-inline-end"},
-    .{"border-inline-width"},       .{"border-inline-start-width"}, .{"border-inline-end-width"},
-    .{"border-inline-style"},       .{"border-inline-start-style"}, .{"border-inline-end-style"},
-    .{"border-inline-color"},       .{"border-inline-start-color"}, .{"border-inline-end-color"},
-    .{"border-start-start-radius"}, .{"border-start-end-radius"},   .{"border-end-start-radius"},
-    .{"border-end-end-radius"},
+    .{"margin-inline"},                   .{"margin-inline-start"},         .{"margin-inline-end"},
+    .{"padding-inline"},                  .{"padding-inline-start"},        .{"padding-inline-end"},
+    .{"inset-inline"},                    .{"inset-inline-start"},          .{"inset-inline-end"},
+    .{"border-inline"},                   .{"border-inline-start"},         .{"border-inline-end"},
+    .{"border-inline-width"},             .{"border-inline-start-width"},   .{"border-inline-end-width"},
+    .{"border-inline-style"},             .{"border-inline-start-style"},   .{"border-inline-end-style"},
+    .{"border-inline-color"},             .{"border-inline-start-color"},   .{"border-inline-end-color"},
+    .{"border-start-start-radius"},       .{"border-start-end-radius"},     .{"border-end-start-radius"},
+    .{"border-end-end-radius"},           .{"overflow-clip-margin-inline"}, .{"overflow-clip-margin-inline-start"},
+    .{"overflow-clip-margin-inline-end"},
 });
 
 /// The flow-relative property that names, under `rtl`, the other inline
@@ -106,6 +113,7 @@ const other_sides = std.StaticStringMap([]const u8).initComptime(list: {
         .{ "border-inline-start-color", "border-inline-end-color" },
         .{ "border-start-start-radius", "border-start-end-radius" },
         .{ "border-end-start-radius", "border-end-end-radius" },
+        .{ "overflow-clip-margin-inline-start", "overflow-clip-margin-inline-end" },
     };
     var entries: [2 * sides.len]struct { []const u8, []const u8 } = undefined;
     for (sides, 0..) |pair, i| {

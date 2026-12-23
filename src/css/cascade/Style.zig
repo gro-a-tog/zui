@@ -344,10 +344,11 @@ pub const Table = struct {
     empty_cells: ?style.EmptyCells = null,
 };
 
-/// What a scroll container asks of its scrollbars: css-scrollbars-1's
-/// `scrollbar-width` (§2) and `scrollbar-color` (§3), and css-overflow-4's
-/// `scrollbar-gutter` (§3.1). Only a scroll container reads them, so the
-/// group stays behind a pointer of `Layers`.
+/// What a box that clips asks of its clip and its scrollbars:
+/// css-scrollbars-1's `scrollbar-width` (§2) and `scrollbar-color` (§3), and
+/// css-overflow-4's `scrollbar-gutter` (§3.1) and `overflow-clip-margin`
+/// (§3.2). Only a box that clips reads them, so the group stays behind a
+/// pointer of `Layers`.
 pub const Scrollbars = struct {
     scrollbar_width: scrollbar.Width = .auto,
     /// The colors, or null for what the elements around hand down: it
@@ -355,6 +356,10 @@ pub const Scrollbars = struct {
     /// from the container, as `scrollbar.colorsOf` says.
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: scrollbar.Gutter = .auto,
+    overflow_clip_margin_top: style.ClipMargin.Side = .{},
+    overflow_clip_margin_right: style.ClipMargin.Side = .{},
+    overflow_clip_margin_bottom: style.ClipMargin.Side = .{},
+    overflow_clip_margin_left: style.ClipMargin.Side = .{},
 };
 
 /// How a scroll container scrolls and where it rests: css-overflow-3's
@@ -656,6 +661,10 @@ pub const Property = enum(u8) {
     scrollbar_width,
     scrollbar_color,
     scrollbar_gutter,
+    overflow_clip_margin_top,
+    overflow_clip_margin_right,
+    overflow_clip_margin_bottom,
+    overflow_clip_margin_left,
     scroll_behavior,
     overscroll_behavior_x,
     overscroll_behavior_y,
@@ -951,6 +960,8 @@ pub fn mirrored(property: Property) Property {
         .radius_top_right => .radius_top_left,
         .radius_bottom_left => .radius_bottom_right,
         .radius_bottom_right => .radius_bottom_left,
+        .overflow_clip_margin_left => .overflow_clip_margin_right,
+        .overflow_clip_margin_right => .overflow_clip_margin_left,
         else => property,
     };
 }
@@ -1130,6 +1141,7 @@ pub const Value = union(enum) {
     scrollbar_width: scrollbar.Width,
     scrollbar_colors: ?scrollbar.Colors,
     scrollbar_gutter: scrollbar.Gutter,
+    clip_margin: style.ClipMargin.Side,
     scroll_behavior: scroll.Behavior,
     overscroll: scroll.Overscroll,
     snap_type: scroll.SnapType,
@@ -1255,7 +1267,7 @@ pub const Value = union(enum) {
             .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },   .{ scroll.Behavior, .scroll_behavior },
             .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
             .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
-            .{ ?text.LanguageSystem, .font_language_override },
+            .{ ?text.LanguageSystem, .font_language_override },      .{ style.ClipMargin.Side, .clip_margin },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1790,7 +1802,7 @@ pub const Records = struct {
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return x.scroll == y.scroll and x.scrollbar == y.scrollbar and x.is_empty == y.is_empty;
+        return x.scroll == y.scroll and x.scrollbar == y.scrollbar and x.edge == y.edge;
     }
 
     fn eqlPosition(a: ?*const Tape.Position, b: ?*const Tape.Position) bool {
@@ -1844,7 +1856,9 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         if (records.lengths) |found| {
             var lengths = found.*;
             lengths.inset = .{};
+            lengths.clip_margin = .{};
             try result.setLengths(arena, lengths);
+            if (found.clip_margin.isSet()) try result.setClipMargin(arena, found.clip_margin);
         } else result.lengths = null;
         try result.setRare(arena, .table, .{
             .table_layout = flexbox.table_layout,
@@ -1923,8 +1937,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     // out, and clips nothing that shows.
     if (records.clip) |clip| {
         if (clip.scroll == .none and result.display != .none) {
-            result.overflow_x = .hidden;
-            result.overflow_y = .hidden;
+            result.overflow_x = if (clip.edge.is_open_across) .visible else if (clip.edge.is_open_down) .clip else .hidden;
+            result.overflow_y = if (clip.edge.is_open_down) .visible else if (clip.edge.is_open_across) .clip else .hidden;
         }
         // The width of the bars that `Ui.styleScrollbar` asked of the clip.
         if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
@@ -2134,6 +2148,13 @@ pub noinline fn markCalcSize(s: *Style, arena: Allocator, property: Property) Al
         else => unreachable,
     }
     try s.setLengths(arena, lengths);
+}
+
+/// Gives this style the clip margin that a tape holds, as a parent's.
+noinline fn setClipMargin(s: *Style, arena: Allocator, margin: style.ClipMargin) Allocator.Error!void {
+    var bars = s.rare(.scrollbars).*;
+    inline for (.{ "top", "right", "bottom", "left" }) |side| @field(bars, "overflow_clip_margin_" ++ side) = @field(margin, side);
+    try s.setRare(arena, .scrollbars, bars);
 }
 
 /// Gives this style `lengths`, written into `arena`, or none when every
@@ -2563,6 +2584,9 @@ pub fn nextRecords(
         var clip = nextClip(tape, node, current);
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
+        if (!s.overflow_x.isScrolling() and !s.overflow_y.isScrolling() and s.display != .none) {
+            clip.edge = .{ .is_open_across = s.overflow_x == .visible, .is_open_down = s.overflow_y == .visible };
+        }
         result.clip = try Records.copyOne(arena, clip);
     }
 
@@ -2587,7 +2611,12 @@ pub fn nextRecords(
     if (declared_records.inline_align != null or s.vertical_align != inline_layout.VerticalAlign.baseline or inline_bidi != .normal) {
         result.inline_align = try Records.copyOne(arena, Tape.InlineAlign{ .node = node, .vertical_align = s.vertical_align, .unicode_bidi = inline_bidi });
     }
-    result.handed = .of(s.text_direction, s.rare(.layers).visibility);
+    const layers = s.layers orelse {
+        result.handed = .of(s.text_direction, null);
+        return result;
+    };
+    result.handed = .of(s.text_direction, layers.visibility);
+    if (layers.scrollbars) |bars| try s.keepClipMargin(bars, &result, arena, node);
     return result;
 }
 
@@ -2612,10 +2641,34 @@ fn nextClip(tape: *const Tape, node: u32, current: Records) Tape.Clip {
     return clip;
 }
 
+/// Keeps in `records`, of the element at `node`, the clip margin that this
+/// style's `bars` hold, which a child may inherit, and moves the edge of its
+/// clip there. A scroll container's stays, and so does that of hidden
+/// overflow, which is one (css-overflow-4 §overflow-clip-margin).
+noinline fn keepClipMargin(s: *const Style, bars: *const Scrollbars, records: *Records, arena: Allocator, node: u32) Allocator.Error!void {
+    const margin: style.ClipMargin = .{
+        .top = bars.overflow_clip_margin_top,
+        .right = bars.overflow_clip_margin_right,
+        .bottom = bars.overflow_clip_margin_bottom,
+        .left = bars.overflow_clip_margin_left,
+    };
+    if (!margin.isSet()) return;
+    if (records.flexbox == null) records.flexbox = .{ .node = node };
+    var lengths: style.Lengths = if (records.lengths) |found| found.* else .{};
+    lengths.clip_margin = margin;
+    records.lengths = try Records.copyOne(arena, lengths);
+    if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) return;
+    if (records.clip) |found| {
+        var clip = found.*;
+        clip.edge.kind = .margin;
+        records.clip = try Records.copyOne(arena, clip);
+    }
+}
+
 /// Adds to `records`, the next ones of the element at `node`, what `contain`
 /// contains of it: its size, a formatting context, a containing block, a
-/// stacking context, and a clip (css-contain-2 §3). `current` is what the
-/// tape holds of it.
+/// stacking context, and a clip (css-contain-2 §3). `current` is what the tape
+/// holds of it.
 pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, contain: Tape.RareLayout.Contain, current: Records) Allocator.Error!void {
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
@@ -2642,9 +2695,16 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     if (contain.paint) transform.style = .flat;
     records.handed.skips_contents = contain.skips_contents;
     records.transform = try Records.copyOne(arena, transform);
-    if (!contain.paint or (records.clip != null and !contain.skips_contents)) return;
+    if (!contain.paint) return;
     var clip = nextClip(tape, node, current);
-    clip.is_empty = contain.skips_contents;
+    if (contain.skips_contents) {
+        clip.edge = .{ .kind = .nothing };
+    } else {
+        // A clip along one axis alone leaves the other to containment.
+        if (records.clip) |found| if (!found.edge.isOpen()) return;
+        const has_margin = if (records.lengths) |lengths| lengths.clip_margin.isSet() else false;
+        clip.edge = .{ .kind = if (has_margin) .margin else .padding };
+    }
     records.clip = try Records.copyOne(arena, clip);
 }
 
@@ -2749,7 +2809,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
             tape.clips.items[i].scrollbar = record.scrollbar;
-            tape.clips.items[i].is_empty = record.is_empty;
+            tape.clips.items[i].edge = record.edge;
         } else {
             try tape.clips.ensureUnusedCapacity(gpa, 1);
             tape.clips.appendAssumeCapacity(record.*);

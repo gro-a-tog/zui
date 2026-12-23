@@ -1115,13 +1115,12 @@ pub const Clip = struct {
     /// cuts what the clip holds and keeps the pointer from it outside the curve
     /// (css-backgrounds-3 §corner-clipping). The radii are the element's.
     is_round: bool = false,
-    /// Whether it cuts everything inside it away.
-    is_empty: bool = false,
+    edge: Edge = .{},
     /// How far the children are moved up and to the left, in logical
     /// pixels. Paint keeps it between zero and what `content` allows.
     offset: geometry.Point = .{},
-    /// Written by paint: the element's box less its border, which nothing
-    /// inside draws outside of, in the view's coordinates.
+    /// Written by paint: the element's box less its border, or what `edge`
+    /// says, which nothing inside draws outside of, in the view's coordinates.
     rect: geometry.Rect = .{},
     /// Written by paint: the size of a box at the corner of `rect` that
     /// holds the children unmoved and the padding after them. It is never
@@ -1130,6 +1129,27 @@ pub const Clip = struct {
     /// The rows of the virtual list this clip belongs to, or null for any
     /// other clip.
     list: ?List = null,
+
+    /// Where a clip that does not scroll cuts.
+    pub const Edge = bitpack struct(u8) {
+        kind: enum(u2) {
+            /// Its element's padding edge.
+            padding,
+            /// Where its element's `style.Lengths.clip_margin` says.
+            margin,
+            /// It cuts everything inside it away.
+            nothing,
+        } = .padding,
+        /// Whether it leaves whole what reaches past its left and right edges.
+        is_open_across: bool = false,
+        /// Whether it leaves whole what reaches past its top and bottom edges.
+        is_open_down: bool = false,
+        _: u4 = 0,
+
+        pub fn isOpen(edge: Edge) bool {
+            return edge.is_open_across or edge.is_open_down;
+        }
+    };
 
     pub const none = std.math.maxInt(u32);
 
@@ -1149,7 +1169,7 @@ pub const Clip = struct {
     /// of a clip with square corners. With `rect`, it is what the clip
     /// lets the pointer through. `tape` is the clip's.
     pub fn isInCurve(clip: *const Clip, tape: *const Tape, point: geometry.Point) bool {
-        return !clip.is_round or isInPaddingCurveOf(tape, clip.node, point);
+        return !clip.is_round or isInCurveOf(tape, clip, point);
     }
 
     /// The largest offset the content allows.
@@ -1672,12 +1692,10 @@ fn writtenBy(comptime T: type) []const []const u8 {
     };
 }
 
-/// `Clip.isInCurve` for a clip whose element at `n` rounds its padding
-/// edge. Out of line, as most clips have square corners.
-noinline fn isInPaddingCurveOf(tape: *const Tape, n: u32, point: geometry.Point) bool {
-    const nodes = tape.nodes.slice();
-    const look = &nodes.items(.paint)[n];
-    return @import("scene.zig").PaddingCurve.ofBox(nodes.items(.rect)[n], look.radius, look.border_widths).holds(point);
+/// `Clip.isInCurve` for a clip that cuts along a curve. Out of line, as most
+/// clips have square corners.
+noinline fn isInCurveOf(tape: *const Tape, clip: *const Clip, point: geometry.Point) bool {
+    return @import("scene.zig").ClipShape.of(tape, clip).curve().holds(point);
 }
 
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
