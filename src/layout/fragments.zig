@@ -1889,9 +1889,8 @@ const Walk = struct {
         var has_room = false;
         var has_placed = false;
         for (band.first..band.first + band.count) |i| {
-            const rect = walk.rects[cut.items.items[i].node];
             walk.state.best = was.best;
-            const at = try walk.slide(.{ .bottom = rect.y + shift, .column = k });
+            const at = try walk.itemTop(cut.items.items[i].node, shift, k);
             const is_pinned = (is_top and at.column == k and at.bottom <= top + tolerance) or at.bottom <= walk.startOf(at.column) + tolerance;
             const end = try walk.box(cut.items.items[i].node, at.bottom, at.column, is_pinned);
             // Its row goes to the next column whole, where that holds more.
@@ -1899,8 +1898,12 @@ const Walk = struct {
             if (end == null and !is_top and !has_room) {
                 cut.pieces.shrinkRetainingCapacity(mark[0]);
                 cut.floats.shrinkRetainingCapacity(mark[1]);
-                // A break inside the one box of a line is one of its line too.
-                if (band.count != 1) walk.state.best = was.best;
+                // A break inside one box of the line may keep more of the
+                // rules than one before the line.
+                const inner = walk.state.best;
+                walk.state.best = was.best;
+                const n = cut.items.items[i].node;
+                if (inner) |best| if (n <= best.node and best.node < walk.ends[n]) walk.offer(best.node, best.line, best.appeal);
                 return null;
             }
             cut.items.items[i].end = end;
@@ -1911,7 +1914,7 @@ const Walk = struct {
         for (band.first..band.first + band.count) |i| {
             const item = &cut.items.items[i];
             if (item.end != null) continue;
-            const at = try walk.slide(.{ .bottom = walk.rects[item.node].y + shift, .column = k });
+            const at = try walk.itemTop(item.node, shift, k);
             try walk.takeBreak(if (walk.state.is_avoiding) .violates_avoid else .perfect);
             item.end = try walk.afterBreak(item.node, at.column, at.bottom);
             walk.state.best = was.best;
@@ -1935,6 +1938,20 @@ const Walk = struct {
         walk.state.best = if (end.column == k) was.best else null;
         walk.state.is_after_span = false;
         return end;
+    }
+
+    /// Where box `n` of a band starts, moved by `shift` from column `k` on. The
+    /// end of a column cuts off the top margin of a caption, a block-level box,
+    /// and none of an item's (css-break-3 §5.2).
+    fn itemTop(walk: *Walk, n: u32, shift: f32, k: u32) Error!End {
+        const top = walk.rects[n].y + shift;
+        const margin = if (walk.displayOf(n) == .table_caption) @max(walk.marginOf(n, .top), 0) else 0;
+        const at = try walk.slide(.{ .bottom = top - margin, .column = k });
+        const limit = walk.cutOffOf(at.column);
+        if (at.bottom + margin <= limit + tolerance) return .{ .bottom = at.bottom + margin, .column = at.column };
+        const column = try walk.next(at.column, limit);
+        walk.state.best = null;
+        return .{ .bottom = walk.startOf(column), .column = column };
     }
 
     /// Where something ends in column `k` or after it whose bottom edge is at
