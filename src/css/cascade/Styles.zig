@@ -2792,7 +2792,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         const current: Style.Records = .of(tape, node);
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
-        if (styles.rules.features.contains(.white_space_trim) or styles.rules.features.contains(.wrap_inside)) try styled.computed.trimRecords(&next_records, styles.rare.allocator(), node);
+        if (styles.rules.features.contains(.inline_align)) try styled.computed.alignRecords(&next_records, styles.rare.allocator(), node);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -3836,7 +3836,7 @@ fn put(
         break :next next;
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
-    if (extended and (rules.features.contains(.white_space_trim) or rules.features.contains(.wrap_inside))) try computed.trimRecords(&next_records, arena, node);
+    if (extended and rules.features.contains(.inline_align)) try computed.alignRecords(&next_records, arena, node);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);

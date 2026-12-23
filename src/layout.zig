@@ -2115,7 +2115,7 @@ fn Pass(
             }
             try pass.walkBlocks(root, &walk, floats);
             const flow = @max(walk.edge + walk.margins.collapsed(), 0);
-            if (pass.columns.rareLayoutOf(root).clamp.is_set) return flow;
+            if (pass.columns.rareLayoutOf(root).marks.is_clamped) return flow;
             return @max(flow, css_float.lowest(floats.current()));
         }
 
@@ -5398,7 +5398,7 @@ noinline fn markOwnFloats(paragraphs: *inline_layout.Scratch) bool {
     for (paragraphs.found.items) |found| {
         if (!paragraphs.kept.items[found.paragraph].has_own_float) continue;
         const index = std.sort.binarySearch(Tape.RareLayout, records, paragraphs.before.items[found.node], orderRareLayout) orelse continue;
-        records[index].holds_float = true;
+        records[index].marks.holds_float = true;
         is_marked = true;
     }
     return is_marked;
@@ -5541,7 +5541,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
         const n = flexbox.node;
         if (n == 0 or !columns.isBlock(parents[n])) continue;
         if (flexbox.float == .none) {
-            if (!flexbox.holds_float or !entries[n].is_in_flow) continue;
+            if (!flexbox.marks.holds_float or !entries[n].is_in_flow) continue;
             floats.is_active = true;
         }
         var root = parents[n];

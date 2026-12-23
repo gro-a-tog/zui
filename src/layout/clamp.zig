@@ -80,7 +80,7 @@ pub const Scratch = struct {
 /// (css-overflow-4 §5.3).
 pub fn isUnsettled(tape: *const Tape) bool {
     for (tape.rare_layouts.items) |record| {
-        if (record.clamp.is_set) break;
+        if (record.marks.is_clamped) break;
     } else return false;
     const scratch = tape.layout_scratch.?.clamp orelse return true;
     return scratch.is_fresh;
@@ -92,7 +92,7 @@ pub fn isUnsettled(tape: *const Tape) bool {
 pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
     const layout_scratch = tape.layout_scratch orelse return false;
     var has_block = false;
-    for (tape.rare_layouts.items) |record| has_block = has_block or record.clamp.is_set;
+    for (tape.rare_layouts.items) |record| has_block = has_block or record.marks.is_clamped;
     if (!has_block) return false;
     const scratch = layout_scratch.clamp orelse made: {
         const made = try layout_scratch.gpa.create(Scratch);
@@ -110,12 +110,13 @@ pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u
     var is_changed = false;
     var has_auto = false;
     for (tape.rare_layouts.items) |record| {
-        if (!record.clamp.is_set or !holdsFlow(tape, record.node)) continue;
-        var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, record.clamp, scale, frame);
-        has_auto = has_auto or record.clamp.is_auto;
+        if (!record.marks.is_clamped or !holdsFlow(tape, record.node)) continue;
+        const clamp = clampOf(tape, record.node);
+        var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, clamp, scale, frame);
+        has_auto = has_auto or clamp.is_auto;
         const point = try walk.find() orelse continue;
         try scratch.points.append(owned, point);
-        is_changed = is_changed or record.clamp.is_auto;
+        is_changed = is_changed or clamp.is_auto;
         // A block inside what another one hides is hidden with it.
         if (scratch.changes.items.len != 0 and record.node < ends[scratch.changes.last().?.node]) continue;
         try hideAfter(scratch, owned, tape, point);
@@ -135,10 +136,11 @@ noinline fn lower(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, fram
     const scratch = layout_scratch.clamp.?;
     var is_changed = false;
     for (tape.rare_layouts.items) |record| {
-        if (!record.clamp.is_auto or !holdsFlow(tape, record.node)) continue;
+        if (!record.marks.is_clamped or !holdsFlow(tape, record.node)) continue;
+        var clamp = clampOf(tape, record.node);
+        if (!clamp.is_auto) continue;
         const at = std.sort.lowerBound(Point, scratch.points.items, record.node, Scratch.orderPoint);
         const is_known = at < scratch.points.items.len and scratch.points.items[at].owner == record.node;
-        var clamp = record.clamp;
         if (is_known) clamp.lines = @intCast(scratch.points.items[at].lines);
         var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, clamp, scale, frame);
         const point = try walk.find() orelse continue;
@@ -171,6 +173,12 @@ fn holdsUnbalanced(tape: *const Tape) bool {
     return false;
 }
 
+/// The `line-clamp` of element `n` of `tape`, marked `is_clamped`.
+fn clampOf(tape: *const Tape, n: u32) style.text_wrap.Clamp {
+    const paragraphs = tape.paragraphScratch() orelse return .unset;
+    return paragraphs.clampOf(n);
+}
+
 /// The edge below which float `n` of `tape` does not show, in the view's
 /// coordinates: the bottom of the content box of the block with a `line-clamp`
 /// that it floats in (css-overflow-4 §5.3.1). Null for a float in no such one.
@@ -179,7 +187,7 @@ pub fn floorOf(tape: *const Tape, n: u32) ?f32 {
     const parents = nodes.items(.parent);
     var around = parents[n];
     while (around != 0 and !position.hasOwnLines(tape, around)) around = parents[around];
-    if (!position.rareLayoutOf(tape, around).clamp.is_container or !holdsFlow(tape, around)) return null;
+    if (!position.rareLayoutOf(tape, around).marks.is_clamped or !holdsFlow(tape, around)) return null;
     const rect = nodes.items(.rect)[around];
     return rect.y + rect.h - nodes.items(.layout)[around].padding.bottom;
 }

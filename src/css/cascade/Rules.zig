@@ -934,11 +934,9 @@ pub const Feature = enum {
     scrolling,
     /// A rule sets `text-overflow`, which no element hands down.
     text_overflow,
-    /// A rule sets `white-space-trim`, which the paragraphs read from the
-    /// records of their boxes.
-    white_space_trim,
-    /// A rule sets `wrap-inside`, which they read there too.
-    wrap_inside,
+    /// A rule sets `white-space-trim`, `wrap-inside` or `line-clamp`, which
+    /// layout reads from a `Tape.InlineAlign`.
+    inline_align,
     /// A rule sets `line-clamp`, which counts the lines of one formatting
     /// context.
     line_clamp,
@@ -968,9 +966,8 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
         } else false,
         .text_overflow => rules.sets.contains(.text_overflow),
-        .white_space_trim => rules.sets.contains(.white_space_trim),
-        .wrap_inside => rules.sets.contains(.wrap_inside),
-        .line_clamp => rules.sets.contains(.line_clamp) or rules.sets.contains(.block_ellipsis) or rules.sets.contains(.continues),
+        .inline_align => rules.sets.contains(.white_space_trim) or rules.sets.contains(.wrap_inside) or rules.setsClamp(),
+        .line_clamp => rules.setsClamp(),
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
@@ -1166,6 +1163,11 @@ fn measuresFonts(rules: *const Rules) bool {
         if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
     }
     return false;
+}
+
+/// Whether a rule sets a part of `line-clamp`.
+fn setsClamp(rules: *const Rules) bool {
+    return rules.sets.contains(.line_clamp) or rules.sets.contains(.block_ellipsis) or rules.sets.contains(.continues);
 }
 
 /// Whether a value of `rules` is a `display` of `-webkit-box`, a `continue` or a

@@ -1885,7 +1885,7 @@ pub const Records = struct {
     fn eqlInlineAlign(a: ?*const Tape.InlineAlign, b: ?*const Tape.InlineAlign) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi and x.white_space_trim == y.white_space_trim and x.wrap_inside == y.wrap_inside;
+        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi and x.white_space_trim == y.white_space_trim and x.wrap_inside == y.wrap_inside and x.clamp == y.clamp;
     }
 
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
@@ -2590,6 +2590,7 @@ pub fn nextRecords(
     const lines = s.rare(.grid_lines);
     const transforms = s.rare(.transforms);
     const placement = s.rare(.placement);
+    const clamp = s.clampOf();
     var gaps = s.flexGaps();
     // A gap between lines that the sheet left as the body declared it is
     // the body's own, which a gap declared alone reads as across too.
@@ -2618,8 +2619,8 @@ pub fn nextRecords(
         .float = s.float,
         .clear = s.clear,
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
-        .clamp = s.clampOf(),
-        .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.clampOf().isCutting()) .own else .around,
+        .marks = .{ .is_clamped = clamp.is_set },
+        .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (clamp.isCutting()) .own else .around,
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,
@@ -2787,16 +2788,18 @@ noinline fn keepClipMargin(s: *const Style, bars: *const Scrollbars, records: *R
 }
 
 /// Adds to `records`, the next ones of the element at `node`, what the
-/// `white-space-trim` of this style discards beside and inside it, and its
-/// `wrap-inside`.
-pub noinline fn trimRecords(s: *const Style, records: *Records, arena: Allocator, node: u32) Allocator.Error!void {
+/// `white-space-trim` of this style discards beside and inside it, its
+/// `wrap-inside` and the clamp of its lines.
+pub noinline fn alignRecords(s: *const Style, records: *Records, arena: Allocator, node: u32) Allocator.Error!void {
     const group = s.rare(.text_wrap);
     const trim = group.white_space_trim orelse text.white_space_trim.Trim.none;
     const wrap_inside = group.wrap_inside orelse .auto;
+    const clamp = s.clampOf();
     var record: Tape.InlineAlign = if (records.inline_align) |found| found.* else .{ .node = node };
-    if (trim == record.white_space_trim and wrap_inside == record.wrap_inside) return;
+    if (trim == record.white_space_trim and wrap_inside == record.wrap_inside and clamp == record.clamp) return;
     record.white_space_trim = trim;
     record.wrap_inside = wrap_inside;
+    record.clamp = clamp;
     records.inline_align = try Records.copyOne(arena, record);
 }
 

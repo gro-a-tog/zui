@@ -278,15 +278,10 @@ pub const RareLayout = struct {
     /// Whether its padding has a share of its containing block's width in
     /// its lengths, which layout asks of every record.
     has_padding_share: bool = false,
-    /// The `line-clamp` that cuts its content, so that its floats make it no
-    /// taller (css-overflow-4 §5.3.1), or none.
-    clamp: style.text_wrap.Clamp = .unset,
+    marks: Marks = .{},
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
-    /// Written by layout: whether the element is a paragraph with a float
-    /// among its runs.
-    holds_float: bool = false,
     /// Written by layout: what the shares of its padding added to the padding in
     /// its `Layout`, which layout and the cascade take away to read what the body
     /// declared. It lives in the record since a copy of a tape shares its
@@ -320,6 +315,18 @@ pub const RareLayout = struct {
         /// which has no automatic minimum either (css-flexbox-1 §4.5). A
         /// body's `clip` stands for `hidden`, so a box that sets it is one.
         scroll_container,
+    };
+
+    /// What few elements are, in one byte, since the next one would make every
+    /// record four larger.
+    pub const Marks = bitpack struct(u8) {
+        /// Whether a `line-clamp` cuts its content, so that its floats make it
+        /// no taller (css-overflow-4 §5.3.1). `InlineAlign.clamp` holds it.
+        is_clamped: bool = false,
+        /// Written by layout: whether the element is a paragraph with a float
+        /// among its runs.
+        holds_float: bool = false,
+        _: u6 = 0,
     };
 
     /// What `contain` keeps inside an element (css-contain-2 §3), and which
@@ -580,8 +587,8 @@ pub const Paragraph = struct {
     unicode_bidi: text.bidi.UnicodeBidi = .normal,
 };
 
-/// What an element inside a paragraph declared of its place on the line.
-/// An element that declares none sits on the baseline.
+/// What an element inside a paragraph declared of its place on the line, or
+/// a block of its lines. An element that declares none sits on the baseline.
 pub const InlineAlign = struct {
     /// The element, as an index into `nodes`.
     node: u32,
@@ -594,6 +601,8 @@ pub const InlineAlign = struct {
     white_space_trim: text.white_space_trim.Trim = .none,
     /// The `wrap-inside` of an inline box.
     wrap_inside: style.text_wrap.Inside = .auto,
+    /// The `line-clamp` of a block whose `RareLayout.Marks.is_clamped` is set.
+    clamp: style.text_wrap.Clamp = .unset,
 };
 
 /// The `max_lines` of a paragraph's anchor. No text asks for that many
@@ -1878,8 +1887,8 @@ pub const LayoutScratch = struct {
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
     has_height_share: bool = false,
-    /// Written by layout: whether a record of the tape being laid out
-    /// `holds_float`.
+    /// Written by layout: whether a record of the tape being laid out is
+    /// marked `holds_float`.
     has_own_floats: bool = false,
     /// Whether a rare layout record is of a picture whose
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig

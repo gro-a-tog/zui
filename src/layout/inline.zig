@@ -4017,6 +4017,12 @@ pub const Scratch = struct {
         return scratch.alignments.items[found].unicode_bidi;
     }
 
+    /// The `line-clamp` of the block at `node`, or none.
+    pub fn clampOf(scratch: *const Scratch, node: u32) text_wrap.Clamp {
+        const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .unset;
+        return scratch.alignments.items[found].clamp;
+    }
+
     /// Notes which rare properties `record`, one of `alignments`, sets.
     pub fn noteAlignment(scratch: *Scratch, record: Tape.InlineAlign) void {
         if (record.white_space_trim != text.white_space_trim.Trim.none) scratch.is_trimming = true;
