@@ -1468,7 +1468,7 @@ fn Pass(
                     // A share of what the content decides counts as `auto`
                     // (css-sizing-3 §5.2.1). A table takes the least of its
                     // columns, which `tableExtent` gives it.
-                    .percent => padded,
+                    .percent => @max(padded, 0),
                     // Only an element with a rare layout record sizes to its
                     // content so.
                     .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,

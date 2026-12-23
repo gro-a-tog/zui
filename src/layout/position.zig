@@ -536,7 +536,7 @@ pub fn run(
         if (has_grid) {
             @branchHint(.unlikely);
             try placeInGrids(Error, scratch, tape, space, context, leafSize);
-        } else for (scratch.outs.items) |n| try placeOut(.boxes, Error, scratch, tape, n, space, context, leafSize);
+        } else for (scratch.outs.items) |n| try placeOut(.boxes, Error, scratch, tape, nodes, n, space, context, leafSize);
         try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
@@ -1001,19 +1001,22 @@ noinline fn placeInGrids(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
+    const nodes = tape.nodes.slice();
     for (scratch.outs.items) |n| {
         try grid_area.markEmpty(scratch, tape, n);
-        try placeOut(.grids, Error, scratch, tape, n, space, context, leafSize);
+        try placeOut(.grids, Error, scratch, tape, nodes, n, space, context, leafSize);
     }
 }
 
 /// Lays out element `n`, which is out of flow, after its containing block
-/// and its parent, and puts it in place.
+/// and its parent, and puts it in place. `nodes` is the slice of the tape's
+/// columns, which the caller makes once for all of its elements.
 fn placeOut(
     comptime against: Against,
     comptime Error: type,
     scratch: *Scratch,
     tape: *Tape,
+    nodes: std.MultiArrayList(Tape.Element).Slice,
     n: u32,
     space: layout.Space,
     context: anytype,
@@ -1025,7 +1028,6 @@ fn placeOut(
         .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
         else => {},
     };
-    const nodes = tape.nodes.slice();
     // An element of the top layer takes no shortcut, even with nothing inside
     // it, as a modal's backdrop: `placeLeaf` would size it against its view's
     // space and not the window, and leave out a modal dialog's look.
@@ -1148,7 +1150,7 @@ noinline fn placeTop(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
-    return placeOut(.window, Error, scratch, tape, n, space, context, leafSize);
+    return placeOut(.window, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize);
 }
 
 /// Lays out element `n`, which is anchored, as `placeOut` lays out a
