@@ -5668,7 +5668,21 @@ fn sizeFloat(
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
     kept.float_extents.items[n - paragraph - 1] = size;
     for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+    // `Kept.placePart` rounds the box's edge once, from where it stands.
+    kept.float_rects.items[n - paragraph - 1].x = leadingMargin(part, tape.layout_scratch.?, limit);
     if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, n);
+}
+
+/// The left margin of the root of `part`, whose lengths `scratch` holds,
+/// where a percent is of `width`.
+fn leadingMargin(part: *const Tape, scratch: *const Tape.LayoutScratch, width: f32) f32 {
+    const records = part.rare_layouts.items;
+    if (records.len == 0 or records[0].node != 0) return 0;
+    return switch (records[0].margin.left) {
+        .fixed => |length| length,
+        .percent => |fraction| fraction * width + if (records[0].lengths == Tape.RareLayout.none) 0 else scratch.lengths.items[records[0].lengths].margin.left,
+        .auto, .min_content, .max_content, .fit_content => 0,
+    };
 }
 
 /// `copyPadding` for `part`, which holds the elements of `tape` from

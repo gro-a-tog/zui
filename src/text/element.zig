@@ -2086,8 +2086,10 @@ fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, offs
     const paragraph = declared[p].node;
     const end = ends[paragraph + offset];
     const Pair = @Vector(2, f32);
-    const stood: Pair = .{ corner.x, corner.y };
-    const shift: LineCache.Corner = .fromParts(@floatCast(stood - @floor(stood + @as(Pair, @splat(0.5)))));
+    const around = &paragraphs.kept.items[p];
+    if (offset - 1 >= around.float_rects.items.len) return;
+    const stands: Pair = .{ around.partLeft(offset, scale, corner.x), @floor(corner.y + 0.5) };
+    const shift: LineCache.Corner = .fromParts(@floatCast(@as(Pair, .{ corner.x, corner.y }) - stands));
     // The paragraphs of the box itself: each declared inside it that no
     // paragraph declared before it there holds, which takes its own shift
     // from the paragraph around it.

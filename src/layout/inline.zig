@@ -2541,7 +2541,8 @@ pub const Kept = struct {
     /// For each element inside the paragraph, by its offset less one: for
     /// an element inside a float or a box that is an atomic inline, the
     /// rectangle layout gave it from the corner of that box's margin box,
-    /// and for such a box, the size of its margin box. Zero elsewhere.
+    /// that of the box itself from its exact left margin, and for such a
+    /// box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(geometry.Size) = .empty,
     /// Whether layout met a float of the paragraph as it sized floats in
@@ -2585,6 +2586,15 @@ pub const Kept = struct {
         }
     }
 
+    /// The device pixel that the elements inside the float or the atomic
+    /// inline at `offset` stand from, whose margin box starts at `x` on its
+    /// line: the one that keeps them where they were in the box, whose left
+    /// border edge layout had moved to a device pixel.
+    pub fn partLeft(kept: *const Kept, offset: u32, scale: f32, x: f32) f32 {
+        const margin = kept.float_rects.items[offset - 1].x * scale;
+        return @floor(x + margin + 0.5) - @round(margin);
+    }
+
     /// Puts each element of the float or the atomic inline at `offset` from
     /// the paragraph's element where its margin box's corner stands `corner`
     /// device pixels from the device pixel of the content box's corner. The
@@ -2594,10 +2604,10 @@ pub const Kept = struct {
     pub fn placePart(kept: *Kept, tape: *const Tape, paragraph: u32, offset: u32, scale: f32, corner: geometry.Point) void {
         const ends = tape.nodes.items(.end);
         if (offset - 1 >= kept.float_rects.items.len) return;
-        const x = @floor(corner.x + 0.5) / scale;
         const y = @floor(corner.y + 0.5) / scale;
         const box = kept.float_rects.items[offset - 1];
         const left = @floor(corner.x + box.x * scale + 0.5);
+        const x = kept.partLeft(offset, scale, corner.x) / scale;
         kept.placed.items[offset - 1] = .{
             .x = left / scale,
             .y = y + box.y,
@@ -4039,6 +4049,31 @@ test "an inline-flex stands on the baseline of its first item in order, whose bo
     // "cd" at the top of its item.
     try testing.expectEqual(28, glyphs[0].y);
     try testing.expectEqual(0, glyphs[2].y);
+}
+
+fn declareMargins(ui: *Ui, _: TestProps) void {
+    for ([_]f32{ 10, 50 }) |width| {
+        const part = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = width }, .margin = .{ .left = .{ .fixed = 46.625 } } }, .{});
+        defer ui.closeParagraph(part);
+        ui.write("a", .{});
+    }
+}
+
+test "an inline block and its text round once, from where its margin puts it on the line (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareMargins), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // The second starts at 46.625 + 10 + 46.625.
+    var starts: std.ArrayList(f32) = .empty;
+    defer starts.deinit(testing.allocator);
+    for (window.core.tapeOf(Core.root).nodes.items(.rect)) |rect| if (rect.w == 10 or rect.w == 50) try starts.append(testing.allocator, rect.x);
+    // Each is a node with its text.
+    try testing.expectEqualSlices(f32, &.{ 47, 47, 103, 103 }, starts.items);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(2, glyphs.len);
+    try testing.expectEqual(46, glyphs[0].x);
+    try testing.expectEqual(103, glyphs[1].x);
 }
 
 fn declareLeastChild(ui: *Ui, _: TestProps) void {
