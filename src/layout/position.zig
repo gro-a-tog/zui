@@ -1449,9 +1449,10 @@ fn passBlocks(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32, 
 }
 
 /// Where a line at `y` before element `n` of block container `parent`
-/// starts beside the floats of `parent`, for a box `width` wide (CSS 2.2
-/// §9.5).
-fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f32, y: f32) f32 {
+/// puts a box of no width beside the floats of `parent`, when `text_align`
+/// aligns it (CSS 2.2 §9.5, css-text-3 §7.1): the left edge of an element
+/// `width` wide whose start edge stands there.
+fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f32, y: f32, text_align: inline_layout.TextAlign) f32 {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     var left = content.x;
@@ -1469,7 +1470,14 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
             right = @min(right, rect.x - (resolveLength(flexbox.margin.left, lengths.left, content.w) orelse 0));
         }
     }
-    return if (tape.isRightToLeft(parent)) right - width else left;
+    const is_rtl = tape.isRightToLeft(parent);
+    const start = switch (text_align.physical(is_rtl)) {
+        .left => left,
+        .right => right,
+        .center => left + ((right - left) / 2),
+        else => if (is_rtl) right else left,
+    };
+    return if (is_rtl) start - width else start;
 }
 
 /// Whether a box in flow stands from element `begin` up to `end`.
@@ -1518,7 +1526,10 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
         const x = if (tape.isRightToLeft(parent)) content.x + content.w - outer.w else content.x;
         const y = if (down) flowPosition(scratch, tape, n, parent, content) else content.y;
         const display = rareLayoutOf(tape, n).display;
-        if (display == .@"inline" or display.isAtomicInline()) return .{ .x = besideFloats(tape, n, parent, content, outer.w, y), .y = y };
+        if (display == .@"inline" or display.isAtomicInline()) {
+            const text_align = if (scratch.recordOf(n)) |record| record.text_align else .start;
+            return .{ .x = besideFloats(tape, n, parent, content, outer.w, y, text_align), .y = y };
+        }
         return .{ .x = x, .y = y };
     }
     const own = &nodes.items(.layout)[parent];

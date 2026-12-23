@@ -881,6 +881,9 @@ pub const Position = struct {
     position: style.Position,
     inset: style.Inset,
     z_index: ?i32,
+    /// The alignment of the lines around it, which its static position
+    /// follows where it is inline-level in a block container.
+    text_align: inline_layout.TextAlign = .start,
 
     /// What `box` declares for the element at `node`.
     pub inline fn init(node: u32, box: style.Box) Position {

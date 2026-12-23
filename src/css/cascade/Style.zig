@@ -2575,7 +2575,8 @@ fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*c
 
 /// The records an element of this style keeps, over `declared_records`, what
 /// its body declared, and `current`, what the tape holds now, whose fields
-/// that layout and paint write it keeps. A declared record stays, at its
+/// that layout and paint write it keeps. `outer_align` is the parent's
+/// `text-align`. A declared record stays, at its
 /// defaults where this style sets none, so that putting the declared records
 /// back never adds one.
 pub fn nextRecords(
@@ -2588,6 +2589,7 @@ pub fn nextRecords(
     declared_style: *const Style,
     declared_records: Records,
     current: Records,
+    outer_align: inline_layout.TextAlign,
 ) Allocator.Error!Records {
     var result: Records = .{};
     const table = s.rare(.table);
@@ -2718,6 +2720,7 @@ pub fn nextRecords(
         .position = placement.position,
         .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
         .z_index = placement.z_index,
+        .text_align = outer_align,
     };
     // The insets of a static element do nothing but wait for a child whose
     // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.

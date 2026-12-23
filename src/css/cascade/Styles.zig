@@ -1948,7 +1948,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 });
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, outer_align, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -2713,6 +2713,8 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     try attach(&declared_style, styles.rare.allocator(), attached);
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
+    const tracks_align = view.aligns.items.len > node;
+    const outer_align: inline_layout.TextAlign = if (!tracks_align) .start else if (parent == node) view.handed_align else view.aligns.items[parent];
 
     const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
     const entries = opened.entries;
@@ -2749,11 +2751,10 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
-        const tracks_align = view.aligns.items.len > node;
         const tracks_direction = view.directions.items.len > node;
         var asked: Own = undefined;
         if (tracks_align or tracks_direction or !fields.eql(.empty)) {
-            asked = .init(fields, if (!tracks_align) .start else if (parent == node) view.handed_align else view.aligns.items[parent]);
+            asked = .init(fields, outer_align);
             if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
             up.own = &asked;
         }
@@ -2765,7 +2766,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleTree(core, row);
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
-        if (view.aligns.items.len > node and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
+        if (tracks_align and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
     } else {
         styled = .{ .computed = declared_style };
     }
@@ -2790,7 +2791,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_visibility = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
+        var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
@@ -3780,7 +3781,8 @@ fn customBelow(styles: *const Styles, subject: *const Rules.Subject, entries: []
 /// declared `declared`, and keeps what it declared when the two differ.
 /// `is_fresh` says that `declared` was read from the tape in this restyle,
 /// so that the tape holds it still. `shared` holds the element's declared
-/// style and its color. Returns whether the columns or the decor changed.
+/// style and its color, and `outer_align` is its parent's `text-align`.
+/// Returns whether the columns or the decor changed.
 fn put(
     comptime extended: bool,
     gpa: Allocator,
@@ -3794,6 +3796,7 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.RareLayout.Contain,
+    outer_align: inline_layout.TextAlign,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
     const declared_style = &shared.declared;
@@ -3820,7 +3823,7 @@ fn put(
         if (reused.flexbox) |*record| record.node = node;
         break :reused reused;
     } else next: {
-        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
+        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current, outer_align);
         if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
     };
