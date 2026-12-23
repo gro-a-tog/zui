@@ -25,9 +25,9 @@ pub const Sampler = struct {
     /// planes and has a texel, upright after `turns` quarter turns
     /// clockwise.
     pub fn whole(picture: *const Player.Picture, turns: u2) Sampler {
-        std.lang.assert(picture.format != .gpu);
-        std.lang.assert(picture.width != 0);
-        std.lang.assert(picture.height != 0);
+        std.safety.assert(picture.format != .gpu);
+        std.safety.assert(picture.width != 0);
+        std.safety.assert(picture.height != 0);
         return .{
             .picture = picture,
             .turns = turns,

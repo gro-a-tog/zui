@@ -5,7 +5,7 @@
 //! takes, and a vector moves as one spring in each component.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Duration = std.Io.Duration;
 const time = @import("time.zig");
 const Spring = @This();

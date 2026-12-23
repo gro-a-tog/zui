@@ -68,8 +68,8 @@ pub const Mark = enum {
 /// `marks` is not null it must hold one entry for each pixel, and each gets
 /// what the comparison found there.
 pub fn compare(actual: Picture, expected: Picture, options: Options, marks: ?[]Mark) Result {
-    std.lang.assert(actual.width == expected.width);
-    std.lang.assert(actual.height == expected.height);
+    std.safety.assert(actual.width == expected.width);
+    std.safety.assert(actual.height == expected.height);
     var result: Result = .{ .width = actual.width, .height = actual.height };
     var y: u32 = 0;
     while (y < actual.height) : (y += 1) {

@@ -2,7 +2,7 @@
     .name = .zui,
     .version = "0.0.0",
     .fingerprint = 0xc00160db3c1a7c28, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.18.0-dev.1300+5f414f449",
+    .minimum_zig_version = "0.18.0-dev.2031+82a9aa7f7",
     .dependencies = .{
         .glslang_zig = .{
             .url = "git+https://github.com/gro-a-tog/glslang_zig#7b34bef0061459bdae5ad1f62bd618ba21c40de5",
@@ -69,8 +69,8 @@
         // `-Dhyphenation` names the languages a program embeds, and a
         // program that names none fetches and links nothing of it.
         .hyphenz = .{
-            .url = "git+https://github.com/gro-a-tog/hyphenz#28fba554936fde92b18cd6a96a1f22d050129570",
-            .hash = "hyphenz-0.1.0-txp5TozQaQCyC0PVbtYu7qUdFLKi8PAyOsvBYgXHBL2z",
+            .url = "git+https://github.com/gro-a-tog/hyphenz#f5a74417a768f93d8b8388794c1a43c3cbdd985c",
+            .hash = "hyphenz-0.1.0-txp5Tl2-aQB4M_MZShxf5ai7Gwo0D7nmPAq46lTHJ6wJ",
             .lazy = true,
         },
     },

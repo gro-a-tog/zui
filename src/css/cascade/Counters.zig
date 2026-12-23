@@ -1025,7 +1025,7 @@ fn shownBy(window: *const TestWindow, id: Tape.Id, which: Tape.Generated) []cons
     const tape = &core.views.items(.tape)[Core.root];
     const nodes = tape.nodes.slice();
     const box = Tape.generatedBoxes(nodes, examples.find(window, id))[@backingInt(which)].?;
-    std.lang.assert(nodes.items(.kind)[box + 1] == .text);
+    std.safety.assert(nodes.items(.kind)[box + 1] == .text);
     return tape.textBytes(tape.texts.items[nodes.items(.payload)[box + 1]]);
 }
 
