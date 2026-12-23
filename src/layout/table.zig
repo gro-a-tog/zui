@@ -4534,11 +4534,13 @@ test "a row collapses beside an element that makes no box, for which layout runs
 }
 
 const Lines = struct {
-    pub const Props = struct {};
+    pub const Props = struct { has_hidden: bool };
 
-    pub fn render(_: *Lines, ui: *Ui, _: Props) !void {
+    pub fn render(_: *Lines, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
         defer ui.close(root);
+        // Layout copies a tape that hides an element once more.
+        if (props.has_hidden) ui.close(ui.open(.{ .display = .none }));
         const table = ui.open(.{ .id = .named("table"), .display = .table, .border_collapse = .collapse, .border = .{ .widths = .all(4) } });
         defer ui.close(table);
         const row = ui.open(.{ .display = .table_row });
@@ -4696,15 +4698,17 @@ test "a cell is as wide as its text, between device pixels, also in an inline bl
 test "the lines of a cell go inside its half of the borders that collapse, of which a hidden one takes nothing (CSS 2.2 §17.6.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
-    const driver = try harness.openWindow(Lines, .{}, .{ .size = .{ .w = 100, .h = 100 } });
-    const table = (try driver.find(.{ .id = .named("table") })).rect;
-    const cell = (try driver.find(.{ .id = .named("cell") })).rect;
-    try testing.expectEqual(cell, table);
-    const records = try driver.records(testing.allocator);
-    defer testing.allocator.free(records);
-    const glyph = for (records) |record| {
-        if (record.kind == .glyph) break record.rect;
-    } else return error.TestUnexpectedResult;
-    try testing.expect(glyph.x >= cell.x and glyph.x + glyph.w <= cell.x + cell.w);
-    try testing.expect(glyph.y >= cell.y and glyph.y + glyph.h <= cell.y + cell.h);
+    for ([_]bool{ false, true }) |has_hidden| {
+        const driver = try harness.openWindow(Lines, .{ .has_hidden = has_hidden }, .{ .size = .{ .w = 100, .h = 100 } });
+        const table = (try driver.find(.{ .id = .named("table") })).rect;
+        const cell = (try driver.find(.{ .id = .named("cell") })).rect;
+        try testing.expectEqual(cell, table);
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        const glyph = for (records) |record| {
+            if (record.kind == .glyph) break record.rect;
+        } else return error.TestUnexpectedResult;
+        try testing.expect(glyph.x >= cell.x and glyph.x + glyph.w <= cell.x + cell.w);
+        try testing.expect(glyph.y >= cell.y and glyph.y + glyph.h <= cell.y + cell.h);
+    }
 }

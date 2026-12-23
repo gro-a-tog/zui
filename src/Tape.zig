@@ -2632,6 +2632,8 @@ noinline fn gatherTableParts(copy: *Tape, gpa: Allocator, tape: *const Tape, sou
         const decor = tape.decors.items[tape.decorOf(source) orelse continue];
         const styles = decor.effect.border_styles;
         if (!styles.top.isNone() and !styles.right.isNone() and !styles.bottom.isNone() and !styles.left.isNone()) continue;
+        // The copy may be copied in turn.
+        try copy.markTable(gpa);
         const at = std.sort.lowerBound(Decor, copy.decors.items, record.node, orderDecor);
         try copy.decors.insert(gpa, at, .{ .node = record.node, .shadow = null, .gradient = null, .opacity = 1, .effect = .{ .border_styles = styles } });
     }
