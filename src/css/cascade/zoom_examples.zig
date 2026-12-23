@@ -4,6 +4,8 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
+const style = @import("../../style.zig");
+const Core = @import("../../Window.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
 const classes = examples.classes;
@@ -61,8 +63,9 @@ test "zoom reaches the lengths inside a calculation, a track and a list, and lea
     const layers = first.rare(.layers).backgrounds;
     try testing.expectEqual(10, layers[0].image.linear.stops[0].at.?.px);
     try testing.expectEqual(90, layers[1].image.conic.stops[0].at.?.px);
-    try testing.expectEqual(0.25, first.get(.text_autospace_size).distance);
-    try testing.expectEqual(@import("../../style.zig").Distance{ .px = 4, .percent = 0.1 }, first.rare(.layers).text_decoration_thickness.sum);
+    try testing.expectEqual(0.25, window.core.groups.spacingOf(examples.inherited(&window, .named("first")).spacing).autospace_size);
+    const decorations = window.core.views.items(.tape)[Core.root].decorations.?.entries.items;
+    try testing.expectEqual(style.Distance{ .px = 4, .percent = 0.1 }, decorations[0].declared.thickness.sum);
 }
 
 test "the lists of a zoomed element outlast the restyle that made them, each kept once" {
