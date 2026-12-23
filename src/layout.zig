@@ -4644,9 +4644,9 @@ fn sizeFloats(
 }
 
 /// Sizes again each float and atomic inline of each paragraph whose content
-/// box the copy's layout gave another width than the one they were sized
-/// in, and returns whether it sized any. The parts share the layout scratch
-/// of the tape, so the copy lays out again after any.
+/// box the copy's layout gave another width, or another definite height, than
+/// the one they were sized in, and returns whether it sized any. The parts
+/// share the layout scratch of the tape, so the copy lays out again after any.
 fn boundParts(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -4663,8 +4663,10 @@ fn boundParts(
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         const padding = layouts[found.node].padding;
         const width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
-        if (width == kept.part_limit) continue;
+        const height = definiteHeight(paragraphs, tape, found.node) orelse std.math.inf(f32);
+        if (width == kept.part_limit and height == kept.part_height) continue;
         kept.part_limit = width;
+        kept.part_height = height;
         kept.is_shaped = false;
         is_sized = true;
         for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
@@ -4674,6 +4676,35 @@ fn boundParts(
         }
     }
     return is_sized;
+}
+
+/// The height of the content box of element `n` of `tape`, which the copy's
+/// layout placed, where a percent height inside it is of one (CSS 2.2 §10.5):
+/// a fixed height, or a percent of one. Null where its content sets it.
+fn definiteHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u32) ?f32 {
+    const layouts = tape.nodes.items(.layout);
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (layouts[at].height != .fixed) : (at = parents[at]) if (layouts[at].height != .percent or at == 0) return null;
+    const padding = layouts[n].padding;
+    return @max(paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]].h - padding.top - padding.bottom, 0);
+}
+
+/// Gives the root of `part`, whose lengths `scratch` holds, the share of
+/// `height` that each percent height it declares is, as a length.
+noinline fn holdPart(part: *Tape, scratch: *const Tape.LayoutScratch, height: f32) void {
+    var offsets: style.Lengths = .{};
+    if (part.rare_layouts.items.len > 0 and part.rare_layouts.items[0].node == 0) {
+        const record = &part.rare_layouts.items[0];
+        if (record.lengths != Tape.RareLayout.none) offsets = scratch.lengths.items[record.lengths];
+        for ([_]*style.Length{ &record.min_height, &record.max_height }, [_]f32{ offsets.min_height, offsets.max_height }) |limit, offset| {
+            const fraction = if (limit.* == .percent) limit.percent else continue;
+            limit.* = .{ .fixed = @max(fraction * height + offset, 0) };
+        }
+    }
+    const sizing = &part.nodes.items(.layout)[0].height;
+    const fraction = if (sizing.* == .percent) sizing.percent else return;
+    sizing.* = .{ .fixed = @max(fraction * height + offsets.height, 0) };
 }
 
 /// Has each paragraph of the tape being laid out whose content holds floats
@@ -4695,6 +4726,7 @@ fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
 /// `kept.part_limit` gives the paragraph's content box: a percent width is
 /// of it, and a width that fits its content shrinks to fit it, as CSS 2.2
 /// sections 10.3.5 and 10.3.9 have it, never below the part's least width.
+/// A percent height is of `kept.part_height`, or `auto` where that is infinite.
 fn sizeFloat(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -4751,6 +4783,7 @@ fn sizeFloat(
     try part.copyDirections(gpa, tape, .{ .first = n });
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
     const leaf: Leaf = floatLeaf(Error, context, leafSize, n);
+    if (std.math.isFinite(kept.part_height)) holdPart(part, tape.layout_scratch.?, kept.part_height);
     const limit = kept.part_limit;
     const space: Space = .{ .width = limit, .height = std.math.inf(f32), .scale = scale };
     const size = if (holds_paragraph)
@@ -4786,12 +4819,18 @@ fn sizePart(
         // The part shares the tape's paragraph scratch, which `leastWidth`
         // would gather the tape's paragraphs into, and holds no paragraph.
         const least = try leastOfBoxes(Error, part, space, leaf, leafSize);
-        root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
-        if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
+        fixWidth(part, @min(@max(limit - margins, least), widest));
         size = try runCopy(Error, part, space, leaf, leafSize);
     }
     keepRootFraction(part, space.scale, &size);
     return size;
+}
+
+/// Gives the root of `part` a border box `width` wide.
+fn fixWidth(part: *Tape, width: f32) void {
+    const layout = &part.nodes.items(.layout)[0];
+    const extra = if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) boxExtra(&part.rare_layouts.items[0], layout.padding.left + layout.padding.right) else 0;
+    layout.width = .{ .fixed = width - extra };
 }
 
 /// Gives the root of `part`, which a layout just placed, the width that a
@@ -4850,8 +4889,7 @@ noinline fn sizeParagraphPart(
         const widest = part.nodes.items(.rect)[0].w;
         const margins = size.w - widest;
         const least = try leastWidth(Error, part, space, leaf, leafSize);
-        root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
-        if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
+        fixWidth(part, @min(@max(limit - margins, least), widest));
         size = try runParagraphs(false, Error, part, space, leaf, leafSize);
     } else if (root.width == .fit or root.width.isIntrinsic()) {
         // A box that shrinks to fit the lines of its own paragraph, or of

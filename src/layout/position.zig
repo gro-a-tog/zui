@@ -1124,10 +1124,12 @@ fn placeOut(
     }
 
     const placed = scratch.part.nodes.items(.rect)[0];
-    var static = (if (across_static or down_static) lineStatic(scratch, tape, n, space) else null) orelse staticPosition(scratch, tape, n, parent, content, .{
+    const outer: geometry.Size = .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
-    }, across_static, down_static);
+    };
+    var static = (if (across_static or down_static) lineStatic(scratch, tape, n, outer.w, space) else null) orelse
+        staticPosition(scratch, tape, n, parent, content, outer, across_static, down_static);
     if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
     const x = cb.x + placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, isContainerReversed(scratch, tape, n, record.position));
     const y = cb.y + placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
@@ -1225,11 +1227,11 @@ pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
 
 /// The static position of element `n`, out of flow among the runs of a
 /// paragraph, in the view's coordinates: where the paragraph's lines would
-/// have put it, as `inline_layout.Scratch.staticOf` finds it, moved with the
-/// `relative` inline boxes around it. Null for an
+/// have put its margin box, `width` wide, as `inline_layout.Scratch.staticOf`
+/// finds it, moved with the `relative` inline boxes around it. Null for an
 /// element that no paragraph holds among its runs, and where the lines say
 /// nothing of it.
-fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, space: layout.Space) ?Point {
+fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, width: f32, space: layout.Space) ?Point {
     const paragraphs = tape.paragraphScratch() orelse return null;
     if (paragraphs.declared.items.len == 0) return null;
     const standing = paragraphs.standingOf(tape, n) orelse return null;
@@ -1239,11 +1241,13 @@ fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, space: layout.
     // which is no inline box under any `display` but an atomic one.
     const is_grid = display == .flex and std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) != null;
     const is_inline = (display == .flex and !is_grid) or display == .@"inline" or display.isAtomicInline();
-    const at = paragraphs.staticOf(standing, !is_inline) orelse return null;
     const node = paragraphs.declared.items[standing.paragraph].node;
+    const is_reversed = tape.isRightToLeft(node);
+    const at = paragraphs.staticOf(standing, !is_inline, is_reversed) orelse return null;
     const nodes = tape.nodes.slice();
     const content = inside(nodes.items(.rect)[node], nodes.items(.layout)[node].padding);
-    var static: Point = .{ .x = content.x + at.x / space.scale, .y = content.y + at.y / space.scale };
+    const start = if (at.x) |x| x / space.scale else if (is_reversed) content.w else 0;
+    var static: Point = .{ .x = content.x + start - if (is_reversed) width else 0, .y = content.y + at.y / space.scale };
     const parents = nodes.items(.parent);
     var around = parents[n];
     while (around != node) : (around = parents[around]) {
@@ -1339,7 +1343,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     // A box its insets place along both axes reads no static position, and the
     // call alone costs each such box about forty instructions.
     const static: Point = if (across_static or down_static)
-        lineStatic(scratch, tape, n, space) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
+        lineStatic(scratch, tape, n, w, space) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
     const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, isContainerReversed(scratch, tape, n, record.position));

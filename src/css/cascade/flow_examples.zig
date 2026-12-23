@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const Core = @import("../../Window.zig");
 const position = @import("../../layout/position.zig");
+const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const Element = examples.Element;
@@ -73,5 +74,106 @@ test "a limit that is a size of content holds an absolute box that its insets st
     inline for (names, sizes) |name, size| {
         const rect = examples.rect(&window, .named(name));
         try testing.expectEqual(size, .{ rect.w, rect.h });
+    }
+}
+
+test "a percent height of a float and of an atomic inline is of the paragraph's height, where that is definite (CSS 2.2 §10.5)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = examples.classes(&.{"outer"}) });
+            defer ui.close(outer);
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+            inline for (.{ "float", "atomic", "least", "most", "words" }) |name| {
+                const node = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{ "part", name }) });
+                defer ui.close(node);
+                if (comptime std.mem.eql(u8, name, "words")) ui.write("aa bb cc dd ee", .{});
+            }
+        }
+    };
+    const plain =
+        \\.outer { display: block; width: 100px; height: 280px }
+        \\.lines { display: block; padding: 10px; font-size: 10px; line-height: 10px }
+        \\.part { box-sizing: content-box; display: inline-block; width: 10px; height: 50%; padding: 1px }
+        \\.float { float: left; height: calc(50% + 3px) }
+        \\.least { height: auto; min-height: 25% }
+        \\.most { height: 1000px; max-height: calc(100% - 7px) }
+        \\.words { width: fit-content }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, ?f32 }{
+        .{ ".lines { height: 220px }", 200 },
+        .{ ".lines { height: 50% }", 120 },
+        .{ ".lines { height: 40% } .part { padding: 1px 2px }", 92 },
+        .{ ".lines { min-height: 220px }", null },
+        .{ ".outer { height: auto; min-height: 300px } .lines { height: 50% }", null },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        const names = [_][]const u8{ "float", "atomic", "least", "most" };
+        const sizes: [names.len]f32 = if (case[1]) |of| .{ of / 2 + 3, of / 2, of / 4, of - 7 } else .{ 0, 0, 0, 1000 };
+        inline for (names, sizes) |name, size| try testing.expectEqual(size + 2, examples.rect(&window, .named(name)).h);
+        if (case[1]) |of| try testing.expectEqual(of / 2 + 2, examples.rect(&window, .named("words")).h);
+    }
+}
+
+test "the static position of a box among lines is before the forced break after it, and at the right where they read from right to left (CSS 2.2 §10.3.7, §10.6.4)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            part(ui, "first");
+            ui.write("\n", .{});
+            part(ui, "empty");
+            ui.write("\naa", .{});
+            part(ui, "after");
+            ui.write("\n", .{});
+            part(ui, "before");
+            ui.write("bb\n", .{});
+            part(ui, "last");
+        }
+
+        fn part(ui: *Ui, comptime name: []const u8) void {
+            const node = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{"part"}) });
+            defer ui.close(node);
+            // Not a leaf, which another function places.
+            ui.close(ui.open(.{}));
+        }
+    };
+    const plain =
+        \\.lines { display: block; width: 100px; padding: 5px; font-size: 10px; line-height: 20px }
+        \\.part { display: inline-block; position: absolute; width: 8px; height: 8px; margin-left: 1px; margin-right: 2px }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    const names = [_][]const u8{ "first", "empty", "after", "before", "last" };
+    for ([_]struct { []const u8, [names.len]f32, [names.len]f32 }{
+        .{ "", .{ 6, 6, 16, 6, 6 }, .{ 5, 25, 45, 65, 85 } },
+        .{ ".part { display: block }", .{ 6, 6, 6, 6, 6 }, .{ 5, 25, 65, 65, 85 } },
+        .{ ".lines { direction: rtl }", .{ 85, 85, 75, 85, 85 }, .{ 5, 25, 45, 65, 85 } },
+        .{ ".lines { direction: rtl } .part { display: block }", .{ 85, 85, 85, 85, 85 }, .{ 5, 25, 65, 65, 85 } },
+        .{ ".lines { text-align: center }", .{ 51, 51, 56, 46, 51 }, .{ 5, 25, 45, 65, 85 } },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        inline for (names, case[1], case[2]) |name, x, y| {
+            errdefer std.log.err("{s}", .{name});
+            const rect = examples.rect(&window, .named(name));
+            try testing.expectEqual(.{ x, y }, .{ rect.x, rect.y });
+        }
     }
 }

@@ -2163,6 +2163,14 @@ pub const Shaped = struct {
         shaped.* = undefined;
     }
 
+    /// Where the text after element `element` of the paragraph starts in
+    /// `text`.
+    fn textAfter(shaped: *const Shaped, element: u32) usize {
+        const units = shaped.units.items;
+        const next = std.sort.upperBound(Unit, units, element, orderUnit);
+        return if (next < units.len) units[next].text_start else shaped.text.items.len;
+    }
+
     /// Empties every list and keeps its room.
     pub fn clearRetainingCapacity(shaped: *Shaped) void {
         shaped.text.clearRetainingCapacity();
@@ -2538,6 +2546,9 @@ pub const Kept = struct {
     /// shrinks to fit and a percent are of, or infinity before layout knew
     /// it.
     part_limit: f32 = std.math.inf(f32),
+    /// The definite height of the paragraph's content box, which a percent
+    /// height of one of them is of, or infinity for one that has none.
+    part_height: f32 = std.math.inf(f32),
     /// What building and laying out the content of a paragraph with a
     /// first line or a first letter keeps, which nothing else reads.
     typographic: Typographic = .{},
@@ -2893,31 +2904,50 @@ pub const Scratch = struct {
         return lines.lines.items.len == 0 and lines.max_lines == 0;
     }
 
-    /// Where the box out of flow that `standing` stands for would be in flow,
-    /// in device pixels from the corner of its paragraph's content box: its
-    /// static position (CSS 2.2 §10.3.7 and §10.6.4). An inline-level box stands
-    /// where the pen stood at the top of its line, and a block-level one at the
-    /// start of a line of its own. Null where the lines say nothing of it, as
-    /// for one a clamp cut.
-    pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool) ?geometry.Point {
+    /// The corner at the start of a box out of flow among a paragraph's
+    /// lines, in device pixels from the corner of the paragraph's content
+    /// box. `x` is null at the start of the content box.
+    pub const Static = struct {
+        x: ?f32 = null,
+        y: f32,
+    };
+
+    /// Where the box out of flow that `standing` stands for would be in flow:
+    /// its static position (CSS 2.2 §10.3.7 and §10.6.4). An inline-level box
+    /// stands where the pen stood at the top of its line, and a block-level one
+    /// at the start of a line of its own. Null where the lines say nothing of
+    /// it, as for one a clamp cut. `is_reversed` says that the paragraph reads
+    /// from right to left, where a line starts at its right.
+    pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool, is_reversed: bool) ?Static {
         const kept = &scratch.kept.items[standing.paragraph];
         const lines = &kept.lines;
         if (standing.box >= lines.box_rects.items.len) return null;
         const rect = lines.box_rects.items[standing.box];
         const box = kept.shaped.boxes.items[standing.box];
-        if (rect.w < 0) {
-            if (lines.natural_count > lines.lines.items.len) return null;
-            if (box.first != kept.shaped.glyphs.items.len) return null;
-            if (std.mem.endsWith(u8, kept.shaped.text.items, "\n")) return .{ .x = 0, .y = lines.size.h };
-            const last = lines.lines.last() orelse return null;
-            if (!is_block) return .{ .x = last.offset + last.width, .y = last.top };
-            return .{ .x = 0, .y = if (box.first == last.first) last.top else last.top + last.height };
+        const words = kept.shaped.text.items;
+        const at = kept.shaped.textAfter(box.element);
+        if (std.mem.startsWith(u8, words[at..], "\n") or (rect.w < 0 and box.first == kept.shaped.glyphs.items.len)) {
+            // No glyph stands for a forced break, so the breaks before the box
+            // say how many lines it is past the one of the glyph before it.
+            const breaks: u32 = @intCast(at - std.mem.trimEnd(u8, words[0..at], "\n").len);
+            const above = std.sort.partitionPoint(Line, lines.lines.items, box.first, startsBefore);
+            const index = (above -| 1) + breaks;
+            if (index >= lines.lines.items.len) return if (lines.natural_count > lines.lines.items.len) null else .{ .y = lines.size.h };
+            const line = lines.lines.items[index];
+            const is_first = breaks > 0 or above == 0;
+            if (is_block) return .{ .y = if (is_first) line.top else line.top + line.height };
+            return .{ .x = line.offset + if (is_first == is_reversed) line.width else 0, .y = line.top };
         }
+        if (rect.w < 0) return null;
         const middle = rect.y + rect.h / 2;
         for (lines.lines.items) |line| {
             if (middle >= line.top + line.height) continue;
-            if (!is_block) return .{ .x = rect.x, .y = line.top };
-            return .{ .x = 0, .y = if (box.first == line.first) line.top else line.top + line.height };
+            const is_first = box.first == line.first;
+            if (is_block) return .{ .y = if (is_first) line.top else line.top + line.height };
+            // A run that reads the other way starts at its far side.
+            const levels = kept.shaped.levels.items;
+            const is_far = is_reversed and is_first and levels.len > 0 and levels[box.first] % 2 == 0;
+            return .{ .x = if (is_far) line.offset + line.width else rect.x, .y = line.top };
         }
         return null;
     }
@@ -3218,6 +3248,11 @@ fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
 
 pub fn orderUnit(element: u32, unit: Unit) std.math.Order {
     return std.math.order(element, unit.element);
+}
+
+/// Whether `line` starts before glyph `first`.
+fn startsBefore(first: u32, line: Line) bool {
+    return line.first < first;
 }
 
 /// The fragments of one inline box, among those of its paragraph.
