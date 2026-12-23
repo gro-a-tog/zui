@@ -107,9 +107,9 @@ const Role = struct {
     container: u32 = none,
     /// The container whose columns it spans.
     spanned: u32 = none,
-    /// What its record says for as long as layout does not run, where it
-    /// spans columns.
-    declared: struct { clear: style.Clear = .none, display: style.Display = .block } = .{},
+    /// What its record says for as long as layout does not run, where layout
+    /// changes it.
+    declared: ?struct { clear: style.Clear, display: style.Display, contain: Tape.RareLayout.Contain } = null,
 };
 
 /// How much further down a float goes than the flow puts it, so that what is
@@ -329,7 +329,14 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.is_aligned = false;
         if (!is_same) container.held = null;
         if (!is_same) container.baselines = null;
-        scratch.roles.items[record.lengths].container = @intCast(count);
+        const role = &scratch.roles.items[record.lengths];
+        role.container = @intCast(count);
+        if (ends[record.node] == record.node + 1 and record.contain != .size) {
+            // The passes ask only a box whose size is contained for the width
+            // of its columns with nothing in them.
+            role.declared = .{ .clear = record.clear, .display = record.display, .contain = record.contain };
+            record.contain = .inline_size;
+        }
         // The containers go in order, so the last one around it is the
         // nearest whose subtree holds it.
         var before = count;
@@ -365,7 +372,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
             if (found != none) {
                 const role = &scratch.roles.items[record.lengths];
                 role.spanned = found;
-                role.declared = .{ .clear = record.clear, .display = record.display };
+                if (role.declared == null) role.declared = .{ .clear = record.clear, .display = record.display, .contain = record.contain };
                 // No float of the columns above it is beside it, and it
                 // starts a block formatting context (css-multicol-1 §6.1).
                 record.clear = .both;
@@ -385,15 +392,14 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     return scratch;
 }
 
-/// Gives each element that spans columns the record that it had before
-/// `prepare`.
+/// Gives each record of `tape` that `prepare` changed what it said before.
 pub fn restore(tape: *Tape) void {
     const scratch = tape.columnScratch().?;
     for (tape.rare_layouts.items) |*record| {
-        if (scratch.spannedBy(record) == null) continue;
-        const declared = scratch.roleOf(record).declared;
+        const declared = scratch.roleOf(record).declared orelse continue;
         record.clear = declared.clear;
         record.display = declared.display;
+        record.contain = declared.contain;
     }
 }
 

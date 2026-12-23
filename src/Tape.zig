@@ -317,11 +317,6 @@ pub const RareLayout = struct {
         /// Along the inline axis, which is the horizontal one.
         inline_size,
         size,
-
-        /// Whether an axis is contained.
-        pub fn isSized(contain: Contain) bool {
-            return contain == .inline_size or contain == .size;
-        }
     };
 
     /// What `box` declares for the element at `node`, past its lengths,

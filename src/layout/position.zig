@@ -385,6 +385,15 @@ fn containingBlock(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiA
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
+/// `containingBlock` of an `absolute` or `fixed` element in a tape with
+/// columns.
+noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
+    const rects = tape.nodes.items(.rect);
+    if (containerPastSpans(scratch, tape, n, position)) |at| return inside(rects[at], tape.nodes.items(.paint)[at].border_widths);
+    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    return initialBlock(space, rects[0]);
+}
+
 /// The containing block of an element of the top layer that stands against
 /// the window, whatever stands around it (css-position-4 §2): the window's
 /// viewport, as `containingBlock` gives a nested view's `fixed` element,
@@ -401,7 +410,6 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 /// css-transforms-1 §2). Null for the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     const parents = tape.nodes.items(.parent);
-    if (tape.columnScratch() != null) return containerPastSpans(scratch, tape, n, position);
     if (tape.declaredTransforms().len == 0) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
     if (n == 0) return null;
     var at = parents[n];
@@ -412,10 +420,11 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
     }
 }
 
-/// `containerAround` in a tape with columns. The containing block of an
-/// element that spans the columns is their container (css-multicol-1 §6.1),
-/// so what stands between the two contains nothing of the element.
-noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
+/// `containerAround` in a tape with columns, whose layout and paint ask it.
+/// The containing block of an element that spans the columns is their
+/// container (css-multicol-1 §6.1), so what stands between the two contains
+/// nothing of the element.
+pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     if (n == 0) return null;
     const columns = tape.columnScratch().?;
     const parents = tape.nodes.items(.parent);
@@ -526,10 +535,9 @@ pub fn run(
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         if (scratch.is_cut) if (try cutInFlow(tape, space.scale)) return size;
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| {
-            try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
-            if (scratch.is_cut) try cutOut(scratch, tape, n, space);
-        }
+        if (scratch.is_cut)
+            try placeCut(Error, scratch, tape, space, context, leafSize)
+        else for (scratch.outs.items) |n| try placeOut(.in_view, Error, scratch, tape, n, space, context, leafSize);
         try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
@@ -551,6 +559,23 @@ noinline fn cutInFlow(tape: *Tape, scale: f32) Allocator.Error!bool {
     return columns.is_changed and !columns.is_last;
 }
 
+/// Places each element that is out of flow in a tape with columns, and cuts
+/// it before the next, which may stand in it. Out of line, so that a tape
+/// with no columns asks for none at each element.
+noinline fn placeCut(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    for (scratch.outs.items) |n| {
+        try placeOut(.in_columns, Error, scratch, tape, n, space, context, leafSize);
+        try cutOut(scratch, tape, n, space);
+    }
+}
+
 /// Cuts element `n`, which is out of flow and placed, in the columns that
 /// hold its containing block (css-break-3 §4.4), and moves what is relative
 /// in it, which goes after the cut.
@@ -564,7 +589,7 @@ noinline fn cutOut(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.S
     };
     const is_placed = record.position == .absolute or record.position == .fixed;
     try fragments.cutOut(tape, space.scale, n, .{
-        .around = if (is_placed) containerAround(scratch, tape, n, record.position) else null,
+        .around = if (is_placed) containerPastSpans(scratch, tape, n, record.position) else null,
         .is_static = if (is_placed) is_static else .{ false, false },
     });
     moveRelative(scratch, tape, n, tape.nodes.items(.end)[n], space);
@@ -974,12 +999,16 @@ fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lea
     return .{ .sizing = .{ .fit = .{ .max = @max(basis - lead - (trailing orelse 0) - margins, 0) } }, .space = basis };
 }
 
+/// Against what `placeOut` places an element: what contains it in a tape
+/// without columns or in one with them, or for one of the top layer, the
+/// window.
+const Way = enum { in_view, in_columns, in_window };
+
 /// Lays out element `n`, which is out of flow, after its containing block
-/// and its parent, and puts it in place. With `is_top`, `n` is an element
-/// of the top layer that stands against the window, which `placeTop` lays
-/// out.
+/// and its parent, and puts it in place, `way`. `placeTop` lays out what
+/// goes in the window.
 fn placeOut(
-    comptime is_top: bool,
+    comptime way: Way,
     comptime Error: type,
     scratch: *Scratch,
     tape: *Tape,
@@ -988,6 +1017,7 @@ fn placeOut(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
+    const is_top = way == .in_window;
     const record = scratch.recordOf(n).?;
     if (!is_top) switch (record.position) {
         .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
@@ -997,9 +1027,13 @@ fn placeOut(
     // An element of the top layer takes no shortcut, even with nothing inside
     // it, as a modal's backdrop: `placeLeaf` would size it against its view's
     // space and not the window, and leave out a modal dialog's look.
-    if (!is_top and isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
+    if (way == .in_view and isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
-    const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(scratch, tape, nodes, n, record.position, space);
+    const cb = switch (way) {
+        .in_view => containingBlock(scratch, tape, nodes, n, record.position, space),
+        .in_columns => blockPastSpans(scratch, tape, n, record.position, space),
+        .in_window => topBlock(scratch, space, nodes.items(.rect)[0]),
+    };
     const rects = nodes.items(.rect);
     const flexbox = rareLayoutOf(tape, n);
 
@@ -1070,7 +1104,7 @@ fn placeOut(
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
     const y = cb.y + placeAlong(cb.h, top, bottom, is_high, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false);
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
-    if (!scratch.is_cut) moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    if (way == .in_view or (is_top and !scratch.is_cut)) moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// Lays out element `n`, which is anchored and stands against the window,
@@ -1087,7 +1121,7 @@ noinline fn placeTop(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
-    return placeOut(true, Error, scratch, tape, n, space, context, leafSize);
+    return placeOut(.in_window, Error, scratch, tape, n, space, context, leafSize);
 }
 
 /// Lays out element `n`, which is anchored, as `placeOut` lays out a

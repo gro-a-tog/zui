@@ -96,7 +96,7 @@ const Clippers = struct {
         while (clippers.at != 0) {
             const at = clippers.at;
             const declared = if (positions) |scratch| scratch.positionOf(at) else .static;
-            clippers.at = if (declared.isOutOfFlow()) position.containerAround(positions.?, tape, at, declared) orelse return null else parents[at];
+            clippers.at = if (declared.isOutOfFlow()) position.containerPastSpans(positions.?, tape, at, declared) orelse return null else parents[at];
             if (tape.clipOf(clippers.at) != null) return clippers.at;
         }
         return null;
@@ -278,7 +278,8 @@ fn paintSlice(gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.P
         radii.bottom_left = 0;
         radii.bottom_right = 0;
     }
-    try segment.records.ensureUnusedCapacity(gpa, 1 + tape.nodes.len + tape.decors.items.len);
+    // Not `ensureUnusedCapacity`, as in `scene.paintInlineText`.
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
     segment.records.appendAssumeCapacity(.quad(.{
         .rect = fragment.rect,
         .background = look.background,
@@ -329,7 +330,7 @@ fn paintRules(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segme
     if (declared.column_rule_style.isNone() or declared.column_rule_width <= 0 or color.a == 0) return null;
     const scale = target.scale;
     const width = @max(@floor(declared.column_rule_width * scale), 1) / scale;
-    try segment.records.ensureUnusedCapacity(gpa, container.columns.items.len + tape.nodes.len + tape.decors.items.len);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + container.columns.items.len + tape.nodes.len + tape.decors.items.len);
     const first = segment.records.items.len;
     var drawn: ?Rect = null;
     for (container.columns.items, 0..) |column, k| {

@@ -310,6 +310,7 @@ fn runColumns(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     const columns = try css_columns.prepare(tape);
+    defer css_columns.restore(tape);
     columns.is_running = true;
     defer columns.is_running = false;
     var rounds: u32 = 0;
@@ -329,7 +330,6 @@ fn runColumns(
         if (tape.declaredPositions().len == 0) try css_fragments.cutFlow(tape, space.scale, &.{});
         if (columns.is_changed and !columns.is_last) continue;
         try css_fragments.finish(tape, space.scale);
-        css_columns.restore(tape);
         return size;
     }
 }
@@ -410,12 +410,10 @@ fn runAs(
             displays.insert(flexbox.display);
             has_order = has_order or flexbox.order != 0;
             has_share = has_share or flexbox.has_padding_share;
-            has_contain = has_contain or flexbox.contain.isSized();
+            has_contain = has_contain or flexbox.contain != .none;
         }
         scratch.is_ordered = has_order;
         scratch.has_padding_share = has_share;
-        // A container of columns with nothing in it has its gaps.
-        if (scratch.columns) |found| has_contain = has_contain or found.is_running;
         scratch.has_content_limit = false;
         scratch.has_ratio = false;
         scratch.has_height_share = false;
@@ -465,10 +463,11 @@ fn runAs(
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len, context });
     try pass.placeRoot(.vertical, space.height, content, space.width);
-    const is_cut = flexible and scratch.columns != null and scratch.columns.?.is_running;
-    if (is_cut) pass.scale *= css_columns.detail;
-    try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
-    if (is_cut) dropCorners(pass.columns.kind, context);
+    if (flexible and scratch.columns != null and scratch.columns.?.is_running) {
+        @branchHint(.unlikely);
+        try pass.arrangeUncut();
+        dropCorners(pass.columns.kind, context);
+    } else try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
 
     return pass.rootSize(space.width);
 }
@@ -1250,7 +1249,7 @@ fn Pass(
                 // A grid still places its items, and a leaf still sizes
                 // itself, inside an element whose size is contained. Only a
                 // tape with such an element looks for one.
-                const content = if (has_flexbox and pass.has_contain) pass.containedContent(axis, i, measured) else measured;
+                const content = if (has_flexbox and pass.has_contain and columns.isContained(axis, i)) pass.containedContent(axis, i) else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent: f32 = switch (axis.sizing(layout)) {
@@ -1275,14 +1274,15 @@ fn Pass(
             return padded;
         }
 
-        /// `measured`, or what element `i` takes along `axis` with no content
-        /// where that is contained (css-contain-3 §containment-size) or it
-        /// has none: nothing, or the gaps and the declared widths of its
-        /// columns.
-        fn containedContent(pass: Self, comptime axis: Axis, i: usize, measured: f32) f32 {
-            const columns = pass.columns;
-            if (!columns.isContained(axis, i) and (axis == .vertical or columns.kind[i] != .box or columns.end[i] != i + 1)) return measured;
-            return if (axis == .vertical) 0 else pass.widthOfContent(i, 0, false);
+        /// What element `i`, whose size is contained, takes along `axis`: what
+        /// it does with nothing in it (css-contain-3 §containment-size), which
+        /// is nothing but for the gaps and the declared widths of its columns.
+        inline fn containedContent(pass: Self, comptime axis: Axis, i: usize) f32 {
+            return if (axis == .vertical) 0 else pass.emptyWidth(i);
+        }
+
+        noinline fn emptyWidth(pass: Self, i: usize) f32 {
+            return pass.widthOfContent(i, 0, false);
         }
 
         /// `extent`, what the pass going up gives element `i` along `axis`,
@@ -2752,6 +2752,15 @@ fn Pass(
             };
         }
 
+        /// `arrange` down a tape whose columns are cut next, which keeps the
+        /// fractions of a device pixel for the cut to round. Out of line, so
+        /// that every other tape has one scale for both ways.
+        noinline fn arrangeUncut(pass: Self) Error!void {
+            var fine = pass;
+            fine.scale *= css_columns.detail;
+            try fine.arrange(.vertical, 0, pass.columns.end.len);
+        }
+
         /// The pass going down, over the elements from `begin` up to `end`,
         /// which hold whole subtrees. An element's extent and position are
         /// final when the pass reaches it, and it hands its children
@@ -3260,7 +3269,7 @@ fn Pass(
                     .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
                 },
             };
-            if (columns.flexbox[c] != Tape.RareLayout.none and pass.has_contain) return pass.containedContent(axis, c, inside) + padding;
+            if (columns.flexbox[c] != Tape.RareLayout.none and columns.isContained(axis, c)) return pass.containedContent(axis, c) + padding;
             return inside + padding;
         }
 
@@ -5142,9 +5151,8 @@ fn leastOf(
         for (tape.rare_layouts.items, 0..) |flexbox, i| {
             index.items[flexbox.node] = @intCast(i);
             has_table = has_table or flexbox.display.isTableKind();
-            has_contain = has_contain or flexbox.contain.isSized();
+            has_contain = has_contain or flexbox.contain != .none;
         }
-        if (scratch.columns) |found| has_contain = has_contain or found.is_running;
     }
     if (gridded) {
         const index = &scratch.grid_index;
