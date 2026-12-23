@@ -22,6 +22,7 @@ const kind_styled = 6;
 const kind_inset = 7;
 const kind_corrected = 8;
 const kind_nearest = 9;
+const kind_cut = 10;
 const kind_blur_across = 16;
 const kind_blur_down = 17;
 const kind_color = 18;
@@ -193,6 +194,8 @@ export fn vertex() callconv(.spirv_vertex) void {
     const is_blurred = kind == kind_shadow and !is_inset and record.b.*[0] != 0 and @min(size[0], size[1]) > 0.0;
     var drawn_kind: u32 = if (kind == kind_shadow and !is_blurred) kind_quad else kind;
     if (is_inset) drawn_kind = kind_inset;
+    const is_cut = kind == kind_shadow and !is_inset and flags & 4 != 0;
+    if (is_cut) drawn_kind = kind_cut;
     if (kind == kind_gradient and flags != 0) drawn_kind = kind_ramp;
     if (kind == kind_quad and page != 0) drawn_kind = kind_styled;
     if (kind == kind_glyph and flags & 1 != 0) drawn_kind = kind_corrected;
@@ -297,6 +300,15 @@ export fn vertex() callconv(.spirv_vertex) void {
         inner = shape.inner;
         limits = shape.limits;
         corner += (unit * vec2(2.0) - vec2(1.0)) * vec2((3.0 * shape.sigma + 0.5) / frame.scale);
+        out.layer.* = 1.0;
+    } else if (is_cut) {
+        const half_size = size * vec2(frame.scale * 0.5);
+        const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
+        outer = .{ center[0], center[1], half_size[0], half_size[1] };
+        radii = fitRadii(a * vec4(frame.scale / fixed_steps), half_size * vec2(2.0));
+        limits = .{ coverageLimit(half_size), 0.0 };
+        corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
+        out.layer.* = 0.0;
     } else if (is_inset) {
         const half_size = size * vec2(frame.scale * 0.5);
         const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
@@ -369,6 +381,26 @@ export fn vertex() callconv(.spirv_vertex) void {
         }
     }
 
+    if (is_cut) {
+        // The box that casts the shadow, as `record.vert` finds it.
+        const raw = record.b.*;
+        const spread: f32 = @bitCast(raw[3] | (page << 16));
+        const shift = Vec2{ signed16(raw[1]), signed16(raw[2]) } / vec2(inset_steps);
+        const box_half = (size - vec2(2.0 * spread)) * vec2(frame.scale * 0.5);
+        const box_center = (origin + vec2(spread) - shift) * vec2(frame.scale) + box_half;
+        texel_bounds = .{ box_center[0], box_center[1], box_half[0], box_half[1] };
+        const near: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
+        const far: @Vector(4, u32) = @intFromFloat(@round(record.end_color.* * vec4(255.0)));
+        const corners: Vec4 = .{
+            @floatFromInt(near[0] | (near[1] << 8)),
+            @floatFromInt(near[2] | (near[3] << 8)),
+            @floatFromInt(far[0] | (far[1] << 8)),
+            @floatFromInt(far[2] | (far[3] << 8)),
+        };
+        fill_end = fitRadii(corners * vec4(frame.scale / fixed_steps), box_half * vec2(2.0));
+        band = .{ coverageLimit(box_half), 0.0, 0.0, 0.0 };
+    }
+
     out.texel.* = texel;
     out.radii.* = radii;
     out.limits.* = limits;
@@ -409,7 +441,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     const exact = origin + unit * size;
     var grown = exact;
     const at = mapPoint(map_x, map_y, map_w, exact);
-    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred or is_inset;
+    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred or is_inset or is_cut;
     if (is_grown and at[2] > 0.0) {
         const at_xy: Vec2 = .{ at[0], at[1] };
         const along_x = (Vec2{ map_x[0], map_y[0] } * vec2(at[2]) - at_xy * vec2(map_w[0])) / vec2(at[2] * at[2]);
@@ -501,6 +533,28 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         pixel.* = background * vec4(inner_coverage) + border * vec4(outer_coverage - inner_coverage);
     } else if (kind == kind_shadow) {
         pixel.* = fill * vec4(blurredAlpha(at));
+    } else if (kind == kind_cut) {
+        const box = in.texel_bounds.*;
+        const box_half: Vec2 = .{ box[2], box[3] };
+        const corners = in.fill_end.*;
+        const from_box = at - Vec2{ box[0], box[1] };
+        const box_coverage = if (is_projective)
+            coverageInPlane(from_box, box_half, cornerRadius(from_box, corners), dx, dy)
+        else
+            coverageNear(from_box, box_half, corners, corners, in.band.*[0]);
+        var covered: f32 = undefined;
+        if (in.layer.* > 0.5) {
+            covered = blurredAlpha(at);
+        } else {
+            const outer = in.outer.*;
+            const half_size: Vec2 = .{ outer[2], outer[3] };
+            const from_outer = at - Vec2{ outer[0], outer[1] };
+            covered = if (is_projective)
+                coverageInPlane(from_outer, half_size, cornerRadius(from_outer, in.radii.*), dx, dy)
+            else
+                coverageNear(from_outer, half_size, in.radii.*, in.radii.*, in.limits.*[0]);
+        }
+        pixel.* = fill * vec4(covered * (1.0 - box_coverage));
     } else if (kind == kind_inset) {
         const box = in.texel_bounds.*;
         const corners = in.fill_end.*;

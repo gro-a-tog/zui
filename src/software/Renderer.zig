@@ -911,6 +911,14 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
                 }
                 return;
             }
+            if (record.casterOf()) |caster| {
+                const cast: CutShadow = .init(record, caster, placement.offset, scale);
+                var it = renderer.pixelsInside(box.grown(cast.reach() + 0.5), clip);
+                while (it.next()) |pixel| {
+                    renderer.blend(pixel, cast.colorAt(pixel.center) * opacity);
+                }
+                return;
+            }
             const shadow = Shadow.init(record, box, scale) orelse {
                 // With no blur, or with no area, the shape is drawn as it is.
                 const quad: Quad = .init(record, box, scale);
@@ -1055,6 +1063,20 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                         else
                             Projected.coverage(local, sharp.center, sharp.half, sharp.radii);
                         renderer.blend(pixel, color * splat4(inside * (1 - covered)) * opacity);
+                    }
+                    continue;
+                }
+                if (record.casterOf()) |caster| {
+                    const blurred = Shadow.init(record, box, 1);
+                    const sharp: Projected = .init(record);
+                    const cut: Projected = .init(.quad(.{ .rect = caster.rect, .corner_radii = caster.corner_radii }));
+                    while (it.next()) |pixel| {
+                        const local = planeAt(back, pixel.center) orelse continue;
+                        if (!holds(item.half_planes, local.point)) continue;
+                        const outside = 1 - Projected.coverage(local, cut.center, cut.half, cut.radii);
+                        if (outside <= 0) continue;
+                        const covered = if (blurred) |found| found.alphaAt(local.point) else Projected.coverage(local, sharp.center, sharp.half, sharp.radii);
+                        renderer.blend(pixel, sharp.background * splat4(outside * covered) * opacity);
                     }
                     continue;
                 }
@@ -2351,6 +2373,40 @@ const Shadow = struct {
     }
 };
 
+/// An outer shadow that shows only outside the box that casts it
+/// (css-backgrounds-3 §shadow-shape), in device pixels.
+const CutShadow = struct {
+    caster: Quad,
+    /// The shadow blurred, or null when it has no blur or no area.
+    blurred: ?Shadow,
+    /// The shadow as a quad, with no blur.
+    sharp: Quad,
+    color: Premultiplied,
+
+    fn init(record: Record, caster: Record.Caster, offset: Point, scale: f32) CutShadow {
+        const box: Box = .init(record.rect, offset, scale);
+        const quad: Record = .quad(.{ .rect = caster.rect, .corner_radii = caster.corner_radii });
+        return .{
+            .caster = .init(quad, .init(caster.rect, offset, scale), scale),
+            .blurred = Shadow.init(record, box, scale),
+            .sharp = .init(record, box, scale),
+            .color = premultiply(record.color),
+        };
+    }
+
+    /// How far the shadow draws past its rectangle.
+    fn reach(cast: CutShadow) f32 {
+        return if (cast.blurred) |blurred| blurred.reach else 0;
+    }
+
+    fn colorAt(cast: CutShadow, point: Vec2) Premultiplied {
+        const outside = 1 - cast.caster.coverageAt(point)[0];
+        if (outside <= 0) return @splat(0);
+        const covered = if (cast.blurred) |blurred| blurred.alphaAt(point) else cast.sharp.coverageAt(point)[0];
+        return cast.color * splat4(outside * covered);
+    }
+};
+
 /// An inset shadow, as `Record.insetShadow` holds one: the padding box outside
 /// the hole, blurred (css-backgrounds-3 §shadow-shape), drawn as one less the
 /// blurred hole, since a Gaussian's weights sum to one. A hole's corner takes
@@ -2911,6 +2967,24 @@ test "a shadow fades across a straight edge as a Gaussian does" {
     try expectGray(&renderer, 32, 3, 2);
     // Past three standard deviations and half a pixel, nothing is drawn.
     try expectPixel(&renderer, 32, 1, black);
+}
+
+test "a shadow cut by the box that casts it shows only outside the box, for any spread and through a fade" {
+    const box: Rect = .{ .x = 10, .y = 8, .w = 20, .h = 12 };
+    const cast: Record = .shadow(.{ .rect = .{ .x = box.x + 4, .y = box.y + 3, .w = 20, .h = 12 }, .color = amber });
+    // Far past what a length in fixed steps holds.
+    const far: Record = .shadow(.{ .rect = .{ .x = box.x - 9999, .y = box.y - 9999, .w = box.w + 2 * 9999, .h = box.h + 2 * 9999 }, .color = amber });
+    const round: geometry.Corners = .all(6);
+    for ([_]Record{ cast.cutByCaster(.{ .x = 4, .y = 3 }, 0, round), far.cutByCaster(.{}, 9999, round) }) |record| {
+        for ([_]Record{ record, record.faded(1) }) |drawn| {
+            try testing.expectEqual(Record.Caster{ .rect = box, .corner_radii = round }, drawn.casterOf().?);
+            var renderer = try drawRecords(.{ 40, 30 }, &.{drawn});
+            defer renderer.deinit();
+            for ([_][2]usize{ .{ 20, 14 }, .{ 11, 14 }, .{ 20, 9 }, .{ 28, 14 } }) |inside| try expectPixel(&renderer, inside[0], inside[1], black);
+            for ([_][2]usize{ .{ 31, 14 }, .{ 20, 21 }, .{ 29, 19 } }) |outside| try expectPixel(&renderer, outside[0], outside[1], amber);
+        }
+    }
+    try testing.expectEqual(null, cast.casterOf());
 }
 
 test "a shadow with no blur is a quad with no border" {

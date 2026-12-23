@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* image-set() (css-images-4 §2.4): the picture of this window's resolution at
+   its own density, a set with one picture, a type, a gradient in a set, and
+   sets in a border image, a mask and a layer over another. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 14px; gap: 14px 20px; width: 400px }
+.tile { width: 100px; height: 72px; background-color: #e2e8f0; background-repeat: no-repeat }
+.first { background-image: image-set("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAALklEQVR4nGO8o6bGgBtY1argkWXCI0cQjGoeGZpZPG2P4pG+IiBLK5tHNY8MzQA5vgR56G7/ZAAAAABJRU5ErkJggg==" 1x, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAT0lEQVR4nGOssXrLQC6YlP2HbL1MZOukEIxaPGrxqMWjFo9aPGrxqMWjFtMfML6K4CFbs+p+ObL1jrygHrV41OJRi0ctHrV41OJRi0ewxQBeFgY7YI2rrwAAAABJRU5ErkJggg==" 2x) }
+.dense { background-image: image-set("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAT0lEQVR4nGOssXrLQC6YlP2HbL1MZOukEIxaPGrxqMWjFo9aPGrxqMWjFtMfML6K4CFbs+p+ObL1jrygHrV41OJRi0ctHrV41OJRi0ewxQBeFgY7YI2rrwAAAABJRU5ErkJggg==" 2x) }
+.units { background-image: image-set(url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAALklEQVR4nGO8o6bGgBtY1argkWXCI0cQjGoeGZpZPG2P4pG+IiBLK5tHNY8MzQA5vgR56G7/ZAAAAABJRU5ErkJggg==") 96dpi, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAT0lEQVR4nGOssXrLQC6YlP2HbL1MZOukEIxaPGrxqMWjFo9aPGrxqMWjFtMfML6K4CFbs+p+ObL1jrygHrV41OJRi0ctHrV41OJRi0ewxQBeFgY7YI2rrwAAAABJRU5ErkJggg==" 3dppx) }
+.typed { background-image: image-set("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAT0lEQVR4nGOssXrLQC6YlP2HbL1MZOukEIxaPGrxqMWjFo9aPGrxqMWjFtMfML6K4CFbs+p+ObL1jrygHrV41OJRi0ctHrV41OJRi0ewxQBeFgY7YI2rrwAAAABJRU5ErkJggg==" type("image/unknown") 1x, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAALklEQVR4nGO8o6bGgBtY1argkWXCI0cQjGoeGZpZPG2P4pG+IiBLK5tHNY8MzQA5vgR56G7/ZAAAAABJRU5ErkJggg==" type("image/png") 1x) }
+.gradient { background-image: image-set(linear-gradient(90deg, #1d4ed8, #16a34a) 1x) }
+.sparse { background-image: image-set("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAALklEQVR4nGO8o6bGgBtY1argkWXCI0cQjGoeGZpZPG2P4pG+IiBLK5tHNY8MzQA5vgR56G7/ZAAAAABJRU5ErkJggg==" 0.5x) }
+.border { border: 12px solid; border-image: image-set("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAT0lEQVR4nGOssXrLQC6YlP2HbL1MZOukEIxaPGrxqMWjFo9aPGrxqMWjFtMfML6K4CFbs+p+ObL1jrygHrV41OJRi0ctHrV41OJRi0ewxQBeFgY7YI2rrwAAAABJRU5ErkJggg==" 1x) 20 }
+.mask { background-color: #7c3aed; mask-image: image-set(linear-gradient(90deg, #000000, transparent) 1x) }
+.layers { background-image: image-set("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAT0lEQVR4nGOssXrLQC6YlP2HbL1MZOukEIxaPGrxqMWjFo9aPGrxqMWjFtMfML6K4CFbs+p+ObL1jrygHrV41OJRi0ctHrV41OJRi0ewxQBeFgY7YI2rrwAAAABJRU5ErkJggg==" 2x), image-set("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAALklEQVR4nGO8o6bGgBtY1argkWXCI0cQjGoeGZpZPG2P4pG+IiBLK5tHNY8MzQA5vgR56G7/ZAAAAABJRU5ErkJggg==" 1x); background-position: 0 0, 30px 20px }
+</style>
+<div class="page">
+  <div class="tile first"><div class="inside"></div></div>
+  <div class="tile dense"><div class="inside"></div></div>
+  <div class="tile units"><div class="inside"></div></div>
+  <div class="tile typed"><div class="inside"></div></div>
+  <div class="tile gradient"><div class="inside"></div></div>
+  <div class="tile sparse"><div class="inside"></div></div>
+  <div class="tile border"><div class="inside"></div></div>
+  <div class="tile mask"><div class="inside"></div></div>
+  <div class="tile layers"><div class="inside"></div></div>
+</div>

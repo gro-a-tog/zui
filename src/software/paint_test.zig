@@ -414,6 +414,20 @@ test "a blurred inset shadow fades into the padding box from its edges" {
     try testing.expect(near < far);
 }
 
+test "an outer shadow shows nothing under a box, though its background lets it through" {
+    // css-backgrounds-3 §shadow-shape: the shadow is clipped inside the
+    // border box.
+    for ([_]?Color{ null, .rgba(0xff000080) }) |background| {
+        const box = sized(20, 20, .{ .background = background orelse .transparent, .shadow = .{ .offset = .{ .x = 6, .y = 4 }, .color = blue } });
+        var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+        defer drawn.deinit();
+        try drawn.expect(15, 15, if (background == null) white else .rgb(0xff7f7f));
+        try drawn.expect(23, 15, blue);
+        try drawn.expect(15, 22, blue);
+        try drawn.expect(3, 22, white);
+    }
+}
+
 test "of two outer shadows the first paints over the second" {
     // css-backgrounds-3 §shadow-layers: the first shadow is on top.
     const box = sized(20, 20, .{ .background = white, .shadow = .{ .offset = .{ .x = 10, .y = 10 }, .color = red }, .more_shadows = &.{ .list = &.{.{ .offset = .{ .x = 5, .y = 15 }, .color = blue }} } });

@@ -50,6 +50,8 @@ const uint kind_inset = 7;
 const uint kind_corrected = 8;
 // An image whose pixels take the texel nearest to them.
 const uint kind_nearest = 9;
+// An outer shadow that shows only outside the box that casts it.
+const uint kind_cut = 10;
 // The passes of an effect group, as `Effects.zig` numbers them.
 const uint kind_blur_across = 16u;
 const uint kind_blur_down = 17u;
@@ -909,6 +911,24 @@ void main() {
         // `record.vert` says where each of the shadow's values is. In a
         // plane the blur is measured there.
         pixel = fill * blurredAlpha(at_pixel);
+    } else if (record_kind == kind_cut) {
+        // css-backgrounds-3 §shadow-shape: what of the shadow is outside the
+        // border box, which is in `texel_bounds` with its corners in
+        // `fill_end`.
+        vec2 from_box = at_pixel - texel_bounds.xy;
+        float box_coverage = is_projective
+            ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
+            : coverageNear(from_box, texel_bounds.zw, fill_end, fill_end, band.x);
+        float covered;
+        if (layer > 0.5) {
+            covered = blurredAlpha(at_pixel);
+        } else {
+            vec2 from_outer = at_pixel - outer.xy;
+            covered = is_projective
+                ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+                : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
+        }
+        pixel = fill * (covered * (1.0 - box_coverage));
     } else if (record_kind == kind_inset) {
         // css-backgrounds-3 §shadow-shape: the padding box less the hole,
         // blurred. The blur of what is outside the hole is one less the

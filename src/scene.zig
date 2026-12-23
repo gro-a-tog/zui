@@ -76,9 +76,9 @@ pub const Record = extern struct {
     /// by a box, how far the box reaches past it, as `cutBy` says.
     border_color: Color = .transparent,
     kind: Kind,
-    /// For a shadow, `inset_flag` and `later_flag`. For a styled quad, the
-    /// corners whose two sides blend, as `corner_blend` says. For a ramp,
-    /// its shape and flags. For a glyph, `corrected_flag`.
+    /// For a shadow, `inset_flag`, `later_flag` and `outside_flag`. For a
+    /// styled quad, the corners whose two sides blend, as `corner_blend`
+    /// says. For a ramp, its shape and flags. For a glyph, `corrected_flag`.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -170,6 +170,69 @@ pub const Record = extern struct {
             .color = options.color,
             .kind = .shadow,
         };
+    }
+
+    /// The bit of an outer shadow's `padding` that says that it shows only
+    /// outside the box that casts it.
+    pub const outside_flag: u8 = 0x04;
+
+    /// The box that casts an outer shadow: the shadow's rectangle is this
+    /// one moved by `offset` and grown by `spread` on every side.
+    pub const Caster = struct {
+        rect: Rect,
+        corner_radii: geometry.Corners = .{},
+    };
+
+    /// The shadow record `record` cut by the box that casts it, whose corners
+    /// are `radii`, as css-backgrounds-3 §shadow-shape clips one. The box is
+    /// told by the shadow's `offset`, which holds as far as an `i16` of
+    /// `inset_steps` reaches, past which a shadow is clear of its box, and
+    /// its `spread`.
+    pub fn cutByCaster(record: Record, offset: Point, spread: f32, radii: geometry.Corners) Record {
+        const x = signedSteps(offset.x * inset_steps);
+        const y = signedSteps(offset.y * inset_steps);
+        const bits: u32 = @bitCast(spread);
+        var result = record;
+        result.padding |= outside_flag;
+        result.b = .{ record.b[0], x, y, @truncate(bits) };
+        result.page = @truncate(bits >> 16);
+        result.border_color = packLengths(.{ fixed(radii.top_left), fixed(radii.top_right) });
+        result.end_color = packLengths(.{ fixed(radii.bottom_right), fixed(radii.bottom_left) });
+        return result;
+    }
+
+    /// The box that cuts an outer shadow, or null when none does.
+    pub fn casterOf(record: Record) ?Caster {
+        if (record.kind != .shadow or record.padding & outside_flag == 0) return null;
+        const x: i16 = @bitCast(record.b[1]);
+        const y: i16 = @bitCast(record.b[2]);
+        const spread: f32 = @bitCast(@as(u32, record.b[3]) | (@as(u32, record.page) << 16));
+        const near = unpackLengths(record.border_color);
+        const far = unpackLengths(record.end_color);
+        const steps: f32 = fixed_steps;
+        return .{
+            .rect = .{
+                .x = record.rect.x + spread - @as(f32, @floatFromInt(x)) / inset_steps,
+                .y = record.rect.y + spread - @as(f32, @floatFromInt(y)) / inset_steps,
+                .w = record.rect.w - 2 * spread,
+                .h = record.rect.h - 2 * spread,
+            },
+            .corner_radii = .{
+                .top_left = @as(f32, @floatFromInt(near[0])) / steps,
+                .top_right = @as(f32, @floatFromInt(near[1])) / steps,
+                .bottom_right = @as(f32, @floatFromInt(far[0])) / steps,
+                .bottom_left = @as(f32, @floatFromInt(far[1])) / steps,
+            },
+        };
+    }
+
+    /// Two lengths in the bytes of a color, each from its lowest.
+    fn packLengths(lengths: [2]u16) Color {
+        return .{ .r = @truncate(lengths[0]), .g = @truncate(lengths[0] >> 8), .b = @truncate(lengths[1]), .a = @truncate(lengths[1] >> 8) };
+    }
+
+    fn unpackLengths(color: Color) [2]u16 {
+        return .{ @as(u16, color.r) | (@as(u16, color.g) << 8), @as(u16, color.b) | (@as(u16, color.a) << 8) };
     }
 
     /// An inset shadow, as css-backgrounds-3 §shadow-shape draws one: what
@@ -275,12 +338,13 @@ pub const Record = extern struct {
             color.a = @round(@as(f32, @floatFromInt(color.a)) * alpha);
         }
         // A ramp keeps its range where a border's color would be, an inset
-        // shadow its offset and spread, and an image its cut.
+        // shadow its offset and spread, an outer one the corners of the box
+        // that cuts it, and an image its cut.
         switch (record.kind) {
             .gradient => if (record.padding & ramp_flag != 0) {
                 result.border_color = record.border_color;
             },
-            .shadow => if (record.padding & inset_flag != 0) {
+            .shadow => if (record.padding & (inset_flag | outside_flag) != 0) {
                 result.border_color = record.border_color;
                 result.end_color = record.end_color;
             },
@@ -3404,7 +3468,7 @@ pub fn appendDecorated(
     var drawn: ?Rect = null;
     if (shadow) |cast| {
         if (cast.inset) return appendInsetDecorated(out, rect, look, cast, gradient);
-        drawn = appendShadow(out, rect, look, cast, false);
+        drawn = appendShadow(out, rect, look, cast, false, isOpaque(look, gradient));
     }
     const shows = gradient != null or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
     if (always or shows) {
@@ -3483,18 +3547,20 @@ fn appendEffect(
     try records.ensureTotalCapacity(gpa, records.items.len + 4 + more.len);
     var drawn: ?Rect = null;
     var has_inset = false;
+    // A layer may cut the color to its own box.
+    const is_opaque = effect.backgrounds.len == 0 and isOpaque(look, decor.gradient);
     var at = more.len;
     while (at > 0) {
         at -= 1;
         has_inset = has_inset or more[at].inset;
         if (more[at].inset) continue;
-        const shadow_rect = appendShadow(records, rect, look, more[at], true);
+        const shadow_rect = appendShadow(records, rect, look, more[at], true, is_opaque);
         drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
     }
     if (decor.shadow) |cast| {
         has_inset = has_inset or cast.inset;
         if (!cast.inset) {
-            const shadow_rect = appendShadow(records, rect, look, cast, false);
+            const shadow_rect = appendShadow(records, rect, look, cast, false, is_opaque);
             drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
         }
     }
@@ -4128,12 +4194,21 @@ fn allNone(styles: style.BorderStyles) bool {
     return styles.top.isNone() and styles.right.isNone() and styles.bottom.isNone() and styles.left.isNone();
 }
 
+/// Whether the background of an element, `gradient` or else the color of
+/// `look`, hides what is under its border box.
+inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
+    if (look.background.a == 255) return true;
+    const linear = gradient orelse return false;
+    return linear.from.a == 255 and linear.to.a == 255;
+}
+
 /// Appends an element's outer shadow `cast`, the element's border box
 /// moved, grown by the spread and blurred, as css-backgrounds-3
 /// §shadow-shape draws one, to `out`, which has room, and returns a
 /// rectangle that holds it. With `later`, it is a shadow past the first of
-/// its element's list.
-fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool) Rect {
+/// its element's list. It is cut inside the border box unless the element's
+/// background is opaque there and hides it.
+fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool, is_opaque: bool) Rect {
     const spread = cast.spread;
     // The spread grows the radii the border box is drawn with.
     const radii = fitCorners(look.radius, .{ .w = rect.w, .h = rect.h });
@@ -4156,6 +4231,7 @@ fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast:
         .color = cast.color,
     });
     if (later) record.padding = Record.later_flag;
+    if (!is_opaque) record = record.cutByCaster(cast.offset, spread, radii);
     out.appendAssumeCapacity(record);
     // Three standard deviations, as the renderers draw it.
     const reach = 1.5 * blur;
