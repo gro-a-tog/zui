@@ -16,6 +16,7 @@ const grid = @import("layout/grid.zig");
 const grid_area = @import("layout/grid_area.zig");
 const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
+const css_columns = @import("layout/columns.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
@@ -291,6 +292,8 @@ pub const RareLayout = struct {
     /// Whether a clamp counts its lines, so that its floats make it no taller
     /// (css-overflow-4 §line-clamp-containers).
     is_clamped: bool = false,
+    /// Written by layout: whether a paragraph has a float on its lines.
+    holds_float: bool = false,
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
@@ -1876,6 +1879,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// What layout and paint keep for the containers of columns, or null for a
+    /// tape that never laid one out.
+    columns: ?*css_columns.Scratch = null,
     /// Whether what holds the tape's view reads from right to left, which the
     /// view's elements do until one declares a direction.
     is_right_to_left: bool = false,
@@ -1899,6 +1905,11 @@ pub const LayoutScratch = struct {
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
     /// looks only on a tape that has one.
     has_natural_width: bool = false,
+    /// Whether a rare layout record lays its content out in columns.
+    has_columns: bool = false,
+    /// Written by layout: 1 while the passes lay a tape with columns out, and
+    /// 0 otherwise.
+    columns_running: u32 = 0,
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
@@ -1995,6 +2006,10 @@ pub const LayoutScratch = struct {
             tables.deinit();
             gpa.destroy(tables);
         }
+        if (scratch.columns) |columns| {
+            columns.deinit();
+            gpa.destroy(columns);
+        }
         scratch.* = undefined;
     }
 };
@@ -2049,10 +2064,12 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
+        scratch.has_columns = false;
     }
     // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
     var index: u32 = RareLayout.none;
+    var has_columns = false;
     if (lengths) |found| {
         // A copy, since `found` may point into the list that the append
         // moves.
@@ -2060,11 +2077,34 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural) scratch.has_natural_width = true;
+        has_columns = value.columns.isContainer();
     }
     if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;
+    if (has_columns) {
+        @branchHint(.unlikely);
+        try tape.markColumns(gpa, record);
+    }
+}
+
+/// Notes that `record` lays its content out in columns, which start a block
+/// formatting context (css-multicol-1 §3), and gives the tape a list of
+/// transforms, as `markTable` does, so that paint takes it out of the common
+/// walk into one that cuts boxes.
+noinline fn markColumns(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator.Error!void {
+    if (record.display == .block) record.display = .flow_root;
+    try tape.markTable(gpa);
+    tape.layout_scratch.?.has_columns = true;
+}
+
+/// What layout and paint keep for the columns of the tape, or null for a
+/// tape that has none.
+pub fn columnScratch(tape: *const Tape) ?*css_columns.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    if (!scratch.has_columns or tape.rare_layouts.items.len == 0) return null;
+    return scratch.columns;
 }
 
 /// Writes `lengths` as what rare layout record `i` holds past its fields.
@@ -2083,6 +2123,8 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
         record.lengths = @intCast(list.items.len);
         try list.append(gpa, value);
     }
+    const declared = tape.lengthsOf(record) orelse return;
+    if (declared.columns.isContainer()) try tape.markColumns(gpa, record);
 }
 
 /// What rare layout record `record` of the tape holds past its fields, or
