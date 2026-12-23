@@ -1634,7 +1634,8 @@ pub const Box = struct {
     key_context: Tape.Id = .none,
 
     /// Nothing its children paint shows outside its border, and the pointer
-    /// reaches none of them there. On a slot, this clips the mounted view.
+    /// reaches none of them there. On a slot, this clips the mounted view. As
+    /// under `overflow: hidden`, floats and margins inside it stay inside.
     clip: bool = false,
     /// Makes it a scroll container, which `Ui.scroll` opens: it clips its
     /// children, and a wheel or a touchpad that scrolls over it moves them
