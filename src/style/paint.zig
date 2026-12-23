@@ -214,7 +214,7 @@ pub const Stop = struct {
 
 /// A color space that a gradient mixes its colors in, as css-color-4 §12.1
 /// names the spaces of `<color-interpolation-method>`.
-pub const ColorSpace = enum(u4) {
+pub const ColorSpace = enum(u5) {
     srgb,
     srgb_linear,
     display_p3,
@@ -222,6 +222,9 @@ pub const ColorSpace = enum(u4) {
     a98_rgb,
     prophoto_rgb,
     rec2020,
+    rec2100_pq,
+    rec2100_hlg,
+    rec2100_linear,
     xyz_d50,
     xyz_d65,
     lab,
