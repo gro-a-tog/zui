@@ -98,6 +98,16 @@ test "shadows, an outline and a clip follow the corners" {
     try expectPixels(clipped, &.{ .{ 9, 9, white }, .{ 10, 9, blue }, .{ 20, 20, blue } });
 }
 
+test "a blurred shadow keeps its color up to the window's edge that cuts it" {
+    var window = try open(testing.allocator, ".box { corner-shape: bevel; border-radius: 4px; margin-left: -30px; box-shadow: 0 0 4px black }");
+    defer window.deinit();
+    // The box runs from 10 left of the window to 30, and a pixel under it
+    // the shadow is as dark along the window's edge as in the middle.
+    const middle = pixel(&window, 10, 61);
+    try testing.expect(middle.r > 180 and middle.r < 220);
+    try testing.expectEqual(middle, pixel(&window, 0, 61));
+}
+
 test "a contour cuts beside and around an element with a plane of its own" {
     // The child turns by half about its middle, which leaves it where it is.
     const turned = ".child { background: lime; transform: rotateY(180deg) }";

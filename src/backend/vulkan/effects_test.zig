@@ -148,6 +148,49 @@ const Droplets = struct {
     }
 };
 
+const hidden_shadow = [_]style.Filter{.{ .drop_shadow = .{ .offset = .{ .x = -70, .y = 0 }, .blur = 2, .color = red } }};
+
+/// Filters whose elements a rounded clip, a clip around a group inside a
+/// group, a clip around a turned plane, and the window's edges cut.
+const Cut = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Cut, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative, .padding = .all(16), .direction = .row, .gap = 20 });
+        defer ui.close(root);
+        {
+            // Past every edge of the window, with a group inside it.
+            const bleed = ui.open(.{ .position = .absolute, .inset = &.all(-24), .backgrounds = &stripes, .filter = &blur, .padding = .all(10) });
+            defer ui.close(bleed);
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .background = amber, .clip_path = &inset }));
+        }
+        {
+            const clip = ui.open(frame(.all(14)));
+            defer ui.close(clip);
+            ui.close(ui.open(.{ .width = .{ .fixed = 90 }, .height = .{ .fixed = 40 }, .background = ink, .filter = &blur }));
+        }
+        {
+            const clip = ui.open(frame(.{}));
+            defer ui.close(clip);
+            ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .position = .relative, .inset = &.{ .left = .{ .fixed = 70 } }, .background = blue, .filter = &hidden_shadow }));
+        }
+        {
+            const clip = ui.open(frame(.{}));
+            defer ui.close(clip);
+            const outer = ui.open(.{ .width = .{ .fixed = 90 }, .height = .{ .fixed = 60 }, .background = amber, .filter = &soft_shadow, .padding = .all(8) });
+            defer ui.close(outer);
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = red, .filter = &blur, .images = &.{ .mask = &.{fade} } }));
+        }
+        const clip = ui.open(frame(.{}));
+        defer ui.close(clip);
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 40 }, .background = ink, .filter = &blur, .transform = .rotation(.{ .x = 0, .y = 1, .z = 0.2 }, 0.5) }));
+    }
+
+    fn frame(radius: zui.geometry.Corners) style.Box {
+        return .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 56 }, .clip = true, .radius = radius, .background = .rgb(0xffffff) };
+    }
+};
+
 const Difference = struct { largest: u8 = 0, x: usize = 0, y: usize = 0, over: u32 = 0 };
 
 /// Draws `drawn` with both renderers, saves the pictures as `name`, and
@@ -237,6 +280,24 @@ test "drop shadows and groups inside groups match the software renderer's pictur
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/nested-vs-software.txt", .{build_options.images_dir});
     try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "filters whose elements a clip or the window's edge cuts match the software renderer's pictures to within two steps" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Cut, .{}, .{ .size = .{ .w = 360, .h = 100 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "cut-scale-{d}", .{scale}), 7, &report.writer);
+        failed = failed or difference.over != 0;
+    }
     if (failed) {
         std.debug.print("{s}", .{report.written()});
         return error.TestUnexpectedResult;

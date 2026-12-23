@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const attached_layers = @import("attached_layers.zig");
 const border_image = @import("border_image.zig");
 const contour = @import("contour.zig");
+const filter_reach = @import("filter_reach.zig");
 const geometry = @import("../geometry.zig");
 const layers = @import("layers.zig");
 const position = @import("../layout/position.zig");
@@ -178,21 +179,26 @@ pub const Painter = struct {
         // Three standard deviations, as a filter draws one.
         const reached = grown(filled, 3 * deviation);
         var group: u32 = undefined;
+        var filtered: u32 = undefined;
         if (deviation > 0) {
             const traces = &painter.target.contours.items[painter.index];
             const filter = try traces.blur(painter.gpa, deviation);
             const effects = &painter.target.effects;
             if (effects.items.len <= painter.index) try effects.appendNTimes(painter.gpa, .{}, painter.index + 1 - effects.items.len);
             const groups = &effects.items[painter.index].groups;
-            try groups.append(painter.gpa, .{ .box = reached, .radii = .{}, .filter = filter });
+            try groups.append(painter.gpa, .{ .box = reached, .radii = .{}, .filter = filter, .reach = 3 * deviation, .source = reached });
             group = @intCast(groups.items.len - 1);
             try painter.append(.group(group, reached, .open));
+            filtered = try filter_reach.open(painter.target, painter.gpa, painter.segment, reached, 3 * deviation);
         }
         const run = try painter.open(insets, offset, hole != null);
         const record: u32 = @intCast(painter.segment.records.items.len);
         try painter.append(.quad(.{ .rect = filled, .background = color }));
         painter.close(run);
-        if (deviation > 0) try painter.append(.group(group, reached, .close));
+        if (deviation > 0) {
+            filter_reach.close(painter.segment, filtered);
+            try painter.append(.group(group, reached, .close));
+        }
         return record;
     }
 

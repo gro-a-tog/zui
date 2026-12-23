@@ -45,6 +45,7 @@ const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
 const drawnRect = @import("../scene.zig").drawnRect;
+const filter_reach = @import("../scene/filter_reach.zig");
 const fitCorners = @import("../scene.zig").fitCorners;
 const fitRadii = @import("../scene.zig").fitRadii;
 const emitContext = @import("../scene.zig").emitContext;
@@ -328,8 +329,10 @@ const Kept = struct {
     is_drawn: bool = false,
     /// Whether the draw under way reached it.
     is_seen: bool = false,
-    /// Where it is in the window, in device pixels.
+    /// Where it shows in the window, in device pixels, and what its texture
+    /// holds.
     bounds: PixelRect,
+    held: filter_reach.Extent = .{},
     layer: effects.Layer,
     mask: effects.Layer,
     pixels: std.ArrayList(effects.Color) = .empty,
@@ -360,7 +363,6 @@ const Kept = struct {
 fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Allocator.Error!void {
     for (renderer.kept.items) |*kept| kept.is_seen = false;
     const items = scene.items.items;
-    const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
     // The groups open at each step of the walk, as indices into `kept`.
     var stack: [32]u32 = undefined;
     var hashers: [32]std.hash.Wyhash = undefined;
@@ -400,25 +402,25 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     };
                     const kept = &renderer.kept.items[found];
                     kept.is_seen = true;
-                    var placed = record.rect;
-                    placed.x += placement.offset.x;
-                    placed.y += placement.offset.y;
-                    const bounds = PixelRect.of(intersect(placed, placement.clip), scene.scale, renderer.size).intersect(whole);
+                    const group = &scene.effects.items[item.segment].groups.items[mark.index];
+                    const around: filter_reach.Extent = if (depth == 0) .ofWindow(renderer.size) else renderer.kept.items[stack[depth - 1]].held;
+                    const texture: filter_reach.Texture = .of(group, record.rect, placement, scene.scale, around);
+                    const bounds = texture.shown.inWindow(renderer.size);
                     stack[depth] = found;
                     hashers[depth] = .init(0);
                     hashers[depth].update(std.mem.asBytes(&record.rect));
                     hashers[depth].update(std.mem.asBytes(&scene.scale));
                     hashItem(&hashers[depth], item, generation, placement);
                     depth += 1;
-                    if (!std.meta.eql(kept.bounds, bounds)) {
+                    if (!std.meta.eql(kept.bounds, bounds) or !std.meta.eql(kept.held, texture.held)) {
                         if (renderer.is_kept) areas.add(kept.bounds);
                         kept.is_drawn = false;
                         kept.bounds = bounds;
+                        kept.held = texture.held;
                     }
-                    const group = &scene.effects.items[item.segment].groups.items[mark.index];
                     if (group.backdrop_filter.len != 0) {
                         const box: Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
-                        const reads = PixelRect.of(box, scene.scale, renderer.size).intersect(whole);
+                        const reads = PixelRect.of(box, scene.scale, renderer.size);
                         if (renderer.is_kept and (touches(areas, bounds) or touches(areas, reads))) {
                             areas.add(bounds);
                             areas.add(reads);
@@ -516,13 +518,13 @@ fn openGroup(
     const holds_backdrop = group.holdsBackdrop();
     if (group.backdrop_filter.len != 0 and !holds_backdrop) try renderer.drawBackdrop(group, through, scene.scale, scene.filters, null);
     const kept = &renderer.kept.items[kept_index];
-    const bounds = kept.bounds;
+    const held = kept.held;
     const was_kept = kept.is_drawn and !holds_backdrop;
     if (!was_kept) {
         renderer.groups_drawn += 1;
-        try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, bounds.w) * bounds.h);
+        try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, held.w) * held.h);
         @memset(kept.pixels.items, @splat(0));
-        kept.layer = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = kept.pixels.items };
+        kept.layer = .{ .x = held.x, .y = held.y, .width = held.w, .height = held.h, .pixels = kept.pixels.items };
         if (holds_backdrop) try renderer.drawBackdrop(group, through, scene.scale, scene.filters, &kept.layer);
     }
     try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = through, .curve = scene.curveOf(item.placement), .group = group, .was_kept = was_kept });
@@ -639,7 +641,7 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.
     };
     var it = renderer.pixelsInside(box, cut);
     while (it.next()) |pixel| {
-        const source = layer.sample(@intCast(pixel.x), @intCast(pixel.y));
+        const source = layer.sample(pixel.x, pixel.y);
         if (source[3] <= 0) continue;
         const below = renderer.pixelAtCanvas(pixel);
         renderer.storeAtCanvas(pixel, renderer.cutAt(pixel, below, effects.composite(mode, source, below)));
@@ -655,8 +657,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     const alpha = group.backdrop_alpha * placement.opacity;
     if (!(alpha > 0)) return;
     const box = effectBox(group.box, placement, scale);
-    const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
-    const area = PixelRect.of(.{ .x = box.min[0] / scale, .y = box.min[1] / scale, .w = (box.max[0] - box.min[0]) / scale, .h = (box.max[1] - box.min[1]) / scale }, scale, renderer.size).intersect(whole);
+    const area = filter_reach.Extent.of(.{ .x = box.min[0] / scale, .y = box.min[1] / scale, .w = (box.max[0] - box.min[0]) / scale, .h = (box.max[1] - box.min[1]) / scale }, scale).intersect(renderer.canvasExtent());
     if (area.isEmpty()) return;
     const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = group.radii });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
@@ -667,7 +668,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     const count = @as(usize, area.w) * area.h;
     try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, count + effects.scratchLength(group.backdrop_filter, filters, scale, area.w, area.h));
     const behind = renderer.scratch.items[0..count];
-    var layer: effects.Layer = .{ .x = @intCast(area.x), .y = @intCast(area.y), .width = area.w, .height = area.h, .pixels = behind };
+    var layer: effects.Layer = .{ .x = area.x, .y = area.y, .width = area.w, .height = area.h, .pixels = behind };
     for (0..area.h) |row| renderer.readRow(area, row, 0, behind[row * area.w ..][0..area.w]);
     try effects.filter(&layer, group.backdrop_filter, filters, .mirror, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
     // A path covers part of a pixel whose center its bounds leave out.
@@ -677,7 +678,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
         const inside = if (group.backdrop_path) |shape| effects.clipCoverage(shape, .{ .min = box.min, .max = box.max }, scale, pixel.center) else quad.coverageAt(pixel.center)[0];
         // A clip path cuts the texture that a target is after its filters.
         const clipped = if (target == null and group.clip_path != null) effects.clipCoverage(group.clip_path.?, .{ .min = box.min, .max = box.max }, scale, pixel.center) else 1;
-        renderer.storeBackdrop(target, pixel, layer.sample(@intCast(pixel.x), @intCast(pixel.y)), inside * clipped * alpha);
+        renderer.storeBackdrop(target, pixel, layer.sample(pixel.x, pixel.y), inside * clipped * alpha);
     }
 }
 
@@ -696,7 +697,7 @@ fn storeBackdrop(renderer: *Renderer, target: ?*effects.Layer, pixel: PixelItera
 /// before any row within its radius comes down onto the canvas inside the
 /// box's corners, so the canvas still holds what was behind where a row goes
 /// across, and each pixel gets the sum a plane gives it.
-fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: PixelRect, box: Box, quad: Quad, cut: Box, scale: f32, alpha: f32, target: ?*effects.Layer) Allocator.Error!void {
+fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: filter_reach.Extent, box: Box, quad: Quad, cut: Box, scale: f32, alpha: f32, target: ?*effects.Layer) Allocator.Error!void {
     const width: usize = area.w;
     const height: usize = area.h;
     const deviation = row_filter.deviation * scale;
@@ -708,13 +709,14 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: Pi
     var blurred: ?effects.Ring = if (deviation > 0) .init(renderer.scratch.items[0..ring_length], width, height, radius) else null;
     const it = renderer.pixelsInside(box, cut);
     // The area holds every pixel the box covers.
-    const columns = it.columns.intersect(.{ .start = area.x, .end = area.x + area.w });
-    const rows = it.rows.intersect(.{ .start = area.y, .end = area.y + area.h });
+    const columns = it.columns.intersect(.of(area.x, area.w));
+    const rows = it.rows.intersect(.of(area.y, area.h));
     if (columns.start == columns.end) return;
-    const first = columns.start - area.x;
-    const drawn = line[first .. columns.end - area.x];
-    for (rows.start..rows.end) |y| {
-        const row = y - area.y;
+    const first: usize = @intCast(columns.start - area.x);
+    const drawn = line[first..@intCast(columns.end - area.x)];
+    var y = rows.start;
+    while (y < rows.end) : (y += 1) {
+        const row: usize = @intCast(y - area.y);
         if (blurred) |*ring| {
             ring.skipTo(row -| radius);
             while (ring.next < @min(height, row + radius + 1)) {
@@ -728,7 +730,8 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: Pi
             effects.applyColors(row_filter.before, drawn);
         }
         effects.applyColors(row_filter.after, drawn);
-        for (drawn, columns.start..) |filtered, x| {
+        for (drawn, 0..) |filtered, column| {
+            const x = columns.start + @as(i32, @intCast(column));
             const pixel: PixelIterator.Pixel = .{ .x = x, .y = y, .center = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 } };
             renderer.storeBackdrop(target, pixel, filtered, quad.coverageAt(pixel.center)[0] * alpha);
         }
@@ -737,9 +740,9 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: Pi
 
 /// Reads into `colors` the premultiplied colors of the canvas along row
 /// `row` of `area`, from its column `start`.
-fn readRow(renderer: *const Renderer, area: PixelRect, row: usize, start: usize, colors: []effects.Color) void {
-    for (colors, area.x + start..) |*color, x| {
-        color.* = renderer.pixelAtCanvas(.{ .x = x, .y = area.y + row, .center = @splat(0) });
+fn readRow(renderer: *const Renderer, area: filter_reach.Extent, row: usize, start: usize, colors: []effects.Color) void {
+    for (colors, start..) |*color, column| {
+        color.* = renderer.pixelAtCanvas(.{ .x = area.x + @as(i32, @intCast(column)), .y = area.y + @as(i32, @intCast(row)), .center = @splat(0) });
     }
 }
 
@@ -757,20 +760,25 @@ fn resizeExact(comptime T: type, list: *std.ArrayList(T), gpa: Allocator, len: u
 /// The premultiplied color of a pixel of the window in the innermost open
 /// group's texture, or in the image when no group is open.
 fn pixelAtCanvas(renderer: *const Renderer, pixel: PixelIterator.Pixel) effects.Color {
-    if (renderer.canvas()) |layer| return layer.sample(@intCast(pixel.x), @intCast(pixel.y));
-    return unit(renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4].*);
+    if (renderer.canvas()) |layer| return layer.sample(pixel.x, pixel.y);
+    return unit(renderer.image[renderer.byteOf(pixel)..][0..4].*);
 }
 
 fn storeAtCanvas(renderer: *Renderer, pixel: PixelIterator.Pixel, color: effects.Color) void {
     if (renderer.canvas()) |layer| return storeAt(layer, pixel, color);
-    renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4].* = toBytes(color);
+    renderer.image[renderer.byteOf(pixel)..][0..4].* = toBytes(color);
+}
+
+/// Where the bytes of a pixel of the image start.
+fn byteOf(renderer: *const Renderer, pixel: PixelIterator.Pixel) usize {
+    return (@as(usize, @intCast(pixel.y)) * renderer.size[0] + @as(usize, @intCast(pixel.x))) * 4;
 }
 
 /// Stores the premultiplied `color` of a pixel of the window in `layer`,
 /// unless it is outside the layer.
 fn storeAt(layer: *effects.Layer, pixel: PixelIterator.Pixel, color: effects.Color) void {
-    const local_x = @as(i32, @intCast(pixel.x)) - layer.x;
-    const local_y = @as(i32, @intCast(pixel.y)) - layer.y;
+    const local_x = pixel.x - layer.x;
+    const local_y = pixel.y - layer.y;
     if (local_x < 0 or local_y < 0 or local_x >= layer.width or local_y >= layer.height) return;
     layer.pixels[@as(usize, @intCast(local_y)) * layer.width + @as(usize, @intCast(local_x))] = color;
 }
@@ -782,6 +790,13 @@ fn canvas(renderer: *const Renderer) ?*effects.Layer {
     const open = renderer.open_groups.getLastOrNull() orelse return null;
     const kept = &renderer.kept.items[open.kept];
     return if (open.is_masking) &kept.mask else &kept.layer;
+}
+
+/// The pixels that records draw into now: those of `canvas`, or the
+/// image's.
+fn canvasExtent(renderer: *const Renderer) filter_reach.Extent {
+    const layer = renderer.canvas() orelse return .ofWindow(renderer.size);
+    return .{ .x = layer.x, .y = layer.y, .w = layer.width, .h = layer.height };
 }
 
 /// Sets every pixel of `area` to `bytes`.
@@ -1325,7 +1340,7 @@ fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) 
         renderer.storeAtCanvas(pixel, over(cut, renderer.pixelAtCanvas(pixel)));
         return;
     }
-    const bytes = renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4];
+    const bytes = renderer.image[renderer.byteOf(pixel)..][0..4];
     bytes.* = toBytes(over(cut, unit(bytes.*)));
 }
 
@@ -1419,15 +1434,11 @@ const ClipCurve = struct {
 /// The pixels of the image whose centers are inside `box`, and that `clip`
 /// lets through. Inside an open group, only those of its texture.
 fn pixelsInside(renderer: *const Renderer, box: Box, clip: Box) PixelIterator {
-    const width, const height = renderer.size;
-    var columns = PixelRange.covered(box.min[0], box.max[0], width).intersect(.scissored(clip.min[0], clip.max[0], width));
-    var rows = PixelRange.covered(box.min[1], box.max[1], height).intersect(.scissored(clip.min[1], clip.max[1], height));
-    if (renderer.canvas()) |layer| {
-        const left: usize = @intCast(@max(layer.x, 0));
-        const top: usize = @intCast(@max(layer.y, 0));
-        columns = columns.intersect(.{ .start = left, .end = @max(left, @as(usize, @intCast(@max(layer.x + @as(i32, @intCast(layer.width)), 0)))) });
-        rows = rows.intersect(.{ .start = top, .end = @max(top, @as(usize, @intCast(@max(layer.y + @as(i32, @intCast(layer.height)), 0)))) });
-    }
+    const within = renderer.canvasExtent();
+    const across: PixelRange = .of(within.x, within.w);
+    const down: PixelRange = .of(within.y, within.h);
+    const columns = PixelRange.covered(box.min[0], box.max[0], across).intersect(.scissored(clip.min[0], clip.max[0], across));
+    const rows = PixelRange.covered(box.min[1], box.max[1], down).intersect(.scissored(clip.min[1], clip.max[1], down));
     return .{ .columns = columns, .rows = rows, .x = columns.start, .y = rows.start };
 }
 
@@ -1455,29 +1466,34 @@ const Box = struct {
 
 /// A run of pixels along one axis.
 const PixelRange = struct {
-    start: usize,
-    end: usize,
+    start: i32,
+    end: i32,
 
-    /// The pixels whose centers are at or past `low` and before `high`,
-    /// among the first `limit` pixels. A GPU fills a rectangle by this rule.
-    fn covered(low: f32, high: f32, limit: u32) PixelRange {
+    /// The `len` pixels from `start` on.
+    fn of(start: i32, len: u32) PixelRange {
+        return .{ .start = start, .end = start + @as(i32, @intCast(len)) };
+    }
+
+    /// The pixels of `within` whose centers are at or past `low` and before
+    /// `high`. A GPU fills a rectangle by this rule.
+    fn covered(low: f32, high: f32, within: PixelRange) PixelRange {
         // Pixel `i` has its center at `i + 0.5`.
-        return .between(@ceil(low - 0.5), @ceil(high - 0.5), limit);
+        return .between(@ceil(low - 0.5), @ceil(high - 0.5), within);
     }
 
-    /// The pixels between `low` and `high`, once each has moved to the
-    /// nearest boundary between two pixels, among the first `limit` pixels.
-    /// A scissor rectangle holds whole pixels, so a clip becomes one this
-    /// way.
-    fn scissored(low: f32, high: f32, limit: u32) PixelRange {
-        return .between(@round(low), @round(high), limit);
+    /// The pixels of `within` between `low` and `high`, once each has moved
+    /// to the nearest boundary between two pixels. A scissor rectangle holds
+    /// whole pixels, so a clip becomes one this way.
+    fn scissored(low: f32, high: f32, within: PixelRange) PixelRange {
+        return .between(@round(low), @round(high), within);
     }
 
-    /// The pixels from `start` up to `end`, among the first `limit` pixels.
-    fn between(start: f32, end: f32, limit: u32) PixelRange {
-        const last: f32 = @floatFromInt(limit);
-        const first_pixel: usize = @trunc(std.math.clamp(start, 0, last));
-        const end_pixel: usize = @trunc(std.math.clamp(end, 0, last));
+    /// The pixels of `within` from `start` up to `end`.
+    fn between(start: f32, end: f32, within: PixelRange) PixelRange {
+        const least: f32 = @floatFromInt(within.start);
+        const last: f32 = @floatFromInt(within.end);
+        const first_pixel: i32 = @trunc(std.math.clamp(start, least, last));
+        const end_pixel: i32 = @trunc(std.math.clamp(end, least, last));
         return .{ .start = first_pixel, .end = @max(first_pixel, end_pixel) };
     }
 
@@ -1492,12 +1508,12 @@ const PixelRange = struct {
 const PixelIterator = struct {
     columns: PixelRange,
     rows: PixelRange,
-    x: usize,
-    y: usize,
+    x: i32,
+    y: i32,
 
     const Pixel = struct {
-        x: usize,
-        y: usize,
+        x: i32,
+        y: i32,
         /// The middle of the pixel, in device pixels.
         center: Vec2,
     };

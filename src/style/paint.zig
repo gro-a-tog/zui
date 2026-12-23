@@ -836,6 +836,15 @@ pub const Filter = union(enum) {
         return total;
     }
 
+    /// Whether `filters` may draw past what they filter.
+    pub fn spreads(filters: []const Filter) bool {
+        for (filters) |filter| switch (filter) {
+            .blur, .drop_shadow, .url => return true,
+            else => {},
+        };
+        return false;
+    }
+
     /// Whether each `url` of `filters` names an element of `elements`, so
     /// that the list draws.
     pub fn resolves(filters: []const Filter, elements: []const FilterElement) bool {

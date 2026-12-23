@@ -1449,8 +1449,7 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
 /// home, and returns where the copies are.
 fn appendCurveChain(renderer: *Renderer, drawn: *const scene.Scene, curve: u32, stop: u32, group: Effects.Draw) Allocator.Error!Snapshot.Cuts {
     const vectors = &renderer.plane_vectors;
-    const shift_x: f32 = @floatFromInt(@as(i64, group.home.x) - group.rect.x);
-    const shift_y: f32 = @floatFromInt(@as(i64, group.home.y) - group.rect.y);
+    const shift_x, const shift_y = Effects.shiftOf(group);
     const first: u32 = @intCast(vectors.items.len);
     var at = curve;
     while (at != stop and at != scene.Curve.none) : (at = drawn.curves.items[at].parent) {
@@ -1499,7 +1498,7 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     const gpa = renderer.gpa;
     if (drawn.spatial.items.len == 0) renderer.plane_vectors.clearRetainingCapacity();
     const shapes_base: u32 = @intCast(renderer.plane_vectors.items.len);
-    try Effects.plan(gpa, &frame.plan, drawn, renderer.target.size(), shapes_base);
+    try Effects.plan(gpa, &frame.plan, drawn, renderer.target.size(), renderer.effects.largest, shapes_base);
     const plan = &frame.plan;
     if (plan.draws.items.len == 0) return renderer.noteNoGroup();
     renderer.effects.idle_draws = 0;
@@ -1609,8 +1608,7 @@ fn placeGroupContexts(renderer: *Renderer, frame: *Frame) Allocator.Error!void {
     for (plan.runs.items) |*run| {
         if (run.part != .context and run.part != .mask_context) continue;
         const group = plan.draws.items[run.owner];
-        const shift_x: f32 = @floatFromInt(@as(i64, group.home.x) - group.rect.x);
-        const shift_y: f32 = @floatFromInt(@as(i64, group.home.y) - group.rect.y);
+        const shift_x, const shift_y = Effects.shiftOf(group);
         const first: u32 = @intCast(snapshot.runs.items.len);
         const found = for (snapshot.contexts.items) |context| {
             if (context.item == run.item and context.record == run.first) break context;
@@ -2489,7 +2487,7 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
             for (frame.drawing.rects()) |rect| {
                 const inside = rect.intersect(group.rect);
                 if (inside.isEmpty()) continue;
-                const patch: vk.Area = .{ .x = inside.x - group.rect.x + group.home.x, .y = inside.y - group.rect.y + group.home.y, .w = inside.w, .h = inside.h };
+                const patch = areaOf(Effects.shifted(.{ .x = @intCast(inside.x), .y = @intCast(inside.y), .w = inside.w, .h = inside.h }, group));
                 try renderer.recordGroupRecords(commands, frame, drawn, index, size, area, patch);
                 for (steps[group.first_step..group.end_step]) |step| {
                     if (meetArea(areaOf(step.rect), patch)) |cut| renderer.recordLayerPass(commands, frame, drawn, step, .{}, cut);
@@ -2576,7 +2574,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
     const group = frame.plan.draws.items[index];
     const home = group.home;
     const region = patch orelse areaOf(home);
-    const shift: [2]i64 = .{ @as(i64, home.x) - group.rect.x, @as(i64, home.y) - group.rect.y };
+    const shift = Effects.shiftOf(group);
     // The layer being drawn into, and whether the mask's home is clear.
     var drawing: ?Effects.Layer = group.records;
     var is_mask_clear = false;
@@ -2630,14 +2628,9 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         }
         const item = drawn.items.items[run.item];
         const placement = drawn.placements.items[item.placement];
-        const cut = scissor(placement.clip, drawn.scale, size) orelse continue;
-        const moved_x = @as(i64, cut.x) + shift[0];
-        const moved_y = @as(i64, cut.y) + shift[1];
-        if (moved_x + cut.w <= 0 or moved_y + cut.h <= 0) continue;
-        const left: u32 = @intCast(@max(moved_x, 0));
-        const top: u32 = @intCast(@max(moved_y, 0));
-        const moved: vk.Area = .{ .x = left, .y = top, .w = @intCast(moved_x + cut.w - left), .h = @intCast(moved_y + cut.h - top) };
-        const shown = meetArea(moved, region) orelse continue;
+        const cut = scene.filter_reach.Extent.scissored(placement.clip, drawn.scale).intersect(group.texture.held);
+        if (cut.isEmpty()) continue;
+        const shown = meetArea(areaOf(Effects.shifted(cut, group)), region) orelse continue;
         commands.setScissor(shown);
         // Each layer is as large as the plan reached in it, and the
         // vertex stage measures it by the viewport.
@@ -2656,8 +2649,8 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             Video.record(renderer.video.pipeline, commands, &frame.video, run.first, .{
                 .size = layer_size,
                 .offset = .{
-                    .x = placement.offset.x + @as(f32, @floatFromInt(shift[0])) / drawn.scale,
-                    .y = placement.offset.y + @as(f32, @floatFromInt(shift[1])) / drawn.scale,
+                    .x = placement.offset.x + shift[0] / drawn.scale,
+                    .y = placement.offset.y + shift[1] / drawn.scale,
                 },
                 .scale = drawn.scale,
                 .opacity = placement.opacity,
@@ -2674,8 +2667,8 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         const constants: PushConstants = .{
             .viewport = viewport,
             .offset = .{
-                .x = placement.offset.x + @as(f32, @floatFromInt(shift[0])) / drawn.scale,
-                .y = placement.offset.y + @as(f32, @floatFromInt(shift[1])) / drawn.scale,
+                .x = placement.offset.x + shift[0] / drawn.scale,
+                .y = placement.offset.y + shift[1] / drawn.scale,
             },
             .scale = drawn.scale,
             .opacity = placement.opacity,

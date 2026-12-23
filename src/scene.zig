@@ -18,6 +18,7 @@ const contour = @import("scene/contour.zig");
 const contoured = @import("scene/contoured.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
+pub const filter_reach = @import("scene/filter_reach.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
@@ -513,6 +514,29 @@ pub const Record = extern struct {
 
     /// The `padding` of a curve record whose run stands in the window.
     const window_flag = 2;
+
+    /// The `padding` of a curve record that cuts nothing.
+    const filter_flag = 3;
+
+    /// The record that starts the run of what a group draws whose filter
+    /// reaches `reach` past what it reads, for an element with the border
+    /// box `box`. It takes the place of a curve record, and what the run
+    /// holds draws as far past the clip around it.
+    pub fn filterRun(box: Rect, reach: f32) Record {
+        const bits: u32 = @bitCast(reach);
+        var record: Record = .quad(.{ .rect = box });
+        record.a = .{ @truncate(bits), @truncate(bits >> 16), 0, 0 };
+        record.padding = filter_flag;
+        record.end_color = curve_mark;
+        return record;
+    }
+
+    /// How far past the clip around it the run draws that the curve record
+    /// starts, or null for a run that a curve cuts.
+    fn filterReach(record: Record) ?f32 {
+        if (record.padding != filter_flag) return null;
+        return @bitCast(@as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16));
+    }
 
     /// Whether the run that the curve record starts stands in the window.
     fn isInWindow(record: Record) bool {
@@ -1361,6 +1385,8 @@ pub const PixelRect = struct {
 pub const Damage = struct {
     rects_buffer: [capacity]PixelRect = undefined,
     rects_len: u8 = 0,
+    /// Whether an `add` found nothing to add, since whoever set it to false.
+    passed_over: bool = false,
 
     /// The most rectangles it keeps. A renderer draws the scene once for
     /// each, and a compositor composites each.
@@ -1400,7 +1426,10 @@ pub const Damage = struct {
     /// more than `capacity`, the nearest two merge, which are the two whose
     /// merged rectangle holds the fewest pixels that neither held.
     pub fn add(damage: *Damage, rect: PixelRect) void {
-        if (damage.holds(rect)) return;
+        if (damage.holds(rect)) {
+            damage.passed_over = true;
+            return;
+        }
         var next = rect;
         while (true) {
             next = damage.absorb(next);
@@ -1515,6 +1544,11 @@ pub const Group = struct {
     backdrop_alpha: f32 = 1,
     /// Whether the records of a mask follow those of its element.
     has_mask: bool = false,
+    /// How far its filter reaches past what it reads, for a group whose
+    /// records are in a run that `filter_reach.open` opened, and what the filter
+    /// draws before the clip path and the mask cut it.
+    reach: f32 = 0,
+    source: Rect = .{},
     /// What the group draws but for its 3D contexts, whose boxes the sort
     /// adds to the rectangle of its open record, or null for a group that
     /// can hold none, such as one of an element's layers.
@@ -2593,6 +2627,7 @@ fn paintStacked(
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
+            if (curves and !is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, out, out_index, found);
             open_groups += 1;
         };
         if (curves and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
@@ -2980,6 +3015,8 @@ const StackedGroup = struct {
     /// Whether a plane holds it, so that its records are in the view's plane
     /// segment.
     is_held: bool = false,
+    /// The run of what a filter of its element spreads, or `Tape.Clip.none`.
+    run: u32 = Tape.Clip.none,
 
     /// Whether the group's stacking context ends before `step`: a step
     /// that paints an element outside the group's element, opens a run for
@@ -3007,6 +3044,7 @@ const StackedGroup = struct {
 
     /// Closes the group and returns a rectangle that holds what it draws.
     fn close(stacked: StackedGroup, scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!Rect {
+        if (stacked.run != Tape.Clip.none) filter_reach.close(segment, stacked.run);
         if (stacked.decor != Tape.Decor.none) return closeGroup(scene, gpa, system, tape, segment, index, !stacked.is_held, &tape.decors.items[stacked.decor]);
         const open, const bounds = boundsOfGroup(tape, segment, stacked.group, stacked.node);
         try segment.records.append(gpa, .group(stacked.group, tape.nodes.items(.rect)[stacked.node], .close));
@@ -3060,6 +3098,20 @@ fn isOnOpaque(tape: *const Tape, node: u32, context: u32) bool {
         if (decor.opacity >= 1 and (layers_below.len == 0 or layers_below[layers_below.len - 1].clip == .border_box)) return true;
     }
     return false;
+}
+
+/// Opens the run of `filter_reach.open` for the group that decor `decor` of `tape`
+/// just opened in `segment`, segment `index`, and returns it, or
+/// `Tape.Clip.none` when the filter of its element spreads nothing.
+fn openFilterRun(scene: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, decor: u32) Allocator.Error!u32 {
+    const opened = &tape.decors.items[decor];
+    if (opened.effect.filter.len == 0) return Tape.Clip.none;
+    const reach = style.Filter.reachOf(opened.effect.filter, scene.filters);
+    if (!(reach > 0)) return Tape.Clip.none;
+    scene.effects.items[index].groups.items[opened.group].reach = reach;
+    const run = try filter_reach.open(scene, gpa, segment, tape.nodes.items(.rect)[opened.node], reach);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
+    return run;
 }
 
 /// Opens a group of no effect in segment `index`, for a stacking context
@@ -4736,6 +4788,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const effect = decor.effect;
     const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
+    scene.effects.items[index].groups.items[group].source = bounds;
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
     // A clip path paints nothing outside its shape, nor does a mask outside
     // the border box unless a layer of it paints past it.
@@ -6626,9 +6679,17 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
         var inner_curve = curve;
         var is_in_window = false;
         if (extras.curves and hasCurve(segment, next_clip)) {
-            inner_curve = appendCurve(scene, index, segment.records.items[run.first], offset, curve);
+            const record = segment.records.items[run.first];
             inner_first += 1;
-            is_in_window = segment.records.items[run.first].isInWindow();
+            if (record.filterReach()) |reach| {
+                composeFilterRun(has_damage, extras, scene, index, next_clip, offset, filter_reach.grown(clip, reach), opacity, is_cut_damaged);
+                first = run.end;
+                child = run.end_child;
+                next_clip = run.end_clip;
+                continue;
+            }
+            inner_curve = appendCurve(scene, index, record, offset, curve);
+            is_in_window = record.isInWindow();
         }
         composeSpan(has_damage, extras, scene, index, .{
             .first = inner_first,
@@ -6646,6 +6707,30 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
     if (is_visible and span.end > first) {
         scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = span.end - first, .placement = placement });
     }
+}
+
+/// Composes run `run` of segment `index`, which `filter_reach.open` opened, inside
+/// `clip`, which reaches past the clip around it. The curves around the run
+/// cut what its group composites, and none of them what the group draws. A
+/// change inside that damaged no pixel may still show through the group's
+/// filter, so it damages all that the group shows.
+fn composeFilterRun(comptime has_damage: bool, comptime extras: Extras, scene: *Scene, index: u32, run: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage)) void {
+    const segment = &scene.segments.items[index];
+    const opened = segment.clips.items[run];
+    const passed_over = scene.damage.passed_over;
+    if (has_damage) scene.damage.passed_over = false;
+    composeSpan(has_damage, extras, scene, index, .{
+        .first = opened.first + 1,
+        .end = opened.end,
+        .first_child = opened.first_child,
+        .end_child = opened.end_child,
+        .first_clip = run + 1,
+        .end_clip = opened.end_clip,
+    }, offset, clip, opacity, opened.end > opened.first + 1 and clip.w > 0 and clip.h > 0, is_damaged, if (extras.curves) Curve.none else {});
+    if (!has_damage) return;
+    // The record before the run opens the group, and holds what it shows.
+    if (scene.damage.passed_over) scene.damageRect(placeRecord(scene, index, opened.first - 1, segment.records.items[opened.first - 1].rect));
+    if (passed_over) scene.damage.passed_over = true;
 }
 
 /// The most records of a painted segment that damage names one by one.
@@ -6822,7 +6907,41 @@ fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
         enterRun(scene, index, at, &offset, &clip);
         at += 1;
     }
-    return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+    const shown = intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+    return if (scene.extras.curves) throughFilters(scene, index, record, shown) else shown;
+}
+
+/// Where record `record` of segment `index`, which shows at `shown` in the
+/// innermost run around it, shows once the filters of the groups around it
+/// spread it and what is around each group clips it.
+noinline fn throughFilters(scene: *const Scene, index: u32, record: u32, shown: Rect) Rect {
+    const segment = &scene.segments.items[index];
+    const drawn = scene.drawn.items[index];
+    var offset = drawn.placement.offset;
+    var clip = drawn.placement.clip;
+    var around: [max_stacked_groups]struct { clip: Rect, reach: f32 } = undefined;
+    var depth: usize = 0;
+    var at: u32 = 0;
+    const clips = segment.clips.items;
+    while (at < clips.len) {
+        const run = clips[at];
+        if (record < run.first or record >= run.end) {
+            at = run.end_clip;
+            continue;
+        }
+        if (depth < around.len and hasCurve(segment, at)) if (segment.records.items[run.first].filterReach()) |reach| {
+            around[depth] = .{ .clip = clip, .reach = reach };
+            depth += 1;
+        };
+        enterRun(scene, index, at, &offset, &clip);
+        at += 1;
+    }
+    var rect = shown;
+    while (depth != 0) {
+        depth -= 1;
+        rect = intersect(around[depth].clip, filter_reach.grown(rect, around[depth].reach));
+    }
+    return rect;
 }
 
 /// Moves `offset` and cuts `clip` as run `run` of segment `index` moves and
@@ -6838,7 +6957,9 @@ fn enterRun(scene: *const Scene, index: u32, run: u32, offset: *Point, clip: *Re
     clip.* = intersect(clip.*, .{ .x = offset.x + entered.rect.x, .y = offset.y + entered.rect.y, .w = entered.rect.w, .h = entered.rect.h });
     offset.* = .{ .x = offset.x + entered.origin.x, .y = offset.y + entered.origin.y };
     if (!scene.extras.curves or !hasCurve(&scene.segments.items[index], run)) return;
-    if (scene.segments.items[index].records.items[entered.first].isInWindow()) offset.* = .{};
+    const record = scene.segments.items[index].records.items[entered.first];
+    if (record.isInWindow()) offset.* = .{};
+    if (record.filterReach()) |reach| clip.* = filter_reach.grown(clip.*, reach);
 }
 
 /// Where the run of clip `run_index` of segment `index` showed when
@@ -6860,7 +6981,8 @@ pub fn shownClip(scene: *const Scene, index: u32, run_index: u32) Rect {
         outer += 1;
     }
     const rect = clips[run_index].rect;
-    return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+    const shown = intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+    return if (scene.extras.curves) throughFilters(scene, index, clips[run_index].first, shown) else shown;
 }
 
 /// The part of `a` that is inside `b`, which is empty where they do not
@@ -8475,6 +8597,7 @@ test {
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
     _ = @import("scene/text_decoration_motion_test.zig");
+    _ = @import("scene/filter_reach_test.zig");
     _ = @import("scene/round_clip_test.zig");
     _ = @import("scene/round_clip_repaint_test.zig");
 }

@@ -2104,8 +2104,9 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `markRoundClip` for a tape that paints an element in the steps of
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
-/// to something else, which takes runs of its own, or with one that blends
-/// or isolates, whose stacking context draws into a texture.
+/// to something else or a filter that spreads, which takes runs of its own,
+/// or with one that blends or isolates, whose stacking context draws into a
+/// texture.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;
