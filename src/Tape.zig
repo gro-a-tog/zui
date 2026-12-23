@@ -1878,9 +1878,12 @@ pub const LayoutScratch = struct {
     /// or null where it is the space's width. Kept here, not in `layout.Space`,
     /// which every view's layout fills.
     padding_basis: ?f32 = null,
-    /// Written by layout: whether a flex or a grid container of the last
-    /// layout has items that their `order` moves, which paint follows too.
+    /// Written by layout: whether an element of the last layout has an
+    /// `order`, which paint follows too.
     is_ordered: bool = false,
+    /// Whether an element of the tape ever had a negative margin above or below,
+    /// for which `position.isLayered` looks only on a tape that has had one.
+    may_overlap: bool = false,
     /// Written by paint: whether a clip of the tape rounded its padding edge,
     /// which from then on paints and hit tests the tape in the order of its
     /// stacking contexts, as `markRoundClip` says.
@@ -1998,6 +2001,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural) scratch.has_natural_width = true;
     }
+    if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;

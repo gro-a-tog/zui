@@ -423,6 +423,16 @@ fn isBlockContainer(tape: *const Tape, n: u32) bool {
     return rareLayoutOf(tape, n).display.isBlockContainer() and !isGrid(tape, n);
 }
 
+/// Whether what is inside element `n` paints with the blocks around it and
+/// not whole: `n` lays out blocks, or is a table, a group of rows or a row,
+/// whose parts paint in step 4 of CSS 2.2 Appendix E.
+fn holdsBlocks(tape: *const Tape, n: u32) bool {
+    return switch (rareLayoutOf(tape, n).display) {
+        .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row => true,
+        else => isBlockContainer(tape, n),
+    };
+}
+
 /// The nearest element around `n` that makes a box, past those whose
 /// `display` is `contents`.
 fn boxParent(tape: *const Tape, n: u32) u32 {
@@ -1877,9 +1887,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const len = nodes.len;
     if (scratch.records.items.len == 0) try forgetLayout(scratch, tape);
     scratch.steps.clearRetainingCapacity();
-    const has_floats = hasFloat(tape);
-    const has_order = hasOrder(tape);
-    scratch.is_planned = (has_floats or has_order or scratch.proxies.items.len != 0) and scratch.records.items.len == 0;
+    const is_layered = isLayered(tape);
+    const has_order = isOrdered(tape);
+    scratch.is_planned = (is_layered or has_order or scratch.proxies.items.len != 0) and scratch.records.items.len == 0;
     scratch.lifts.clearRetainingCapacity();
     try scratch.proxy_rank.resize(gpa, scratch.proxies.items.len);
     @memset(scratch.proxy_rank.items, none);
@@ -2004,7 +2014,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats, .has_order = has_order, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_order = has_order, .root_members = root_members };
     try planner.context(0, 1);
     // What the view hands to the view around it, each in a segment of its
     // own, in declaration order, which the view around it orders. A
@@ -2094,22 +2104,10 @@ fn lessOrderedStacked(sorting: OrderedStacked, a: u32, b: u32) bool {
     return sorting.sequence[left.node] < sorting.sequence[right.node];
 }
 
-/// Whether some element of `tape` declares an `order`, which paint then
-/// follows for the items of flex and grid containers by `plan`. A tape
-/// that positions an element lays out in parts, each of which the flag of
-/// its layout scratch holds alone, so its records are read.
-fn hasOrder(tape: *const Tape) bool {
-    const scratch = tape.positionScratch() orelse return isOrdered(tape);
-    if (scratch.records.items.len == 0) return isOrdered(tape);
-    for (tape.rare_layouts.items) |flexbox| {
-        if (flexbox.order != 0) return true;
-    }
-    return false;
-}
-
-/// Whether the last layout of `tape` found a flex or a grid container
-/// whose `order` moves its items. A tape with no rare layout record has none,
-/// and its layout leaves the flag as it was.
+/// Whether the last layout of `tape` found an element with an `order`, which
+/// paint then follows for the items of flex and grid containers by `plan`. A
+/// tape with no rare layout record has none, and its layout leaves the flag
+/// as it was.
 pub fn isOrdered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return tape.rare_layouts.items.len != 0 and scratch.is_ordered;
@@ -2161,8 +2159,8 @@ fn numberSubtree(scratch: *Scratch, tape: *const Tape, n: u32, next: *u32) Alloc
 const Planner = struct {
     scratch: *Scratch,
     tape: *const Tape,
-    /// Whether some element of the tape declares a float.
-    has_floats: bool,
+    /// Whether the elements in flow paint in layers, as `isLayered` says.
+    is_layered: bool,
     /// Whether some element of the tape declares an `order`.
     has_order: bool,
     /// The next element's place in paint order.
@@ -2298,7 +2296,7 @@ const Planner = struct {
     /// step 4. A float inside a box that clips paints at the end of that
     /// box's run, inside its clip.
     fn flow(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
-        if (planner.has_floats) return planner.flowAroundFloats(n, alpha);
+        if (planner.is_layered) return planner.flowInLayers(n, alpha);
         if (planner.has_order) return planner.flowOrdered(n, alpha);
         const scratch = planner.scratch;
         const ends = planner.tape.nodes.items(.end);
@@ -2326,7 +2324,7 @@ const Planner = struct {
         }
     }
 
-    /// `flow` for a tape with an `order` and no float: the children of each
+    /// `flow` for a tape with an `order` and no layers: the children of each
     /// element in order-modified document order, which puts the items of a
     /// flex or a grid container in the order their `order` gives
     /// (css-flexbox-1 section 5.4), each with its clip around the elements
@@ -2347,13 +2345,14 @@ const Planner = struct {
         scratch.children.shrinkRetainingCapacity(mark);
     }
 
-    /// `flow` for a tape with a float, in the order of CSS 2.2 Appendix E:
-    /// inside a block container, the backgrounds of its blocks in flow (step 4),
-    /// then its floats, each as though it made a stacking context (step 5), then
-    /// the content of its lines (step 7). Flex, grid and table items and atomic
-    /// inlines paint whole, as css-flexbox-1 §5.4 paints a flex item, and a box
-    /// that clips paints whole in step 4, with its floats at the end of its run.
-    fn flowAroundFloats(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+    /// `flow` in the order of CSS 2.2 Appendix E: inside a block container or
+    /// a table, the backgrounds of its blocks in flow and of the parts of its
+    /// tables (step 4), then its floats, each as though it made a stacking
+    /// context (step 5), then the content of its lines (step 7). Flex and grid
+    /// items and atomic inlines paint whole, as css-flexbox-1 §5.4 paints a flex
+    /// item, and a box that clips paints whole in step 4, with its floats at the
+    /// end of its run.
+    fn flowInLayers(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const scratch = planner.scratch;
         const mark = scratch.floats.items.len;
@@ -2367,7 +2366,7 @@ const Planner = struct {
             scratch.floats.shrinkRetainingCapacity(mark);
             return planner.inlineContent(n, alpha);
         }
-        if (!isBlockContainer(tape, n)) return planner.items(n, alpha);
+        if (!holdsBlocks(tape, n)) return planner.items(n, alpha);
         try planner.blockBackgrounds(n, alpha);
         // The floats this walk set aside, each of which may set aside more
         // and paint them before it returns.
@@ -2391,7 +2390,7 @@ const Planner = struct {
         try planner.own(c, alpha);
         const clips = planner.scratch.clip_of.items[c] != none;
         if (clips) try planner.step(.open, c);
-        try planner.flowAroundFloats(c, alpha);
+        try planner.flowInLayers(c, alpha);
         if (clips) try planner.step(.close, 0);
     }
 
@@ -2408,9 +2407,9 @@ const Planner = struct {
         scratch.children.shrinkRetainingCapacity(mark);
     }
 
-    /// Step 4 inside block container `n`: the backgrounds of its blocks in
-    /// flow and of those inside them, in tree order, which sets the floats
-    /// among them aside, and those among the runs of its paragraphs.
+    /// Step 4 inside block container or table `n`: the backgrounds of its
+    /// blocks in flow and of those inside them, in tree order, which sets the
+    /// floats among them aside, and those among the runs of its paragraphs.
     fn blockBackgrounds(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const scratch = planner.scratch;
@@ -2432,7 +2431,7 @@ const Planner = struct {
             try planner.own(c, alpha);
             if (isParagraphBox(tape, c)) {
                 try planner.paragraphFloats(c);
-            } else if (isBlockContainer(tape, c) or rareLayoutOf(tape, c).display == .contents) {
+            } else if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) {
                 try planner.blockBackgrounds(c, alpha);
             }
         }
@@ -2444,18 +2443,19 @@ const Planner = struct {
         const ends = planner.tape.nodes.items(.end);
         var i = n + 1;
         while (i < ends[n]) {
-            if (!planner.isSkipped(i) and inline_layout.floatOf(planner.tape, i) != .none) {
+            const is_floating = inline_layout.floatOf(planner.tape, i) != .none;
+            if (planner.isSkipped(i)) {
+                i = ends[i];
+            } else if (is_floating) {
                 try scratch.floats.append(scratch.gpa, i);
                 i = ends[i];
-                continue;
-            }
-            i += 1;
+            } else i += 1;
         }
     }
 
-    /// Step 7 inside block container `n`: the content of the lines of its
-    /// paragraphs, its texts and the views it mounts, and the items of the
-    /// flex, grid and table containers among its blocks, in tree order.
+    /// Step 7 inside block container or table `n`: the content of the lines
+    /// of its paragraphs, its texts and the views it mounts, and the items of
+    /// the flex and grid containers among its blocks, in tree order.
     fn blockForeground(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const nodes = tape.nodes.slice();
@@ -2470,10 +2470,10 @@ const Planner = struct {
                 // Step 4 painted it whole.
             } else if (isParagraphBox(tape, c)) {
                 try planner.inlineContent(c, alpha);
-            } else if (isBlockContainer(tape, c) or rareLayoutOf(tape, c).display == .contents) {
+            } else if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) {
                 try planner.blockForeground(c, alpha);
             } else {
-                try planner.flowAroundFloats(c, alpha);
+                try planner.flowInLayers(c, alpha);
             }
         }
     }
@@ -2529,16 +2529,71 @@ fn isParagraphBox(tape: *const Tape, n: u32) bool {
     return tape.texts.items[nodes.items(.payload)[n + 1]].max_lines == Tape.paragraph_lines;
 }
 
-/// Whether some element of `tape` declares a float, which paint then orders
-/// by `plan`. A tape that no layout found a float in has no scratch for
-/// floats, and pays one test.
-pub fn hasFloat(tape: *const Tape) bool {
+/// Whether paint takes the elements in flow of `tape` in the layers of CSS
+/// 2.2 Appendix E, by `plan`: an element floats, a negative margin pulls a
+/// block, or a paragraph reaches out of its box. A tape with no rare layout
+/// record has no block container, and pays two tests.
+pub fn isLayered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    if (scratch.floats == null) return false;
-    for (tape.rare_layouts.items) |flexbox| {
+    if (tape.rare_layouts.items.len == 0) return false;
+    if ((scratch.floats != null or scratch.may_overlap) and hasMovedBlock(tape)) return true;
+    return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
+}
+
+/// Whether an element of `tape` floats, or a block has a negative margin
+/// above or below.
+noinline fn hasMovedBlock(tape: *const Tape) bool {
+    for (tape.rare_layouts.items) |*flexbox| {
         if (flexbox.float != .none) return true;
+        if (flexbox.node != 0 and isPulled(tape, flexbox)) return true;
     }
     return false;
+}
+
+/// Whether a negative margin pulls the element of `flexbox` over the block
+/// above it, or the block below over it.
+fn isPulled(tape: *const Tape, flexbox: *const Tape.RareLayout) bool {
+    const lengths = lengthsOf(tape, flexbox);
+    if (!flexbox.margin.mayOverlap() and lengths.margin.top >= 0 and lengths.margin.bottom >= 0) return false;
+    const parent = boxParent(tape, flexbox.node);
+    if (!isBlockContainer(tape, parent)) return false;
+    const padding = tape.nodes.items(.layout)[parent].padding;
+    const width = tape.nodes.items(.rect)[parent].w - padding.left - padding.right;
+    return usedMargin(flexbox.margin.top, lengths.margin.top, width) < 0 or usedMargin(flexbox.margin.bottom, lengths.margin.bottom, width) < 0;
+}
+
+/// A margin in logical pixels in a containing block `width` wide, where a
+/// percent adds `offset`, and `auto` is zero.
+fn usedMargin(margin: style.Length, offset: f32, width: f32) f32 {
+    return switch (margin) {
+        .fixed => |length| length,
+        .percent => |fraction| fraction * width + offset,
+        .auto, .min_content, .max_content, .fit_content => 0,
+    };
+}
+
+/// Whether a paragraph of `tape` among blocks shows something past its box:
+/// a font taller than its lines, the padding of an inline box, or lines that
+/// `text-box-trim` cuts or that its height leaves out.
+noinline fn hasWideParagraph(tape: *const Tape) bool {
+    const declared = tape.declaredParagraphs();
+    const kept = tape.paragraphScratch().?.kept.items;
+    for (declared[0..@min(declared.len, kept.len)], kept[0..@min(declared.len, kept.len)]) |paragraph, *found| {
+        if (!isWide(tape, paragraph.node, found) or paragraph.node == 0) continue;
+        if (isBlockContainer(tape, boxParent(tape, paragraph.node))) return true;
+    }
+    return false;
+}
+
+fn isWide(tape: *const Tape, n: u32, kept: *const inline_layout.Kept) bool {
+    if (!kept.lines.trim.isNone()) return true;
+    for (kept.shaped.boxes.items) |box| {
+        if (box.line_height < box.ascent + box.descent or box.padding.top != 0 or box.padding.bottom != 0) return true;
+    }
+    const padding = tape.nodes.items(.layout)[n].padding;
+    const height = (tape.nodes.items(.rect)[n].h - padding.top - padding.bottom) * kept.shaped.scale;
+    // The box is on whole device pixels, and its lines need not be.
+    return kept.lines.size.h > height + 1;
 }
 
 /// Whether element `n` of `tape` floats: it declares a float, and its
@@ -3664,6 +3719,58 @@ test "a float paints above the backgrounds of the blocks in flow after it, and t
     try testing.expectEqual(.float, state.clicked.?);
 }
 
+/// A line with an atomic inline, in a cell with a background or in a block,
+/// and after it a block that a negative margin pulls over the line.
+const Pulled = struct {
+    pub const Props = struct { is_in_table: bool = false, pull: f32 = -20 };
+
+    pub fn render(_: *Pulled, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        {
+            const table = ui.open(.{ .display = if (props.is_in_table) .table else .block });
+            defer ui.close(table);
+            const row = ui.open(.{ .display = if (props.is_in_table) .table_row else .block });
+            defer ui.close(row);
+            const cell = ui.open(.{ .display = if (props.is_in_table) .table_cell else .block, .background = gray });
+            defer ui.close(cell);
+            const line = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(line);
+            ui.styleText(.{ .size = 0, .line_height = 0 });
+            declare(ui, sized(40, 20, blue, .{ .display = .inline_block, .clickable = true }));
+        }
+        declare(ui, sized(30, 20, green, .{ .display = .block, .margin = .{ .top = fixed(props.pull) }, .clickable = true }));
+    }
+};
+
+test "a block that a negative margin pulls over a line paints its background under the line's content, and over the parts of a table (CSS 2.2 Appendix E, steps 4 and 7)" {
+    for ([_]bool{ false, true }) |is_in_table| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Pulled, .{ .is_in_table = is_in_table }, small);
+        defer window.deinit();
+        try window.frame();
+        try expectDrawn(&window, &.{
+            .{ gray, .{ .w = if (is_in_table) 40 else 100, .h = 20 } },
+            .{ green, .{ .w = 30, .h = 20 } },
+            .{ blue, .{ .w = 40, .h = 20 } },
+        });
+        const tape = window.core.tapeOf(0);
+        const target = hit.find(&window.core, .{ .x = 10, .y = 10 }, .pointer).?;
+        try testing.expectEqual(blue, tape.nodes.items(.paint)[tape.targets.items[target.target].node].background);
+    }
+}
+
+test "a tape whose boxes no negative margin moves paints in declaration order" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pulled, .{ .pull = 0 }, small);
+    defer window.deinit();
+    try window.frame();
+    try testing.expect(!isLayered(window.core.tapeOf(0)));
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 100, .h = 20 } },
+        .{ blue, .{ .w = 40, .h = 20 } },
+        .{ green, .{ .y = 20, .w = 30, .h = 20 } },
+    });
+}
+
 /// Two scroll containers 100 high whose rows end at 60, each with an
 /// absolute box 150 down inside a wrapper in flow. The first is positioned,
 /// so it is that box's containing block, and the second is not.
@@ -3791,6 +3898,30 @@ test "flex and grid items paint and take the pointer in the order their `order` 
         const over_blue = hit.find(&window.core, .{ .x = 45, .y = 10 }, .pointer).?;
         try testing.expectEqual(1, tape.targets.items[over_blue.target].node);
     }
+}
+
+/// A row on a line, whose items stand over one another and go by `order`.
+const OrderedOnLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OrderedOnLine, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        const line = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(line);
+        ui.styleText(.{ .size = 0, .line_height = 0 });
+        const row = ui.open(.{ .display = .inline_flex, .direction = .row });
+        defer ui.close(row);
+        declare(ui, sized(30, 20, red, .{ .order = 1, .margin = .{ .left = fixed(-30) } }));
+        declare(ui, sized(30, 20, green, .{}));
+    }
+};
+
+test "the items of a flex container on a line paint in the order their `order` gives (css-flexbox-1 5.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, OrderedOnLine, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{ .{ green, .{ .w = 30, .h = 20 } }, .{ red, .{ .w = 30, .h = 20 } } });
 }
 
 /// The anchor of `Anchored`, with two boxes anchored to it that declare

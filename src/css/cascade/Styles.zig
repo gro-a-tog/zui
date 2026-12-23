@@ -2000,6 +2000,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
+    if (styles.rules.may_overlap) if (tape.layout_scratch) |scratch| {
+        scratch.may_overlap = true;
+    };
     if (writes_shadows) change = change.max(text_shadows.finish(tape));
     tape.spacings = core.groups.spacings;
     try view.groups.resize(gpa, nodes.len);

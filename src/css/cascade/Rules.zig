@@ -127,6 +127,12 @@ has_rare_cascade: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
 /// asks for one, which `Style.settleBox` computes.
 has_legacy_box: bool = false,
+/// Whether a declaration sets `top`, `right`, `bottom` or `left` to
+/// `inherit`, so that a static element keeps its own for its children.
+inherits_inset: bool = false,
+/// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
+/// which `Tape.LayoutScratch.may_overlap` tells paint of.
+may_overlap: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -748,6 +754,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_font_metrics = measuresFonts(rules);
     rules.has_calc_size = mayWriteCalcSize(rules);
     rules.has_legacy_box = hasLegacyBox(rules);
+    rules.may_overlap = mayOverlap(rules);
+    rules.inherits_inset = inheritsInset(rules);
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_legacy_box;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
@@ -1155,6 +1163,33 @@ fn hasLegacyBox(rules: *const Rules) bool {
     for (rules.values) |value| switch (value) {
         .display => |display| if (display == .webkit_box or display == .webkit_inline_box) return true,
         .line_clamp => |clamp| if (clamp) |found| if (found.is_legacy) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Whether a `margin-top` or a `margin-bottom` of `rules` is negative, or
+/// waits for the element.
+fn mayOverlap(rules: *const Rules) bool {
+    if (!rules.sets.contains(.margin_top) and !rules.sets.contains(.margin_bottom)) return false;
+    for (rules.applications) |application| {
+        if (application.property != .margin_top and application.property != .margin_bottom) continue;
+        if (application.value & (contextual_value | scaled_value) != 0) return true;
+        switch (rules.values[application.value]) {
+            .mixed => |mixed| if (mixed.length.isNegative() or mixed.offset < 0) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Whether an inset of `rules` is `inherit`.
+fn inheritsInset(rules: *const Rules) bool {
+    for (rules.applications) |application| switch (application.property) {
+        .inset_top, .inset_right, .inset_bottom, .inset_left => {
+            if (application.value & (contextual_value | scaled_value) != 0) continue;
+            if (rules.values[application.value] == .inherit) return true;
+        },
         else => {},
     };
     return false;

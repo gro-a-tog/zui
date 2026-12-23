@@ -1828,7 +1828,7 @@ fn isHiding(tape: *const Tape) bool {
 fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
-    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape) or position.isOrdered(tape);
+    return scratch.block.hidden.items.len != 0 or position.isLayered(tape) or position.isOrdered(tape);
 }
 
 /// `paint` for a tape that `isReordered` takes out of the walk that `paint`
@@ -1842,7 +1842,7 @@ noinline fn paintReordered(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    if (position.hasFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.isLayered(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
 }
 
@@ -2086,7 +2086,7 @@ inline fn paintPositionedTape(
     const tabled = try prepareTables(tape, scene.scale);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
     if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(false, false, scene, gpa, system, frame, tape, index, segments);
-    if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.isLayered(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     dropHands(scene, index);

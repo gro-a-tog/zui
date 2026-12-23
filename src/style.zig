@@ -415,6 +415,14 @@ pub const Length = union(enum) {
             .fixed, .percent => |value| value == 0,
         };
     }
+
+    /// Whether it is a length under zero, fixed or percent.
+    pub inline fn isNegative(length: Length) bool {
+        return switch (length) {
+            .auto, .min_content, .max_content, .fit_content => false,
+            .fixed, .percent => |value| value < 0,
+        };
+    }
 };
 
 /// A length of a field whose own type holds a length or a percentage, and
@@ -553,6 +561,12 @@ pub const Margin = struct {
     /// Whether every side is zero.
     pub inline fn isZero(margin: Margin) bool {
         return margin.top.isZero() and margin.right.isZero() and margin.bottom.isZero() and margin.left.isZero();
+    }
+
+    /// Whether the top or the bottom is negative, which puts the box over
+    /// what is above it, or what is below over the box.
+    pub inline fn mayOverlap(margin: Margin) bool {
+        return margin.top.isNegative() or margin.bottom.isNegative();
     }
 };
 

@@ -329,6 +329,11 @@ pub const Placement = struct {
     fn offsets(p: *const Placement) geometry.Edges {
         return .{ .top = p.inset_top.offset, .right = p.inset_right.offset, .bottom = p.inset_bottom.offset, .left = p.inset_left.offset };
     }
+
+    /// Whether an inset is not `auto`.
+    fn hasInset(p: *const Placement) bool {
+        return p.inset_top.length != .auto or p.inset_right.length != .auto or p.inset_bottom.length != .auto or p.inset_left.length != .auto;
+    }
 };
 
 /// What a table, a part of one or a caption reads, as the fields of
@@ -2626,7 +2631,10 @@ pub fn nextRecords(
         .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
         .z_index = placement.z_index,
     };
-    if (declared_records.position != null or placement.position != .static or placement.z_index != null) result.position = try Records.copyOne(arena, placed);
+    // The insets of a static element do nothing but wait for a child whose
+    // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
+    const is_inherited = rules.inherits_inset and placement.hasInset();
+    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) result.position = try Records.copyOne(arena, placed);
 
     // Only an element that its body opened as a paragraph has lines to put
     // in place, and the body keeps the paragraph's record. Such an element

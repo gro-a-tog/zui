@@ -296,8 +296,8 @@ inline fn runWith(
     return runAs(false, false, .none, Error, tape, space, context, leafSize);
 }
 
-/// `run` for a tape that positions an element, once it forgets the texts its
-/// last layout cut around floats.
+/// `run` for a tape that positions an element, once it forgets what its
+/// last layout noted.
 fn runPositioned(
     comptime Error: type,
     tape: *Tape,
@@ -305,16 +305,18 @@ fn runPositioned(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    forgetAroundTexts(tape);
+    forgetLast(tape);
     try prepareCorners(Error, tape, context);
     return css_position.run(Error, tape, space, context, leafSize);
 }
 
-/// Forgets the texts that the last layout of `tape` cut around floats, as a
-/// layout of the whole tape starts, so that the parts it lays out note
-/// them again and paint finds none that no float stands beside any more.
-fn forgetAroundTexts(tape: *Tape) void {
-    if (tape.layout_scratch.?.floats) |floats| floats.forgetTexts();
+/// Forgets what the last layout of `tape` noted for paint, as a layout of
+/// the whole tape starts, so that the parts it lays out note it again: the
+/// texts it cut around floats, and whether an element has an `order`.
+fn forgetLast(tape: *Tape) void {
+    const scratch = tape.layout_scratch.?;
+    scratch.is_ordered = false;
+    if (scratch.floats) |floats| floats.forgetTexts();
 }
 
 /// `run` for a tape with a flexbox or a grid. An element whose `display`
@@ -330,7 +332,7 @@ noinline fn runScratch(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    if (is_whole) forgetAroundTexts(tape);
+    if (is_whole) forgetLast(tape);
     if (hasBoxless(tape.rare_layouts.items)) {
         try prepareCorners(Error, tape, context);
         return runBoxes(Error, tape, space, context, leafSize);
@@ -374,7 +376,7 @@ fn runAs(
             has_share = has_share or flexbox.has_padding_share;
             has_contain = has_contain or flexbox.contain != Tape.RareLayout.Contain.none;
         }
-        scratch.is_ordered = has_order;
+        scratch.is_ordered = scratch.is_ordered or has_order;
         scratch.has_padding_share = has_share;
         scratch.has_content_limit = false;
         scratch.has_ratio = false;
@@ -2721,6 +2723,11 @@ fn Pass(
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
             axis.position(root).* = before;
+            if (pass.scratch.has_content_limit) {
+                @branchHint(.unlikely);
+                axis.extent(root).* = try pass.clampContent(axis, 0, bound, null, extent);
+                return;
+            }
             axis.extent(root).* = columns.clampLimits(axis, flexbox, extra, bound, extent);
         }
 
@@ -4444,7 +4451,7 @@ fn runParagraphs(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    if (positioned) forgetAroundTexts(tape);
+    if (positioned) forgetLast(tape);
     try prepareCorners(Error, tape, context);
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;

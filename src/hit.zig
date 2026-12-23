@@ -362,7 +362,7 @@ fn isRoundOnly(tape: *const Tape) bool {
     if (!tape.hasRoundClip()) return false;
     const scratch = tape.positionScratch().?;
     return scratch.records.items.len == 0 and scratch.proxies.items.len == 0 and scratch.lifts.items.len == 0 and
-        !position.hasFloat(tape) and !position.isOrdered(tape);
+        !position.isLayered(tape) and !position.isOrdered(tape);
 }
 
 /// `findStacked` among the elements of view `index` that paint in what it
