@@ -64,6 +64,9 @@ pub const Options = struct {
     scale: f32 = 1,
     /// Whether the first column is the rightmost.
     is_right_to_left: bool = false,
+    /// Whether a column of a percent makes the largest width of the table
+    /// what that percent takes.
+    is_widened: bool = true,
 };
 
 pub const ColumnGroup = struct {
@@ -695,9 +698,30 @@ pub const Table = struct {
             min += column.min;
             max += column.max;
         }
+        if (table.options.is_widened) max = @max(max, table.percentMax());
         const spacing = table.gapsAcross();
         table.min = min + spacing;
         table.max = max + spacing;
+    }
+
+    /// The width in which each percent column has its largest width in its
+    /// fraction, and the other columns theirs in what is left, up to a
+    /// width no container has (css-tables-3 §computing-the-table-width), as
+    /// WebKit's `AutoTableLayout::computeIntrinsicLogicalWidths` finds it.
+    fn percentMax(table: *const Table) f32 {
+        const least = 1.0 / 12800.0;
+        var left: f32 = 1;
+        var width: f32 = 0;
+        var others: f32 = 0;
+        for (table.columns.items) |column| switch (column.declared) {
+            .percent => |fraction| {
+                const part = @min(fraction, left);
+                width = @max(width, column.max / @max(part, least));
+                left -= part;
+            },
+            .auto, .fixed => others += column.max,
+        };
+        return @min(@max(width, others / @max(left, least)), 1e6);
     }
 
     fn groupWidth(table: *const Table, group: u32) Width {
@@ -2459,6 +2483,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: u32, i
     // A table CSS makes inherits from the element around it.
     const heir = if (n != none) n else source.tape.?.nodes.items(.parent)[inside.at];
     if (source.tape) |tape| options.is_right_to_left = tape.isRightToLeft(heir);
+    options.is_widened = isWidened(source, n);
     options.is_collapsed = scratch.handed.items[heir].border_collapse == .collapse;
     options.spacing = scratch.handed.items[heir].border_spacing;
     table.reset(options);
@@ -2554,6 +2579,25 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: u32, i
         }
     }
     if (table.options.is_collapsed) try table.collapse(gpa);
+}
+
+/// Whether the percents of the columns of table `n` make it wider: not in a
+/// cell, a flex container or a grid, whose sizes would take the infinite
+/// width of a column of the whole table from it, as Blink's
+/// `TableNode::AllowColumnPercentages` has it.
+fn isWidened(source: Source, n: u32) bool {
+    const tape = source.tape orelse return true;
+    if (n == none) return true;
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) {
+        at = parents[at];
+        switch (source.displayOf(at)) {
+            .table_cell, .flex, .inline_flex => return false,
+            else => {},
+        }
+    }
+    return true;
 }
 
 /// The width that column or group of columns `n` declares, within the limits
@@ -3655,6 +3699,31 @@ test "a table takes border-collapse and border-spacing from the element around i
     try expectRect(driver, .named("b"), .{ .x = 18, .y = 4, .w = 10, .h = 10 });
     try expectRect(driver, .named("c"), .{ .x = 5, .y = 23, .w = 10, .h = 10 });
     try expectRect(driver, .named("d"), .{ .x = 1, .y = 39, .w = 10, .h = 10 });
+}
+
+test "a percent column makes a table as wide as it needs, but no table in a cell (css-tables-3 §computing-the-table-width)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const cells: []const Node = comptime &.{
+        .{ .box = .{ .display = .table_cell, .width = .{ .percent = 0.25 } }, .inside = &.{blockOf("quarter", 20, 5)} },
+        .{ .box = cell_box, .inside = &.{blockOf("rest", 30, 5)} },
+    };
+    const driver = try harness.openWindow(Boxes(&.{
+        rowOf(.{ .id = .named("wide"), .display = .table }, cells),
+        rowOf(.{ .display = .table }, &.{.{ .box = .{ .id = .named("around"), .display = .table_cell }, .inside = &.{rowOf(.{ .display = .table }, &.{
+            .{ .box = .{ .display = .table_cell, .width = .{ .percent = 0.25 } }, .inside = &.{blockOf("inner", 20, 5)} },
+        })} }}),
+    }), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("wide"), .{ .w = 80, .h = 5 });
+    try expectRect(driver, .named("around"), .{ .y = 5, .w = 20, .h = 5 });
+}
+
+test "a percent height that scrolls asks no height of its row (css-tables-3 §computing-the-table-height)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const list: Node = comptime .{ .box = .{ .id = .named("list"), .display = .block, .width = .{ .fixed = 20 }, .height = .{ .percent = 1 }, .clip = true, .scroll = .vertical }, .inside = &.{blockOf("long", 10, 200)} };
+    const driver = try harness.openWindow(Boxes(&.{rowOf(.{ .display = .table, .height = .{ .fixed = 50 } }, &.{.{ .box = cell_box, .inside = &.{list} }})}), .{}, .{ .size = .{ .w = 300, .h = 300 } });
+    try expectRect(driver, .named("list"), .{ .w = 20, .h = 50 });
 }
 
 test "of two borders that tie, the one nearer the first column wins (CSS 2.2 §17.6.2.1)" {

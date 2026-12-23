@@ -1663,9 +1663,23 @@ fn Pass(
             }
             const height = if (definite) |known|
                 @max(layout.height.percent * known + columns.lengthsOf(flexbox).height, 0) + extra
+            else if (pass.tables != null and flexbox.context == .scroll_container and pass.isInDeclaredCell(c))
+                extra
             else
                 try pass.automaticHeight(c);
             return columns.clampLimits(.vertical, flexbox, extra, definite, height);
+        }
+
+        /// Whether `c` is a child of a cell that has a height or is in a table
+        /// that has one, where a scroll container whose height is a percent
+        /// asks its row for none, as it takes the height that the rows get
+        /// (css-tables-3 §computing-the-table-height).
+        noinline fn isInDeclaredCell(pass: Self, c: usize) bool {
+            const tables = pass.tables.?;
+            const cell = tables.placeOf(pass.scratch.parents[c]);
+            if (cell.role != .cell) return false;
+            const table = &tables.tables.items[cell.table];
+            return table.cells.items[cell.index].height != null or pass.columns.layout[table.node].height != .fit;
         }
 
         /// The height of the content box of block container `n` that its
@@ -3767,11 +3781,15 @@ fn Pass(
             }
             for (table.cells.items) |*cell| {
                 const c = cell.node;
+                // A `calc()` whose length is negative takes nothing from
+                // the content where its percentage counts as none.
+                const insets = pass.columns.layout[c].padding;
+                const lacking = @min(insets.left, 0) + @min(insets.right, 0);
                 // A maximum bounds the least too, as css-sizing-3
                 // §intrinsic-contribution has it, down to the cell's padding.
                 const largest = @max(cell.max_width, cell.used.left + cell.used.right);
-                const least = @max(@min(try pass.minContent(c), largest), cell.min_width);
-                const most = @min(try pass.contentOf(.horizontal, c), largest);
+                const least = @max(@min(try pass.minContent(c) - lacking, largest), cell.min_width);
+                const most = @min(try pass.contentOf(.horizontal, c) - lacking, largest);
                 cell.min = least;
                 switch (cell.width) {
                     .fixed => |width| cell.max = @max(least, width),

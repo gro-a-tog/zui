@@ -2230,7 +2230,7 @@ noinline fn paintSubstituteDecor(
         images.border = null;
         bare.effect.images = &images;
     }
-    if (substitute.part == .column or (substitute.is_collapsed and substitute.part != .table)) {
+    if (substitute.part == .column or (substitute.is_collapsed and substitute.part == .row)) {
         bare.shadow = null;
         bare.effect.more_shadows_len = 0;
     }
