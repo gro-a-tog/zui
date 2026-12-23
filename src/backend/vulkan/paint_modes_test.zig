@@ -214,7 +214,7 @@ const blend_sheet =
 ;
 
 const mixed_sheet =
-    \\.hue, .saturation, .color, .luminosity { width: 180px; height: 64px; background-image: linear-gradient(to right, #ff0000, #ffff00, #00ff80), linear-gradient(to right, #1020ff, #30ffd0, #802000) }
+    \\.hue, .saturation, .color, .luminosity { width: 180px; height: 64px; background-image: linear-gradient(to right, #ff0000, #ffff00, #00ff80), linear-gradient(to right, #1020ff, #30ffd0, #20c010) }
     \\.hue { background-blend-mode: hue } .saturation { background-blend-mode: saturation }
     \\.color { background-blend-mode: color } .luminosity { background-blend-mode: luminosity }
 ;

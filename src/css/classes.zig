@@ -5083,10 +5083,7 @@ const Values = struct {
     /// A length or a percentage, as `style.Distance` holds one: a
     /// percentage is a share of what the property measures against.
     fn lengthPercentage(v: *Values) ?style.Distance {
-        _ = v.next() orelse return null;
-        const numeric = v.numericOf(.length_percentage, null) orelse return null;
-        if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
-        return .pixels(@floatCast(numeric.value));
+        return v.mixedDistance();
     }
 
     /// A `text-indent`: a length or a percentage, with `hanging` and
@@ -7471,7 +7468,7 @@ const Values = struct {
     /// comma, with its percentage as a fraction in `share`.
     fn distanceArgument(v: *Values, index: usize, share: *f32) ?f32 {
         if (index > 0 and !v.isDelim(',')) return null;
-        const distance = v.lengthPercentage() orelse return null;
+        const distance = v.mixedDistance() orelse return null;
         share.* = distance.percent;
         return distance.px;
     }
@@ -8691,7 +8688,7 @@ test "transform composes its functions into the box's matrix" {
         \\.cube { transform: matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1) }
         \\.axis { transform: rotate3d(0, 0, 2, 0.25turn) skewX(45deg) scaleY(50%) }
         \\.none { transform: none }
-        \\.percent { transform: scale(2) translateX(50%) rotate(90deg) translate(10px, -100%) }
+        \\.percent { transform: scale(2) translateX(50%) rotate(90deg) translate(10px, calc(5px - 100%)) }
         \\.bad { transform: rotate(10px) }
     );
     const Mat4 = space.Mat4;
@@ -8712,7 +8709,7 @@ test "transform composes its functions into the box's matrix" {
     try std.testing.expectEqual(@as(?Mat4, null), app.class("none").box.transform.?);
     // A percentage of a translation is of the box's size.
     const percent = app.classes[6].longhands.sized_transform.?;
-    const turned = Mat4.scaling(.{ .x = 2, .y = 2, .z = 1 }).times(.translation(.{ .x = 40, .y = 0, .z = 0 })).times(.rotationZ(90 * radians)).times(.translation(.{ .x = 10, .y = -30, .z = 0 }));
+    const turned = Mat4.scaling(.{ .x = 2, .y = 2, .z = 1 }).times(.translation(.{ .x = 40, .y = 0, .z = 0 })).times(.rotationZ(90 * radians)).times(.translation(.{ .x = 10, .y = -25, .z = 0 }));
     try expectMatrix(turned, percent.matrix(.{ .w = 80, .h = 30 }));
     try expectReasons(app, &.{ .context, .value });
 }

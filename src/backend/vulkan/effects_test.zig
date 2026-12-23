@@ -203,11 +203,11 @@ test "effect groups match the software renderer's pictures to within two steps, 
     defer report.deinit();
     var failed = false;
     for ([_]f32{ 1, 2 }) |scale| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, Effects, .{}, .{ .size = .{ .w = 400, .h = 200 }, .scale = scale, .background = .rgb(0xffffff) });
+        var window: zui.testing.Window = try .init(gpa, testing.io, Effects, .{}, .{ .size = .{ .w = 460, .h = 200 }, .scale = scale, .background = .rgb(0xffffff) });
         defer window.deinit();
         try window.frame();
         var name_buffer: [32]u8 = undefined;
-        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), 9, &report.writer);
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), 10, &report.writer);
         failed = failed or difference.over != 0;
     }
     const cwd = std.Io.Dir.cwd();
