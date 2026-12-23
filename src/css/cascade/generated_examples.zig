@@ -90,6 +90,21 @@ test "an element that no rule may give a box has none, and its tape is as long a
     try testing.expectEqual(5, window.core.views.items(.tape)[Core.root].nodes.len);
 }
 
+test "a rule that sets no `content` for every box, as a reset does, gives no element one" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("plain"), .classes = examples.classes(&.{"plain"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("empty"), .classes = examples.classes(&.{"empty"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\*, ::before, ::after { box-sizing: border-box }
+        \\.empty::after { content: "" }
+    );
+    defer window.deinit();
+    try testing.expectEqual([2]?u32{ null, null }, boxesOf(&window, .named("plain")));
+    try testing.expectEqual(null, boxesOf(&window, .named("empty"))[0]);
+    try testing.expect(boxesOf(&window, .named("empty"))[1] != null);
+}
+
 test "`none` and `normal` make no box, and neither does `display: none` (css-content-3 §2, css-display-3 §2.5)" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("off"), .classes = examples.classes(&.{ "mark", "off" }) } },
