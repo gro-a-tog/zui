@@ -307,6 +307,8 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
             const found = scratch.roleOf(around).container;
             if (found != none) {
                 scratch.roles.items[record.lengths].spanned = found;
+                // No float of the columns above it is beside it.
+                record.clear = .both;
                 break;
             }
             if (around.display == .contents) continue;
