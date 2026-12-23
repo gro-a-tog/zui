@@ -975,9 +975,8 @@ const Walk = struct {
     fn isMonolithic(walk: *const Walk, n: u32) bool {
         if (walk.layouts[n].scroll != .none) return true;
         const record = walk.recordOf(n) orelse return walk.hasPicture(n);
-        if (record.contain == .size) return true;
-        if (record.display.isAtomicInline()) return true;
-        return css_columns.isScrollContainer(walk.tape, record) or walk.hasPicture(n);
+        if (record.contain.size == .size or record.context == .scroll_container) return true;
+        return record.display.isAtomicInline() or walk.hasPicture(n);
     }
 
     fn isGrid(walk: *const Walk, n: u32) bool {
@@ -3506,6 +3505,34 @@ test "a forced break before a box that spans the columns breaks the column aroun
         &.{ .{ 0, 0, 50, 10 }, .{ 50, 0, 50, 10 } },
         &.{.{ 100, 0, 100, 10 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.block(.{}, &two, &.{ .high(20), wide })}));
+}
+
+/// A box that spans two columns between margins, over a box 20 high.
+const TrimmedSpan = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TrimmedSpan, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 } });
+        defer ui.close(page);
+        const columns = ui.open(.{ .classes = comptime &.{.fromName("trims")}, .display = .block, .lengths = &two });
+        ui.close(ui.open(.{ .display = .block, .margin = .all(10), .height = .{ .fixed = 30 }, .lengths = &spanning }));
+        ui.close(columns);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 } }));
+    }
+};
+
+test "margin-trim cuts the margins of a box that spans the columns at the edges of their container, css-box-4 §margin-trim" {
+    for ([_][]const u8{ "", ".trims { margin-trim: block-start }", ".trims { margin-trim: block-end }", ".trims { margin-trim: block }" }, [_][2]f32{ .{ 10, 50 }, .{ 0, 40 }, .{ 10, 40 }, .{ 0, 30 } }) |sheet, tops| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(TrimmedSpan, .{}, .{ .size = .{ .w = 400, .h = 200 }, .sheet = sheet });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const rects = tape.nodes.items(.rect);
+        try testing.expectEqual(tops, [2]f32{ rects[2].y, rects[3].y });
+        // The records say again what the sheet declares.
+        for (tape.rare_layouts.items) |record| if (record.node == 2) try testing.expectEqual(style.Length{ .fixed = 10 }, record.margin.top);
+    }
 }
 
 test "a box under one that spans the columns stands in the first column though no room is left, css-multicol-1 §6" {

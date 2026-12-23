@@ -32,11 +32,12 @@ pub const Visibility = enum(u2) {
 };
 
 /// Whether `tape` hides an element: one of its records of `Tape.Inherited`
-/// declares a visibility other than `visible`. A tape that declares none has
+/// declares a visibility other than `visible` or skips its contents. A tape that declares none has
 /// no list of transforms, or one with no such record.
 pub fn hasHidden(tape: *const Tape) bool {
     if (tape.transforms == null) return false;
     for (tape.inherited.items) |record| {
+        if (record.skips_contents) return true;
         const visibility = record.visibility orelse continue;
         if (!visibility.isShown()) return true;
     }
@@ -75,26 +76,31 @@ pub fn visibilityOf(tape: *const Tape, node: u32) Visibility {
 }
 
 /// The visibility of element `node` of `tape`, from the nearest element at
-/// or above it that declares one, or `inherited` when none does.
+/// or above it that declares one, or `inherited` when none does. An element
+/// inside one that skips its contents is hidden whatever it declares.
 pub fn visibilityUnder(tape: *const Tape, node: u32, inherited: Visibility) Visibility {
     if (tape.transforms == null or tape.inherited.items.len == 0) return inherited;
     const parents = tape.nodes.items(.parent);
+    var declared: ?Visibility = null;
     var at = node;
     while (true) : (at = parents[at]) {
-        if (declaredBy(tape, at)) |visibility| return visibility;
-        if (parents[at] == at) return inherited;
+        if (recordOf(tape, at)) |record| {
+            if (record.skips_contents and at != node) return .hidden;
+            declared = declared orelse record.visibility;
+        }
+        if (parents[at] == at) return declared orelse inherited;
     }
 }
 
-/// The visibility that element `node` of `tape` declares, or null.
-fn declaredBy(tape: *const Tape, node: u32) ?Visibility {
+/// What element `node` of `tape` hands down, or null.
+fn recordOf(tape: *const Tape, node: u32) ?*const Tape.Inherited {
     const records = tape.inherited.items;
     const index = std.sort.binarySearch(Tape.Inherited, records, node, struct {
         fn order(key: u32, record: Tape.Inherited) std.math.Order {
             return std.math.order(key, record.node);
         }
     }.order) orelse return null;
-    return records[index].visibility;
+    return &records[index];
 }
 
 /// The visibility that the first element of view `index` inherits from the
@@ -426,6 +432,8 @@ fn findHidden(scratch: *Scratch, gpa: Allocator, tape: *const Tape, inherited: V
     const ends = tape.nodes.items(.end);
     const records = tape.inherited.items;
     var record: usize = 0;
+    // One past the last element inside those that skip their contents.
+    var skipped: u32 = 0;
     for (0..ends.len) |i| {
         const n: u32 = @intCast(i);
         while (scratch.stack.items.len != 0 and scratch.stack.items[scratch.stack.items.len - 1].end <= n) scratch.stack.items.len -= 1;
@@ -434,7 +442,8 @@ fn findHidden(scratch: *Scratch, gpa: Allocator, tape: *const Tape, inherited: V
             if (records[record].visibility) |visibility| try scratch.stack.append(gpa, .{ .end = ends[n], .visibility = visibility });
         }
         const visibility: Visibility = if (scratch.stack.items.len != 0) scratch.stack.items[scratch.stack.items.len - 1].visibility else inherited;
-        if (!visibility.isShown()) try scratch.hidden.append(gpa, n);
+        if (!visibility.isShown() or n < skipped) try scratch.hidden.append(gpa, n);
+        if (record < records.len and records[record].node == n and records[record].skips_contents) skipped = @max(skipped, ends[n]);
     }
 }
 

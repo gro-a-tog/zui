@@ -103,43 +103,99 @@ const Clippers = struct {
     }
 };
 
-/// Whether an element that is broken cuts element `n`, which then shows in
-/// each column inside the fragment there alone (css-break-3 §5).
+/// Whether an element that is broken cuts element `n`, or one that does so
+/// at another edge than its padding edge. `n` then shows in each column
+/// inside the fragment there alone (css-break-3 §5).
 fn hasBrokenClip(tape: *const Tape, columns: *const css_columns.Scratch, n: u32) bool {
-    if (tape.clips.items.len == 0 or columns.cut.broken.items.len == 0 or columns.cut.places.items[n].flow == css_columns.none) return false;
+    if (tape.clips.items.len == 0 or columns.cut.places.items[n].flow == css_columns.none) return false;
     var clippers: Clippers = .{ .tape = tape, .at = n };
-    while (clippers.next()) |around| if (columns.cut.fragmentsOf(around).len != 0) return true;
+    while (clippers.next()) |around| {
+        if (columns.cut.fragmentsOf(around).len != 0) return true;
+        const clip = &tape.clips.items[tape.clipOf(around).?];
+        if (clip.edge != Tape.Clip.Edge{} and columns.cut.places.items[around].flow != css_columns.none) return true;
+    }
     return false;
 }
 
 /// What the elements around `n` that are broken let it show in column `k`.
 fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32) Rect {
-    const looks = tape.nodes.items(.paint);
     var band: Rect = .{ .x = -far, .y = -far, .w = 2 * far, .h = 2 * far };
     var flow = columns.cut.places.items[n].flow;
     var column = k;
     var clippers: Clippers = .{ .tape = tape, .at = n };
     while (clippers.next()) |around| {
-        const fragments = columns.cut.fragmentsOf(around);
-        if (fragments.len == 0) continue;
+        const clip = &tape.clips.items[tape.clipOf(around).?];
+        const place = columns.cut.places.items[around];
+        const rect = tape.nodes.items(.rect)[around];
+        const whole: Fragment = .{ .node = around, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = rect.h, .is_first = true, .is_last = true };
+        var fragments: []const Fragment = columns.cut.fragmentsOf(around);
+        if (fragments.len == 0) {
+            if (clip.edge == Tape.Clip.Edge{} or place.flow == css_columns.none) continue;
+            fragments = (&whole)[0..1];
+        }
         while (flow != fragments[0].flow and flow != css_columns.none) {
             const container = &columns.all()[flow];
             column = container.rows.items[container.columns.items[column].row].outer;
             flow = columns.cut.places.items[container.node].flow;
         }
         if (flow == css_columns.none) return band;
-        const widths = looks[around].border_widths;
-        const is_clone = isCloned(tape, around);
-        for (fragments) |fragment| {
-            if (fragment.column != column) continue;
-            const top = if (fragment.is_first or is_clone) widths.top else 0;
-            const bottom = if (fragment.is_last or is_clone) widths.bottom else 0;
-            const rect = fragment.rect;
-            band = scene.intersect(band, .{ .x = rect.x + widths.left, .y = rect.y + top, .w = @max(rect.w - widths.left - widths.right, 0), .h = @max(rect.h - top - bottom, 0) });
-            break;
-        } else return .{};
+        const cut = cutOf(tape, clip, &columns.all()[flow], fragments, column) orelse return .{};
+        band = scene.intersect(band, cut);
     }
     return band;
+}
+
+/// A rectangle around what `clip` lets show in each column where its element
+/// is broken, or null where that is whole.
+pub fn hullOfClip(tape: *const Tape, clip: *const Tape.Clip) ?Rect {
+    const columns = tape.columnScratch() orelse return null;
+    const fragments = columns.cut.fragmentsOf(clip.node);
+    if (fragments.len == 0) return null;
+    const container = &columns.all()[fragments[0].flow];
+    // What an edge that is open lets out goes on in the columns after it.
+    const last: usize = if (clip.edge.is_open_down) container.columns.items.len - 1 else fragments[fragments.len - 1].column;
+    var result: ?Rect = null;
+    for (fragments[0].column..last + 1) |k| {
+        const cut = cutOf(tape, clip, container, fragments, @intCast(k)) orelse continue;
+        result = if (result) |found| scene.hull(found, cut) else cut;
+    }
+    return result orelse .{};
+}
+
+/// What `clip`, whose element has `fragments` in the columns of `container`,
+/// lets show in column `k` of them, or null for nothing.
+fn cutOf(tape: *const Tape, clip: *const Tape.Clip, container: *const css_columns.Container, fragments: []const Fragment, k: u32) ?Rect {
+    if (clip.edge.kind == .nothing) return null;
+    const box = tape.nodes.items(.rect)[clip.node];
+    const shape: scene.ClipShape = .of(tape, clip);
+    // How far inside its border edges it cuts.
+    const left = shape.rect.x + shape.widths.left - box.x;
+    const top = shape.rect.y + shape.widths.top - box.y;
+    const right = box.x + box.w - (shape.rect.x + shape.rect.w - shape.widths.right);
+    const bottom = box.y + box.h - (shape.rect.y + shape.rect.h - shape.widths.bottom);
+    const is_clone = isCloned(tape, clip.node);
+    var result: Rect = for (fragments) |fragment| {
+        if (fragment.column != k) continue;
+        const above = if (fragment.is_first or is_clone) top else 0;
+        const below = if (fragment.is_last or is_clone) bottom else 0;
+        const rect = fragment.rect;
+        break .{ .x = rect.x + left, .y = rect.y + above, .w = @max(rect.w - left - right, 0), .h = @max(rect.h - above - below, 0) };
+    } else past: {
+        // What stands above the box or under it in another column.
+        if (!clip.edge.is_open_down) return null;
+        const nearest = if (k < fragments[0].column) fragments[0] else fragments[fragments.len - 1];
+        const across = container.columns.items[k].by.x - container.columns.items[nearest.column].by.x;
+        break :past .{ .x = nearest.rect.x + across + left, .y = 0, .w = @max(nearest.rect.w - left - right, 0), .h = 0 };
+    };
+    if (clip.edge.is_open_across) {
+        result.x = -far;
+        result.w = 2 * far;
+    }
+    if (clip.edge.is_open_down) {
+        result.y = -far;
+        result.h = 2 * far;
+    }
+    return result;
 }
 
 /// Paints each of `fragments`, those of box `n`. A box that is cloned paints
@@ -480,5 +536,43 @@ test "the hover look of a broken box shows on every fragment, and runs no body" 
         }
         try testing.expectEqual(2, shown);
         try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    }
+}
+
+/// A box of the class `cut` in two columns 100 wide and 60 high, with two
+/// boxes in it.
+const Overflowing = struct {
+    pub const Props = struct { height: f32 };
+
+    pub fn render(_: *Overflowing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
+        defer ui.close(page);
+        const cut = ui.open(.{ .classes = comptime &.{.fromName("cut")}, .display = .block, .height = .{ .fixed = props.height }, .padding = .all(10) });
+        defer ui.close(cut);
+        for (0..2) |_| ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 50 } }));
+    }
+};
+
+test "a clip shows in each column what stands in the part of its box there, and what goes past an edge that it leaves open, css-break-3 §5 and css-overflow-3 §3.1" {
+    const wide = 2 * far;
+    const Case = struct { sheet: []const u8, height: f32 = 110, shown: [2]Rect };
+    for ([_]Case{
+        .{ .sheet = ".cut { overflow: clip }", .shown = .{ .{ .w = 100, .h = 60 }, .{ .x = 100, .w = 100, .h = 50 } } },
+        .{ .sheet = ".cut { overflow: clip; overflow-clip-margin: content-box }", .shown = .{ .{ .x = 10, .y = 10, .w = 80, .h = 50 }, .{ .x = 110, .w = 80, .h = 40 } } },
+        .{ .sheet = ".cut { overflow-y: clip }", .shown = .{ .{ .x = -far, .w = wide, .h = 60 }, .{ .x = -far, .w = wide, .h = 50 } } },
+        .{ .sheet = ".cut { overflow-x: clip }", .shown = .{ .{ .y = -far, .w = 100, .h = wide }, .{ .x = 100, .y = -far, .w = 100, .h = wide } } },
+        // The box ends in the first column, and what it holds goes on.
+        .{ .sheet = ".cut { overflow-y: clip }", .height = 50, .shown = .{ .{ .x = -far, .w = wide, .h = 50 }, .{} } },
+        .{ .sheet = ".cut { overflow-x: clip }", .height = 50, .shown = .{ .{ .y = -far, .w = 100, .h = wide }, .{ .x = 100, .y = -far, .w = 100, .h = wide } } },
+    }) |case| {
+        errdefer std.debug.print("{s}, {d} high\n", .{ case.sheet, case.height });
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Overflowing, .{ .height = case.height }, .{ .size = .{ .w = 300, .h = 200 }, .sheet = case.sheet });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const columns = tape.columnScratch().?;
+        const last = @as(u32, @intCast(tape.nodes.len)) - 1;
+        try testing.expect(hasBrokenClip(tape, columns, last));
+        for (case.shown, 0..) |shown, k| try testing.expectEqual(shown, clipIn(tape, columns, last, @intCast(k)));
     }
 }

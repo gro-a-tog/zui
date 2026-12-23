@@ -417,6 +417,14 @@ pub const Length = union(enum) {
             .fixed, .percent => |value| value == 0,
         };
     }
+
+    /// Whether it is a length under zero, fixed or percent.
+    pub inline fn isNegative(length: Length) bool {
+        return switch (length) {
+            .auto, .min_content, .max_content, .fit_content => false,
+            .fixed, .percent => |value| value < 0,
+        };
+    }
 };
 
 /// A length of a field whose own type holds a length or a percentage, and
@@ -479,6 +487,8 @@ pub const Lengths = struct {
     /// The columns the box lays its content out in, and what it asks of the
     /// breaks around and inside it.
     columns: columns.Columns = .{},
+    /// Where a clip of the element that does not scroll cuts.
+    clip_margin: ClipMargin = .{},
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call
@@ -509,6 +519,26 @@ pub const Lengths = struct {
     }
 };
 
+/// Where each side of a box that clips and does not scroll cuts what is
+/// inside it (css-overflow-4 §overflow-clip-margin).
+pub const ClipMargin = struct {
+    top: Side = .{},
+    right: Side = .{},
+    bottom: Side = .{},
+    left: Side = .{},
+
+    /// `length` out from the edge `box` of the element.
+    pub const Side = struct {
+        box: enum(u8) { padding, content, border } = .padding,
+        length: f32 = 0,
+    };
+
+    /// Whether a side cuts elsewhere than at the padding edge.
+    pub fn isSet(margin: *const ClipMargin) bool {
+        return !std.meta.eql(margin.*, ClipMargin{});
+    }
+};
+
 /// The space around an element's edge that its parent keeps clear of its
 /// siblings: CSS's `margin`. A margin may be negative. An `auto` margin
 /// takes what free space is left, in equal shares with the others.
@@ -536,6 +566,12 @@ pub const Margin = struct {
     /// Whether every side is zero.
     pub inline fn isZero(margin: Margin) bool {
         return margin.top.isZero() and margin.right.isZero() and margin.bottom.isZero() and margin.left.isZero();
+    }
+
+    /// Whether the top or the bottom is negative, which puts the box over
+    /// what is above it, or what is below over the box.
+    pub inline fn mayOverlap(margin: Margin) bool {
+        return margin.top.isNegative() or margin.bottom.isNegative();
     }
 };
 
@@ -1639,7 +1675,8 @@ pub const Box = struct {
     key_context: Tape.Id = .none,
 
     /// Nothing its children paint shows outside its border, and the pointer
-    /// reaches none of them there. On a slot, this clips the mounted view.
+    /// reaches none of them there. On a slot, this clips the mounted view. As
+    /// under `overflow: hidden`, floats and margins inside it stay inside.
     clip: bool = false,
     /// Makes it a scroll container, which `Ui.scroll` opens: it clips its
     /// children, and a wheel or a touchpad that scrolls over it moves them
@@ -1844,7 +1881,7 @@ pub const Box = struct {
     /// Three more terms keep a record for what it holds under another name
     /// or not at all. Baselines are part of flexbox, though `align_cross`
     /// is in every layout. A clip takes away an item's automatic minimum,
-    /// as the record's `is_clipping` says. A size of content is laid out by
+    /// as the record's `context` says. A size of content is laid out by
     /// flexbox's code, though the record holds no size.
     pub inline fn hasRareLayout(box: Box) bool {
         // `Ui.open` runs this at compile time for a box known then, where each

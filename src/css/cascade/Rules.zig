@@ -120,10 +120,22 @@ has_pictures: bool = false,
 has_flow_relative: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
-/// value that measures the element's font or a size that `calc-size()`
-/// may write, so that a sheet with none of them takes a cascade with no
-/// test for each (`Styles.cascade`).
+/// value that measures the element's font, a size that `calc-size()` may
+/// write or a `-webkit-box`, so that a sheet with none of them takes a
+/// cascade with no test for each (`Styles.cascade`).
 has_rare_cascade: bool = false,
+/// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
+/// asks for one, which `Style.settleBox` computes.
+has_legacy_box: bool = false,
+/// Whether a declaration sets `top`, `right`, `bottom` or `left` to
+/// `inherit`, so that a static element keeps its own for its children.
+inherits_inset: bool = false,
+/// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
+/// which `Tape.LayoutScratch.may_overlap` tells paint of.
+may_overlap: bool = false,
+/// Whether a declaration sets a `margin-trim`, which
+/// `Tape.LayoutScratch.trims_margins` tells layout of.
+trims_margins: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -183,16 +195,18 @@ pub const CustomApplication = struct {
 };
 
 /// What one declaration of `container-type`, `container-name`,
-/// `container` or `contain` says.
+/// `container`, `contain`, `content-visibility` or `margin-trim` says.
 pub const ContainerApplication = struct {
     is_important: bool,
     /// Its declaration's index in the sheet.
     order: u22,
     /// Whether it sets the type, the names, or both, as the shorthand does,
-    /// or the size containment of `contain`.
+    /// or what `contain`, `content-visibility` or `margin-trim` does.
     sets_kind: bool,
     sets_names: bool,
     sets_contain: bool = false,
+    sets_visibility: bool = false,
+    sets_trim: bool = false,
     value: query.Container,
     contain: Tape.RareLayout.Contain = .none,
 };
@@ -749,7 +763,13 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
     rules.has_calc_size = mayWriteCalcSize(rules);
-    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
+    rules.has_legacy_box = hasLegacyBox(rules);
+    rules.may_overlap = mayOverlap(rules);
+    rules.trims_margins = for (rules.container_applications) |application| {
+        if (application.contain.trims_start or application.contain.trims_end) break true;
+    } else false;
+    rules.inherits_inset = inheritsInset(rules);
+    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_legacy_box;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
@@ -920,6 +940,9 @@ pub const Feature = enum {
     scrolling,
     /// A rule sets `text-overflow`, which no element hands down.
     text_overflow,
+    /// A rule sets `line-clamp`, which counts the lines of one formatting
+    /// context.
+    line_clamp,
     /// A rule sets `text-wrap-mode` with `!important`, which ranks over the
     /// own `wrap` of the texts inside the element it applies to, as
     /// `style.text_wrap.Wrapping.isWrapping` ranks them, and which no
@@ -946,6 +969,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
         } else false,
         .text_overflow => rules.sets.contains(.text_overflow),
+        .line_clamp => rules.sets.contains(.line_clamp),
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
@@ -1140,6 +1164,47 @@ fn measuresFonts(rules: *const Rules) bool {
     for (rules.custom_applications) |custom| {
         if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
     }
+    return false;
+}
+
+/// Whether a value of `rules` is a `display` of `-webkit-box` or a clamp
+/// that asks for one. One that waits for the element counts where the sheet
+/// sets `-webkit-box-orient`.
+fn hasLegacyBox(rules: *const Rules) bool {
+    if (rules.sets.contains(.box_orient)) return true;
+    if (!rules.sets.contains(.display) and !rules.sets.contains(.line_clamp)) return false;
+    for (rules.values) |value| switch (value) {
+        .display => |display| if (display == .webkit_box or display == .webkit_inline_box) return true,
+        .line_clamp => |clamp| if (clamp) |found| if (found.is_legacy) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Whether a `margin-top` or a `margin-bottom` of `rules` is negative, or
+/// waits for the element.
+fn mayOverlap(rules: *const Rules) bool {
+    if (!rules.sets.contains(.margin_top) and !rules.sets.contains(.margin_bottom)) return false;
+    for (rules.applications) |application| {
+        if (application.property != .margin_top and application.property != .margin_bottom) continue;
+        if (application.value & (contextual_value | scaled_value) != 0) return true;
+        switch (rules.values[application.value]) {
+            .mixed => |mixed| if (mixed.length.isNegative() or mixed.offset < 0) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Whether an inset of `rules` is `inherit`.
+fn inheritsInset(rules: *const Rules) bool {
+    for (rules.applications) |application| switch (application.property) {
+        .inset_top, .inset_right, .inset_bottom, .inset_left => {
+            if (application.value & (contextual_value | scaled_value) != 0) continue;
+            if (rules.values[application.value] == .inherit) return true;
+        },
+        else => {},
+    };
     return false;
 }
 
@@ -1996,7 +2061,7 @@ const Builder = struct {
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                 }
                 for (b.containers.items[containers_start..]) |application| {
-                    if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
+                    if (application.sets_kind or application.sets_contain or application.sets_visibility or application.sets_trim) b.record_rules.set(r);
                 }
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
                 b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
@@ -2390,20 +2455,22 @@ fn isValidControlColor(tokens: []const tokenizer.Token, source: []const u8) bool
     return reader.isEnd();
 }
 
-/// What a declaration of `container-type`, `container-name`, `container`
-/// or `contain` says, or null for a declaration of another property. A
-/// value that is not valid, or a CSS-wide keyword other than one that
-/// gives the initial value, applies nothing.
+/// What a declaration of `container-type`, `container-name`, `container`,
+/// `contain`, `content-visibility` or `margin-trim` says, or null for one of
+/// another property. A value that is not valid, or a CSS-wide keyword other
+/// than one that gives the initial value, applies nothing.
 fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
     const name = d.property.text() orelse return null;
-    const Which = enum { kind, names, both, contain };
-    const which: Which = if (std.mem.eql(u8, name, "container-type")) .kind else if (std.mem.eql(u8, name, "container-name")) .names else if (std.mem.eql(u8, name, "container")) .both else if (std.mem.eql(u8, name, "contain")) .contain else return null;
+    const Which = enum { @"container-type", @"container-name", container, contain, @"content-visibility", @"margin-trim" };
+    const which = std.meta.stringToEnum(Which, name) orelse return null;
     var application: ContainerApplication = .{
         .is_important = d.important,
         .order = 0,
-        .sets_kind = which == .kind or which == .both,
-        .sets_names = which == .names or which == .both,
+        .sets_kind = which == .@"container-type" or which == .container,
+        .sets_names = which == .@"container-name" or which == .container,
         .sets_contain = which == .contain,
+        .sets_visibility = which == .@"content-visibility",
+        .sets_trim = which == .@"margin-trim",
         .value = .{},
     };
     const value = sheet.tokens[d.value.start..d.value.end];
@@ -2415,14 +2482,16 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
         if (std.ascii.eqlIgnoreCase(word, "inherit")) return .{ .skip = .context };
     }
     switch (which) {
-        .kind => {
+        .@"container-type" => {
             const found = query.Container.parseType(sheet, d.value) orelse return .{ .skip = .value };
             application.value.kind = found.kind;
             application.value.is_scroll_state = found.is_scroll_state;
         },
-        .names => application.value = query.Container.parseNames(sheet, d.value) orelse return .{ .skip = .value },
-        .both => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
+        .@"container-name" => application.value = query.Container.parseNames(sheet, d.value) orelse return .{ .skip = .value },
+        .container => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
         .contain => application.contain = query.Container.parseContain(sheet, d.value) orelse return .{ .skip = .value },
+        .@"content-visibility" => application.contain = query.Container.parseVisibility(sheet, d.value) orelse return .{ .skip = .value },
+        .@"margin-trim" => application.contain = query.Container.parseTrim(sheet, d.value) orelse return .{ .skip = .value },
     }
     return .{ .container = application };
 }

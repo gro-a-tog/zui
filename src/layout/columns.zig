@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const fragments = @import("fragments.zig");
+const margin_trim = @import("margin_trim.zig");
 const position = @import("position.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -127,6 +128,9 @@ pub const Scratch = struct {
     roles: std.ArrayList(Role) = .empty,
     /// For each element, its rare layout record, or `none`.
     records: std.ArrayList(u32) = .empty,
+    /// The margin that each record says for as long as layout does not run,
+    /// where a `margin-trim` cuts some of them.
+    margins: std.ArrayList(style.Margin) = .empty,
     /// Whether the passes that run now lay a tape with columns out.
     is_running: bool = false,
     /// Whether the cut found another height for a container than the passes
@@ -143,6 +147,7 @@ pub const Scratch = struct {
         scratch.containers.deinit(scratch.gpa);
         scratch.roles.deinit(scratch.gpa);
         scratch.records.deinit(scratch.gpa);
+        scratch.margins.deinit(scratch.gpa);
         scratch.cut.deinit(scratch.gpa);
         scratch.drops.deinit(scratch.gpa);
         scratch.* = undefined;
@@ -312,6 +317,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     @memset(scratch.records.items, none);
     try scratch.roles.resize(gpa, lengths.len);
     @memset(scratch.roles.items, .{});
+    if (layout_scratch.trims_margins) try scratch.margins.ensureTotalCapacity(gpa, tape.rare_layouts.items.len);
     var count: usize = 0;
     for (tape.rare_layouts.items, 0..) |*record, i| {
         scratch.records.items[record.node] = @intCast(i);
@@ -331,11 +337,11 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         if (!is_same) container.baselines = null;
         const role = &scratch.roles.items[record.lengths];
         role.container = @intCast(count);
-        if (ends[record.node] == record.node + 1 and record.contain != .size) {
+        if (ends[record.node] == record.node + 1 and record.contain.size != .size) {
             // The passes ask only a box whose size is contained for the width
             // of its columns with nothing in them.
             role.declared = .{ .clear = record.clear, .display = record.display, .contain = record.contain };
-            record.contain = .inline_size;
+            record.contain.size = .inline_size;
         }
         // The containers go in order, so the last one around it is the
         // nearest whose subtree holds it.
@@ -350,6 +356,11 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         count += 1;
     }
     scratch.used = count;
+    scratch.margins.clearRetainingCapacity();
+    if (layout_scratch.trims_margins) {
+        for (tape.rare_layouts.items) |record| scratch.margins.appendAssumeCapacity(record.margin);
+        margin_trim.apply(tape, scratch.records.items);
+    }
     const positions: ?*const position.Scratch = if (tape.declaredPositions().len != 0) tape.positionScratch().? else null;
     if (positions) |found| for (scratch.all()) |*container| {
         var at = container.node;
@@ -380,10 +391,9 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
                 break;
             }
             if (around.display == .contents) continue;
-            if (!around.display.isPlainBlock() or around.float != .none or isScrollContainer(tape, around)) break;
-            // No column breaks inside a box of size containment, and layout
-            // or paint containment starts a formatting context of its own.
-            if (around.contain == .size or around.contain == .layout) break;
+            if (!around.isInContext(tape.nodes.items(.layout)[at].scroll) or around.float != .none) break;
+            // No column breaks inside a box of size containment.
+            if (around.contain.size == .size) break;
             // Nor do the columns reach into a containing block of fixed boxes.
             if (position.isTransformContainer(tape, at)) break;
             if (tape.decorOf(at)) |d| if (tape.decors.items[d].effect.filter.len != 0) break;
@@ -395,6 +405,9 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
 /// Gives each record of `tape` that `prepare` changed what it said before.
 pub fn restore(tape: *Tape) void {
     const scratch = tape.columnScratch().?;
+    if (scratch.margins.items.len != 0) {
+        for (tape.rare_layouts.items, scratch.margins.items) |*record, margin| record.margin = margin;
+    }
     for (tape.rare_layouts.items) |*record| {
         const declared = scratch.roleOf(record).declared orelse continue;
         record.clear = declared.clear;
@@ -408,15 +421,6 @@ pub fn restore(tape: *Tape) void {
 fn declaredPosition(positions: *const position.Scratch, n: u32) style.Position {
     const found = std.sort.binarySearch(Tape.Position, positions.records.items, n, orderPosition) orelse return .static;
     return positions.records.items[found].position;
-}
-
-/// Whether the element of `record` is a scroll container, which `overflow:
-/// hidden` makes and `overflow: clip` does not (css-overflow-3 §3.1).
-pub fn isScrollContainer(tape: *const Tape, record: *const Tape.RareLayout) bool {
-    if (tape.nodes.items(.layout)[record.node].scroll != .none) return true;
-    if (!record.is_clipping) return false;
-    const clip = tape.clipOf(record.node) orelse return true;
-    return !tape.clips.items[clip].is_cut;
 }
 
 fn orderPosition(n: u32, record: Tape.Position) std.math.Order {

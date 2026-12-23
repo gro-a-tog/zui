@@ -182,7 +182,11 @@ pub const Clamp = bitpack struct(u23) {
     /// declaration over an element's own fields. A normal one ranks under
     /// them.
     is_important: bool = false,
-    _: u4 = 0,
+    /// Whether it clamps only a box whose `display` is `-webkit-box`, as
+    /// `-webkit-line-clamp` asks for. The cascade takes the mark off a clamp
+    /// that applies (css-overflow-4 §webkit-line-clamp).
+    is_legacy: bool = false,
+    _: u3 = 0,
 
     pub const unset: Clamp = .{};
     pub const none: Clamp = .{ .is_set = true };
