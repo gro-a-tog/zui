@@ -67,6 +67,18 @@ test "an element whose transform has no inverse shows nothing, nor does what is 
     try testing.expectEqual(blue, at(&window, 30, 30));
 }
 
+test "an element that an effect draws as a group flattens what is inside it, whatever its transform-style" {
+    // The turn of the inner box undoes that of the outer one only in one 3D
+    // space, and flat, the outer box is seen from its edge.
+    const inner = sized(.{ .transform = .rotationX(-std.math.pi / 2.0) });
+    const outer: style.Box = .{ .transform = .rotationX(std.math.pi / 2.0), .transform_style = .preserve_3d };
+    for ([_]style.Box{ outer, outer.with(.{ .filter = &.{.{ .brightness = 1 }} }), outer.with(.{ .blend = .isolate }) }, [_]Color{ blue, white, white }) |box, color| {
+        var window = try open(Nested, .{ .outer = &box, .inner = &inner });
+        defer window.deinit();
+        try testing.expectEqual(color, at(&window, 30, 30));
+    }
+}
+
 test "a transform turns about an origin of a share of the box and a length" {
     // A half turn about (40, 20), which is 50% and 10px across the box and
     // its top edge.

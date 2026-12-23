@@ -287,6 +287,32 @@ test "a backdrop blur filters what is behind the element inside its rounded bord
     try drawn.expect(5, 25, blue);
 }
 
+test "a backdrop's picture fades with its element, takes the element's other effects, and reads nothing past the box (filter-effects-2 §backdrop-filter-operation)" {
+    // Red up to 10 pixels, and blue from there on, where each box starts.
+    const halves = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = red, .at = .pixels(10) }, .{ .color = blue, .at = .pixels(10) } } } } }};
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10), .backgrounds = &halves };
+    const invert = [_]style.Filter{.{ .invert = 1 }};
+    const cut: style.ClipPath = .{ .inset = .{ .right = .pixels(15) } };
+    // What each box shows at its left end and at its right end.
+    const cases = [_]struct { style.Box, Color, Color }{
+        .{ .{ .backdrop_filter = &invert }, .rgb(0xffff00), .rgb(0xffff00) },
+        .{ .{ .backdrop_filter = &invert, .opacity = 0.5 }, .rgb(0x808080), .rgb(0x808080) },
+        .{ .{ .backdrop_filter = &invert, .filter = &.{.{ .brightness = 0.5 }} }, .rgb(0x808000), .rgb(0x808000) },
+        .{ .{ .backdrop_filter = &invert, .clip_path = &cut }, .rgb(0xffff00), blue },
+        .{ .{ .backdrop_filter = &.{.{ .blur = 4 }} }, blue, blue },
+    };
+    for (cases) |case| {
+        const base, const left, const right = case;
+        const box = sized(30, 30, base);
+        var drawn = try draw(.{ .box = &box, .under = &under }, .{ .w = 50, .h = 50 });
+        defer drawn.deinit();
+        try drawn.expect(11, 25, left);
+        try drawn.expect(38, 25, right);
+        try drawn.expect(8, 25, red);
+        try drawn.expect(42, 25, blue);
+    }
+}
+
 test "a mask's alpha multiplies what the element draws" {
     const mask: style.Background = .{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } };
     const box = sized(101, 10, .{ .background = blue, .images = &.{ .mask = &.{mask} } });
