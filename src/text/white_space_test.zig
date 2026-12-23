@@ -825,10 +825,21 @@ test "an inline box that holds a forced break alone stands on the line the break
     defer alone.deinit();
     try testing.expectEqual(1, keptOf(&alone).lines.fragments.items.len);
     try testing.expectEqual(geometry.Rect{ .x = 8, .y = 0, .w = 5, .h = 16 }, keptOf(&alone).lines.box_rects.items[1]);
+    try testing.expectEqual(8, keptOf(&alone).lines.lines.items[1].width);
     var before = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\nb" }, .close }, sheet);
     defer before.deinit();
     try testing.expectEqual(1, keptOf(&before).lines.fragments.items.len);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 13, .h = 16 }, keptOf(&before).lines.box_rects.items[1]);
+}
+
+test "the edges of an inline box that ends before a forced break leave the next line none of their room" {
+    const sheet = ".p { white-space: pre } .i { padding: 0 2px 0 3px }";
+    var empty = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .close, .{ .text = "\nb" } }, sheet);
+    defer empty.deinit();
+    for ([_]f32{ 13, 8 }, keptOf(&empty).lines.lines.items) |width, line| try testing.expectEqual(width, line.width);
+    var inside = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .open = "i" }, .{ .text = "b" }, .close }, sheet);
+    defer inside.deinit();
+    for ([_]f32{ 13, 13 }, keptOf(&inside).lines.lines.items) |width, line| try testing.expectEqual(width, line.width);
 }
 
 test "a block out of flow at the start of a line stands below it where the edge of an inline box comes before (CSS 2.2 §10.6.4)" {

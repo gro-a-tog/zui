@@ -3096,6 +3096,25 @@ pub const Builder = struct {
         return advancesIn(view.glyphs, from, glyph);
     }
 
+    /// Where the line after a forced break before glyph `glyph` starts: before
+    /// the edges of the boxes still open that hold no glyph yet. The edges of a
+    /// box that ends before the break stay on the line it ends.
+    noinline fn penAfterBreak(builder: *const Builder, glyph: u32) f32 {
+        var pen = builder.pen;
+        var closed: usize = 0;
+        var edges = std.mem.reverseIterator(builder.edges[0..builder.next_edge]);
+        while (edges.next()) |edge| {
+            if (!edge.is_start) {
+                closed += 1;
+                continue;
+            }
+            const box = builder.shaped.boxes.items[edge.box];
+            if (box.first != glyph) break;
+            if (closed > 0) closed -= 1 else pen = box.start_x;
+        }
+        return pen;
+    }
+
     /// Takes every edge and opportunity before byte `offset`, and those at
     /// it: the end edges, then the opportunity, then the start edges, at
     /// glyph `glyph`, the one that starts there.
@@ -3123,7 +3142,7 @@ pub const Builder = struct {
                 }
                 try shaped.breaks.append(gpa, .{
                     .glyph = glyph,
-                    .x = builder.open_pen orelse builder.pen,
+                    .x = if (builder.open_pen) |pen| (if (opportunity.mandatory) builder.penAfterBreak(glyph) else pen) else builder.pen,
                     .content_end = builder.content_end,
                     .mandatory = opportunity.mandatory,
                 });
@@ -5280,16 +5299,17 @@ fn declareEmptyEnd(ui: *Ui, _: TestProps) void {
     ui.close(around);
 }
 
-test "an inline box goes on over a last line that holds no glyph" {
+test "an inline box that ends in a forced break stands on the line the break ends" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareEmptyEnd), .{ .width = 200 }, .{});
     defer window.deinit();
     try window.frame();
     const paragraphs = window.core.views.items(.tape)[0].paragraphScratch().?;
-    const fragments = paragraphs.kept.items[0].lines.fragments.items;
-    // The paragraph has three lines, and the last holds no glyph.
+    const lines = paragraphs.kept.items[0].lines;
+    try testing.expectEqual(3, lines.lines.items.len);
+    const fragments = lines.fragments.items;
     for (fragments[fragments.len - 2 ..], [_]u32{ 1, 2 }) |fragment, box| {
         try testing.expectEqual(box, fragment.box);
-        try testing.expectEqual(Rect{ .x = 0, .y = 32, .w = 0, .h = 16 }, fragment.rect);
+        try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 0, .h = 16 }, fragment.rect);
     }
 }
 
