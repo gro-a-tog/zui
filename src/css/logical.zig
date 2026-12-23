@@ -91,17 +91,17 @@ pub fn isMirrored(name: []const u8) bool {
 }
 
 const mirrored = std.StaticStringMap(void).initComptime(.{
-    .{"margin-inline"}, .{"margin-inline-start"}, .{"margin-inline-end"},
-    .{"padding-inline"}, .{"padding-inline-start"}, .{"padding-inline-end"},
-    .{"inset-inline"}, .{"inset-inline-start"}, .{"inset-inline-end"},
-    .{"border-inline"}, .{"border-inline-start"}, .{"border-inline-end"},
-    .{"border-inline-width"}, .{"border-inline-start-width"}, .{"border-inline-end-width"},
-    .{"border-inline-style"}, .{"border-inline-start-style"}, .{"border-inline-end-style"},
-    .{"border-inline-color"}, .{"border-inline-start-color"}, .{"border-inline-end-color"},
-    .{"border-start-start-radius"}, .{"border-start-end-radius"}, .{"border-end-start-radius"},
-    .{"border-end-end-radius"}, .{"corner-start-start-shape"}, .{"corner-start-end-shape"},
-    .{"corner-end-start-shape"}, .{"corner-end-end-shape"}, .{"corner-block-start-shape"},
-    .{"corner-block-end-shape"}, .{"corner-inline-start-shape"}, .{"corner-inline-end-shape"},
+    .{"margin-inline"},               .{"margin-inline-start"},               .{"margin-inline-end"},
+    .{"padding-inline"},              .{"padding-inline-start"},              .{"padding-inline-end"},
+    .{"inset-inline"},                .{"inset-inline-start"},                .{"inset-inline-end"},
+    .{"border-inline"},               .{"border-inline-start"},               .{"border-inline-end"},
+    .{"border-inline-width"},         .{"border-inline-start-width"},         .{"border-inline-end-width"},
+    .{"border-inline-style"},         .{"border-inline-start-style"},         .{"border-inline-end-style"},
+    .{"border-inline-color"},         .{"border-inline-start-color"},         .{"border-inline-end-color"},
+    .{"border-start-start-radius"},   .{"border-start-end-radius"},           .{"border-end-start-radius"},
+    .{"border-end-end-radius"},       .{"corner-start-start-shape"},          .{"corner-start-end-shape"},
+    .{"corner-end-start-shape"},      .{"corner-end-end-shape"},              .{"corner-block-start-shape"},
+    .{"corner-block-end-shape"},      .{"corner-inline-start-shape"},         .{"corner-inline-end-shape"},
     .{"overflow-clip-margin-inline"}, .{"overflow-clip-margin-inline-start"}, .{"overflow-clip-margin-inline-end"},
 });
 
