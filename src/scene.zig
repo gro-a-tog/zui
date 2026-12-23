@@ -4132,12 +4132,15 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         // paragraph inside that box, or on none, where the cursor finds
         // no paragraph and the text paints as any text does.
         var own = paragraphs;
-        own.next = switch (lineHolderOf(tape, m)) {
+        const holder = lineHolderOf(tape, m);
+        own.next = switch (holder) {
             .outside => 0,
-            .paragraph => |holder| holder,
+            .paragraph => |p| p,
             .none => own.declared.len,
         };
+        const start = segment.records.items.len;
         _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
+        if (holder == .paragraph) _ = scene_fragments.moveLines(tape, segment, holder.paragraph, start, scene.scale, null);
     }
     const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {

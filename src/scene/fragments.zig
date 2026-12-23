@@ -683,6 +683,40 @@ test "a broken box draws each fragment with the edges it has there, and a rule s
     try testing.expectEqual([4]f32{ 0, 4, 4, 4 }, edgesOf(records[2]));
 }
 
+/// A box whose background clips to its text of two lines, each in a column 50
+/// wide of its own.
+const Clipped = struct {
+    pub const Props = struct {};
+
+    const layers = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = at_rest }, .{ .color = at_rest } } } }, .clip = .text }};
+
+    pub fn render(_: *Clipped, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 100 }, .lengths = &.{ .columns = .{ .column_count = 2, .gap = .{ .px = 0 }, .orphans = 1, .widows = 1 } } });
+        defer ui.close(page);
+        const box = ui.open(.{ .display = .block, .backgrounds = &layers });
+        defer ui.close(box);
+        const lines = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(lines);
+        ui.write("aaa bbb", .{ .size = 20, .line_height = 20, .wrap = .words, .color = .transparent });
+    }
+};
+
+test "a background clipped to the text of a broken box shows in the column of each line, css-backgrounds-4 §background-clip" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Clipped, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var counts: [2]u32 = @splat(0);
+    for (records) |record| {
+        if (record.kind != .glyph or record.color.a == 0) continue;
+        try testing.expect(record.rect.y < 20);
+        counts[@intFromBool(record.rect.x >= 50)] += 1;
+    }
+    // Each fragment masks its layer with every glyph.
+    try testing.expectEqual([2]u32{ 6, 6 }, counts);
+}
+
 test "the hover look of a broken box shows on every fragment, and runs no body" {
     inline for (.{ null, style.Gradient{ .from = at_rest, .to = at_rest } }) |gradient| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
