@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Relative inline boxes move their text, their background and the relative
+   box inside them, and leave the lines around them where they were. A box
+   out of flow with no insets stands where the moved text ends. */
+.column { padding: 10px; gap: 14px }
+.para { width: 240px; line-height: 24px; background-color: #f1f5f9 }
+.up { position: relative; top: -5px; background-color: #bfdbfe }
+.along { position: relative; left: 12px; top: 3px; background-color: #fde68a }
+.dot { position: absolute; width: 6px; height: 6px; background-color: #ef4444 }
+</style>
+<div class="column">
+<p class="para">Text before <span class="up">a raised span<span class="dot"></span></span> and the text after it.</p>
+<p class="para">Words, then <span class="along">a span that wraps, with <span class="up">another inside</span> it</span>, and more words.</p>
+</div>

@@ -285,10 +285,12 @@ pub const RareLayout = struct {
     /// block's width in its lengths, or what `align_content` moves the
     /// lines of a text by, which may be one where `alignsLines` says so.
     has_padding_share: bool = false,
-    /// Whether it clips its children, which makes it a scroll container to
-    /// flexbox's automatic minimum (css-flexbox-1 §4.5). zui's `clip` stands for
-    /// `hidden` and `clip` alike, and takes the first.
-    is_clipping: bool = false,
+    /// Whether a clamp counts its lines, so that its floats make it no taller
+    /// (css-overflow-4 §line-clamp-containers).
+    is_clamped: bool = false,
+    /// The formatting context its children lay out in by what it declares
+    /// beside its `display` and its `scroll`.
+    context: Context = .around,
     /// Written by layout: what the shares of its padding added to the padding in
     /// its `Layout`, which layout and the cascade take away to read what the body
     /// declared. It lives in the record since a copy of a tape shares its
@@ -313,20 +315,66 @@ pub const RareLayout = struct {
     /// `lengths` of a record that holds none.
     pub const none = std.math.maxInt(u32);
 
-    /// Size containment, of css-contain-3 §containment-size and
-    /// §containment-inline-size: along a contained axis, the element is
-    /// sized as if it had no content.
-    pub const Contain = enum(u2) {
-        none,
-        /// Along the inline axis, which is the horizontal one.
-        inline_size,
-        size,
+    pub const Context = enum(u2) {
+        /// The one around it.
+        around,
+        /// One of its own.
+        own,
+        /// One of its own, as a scroll container has (css-overflow-3 §3.1),
+        /// which has no automatic minimum either (css-flexbox-1 §4.5). A
+        /// body's `clip` stands for `hidden`, so a box that sets it is one.
+        scroll_container,
     };
 
     /// Whether an element whose `align_content` is `alignment` may be a text
     /// or a paragraph whose lines it moves, and no container that wraps.
     pub inline fn alignsLines(alignment: style.AlignContent, display: style.Display, wrap: style.FlexWrap) bool {
         return alignment != .stretch and (wrap == .nowrap or display.isBlock());
+    }
+
+    /// What `contain` keeps inside an element (css-contain-2 §3), and which
+    /// margins of its children `margin-trim` cuts at its own edges (css-box-4
+    /// §margin-trim).
+    pub const Contain = bitpack struct(u16) {
+        size: Size = .none,
+        layout: bool = false,
+        paint: bool = false,
+        style: bool = false,
+        /// Whether it starts a formatting context of its own and contains no
+        /// layout, as a query container does (css-conditional-5
+        /// §container-type).
+        context: bool = false,
+        /// Whether what is inside it is neither drawn nor reached, as under
+        /// `content-visibility: hidden` (css-contain-2 §using-cv-hidden).
+        skips_contents: bool = false,
+        trims_start: bool = false,
+        trims_end: bool = false,
+        _: u7 = 0,
+
+        pub const none: Contain = .{};
+
+        /// Size containment, of css-contain-3 §containment-size and
+        /// §containment-inline-size: along a contained axis, the element is
+        /// sized as if it had no content.
+        pub const Size = enum(u2) {
+            none,
+            /// The horizontal axis, which text runs along here.
+            inline_size,
+            size,
+        };
+
+        /// Whether it gives the element a formatting context of its own,
+        /// which size containment alone does not.
+        pub fn isIndependent(contain: Contain) bool {
+            return contain.layout or contain.paint or contain.context;
+        }
+    };
+
+    /// Whether the children of a block container with this record, which
+    /// scrolls as `scroll` says, lay out in the block formatting context
+    /// around it and not in one of their own (CSS 2.2 §9.4.1).
+    pub inline fn isInContext(record: *const RareLayout, scroll: style.Scroll) bool {
+        return record.display.isPlainBlock() and scroll == .none and record.context == .around;
     }
 
     /// What `box` declares for the element at `node`, past its lengths,
@@ -353,7 +401,7 @@ pub const RareLayout = struct {
             .float = box.float,
             .clear = box.clear,
             .has_padding_share = (if (box.lengths) |lengths| lengths.hasPaddingShare() else false) or alignsLines(box.align_content, box.display, box.wrap),
-            .is_clipping = box.clip,
+            .context = if (box.clip) .scroll_container else .around,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,
             .table_layout = box.table_layout,
@@ -603,6 +651,9 @@ pub const Inherited = struct {
     /// The visibility it declared with `Ui.styleVisibility` or a sheet gave it,
     /// or null for what the elements around it hand down.
     visibility: ?style.Visibility = null,
+    /// Whether a sheet hides everything inside it, whatever visibility that
+    /// declares, as `content-visibility: hidden` does.
+    skips_contents: bool = false,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -889,6 +940,10 @@ pub const Transform = struct {
     perspective: ?f32,
     perspective_origin: style.Origin,
     backface: style.BackfaceVisibility,
+    /// Whether layout or paint containment makes it a stacking context and the
+    /// containing block of what is placed inside it (css-contain-2
+    /// §containment-layout).
+    is_contained: bool = false,
     /// How the element moves to new values of what it declares, which
     /// `animation` reads when the body that declares it ends.
     transition: ?*const style.Transition,
@@ -1087,11 +1142,12 @@ pub const Clip = struct {
     /// cuts what the clip holds and keeps the pointer from it outside the curve
     /// (css-backgrounds-3 §corner-clipping). The radii are the element's.
     is_round: bool = false,
+    edge: Edge = .{},
     /// How far the children are moved up and to the left, in logical
     /// pixels. Paint keeps it between zero and what `content` allows.
     offset: geometry.Point = .{},
-    /// Written by paint: the element's box less its border, which nothing
-    /// inside draws outside of, in the view's coordinates.
+    /// Written by paint: the element's box less its border, or what `edge`
+    /// says, which nothing inside draws outside of, in the view's coordinates.
     rect: geometry.Rect = .{},
     /// Written by paint: the size of a box at the corner of `rect` that
     /// holds the children unmoved and the padding after them. It is never
@@ -1100,6 +1156,27 @@ pub const Clip = struct {
     /// The rows of the virtual list this clip belongs to, or null for any
     /// other clip.
     list: ?List = null,
+
+    /// Where a clip that does not scroll cuts.
+    pub const Edge = bitpack struct(u8) {
+        kind: enum(u2) {
+            /// Its element's padding edge.
+            padding,
+            /// Where its element's `style.Lengths.clip_margin` says.
+            margin,
+            /// It cuts everything inside it away.
+            nothing,
+        } = .padding,
+        /// Whether it leaves whole what reaches past its left and right edges.
+        is_open_across: bool = false,
+        /// Whether it leaves whole what reaches past its top and bottom edges.
+        is_open_down: bool = false,
+        _: u4 = 0,
+
+        pub fn isOpen(edge: Edge) bool {
+            return edge.is_open_across or edge.is_open_down;
+        }
+    };
 
     pub const none = std.math.maxInt(u32);
 
@@ -1119,7 +1196,7 @@ pub const Clip = struct {
     /// of a clip with square corners. With `rect`, it is what the clip
     /// lets the pointer through. `tape` is the clip's.
     pub fn isInCurve(clip: *const Clip, tape: *const Tape, point: geometry.Point) bool {
-        return !clip.is_round or isInPaddingCurveOf(tape, clip.node, point);
+        return !clip.is_round or isInCurveOf(tape, clip, point);
     }
 
     /// The largest offset the content allows.
@@ -1642,12 +1719,10 @@ fn writtenBy(comptime T: type) []const []const u8 {
     };
 }
 
-/// `Clip.isInCurve` for a clip whose element at `n` rounds its padding
-/// edge. Out of line, as most clips have square corners.
-noinline fn isInPaddingCurveOf(tape: *const Tape, n: u32, point: geometry.Point) bool {
-    const nodes = tape.nodes.slice();
-    const look = &nodes.items(.paint)[n];
-    return @import("scene.zig").PaddingCurve.ofBox(nodes.items(.rect)[n], look.radius, look.border_widths).holds(point);
+/// `Clip.isInCurve` for a clip that cuts along a curve. Out of line, as most
+/// clips have square corners.
+noinline fn isInCurveOf(tape: *const Tape, clip: *const Clip, point: geometry.Point) bool {
+    return @import("scene.zig").ClipShape.of(tape, clip).curve().holds(point);
 }
 
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
@@ -1774,6 +1849,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: the areas of the boxes out of flow whose containing
     /// block a grid container makes.
     grid_areas: grid_area.Scratch = .{},
+    /// Scratch of layout: a grid with no items, which sizes the tracks of a
+    /// container whose size is contained.
+    bare_grid: grid.Layout = .empty,
     /// What layout keeps for block flow and for the elements whose
     /// `display` makes no box.
     block: block.Scratch = .{},
@@ -1790,6 +1868,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// Whether what holds the tape's view reads from right to left, which the
+    /// view's elements do until one declares a direction.
+    is_right_to_left: bool = false,
     /// Written by layout: the largest main size of each flex item whose maximum
     /// along its container's direction is a size of content, which only a
     /// measure finds. A container takes away what its items noted, as a stack.
@@ -1835,9 +1916,19 @@ pub const LayoutScratch = struct {
     /// last, before the root's edges moved to device pixels, where the root
     /// has a record.
     root_width: f32 = 0,
-    /// Written by layout: whether a flex or a grid container of the last
-    /// layout has items that their `order` moves, which paint follows too.
+    /// Written by layout: whether an element of the last layout has an
+    /// `order`, which paint follows too.
     is_ordered: bool = false,
+    /// Whether an element of the tape ever had a negative margin above or below,
+    /// for which `position.isLayered` looks only on a tape that has had one.
+    may_overlap: bool = false,
+    /// Whether the last layout met a container that is no flex container, such
+    /// as a block container. Only such a one has blocks to stand over one
+    /// another.
+    has_block: bool = false,
+    /// Whether the sheet of the tape's window sets a `margin-trim`, for which
+    /// layout looks only then.
+    trims_margins: bool = false,
     /// Written by paint: whether a clip of the tape rounded its padding edge,
     /// which from then on paints and hit tests the tape in the order of its
     /// stacking contexts, as `markRoundClip` says.
@@ -1878,6 +1969,7 @@ pub const LayoutScratch = struct {
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
         scratch.grid_areas.deinit(gpa);
+        scratch.bare_grid.deinit(gpa);
         scratch.block.deinit(gpa);
         if (scratch.position) |positions| {
             positions.deinit();
@@ -1961,6 +2053,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural) scratch.has_natural_width = true;
     }
+    if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;
@@ -2473,6 +2566,71 @@ pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.
     record.direction = direction;
 }
 
+/// Whether element `node` reads from right to left: the innermost element
+/// around it that declared a direction, itself among them, says which way,
+/// and where none did, what holds the tape's view does.
+pub inline fn isRightToLeft(tape: *const Tape, node: u32) bool {
+    if (tape.inherited.items.len == 0) return tape.isBaseRightToLeft();
+    return tape.isHandedRightToLeft(node);
+}
+
+fn isBaseRightToLeft(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.is_right_to_left;
+}
+
+noinline fn isHandedRightToLeft(tape: *const Tape, node: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    const records = tape.inherited.items;
+    var at = node;
+    while (true) : (at = parents[at]) {
+        if (std.sort.binarySearch(Inherited, records, at, orderInherited)) |found| {
+            if (records[found].direction) |direction| return direction == .right_to_left;
+        }
+        if (at == 0) return tape.isBaseRightToLeft();
+    }
+}
+
+/// Whether some element of the tape may read from right to left, which
+/// layout asks once before it asks of each block.
+pub fn hasRightToLeft(tape: *const Tape) bool {
+    if (tape.isBaseRightToLeft()) return true;
+    for (tape.inherited.items) |record| {
+        if (record.direction == .right_to_left) return true;
+    }
+    return false;
+}
+
+/// Which element of a tape each element of a copy of it was made from.
+pub const Sources = union(enum) {
+    /// Element `i` from the `i`th after this one.
+    first: u32,
+    /// Element `i` from element `nodes[i]`.
+    nodes: []const u32,
+
+    fn of(sources: Sources, i: usize) u32 {
+        return switch (sources) {
+            .first => |first| first + @as(u32, @intCast(i)),
+            .nodes => |nodes| nodes[i],
+        };
+    }
+};
+
+/// Gives each element of `copy`, which layout runs in the place of `tape`
+/// or of a part of it, the direction its source reads in.
+pub inline fn copyDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
+    copy.inherited.clearRetainingCapacity();
+    if (tape.hasRightToLeft()) try copy.gatherDirections(gpa, tape, sources);
+}
+
+noinline fn gatherDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
+    for (copy.nodes.items(.parent), 0..) |parent, i| {
+        const is_reversed = tape.isRightToLeft(sources.of(i));
+        if (i != 0 and is_reversed == tape.isRightToLeft(sources.of(parent))) continue;
+        try copy.declareDirection(gpa, @intCast(i), if (is_reversed) .right_to_left else .left_to_right);
+    }
+}
+
 /// Keeps the visibility element `node` declared, as `declareDirection`
 /// keeps a direction. The tape gets a list of transforms too, so that the
 /// tests for a hidden element stand behind the test for transforms.
@@ -2484,6 +2642,14 @@ pub fn declareVisibility(tape: *Tape, gpa: Allocator, node: u32, visibility: ?st
     }
     const record = try tape.inheritedRecord(gpa, node);
     record.visibility = visibility;
+}
+
+/// Keeps whether element `node` hides everything inside it, as
+/// `declareVisibility` keeps a visibility.
+pub fn declareSkipped(tape: *Tape, gpa: Allocator, node: u32, skips_contents: bool) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    try tape.declareVisibility(gpa, node, record.visibility);
+    (try tape.inheritedRecord(gpa, node)).skips_contents = skips_contents;
 }
 
 /// The record of element `node` in `inherited`, made empty when it has

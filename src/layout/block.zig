@@ -1,8 +1,8 @@
 //! Block flow by CSS 2.2: widths and horizontal margins by §10.3.3 and
 //! §10.4, boxes stacked by §9.4.1, and vertical margins collapsed by §8.3.1,
-//! but past a `min-height` and through a zero `height` as WebKitGTK 2.54
-//! collapses them. Both height passes walk a container with a `Stack`, so a
-//! child's place and its parent's height agree.
+//! but past a `min-height` as WebKitGTK 2.54 collapses them. Both height
+//! passes walk a container with a `Stack`, so a child's place and its
+//! parent's height agree.
 
 const std = @import("std");
 const assert = std.safety.assert;
@@ -55,7 +55,7 @@ pub const Margins = struct {
     bottom: Strut = .empty,
     /// Its top and bottom margins adjoin, as those of an empty box do, so
     /// that the margins before it collapse through it with those after it.
-    /// Then `top` and `bottom` hold the same margins.
+    /// Its top border edge still counts `top` alone.
     is_through: bool = false,
 
     /// The margins of a box whose children's margins stay inside it: its
@@ -106,6 +106,16 @@ pub fn widths(containing: f32, declared: Declared) Used {
     if (used.width > declared.most) used = solve(containing, declared.margin_left, declared.most, declared.margin_right, declared.floor);
     if (used.width < declared.least) used = solve(containing, declared.margin_left, declared.least, declared.margin_right, declared.floor);
     return used;
+}
+
+/// `widths` in a containing block that reads from right to left, where the
+/// left margin of an over-constrained box gives way.
+pub fn widthsReversed(containing: f32, declared: Declared) Used {
+    var mirrored = declared;
+    mirrored.margin_left = declared.margin_right;
+    mirrored.margin_right = declared.margin_left;
+    const used = widths(containing, mirrored);
+    return .{ .margin_left = used.margin_right, .width = used.width, .margin_right = used.margin_left };
 }
 
 fn solve(containing: f32, margin_left: ?f32, width: ?f32, margin_right: ?f32, floor: f32) Used {
@@ -239,6 +249,8 @@ pub const Entry = struct {
     /// layout resolved against a definite height (CSS 2.2 section 10.5),
     /// or that of a flex item that stretched (css-flexbox-1 section 9.8).
     has_definite_height: bool = false,
+    /// For a block container, whether it reads from right to left.
+    is_right_to_left: bool = false,
 };
 
 /// What layout keeps for block flow and for the elements that make no box
@@ -337,16 +349,14 @@ test "min-width and max-width bound the width, and the equation is solved again 
 
 test "margins collapse between siblings and through an empty box (CSS 2.2 8.3.1)" {
     // A child 10 high with a bottom margin of 30, an empty child with
-    // margins of -10 and 5, and a child with a top margin of -25: the
-    // margins between the first and the last collapse into 30 - 25.
+    // margins of -10 and 40, and a child with a top margin of -25: the
+    // margins between the first and the last collapse into 40 - 25.
     var stack: Stack = .init(false, .empty);
     try testing.expectEqual(0, stack.place(.own(0, 30), 10));
-    const empty: Margins = .{ .top = .of(-10), .bottom = .of(5), .is_through = true };
-    var both = empty.top;
-    both.join(empty.bottom);
-    try testing.expectEqual(10 + 20, stack.place(.{ .top = both, .bottom = both, .is_through = true }, 0));
-    try testing.expectEqual(15, stack.place(.own(-25, 0), 10));
-    try testing.expectEqual(Stack.Finished{ .content = 25, .margins = .{} }, stack.finish(false, .empty, false));
+    // The top edge of the empty child counts no margin below it.
+    try testing.expectEqual(10 + 20, stack.place(.{ .top = .of(-10), .bottom = .of(40), .is_through = true }, 0));
+    try testing.expectEqual(25, stack.place(.own(-25, 0), 10));
+    try testing.expectEqual(Stack.Finished{ .content = 35, .margins = .{} }, stack.finish(false, .empty, false));
 }
 
 test "a first child's top margin and a last child's bottom margin collapse with their parent's (CSS 2.2 8.3.1)" {
@@ -508,6 +518,36 @@ test "auto margins center a block, and a percent width is of the content box (CS
     try built.expectRect(e, 0, 40, 400, 10);
 }
 
+test "in a block that reads from right to left, the left margin gives way (CSS 2.2 10.3.3)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 300 } });
+    try built.tape.declareDirection(testing.allocator, @backingInt(root), .right_to_left);
+    var held = Built.fixed(100, 10);
+    held.margin = .{ .left = .{ .fixed = 7 }, .right = .{ .fixed = 20 } };
+    const a = try built.box(root, held);
+    const b = try built.box(root, Built.fixed(350, 10));
+    var centered = Built.fixed(100, 10);
+    centered.margin = .{ .left = .auto, .right = .auto };
+    const c = try built.box(root, centered);
+    const inner = try built.box(root, .{ .display = .block, .width = .{ .fixed = 200 } });
+    try built.tape.declareDirection(testing.allocator, @backingInt(inner), .left_to_right);
+    const d = try built.box(inner, Built.fixed(50, 10));
+    // An element that makes no box hands its direction down.
+    const wrapper = try built.box(inner, .{ .display = .contents });
+    try built.tape.declareDirection(testing.allocator, @backingInt(wrapper), .right_to_left);
+    const e = try built.box(wrapper, .{ .display = .block, .width = .{ .fixed = 80 } });
+    const f = try built.box(e, Built.fixed(30, 10));
+    _ = try built.layOut(1000);
+    try built.expectRect(a, 180, 0, 100, 10);
+    try built.expectRect(b, -50, 10, 350, 10);
+    try built.expectRect(c, 100, 20, 100, 10);
+    try built.expectRect(inner, 100, 30, 200, 20);
+    try built.expectRect(d, 100, 30, 50, 10);
+    try built.expectRect(e, 100, 40, 80, 10);
+    try built.expectRect(f, 150, 40, 30, 10);
+}
+
 test "minimums and maximums bound a block, and box_sizing counts its padding (CSS 2.2 10.4, 10.7)" {
     var built: Built = .{};
     defer built.deinit();
@@ -622,6 +662,24 @@ test "margins collapse through an empty block, and through a block of no height 
     try built.expectRect(c, 0, 55, 100, 10);
     try built.expectRect(held, 0, 85, 100, 1);
     try built.expectRect(d, 0, 106, 100, 10);
+}
+
+test "margins collapse through a block whose height is a percent of an auto one, and through none of a definite one (CSS 2.2 8.3.1, 10.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+    for ([_]Built.style.Sizing{ .{ .fit = .{} }, .{ .fixed = 40 } }) |height| {
+        const around = try built.box(root, .{ .display = .flow_root, .height = height });
+        const share = try built.box(around, .{ .display = .block, .height = .{ .percent = 0.25 }, .margin = Built.margins(20, 5) });
+        const after = try built.box(around, Built.high(10, .{ .margin = Built.margins(8, 0) }));
+        _ = try built.layOut(1000);
+        const rects = built.tape.nodes.items(.rect);
+        const top = rects[@backingInt(around)].y;
+        const is_definite = height == .fixed;
+        try testing.expectEqual(@as(f32, if (is_definite) 10 else 0), rects[@backingInt(share)].h);
+        try testing.expectEqual(top + 20, rects[@backingInt(share)].y);
+        try testing.expectEqual(top + @as(f32, if (is_definite) 38 else 20), rects[@backingInt(after)].y);
+    }
 }
 
 test "a flow_root, a scroll container and a flex container keep their children's margins inside (CSS 2.2 8.3.1)" {
