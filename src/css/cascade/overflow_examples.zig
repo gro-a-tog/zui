@@ -240,7 +240,7 @@ test "`-webkit-line-clamp` clamps a vertical `-webkit-box` alone, which is then 
         .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical", .height = 69, .after = .{ .x = 0, .y = 64 } },
         .{ .sheet = "display: -webkit-box; line-clamp: 2", .height = 64, .after = .{ .x = 24, .y = 0 } },
     }) |case| {
-        const sheet = try std.fmt.allocPrint(testing.allocator, "{s}.clamp {{ {s} }}", .{ plain, case.sheet });
+        const sheet = try testing.allocator.print("{s}.clamp {{ {s} }}", .{ plain, case.sheet });
         defer testing.allocator.free(sheet);
         try window.setSheet(sheet, null);
         try window.frame();

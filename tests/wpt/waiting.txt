@@ -38,9 +38,6 @@ css/CSS2/box-display/root-box-003.xht
 # Needs script: the body sets the shadow in an `onload` attribute. It passed while the loader dropped the `<html style>` in which its reference sets the same shadow, so that neither page drew one.
 css/css-text-decor/text-shadow/dynamic-blur.html
 
-# Waits for a sticky table cell under a root with `zoom` and `overflow: hidden`: the test and its reference both carry `<html style="zoom: 1.5625; overflow:hidden;">`, which the loader dropped, and with it the sticky row of the test is 444 pixels off its reference.
-css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
-
 # The owner parked the one below on 2026-12-11, when a window began to read its sheet with the error recovery of CSS Syntax Level 3.
 
 # Waits for namespace matching in selectors: the test declares SVG as its default namespace with `@namespace` and expects `*|*:is(div)` to match no HTML `div`, where zui models no namespace and matches it. It passed while the loader threw away the whole sheet of a page for one error and drew the page with the user agent sheet alone, which is as blank as the reference.
