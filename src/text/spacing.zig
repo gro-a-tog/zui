@@ -8,6 +8,7 @@ const std = @import("std");
 const uucode = @import("uucode");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
+const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
 const wrapping = @import("wrapping.zig");
 const grapheme = @import("../edit/grapheme.zig");
@@ -129,10 +130,11 @@ pub fn needsSpace(content: []const u8) bool {
 }
 
 /// Moves apart the glyphs of one segment, `content`, as the stack shaped them,
-/// in text order with positions from the segment's start. Each grapheme
-/// cluster takes `device.letter` after its last glyph, each word separator its
-/// word spacing, and each tab the room to its next stop, with `space`'s glyph.
-pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, space_of: Space) void {
+/// in text order with positions from the segment's start, at `levels`, or none
+/// where all read left to right. Each grapheme cluster takes `device.letter` on
+/// its right, each word separator its word spacing, and each tab the room to
+/// its next stop, with `space`'s glyph.
+pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bidi.Level, device: Device, space_of: Space) void {
     const space = space_of.advance;
     const interval = device.tabInterval(space);
     var shift: f32 = 0;
@@ -149,7 +151,6 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, sp
             glyph.x += shift;
             advance += glyph.advance;
         }
-        const last = &glyphs[end - 1];
         var extra: f32 = 0;
         if (unit.len != 0 and unit[0] == '\t') {
             // A tab advances to the next stop, and to the one after it
@@ -167,7 +168,14 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, sp
             const separators = separatorsIn(unit);
             if (separators != 0) extra += @as(f32, @floatFromInt(separators)) * device.word;
         }
-        last.advance += extra;
+        // The room goes on the right of the cluster, whose rightmost glyph is
+        // its first where it reads right to left.
+        if (levels.len != 0 and levels[first] & 1 == 1) {
+            glyphs[first].advance += extra;
+            for (glyphs[first + 1 .. end]) |*glyph| glyph.x += extra;
+        } else {
+            glyphs[end - 1].advance += extra;
+        }
         shift += extra;
         pen += advance + extra;
         first = end;
@@ -264,7 +272,7 @@ fn testGlyphs(comptime content: []const u8, comptime advance: f32) [content.len]
 
 test apply {
     var glyphs = testGlyphs("ab c", 10);
-    apply("ab c", &glyphs, .{ .letter = 2, .word = 5 }, .{ .advance = 10 });
+    apply("ab c", &glyphs, &.{}, .{ .letter = 2, .word = 5 }, .{ .advance = 10 });
     // Each unit takes 2 after it, and the space 5 more.
     try testing.expectEqual(12, glyphs[0].advance);
     try testing.expectEqual(12, glyphs[1].x);
@@ -283,8 +291,25 @@ test "a letter of a cursive script takes no letter spacing" {
     const content = "\u{62a}\u{641} a";
     var glyphs = testGlyphs("abcd", 10);
     for (glyphs[1..], [_]u32{ 2, 4, 5 }) |*glyph, cluster| glyph.cluster = cluster;
-    apply(content, &glyphs, .{ .letter = 3 }, .{ .advance = 10 });
+    apply(content, &glyphs, &.{}, .{ .letter = 3 }, .{ .advance = 10 });
     for (glyphs, [_]f32{ 10, 10, 13, 13 }) |glyph, advance| try testing.expectEqual(advance, glyph.advance);
+}
+
+test "a letter that reads right to left keeps its mark over it, and takes its spacing on its right" {
+    // A letter with a mark that stands 4 right of it, and another letter.
+    const content = "\u{5d0}\u{301}\u{5d1}";
+    var glyphs = testGlyphs("abc", 10);
+    glyphs[1].advance = 0;
+    glyphs[1].x = 10 - 4;
+    glyphs[1].cluster = 0;
+    glyphs[2].x = 10;
+    glyphs[2].cluster = 4;
+    apply(content, &glyphs, &.{ 1, 1, 1 }, .{ .letter = 3 }, .{ .advance = 10 });
+    try testing.expectEqual(13, glyphs[0].advance);
+    try testing.expectEqual(0, glyphs[1].advance);
+    // The pen of the mark is 13.
+    try testing.expectEqual(13 - 4, glyphs[1].x);
+    try testing.expectEqual(13, glyphs[2].x);
 }
 
 test "a ligature takes the letter spacing of each unit it stands for" {
@@ -294,7 +319,7 @@ test "a ligature takes the letter spacing of each unit it stands for" {
     var ligature = shaped;
     ligature[1].x = 10;
     ligature[1].cluster = 2;
-    apply("fix", &ligature, .{ .letter = 3 }, .{ .advance = 10 });
+    apply("fix", &ligature, &.{}, .{ .letter = 3 }, .{ .advance = 10 });
     try testing.expectEqual(16, ligature[0].advance);
     try testing.expectEqual(16, ligature[1].x);
 }
@@ -306,7 +331,7 @@ test "a format character takes no letter spacing" {
     glyphs[1].advance = 0;
     glyphs[2].x = 10;
     glyphs[2].cluster = 4;
-    apply(content, &glyphs, .{ .letter = 3 }, .{ .advance = 10 });
+    apply(content, &glyphs, &.{}, .{ .letter = 3 }, .{ .advance = 10 });
     try testing.expectEqual(13, glyphs[0].advance);
     try testing.expectEqual(0, glyphs[1].advance);
     try testing.expectEqual(13, glyphs[2].x);
@@ -314,12 +339,12 @@ test "a format character takes no letter spacing" {
 
 test "a tab advances to the next stop, counted in spaces with their spacing, or in pixels" {
     var spaces = testGlyphs("ab\tc", 10);
-    apply("ab\tc", &spaces, .{ .tab = 4 }, .{ .advance = 10, .glyph = ' ' });
+    apply("ab\tc", &spaces, &.{}, .{ .tab = 4 }, .{ .advance = 10, .glyph = ' ' });
     try testing.expectEqual(20, spaces[2].advance);
     try testing.expectEqual(40, spaces[3].x);
     try testing.expectEqual(' ', spaces[2].glyph);
     var pixels = testGlyphs("a\tb", 10);
-    apply("a\tb", &pixels, .{ .tab = 15, .tab_spaces = false }, .{ .advance = 12 });
+    apply("a\tb", &pixels, &.{}, .{ .tab = 15, .tab_spaces = false }, .{ .advance = 12 });
     // The stop at 15 is closer than half a space of 12 past the pen at 10,
     // so the tab goes on to 30.
     try testing.expectEqual(20, pixels[1].advance);

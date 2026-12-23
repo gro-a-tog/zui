@@ -953,7 +953,7 @@ pub fn System(comptime Stack: type) type {
                     } else {
                         try system.shapeRuns(gpa, content, face, px, segment_levels, spaced);
                     }
-                    if (spaced) |found| spacing.apply(content, system.glyphs.items[first..], found.device, found.space);
+                    if (spaced) |found| spacing.apply(content, system.glyphs.items[first..], if (system.glyph_levels.items.len == 0) &.{} else system.glyph_levels.items[first..], found.device, found.space);
                 }
                 is_first = false;
                 const breaks_before = system.breaks.items.len;
