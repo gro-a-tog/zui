@@ -139,8 +139,13 @@ fn effectiveOf(parent: *const Styles.Parent) f32 {
 /// its effective zoom multiplied.
 pub noinline fn unzoomed(core: *const Core, element: tree.Element, size: geometry.Size) geometry.Size {
     const styles = core.styles.?;
-    const inside = effectiveOf(&.init(styles, core, element, .{}, .empty)) * ownOf(styles, core, element);
+    const inside = insideOf(styles, core, element);
     return .{ .w = size.w / inside, .h = size.h / inside };
+}
+
+/// The effective zoom of `element`, which multiplies its lengths.
+pub noinline fn insideOf(styles: *Styles, core: *const Core, element: tree.Element) f32 {
+    return effectiveOf(&.init(styles, core, element, .{}, .empty)) * ownOf(styles, core, element);
 }
 
 /// What `zoom` computes to on `element`, which the cascade does not keep.
@@ -189,6 +194,15 @@ pub noinline fn scaleStyle(arena: Allocator, computed: *Style, factor: f32) Allo
     }
 }
 
+/// Multiplies each length of `keyframe` by `factor`, as `scaleStyle` does
+/// those of a style.
+pub fn scaleKeyframe(arena: Allocator, keyframe: *style.Keyframe, factor: f32) Allocator.Error!void {
+    if (keyframe.gap) |*gap| gap.* *= factor;
+    inline for (@typeInfo(style.Keyframe).@"struct".field_names, @typeInfo(style.Keyframe).@"struct".field_types) |name, Field| {
+        if (comptime holdsLength(Field)) @field(keyframe, name) = try scale(Field, arena, @field(keyframe, name), factor);
+    }
+}
+
 /// Whether the number that `property` holds as `Style.Value.length` is a
 /// length.
 fn isLength(property: Style.Property) bool {
@@ -204,7 +218,7 @@ fn holdsLength(comptime T: type) bool {
         geometry.Edges, geometry.Corners, geometry.Point, style.Distance, style.Offset.Point, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
         style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize => true,
-        style.BorderSpacing, style.Filter, grid.Length.Mixed => true,
+        style.BorderSpacing, style.Filter, style.Transforms, grid.Length.Mixed => true,
         // A slice counts the pixels of its image.
         style.Gradient, classes.Slice => false,
         else => switch (@typeInfo(T)) {
@@ -262,6 +276,9 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.offset = try scale(geometry.Point, arena, value.offset, factor);
             scaled.blur *= @floatCast(factor);
             if (T == style.Shadow) scaled.spread *= @floatCast(factor);
+        },
+        style.Transforms => {
+            inline for (.{ "x", "y", "z" }) |axis| @field(scaled.translate, axis) *= factor;
         },
         style.Translate => {
             scaled.x.px *= factor;

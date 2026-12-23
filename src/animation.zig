@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const inherit = @import("inherit.zig");
 const looks = @import("looks.zig");
 const motion = @import("motion.zig");
 const scene = @import("scene.zig");
@@ -711,6 +712,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         entry.segment = segment;
         entry.seen = table.pass;
         const keyframed = &entry.value.keyframes;
+        // A restyle gave the animation other values and marked the view only
+        // for what else it changed.
+        if (keyframed.keyframes != item.keyframes) inherit.markLayout(core, row);
         keyframed.view = row;
         keyframed.node = node;
         keyframed.renders = renders;

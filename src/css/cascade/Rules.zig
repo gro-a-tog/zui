@@ -118,6 +118,9 @@ test_nodes: []query.Node = &.{},
 /// element tests, and whether there is one.
 environment_rules: std.bit_set.Dynamic = .{},
 has_environment: bool = false,
+/// What the values inside the sheet's `@keyframes` rules need of the element
+/// that runs them.
+keyframe_needs: Needs = .empty,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
@@ -579,6 +582,20 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
     return needs;
 }
 
+/// What the values of the keyframe `rule` need of the element that runs it.
+/// A keyframe holds a text shadow in `currentcolor` as it is, and
+/// `CustomMotions` computes the custom properties.
+pub fn needsOfKeyframe(sheet: *const Sheet, rule: Sheet.Rule) Needs {
+    var all: Needs = .empty;
+    for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+        if (d.important or d.property == .custom) continue;
+        var needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .background);
+        if (std.ascii.eqlIgnoreCase(sheet.propertyName(d), "text-shadow")) needs.remove(.color);
+        all.setUnion(needs);
+    }
+    return all;
+}
+
 /// The system color that the keyword `raw` names in a value of
 /// `property`, or null. A font's properties take no color, so that a
 /// family such as `Menu` stays a family and `font: menu` a system font.
@@ -767,6 +784,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_scheme_customs = builder.has_scheme_customs;
     rules.has_container_units = builder.has_container_units;
     rules.has_control_colors = builder.has_control_colors;
+    rules.keyframe_needs = builder.keyframe_needs;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -1204,6 +1222,10 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
         noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
     }
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
+    if (rules.keyframe_needs.count() != 0) for (sheet.rules) |rule| {
+        if (rule.kind != .keyframe) continue;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+    };
     return units;
 }
 
@@ -1478,24 +1500,24 @@ pub fn readsAttributes(rules: *const Rules, entries: []const u32) bool {
     return false;
 }
 
-/// Whether entry `entry` has a contextual application whose value may
-/// need the size of the window, which a resize changes.
+/// Whether entry `entry` has a contextual application, or runs keyframes,
+/// whose value may need the size of the window, which a resize changes.
 pub fn needsViewport(rules: *const Rules, entry: u32) bool {
-    return rules.contextual.len != 0 and rules.viewport_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_environment and rules.viewport_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` has a contextual application whose value may
 /// need the element's color scheme or the desktop's accent, which a change
 /// of the preferences changes.
 pub fn needsScheme(rules: *const Rules, entry: u32) bool {
-    return rules.contextual.len != 0 and rules.scheme_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_environment and rules.scheme_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` has a contextual application whose value may
 /// need the size of the window, the element's color scheme or the
 /// desktop's accent.
 pub fn needsEnvironment(rules: *const Rules, entry: u32) bool {
-    return rules.contextual.len != 0 and rules.environment_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_environment and rules.environment_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` sets what a record of the element holds.
@@ -1735,6 +1757,7 @@ const Builder = struct {
     has_sibling_customs: bool = false,
     has_container_units: bool = false,
     has_control_colors: bool = false,
+    keyframe_needs: Needs = .empty,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -2148,6 +2171,9 @@ const Builder = struct {
             if (needs.contains(.container)) b.has_container_customs = true;
             if (needs.contains(.siblings)) b.has_sibling_customs = true;
         }
+        for (sheet.rules) |rule| {
+            if (rule.kind == .keyframe) b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
+        }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
                 const start: u32 = @intCast(b.applications.items.len);
@@ -2167,6 +2193,11 @@ const Builder = struct {
                     if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                     if (needs.contains(.container)) b.scaled_rules.set(r);
+                }
+                if (b.keyframe_needs.count() != 0 and b.runsKeyframes(@intCast(r))) {
+                    if (b.keyframe_needs.contains(.viewport)) b.viewport_rules.set(r);
+                    if (b.keyframe_needs.contains(.scheme)) b.scheme_rules.set(r);
+                    if (b.keyframe_needs.contains(.container)) b.scaled_rules.set(r);
                 }
                 if (b.scaled_rules.isSet(r)) b.has_container_units = true;
                 for (b.containers.items[containers_start..]) |application| {
@@ -2518,14 +2549,39 @@ const Builder = struct {
         });
     }
 
-    fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
-        // A `var()` may bring a system color or `light-dark()` where a
-        // custom property holds one, so the value needs the scheme.
+    /// `needs` with what a `var()` may bring from the sheet's custom
+    /// properties, such as a system color, which needs the scheme.
+    fn widened(b: *const Builder, needs: Needs) Needs {
+        if (!needs.contains(.customs)) return needs;
         var all = needs;
-        if (b.has_scheme_customs and needs.contains(.customs)) all.insert(.scheme);
-        if (b.has_container_customs and needs.contains(.customs)) all.insert(.container);
-        if (b.has_sibling_customs and needs.contains(.customs)) all.insert(.siblings);
-        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = all, .is_shorthand = is_shorthand });
+        if (b.has_scheme_customs) all.insert(.scheme);
+        if (b.has_container_customs) all.insert(.container);
+        if (b.has_sibling_customs) all.insert(.siblings);
+        return all;
+    }
+
+    /// Whether rule `r` declares which keyframes an element runs, itself or
+    /// in the declarations nested after a rule inside it.
+    fn runsKeyframes(b: *const Builder, r: u32) bool {
+        const sheet = b.sheet;
+        if (declaresAnimation(sheet, sheet.rules[r])) return true;
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations and declaresAnimation(sheet, sheet.rules[child])) return true;
+        }
+        return false;
+    }
+
+    fn declaresAnimation(sheet: *const Sheet, rule: Sheet.Rule) bool {
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+            const name = sheet.propertyName(d);
+            if (std.ascii.eqlIgnoreCase(name, "animation") or std.ascii.eqlIgnoreCase(name, "animation-name")) return true;
+        }
+        return false;
+    }
+
+    fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
+        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = b.widened(needs), .is_shorthand = is_shorthand });
         try b.applications.append(b.gpa, .{
             .property = property,
             .is_important = is_important,

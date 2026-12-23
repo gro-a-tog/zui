@@ -11,6 +11,7 @@ const Index = @import("match/Index.zig");
 const properties = @import("properties.zig");
 const Rules = @import("cascade/Rules.zig");
 const Style = @import("cascade/Style.zig");
+const zooming = @import("cascade/zoom.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
 const values = @import("values.zig");
@@ -58,6 +59,13 @@ custom_runs: []const Sheet.Range = &.{},
 /// Whether the sheet has keyframes and an important declaration of a
 /// property they may move, which holds against them.
 has_fixed: bool = false,
+/// For each of `keyframes`, its rule, where a value of it needs the element
+/// that runs it (`Rules.needsOfKeyframe`) or its zoom, or `none`. Empty where the sheet
+/// has no such value.
+waiting_rules: []const u32 = &.{},
+/// The items of the animations of `built` whose keyframes hold such a value,
+/// which `OwnKeyframes` reads for each element.
+waiting: std.hash_map.Auto(*const style.Animation, Waiting) = .empty,
 
 /// A longhand of `transition` or `animation`.
 pub const Longhand = enum(u4) {
@@ -173,6 +181,14 @@ pub const StartingRead = struct {
 
 pub const none = std.math.maxInt(u32);
 
+/// Keyframes whose values need the element that runs them.
+pub const Waiting = struct {
+    /// Their rule in the sheet.
+    rule: u32,
+    /// The properties an important declaration holds against them.
+    fixed: style.Animatable.Set,
+};
+
 /// What one element's winners make.
 pub const Built = struct {
     transition: ?*const style.Transition = null,
@@ -253,7 +269,7 @@ pub const CustomTransition = struct {
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
 /// it keeps pointers into, so `rules` outlives it.
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa) };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom };
     errdefer builder.deinitOutput();
     defer builder.keyframe_layers.deinit(gpa);
     try builder.readKeyframes();
@@ -277,6 +293,8 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     errdefer gpa.free(custom_frames);
     const custom_runs = try builder.custom_runs.toOwnedSlice(gpa);
     errdefer gpa.free(custom_runs);
+    const waiting_rules = try builder.waiting_rules.toOwnedSlice(gpa);
+    errdefer gpa.free(waiting_rules);
     return .{
         .keyframes = keyframes,
         .frames = frames,
@@ -291,6 +309,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .sets_sizes = builder.sets_sizes,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
+        .waiting_rules = waiting_rules,
         .has_fixed = keyframes.len != 0 and for (rules.applications) |application| {
             if (application.is_important and animatableOf(application.property) != null) break true;
         } else false,
@@ -307,6 +326,8 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.starting_runs);
     gpa.free(motions.custom_frames);
     gpa.free(motions.custom_runs);
+    gpa.free(motions.waiting_rules);
+    motions.waiting.deinit(gpa);
     motions.built.deinit(gpa);
     motions.arena.deinit();
     motions.* = undefined;
@@ -360,9 +381,31 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
         errdefer _ = motions.built.remove(key);
-        found.value_ptr.* = try motions.build(key);
+        found.value_ptr.* = try motions.build(gpa, key);
     }
     return found.value_ptr.*;
+}
+
+/// Reads the one `@keyframes` rule of the sheet `source` into `arena` as the
+/// keyframes of `item`, which the rule stands in the place of, with their
+/// lengths times `zoom` and without the properties `fixed`.
+pub fn readKeyframesOf(gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
+    var sheet = try Sheet.parseRecovering(gpa, source);
+    defer sheet.deinit(gpa);
+    var builder: Builder = .{ .gpa = gpa, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = &.{}, .starting_rules = &rules.starting_rules, .arena = arena.* };
+    defer {
+        arena.* = builder.arena;
+        builder.arena = .init(gpa);
+        builder.deinitOutput();
+        builder.keyframe_layers.deinit(gpa);
+    }
+    try builder.readKeyframes();
+    const kept = builder.arena.allocator();
+    const keyframes = try kept.create(style.Keyframes);
+    const frames = try kept.dupe(style.Keyframe, builder.frames.items);
+    if (zoom != 1) for (frames) |*frame| try zooming.scaleKeyframe(kept, frame, zoom);
+    keyframes.* = .{ .name = item.keyframes.name, .frames = frames };
+    return heldKeyframes(kept, try timedKeyframes(kept, keyframes, item.duration), fixed);
 }
 
 /// The properties whose every part an important declaration of `entries`
@@ -470,7 +513,7 @@ fn hasTransition(winners: Winners) bool {
 }
 
 /// Builds what the winners of `key` make, in the arena.
-fn build(motions: *Motions, key: Key) Allocator.Error!Built {
+fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
     const arena = motions.arena.allocator();
     const winners = key.winners;
     var built: Built = .{};
@@ -562,6 +605,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
                 .play_state = states[i % states.len].play_state,
                 .composition = compositions[i % compositions.len].composition,
             };
+            if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = key.fixed });
             if (last) |previous| previous.next = item else first = item;
             last = item;
         }
@@ -875,6 +919,48 @@ const Cursor = struct {
         }
         return buffer[0..len];
     }
+
+    /// The arguments of a transform function, in order, at most
+    /// `buffer.len`, each a number in its unit or a math function.
+    fn amounts(cursor: Cursor, part: Part, buffer: []Amount) ?[]Amount {
+        var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start + 1 .. part.end], .source = cursor.sheet.source };
+        var len: usize = 0;
+        while (!reader.isClose()) : (len += 1) {
+            if (len == buffer.len or (len != 0 and !reader.isComma())) return null;
+            buffer[len] = Amount.read(&reader) orelse return null;
+        }
+        return buffer[0..len];
+    }
+};
+
+/// An argument of a transform function.
+const Amount = struct {
+    numeric: values.Numeric,
+    /// What `calc()` adds to a length, as a fraction of the border box.
+    fraction: f64 = 0,
+
+    fn read(reader: *values.Reader) ?Amount {
+        const token = reader.peek() orelse return null;
+        if (token.tag != .function) {
+            _ = reader.next();
+            return .{ .numeric = values.Numeric.fromToken(token, reader.source) orelse return null };
+        }
+        const start = reader.index;
+        // A math function is of one type, which it alone tells.
+        for ([_]values.Accepts{ .length_percentage, .number_percentage, .angle }) |accepts| {
+            reader.index = start;
+            var nodes: [values.max_nodes]values.Node = undefined;
+            var table: values.Table = .{ .nodes = &nodes };
+            switch (values.parse(reader, accepts, &table) orelse continue) {
+                .numeric => |numeric| return .{ .numeric = numeric },
+                .calc => |calc| {
+                    const sum = (values.Value{ .calc = calc }).lengthPercentage(&nodes, .{}) orelse return null;
+                    return .{ .numeric = .init(sum.length, .px), .fraction = sum.fraction };
+                },
+            }
+        }
+        return null;
+    }
 };
 
 /// A time: a dimension in seconds or milliseconds.
@@ -1078,12 +1164,16 @@ const Builder = struct {
     moves_customs: bool = false,
     /// Whether a declaration of `interpolate-size` is read.
     sets_sizes: bool = false,
+    /// Whether the sheet sets `zoom`, which multiplies the lengths of a
+    /// keyframe by the zoom of each element that runs it.
+    has_zoom: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
     keyframe_layers: std.ArrayList(u32) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     custom_frames: std.ArrayList(CustomFrame) = .empty,
     custom_runs: std.ArrayList(Sheet.Range) = .empty,
+    waiting_rules: std.ArrayList(u32) = .empty,
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
     runs: []Sheet.Range = &.{},
@@ -1095,6 +1185,7 @@ const Builder = struct {
         b.frames.deinit(b.gpa);
         b.custom_frames.deinit(b.gpa);
         b.custom_runs.deinit(b.gpa);
+        b.waiting_rules.deinit(b.gpa);
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
         b.gpa.free(b.runs);
@@ -1118,11 +1209,14 @@ const Builder = struct {
         defer text.deinit();
         var targets: std.ArrayList(Target) = .empty;
         defer targets.deinit(b.gpa);
+        var has_waiting = false;
         for (found.items) |r| {
+            var needs: Rules.Needs = .empty;
             var inside = sheet.children(r);
             while (inside.next()) |k| {
                 const rule = sheet.rules[k];
                 if (rule.kind != .keyframe) continue;
+                needs.setUnion(Rules.needsOfKeyframe(sheet, rule));
                 var frame: style.Keyframe = .{ .offset = 0 };
                 for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
                     // css-animations-1 §keyframes: an important one is
@@ -1132,7 +1226,11 @@ const Builder = struct {
                 }
                 try read.append(b.gpa, frame);
             }
+            const is_waiting = b.has_zoom or needs.count() != 0;
+            if (is_waiting) has_waiting = true;
+            try b.waiting_rules.append(b.gpa, if (is_waiting) r else none);
         }
+        if (!has_waiting) b.waiting_rules.clearRetainingCapacity();
         try fillValues(b.gpa, b.arena.allocator(), &text, targets.items, read.items);
         var at: usize = 0;
         for (found.items) |r| {
@@ -1779,9 +1877,9 @@ fn transformListOf(cursor: *Cursor) ?style.TransformList {
         if (cursor.tag(part.start) != .function) return null;
         const name = cursor.text(part.start);
         const function = name[0 .. name.len - 1];
-        var buffer: [3]values.Numeric = undefined;
-        const args = cursor.arguments(part, &buffer) orelse return null;
-        const Stage = struct { order: u8, apply: *const fn (*style.Transforms, []const values.Numeric) bool };
+        var buffer: [3]Amount = undefined;
+        const args = cursor.amounts(part, &buffer) orelse return null;
+        const Stage = struct { order: u8, apply: *const fn (*style.Transforms, []const Amount) bool };
         const table = [_]struct { []const u8, Stage }{
             .{ "translate", .{ .order = 1, .apply = translate2 } },
             .{ "translatex", .{ .order = 1, .apply = translateX } },
@@ -1811,26 +1909,57 @@ fn transformListOf(cursor: *Cursor) ?style.TransformList {
     return list;
 }
 
-/// The functions of a transform as `transformListOf` reads them.
+/// The functions of a transform as `transformListOf` reads them, or a
+/// `matrix()` alone as the functions it decomposes into.
 fn transformsOf(cursor: *Cursor) ?style.Transforms {
-    return (transformListOf(cursor) orelse return null).functions;
+    const start = cursor.at;
+    if (transformListOf(cursor)) |list| return list.functions;
+    cursor.at = start;
+    return matrixOf(cursor);
 }
 
-fn pixels(numeric: values.Numeric) ?f32 {
+/// The translation, the turn and the scale that a `matrix()` alone
+/// decomposes into (css-transforms-1 §decomposing-a-2d-matrix), or null for
+/// one that skews, which `style.Transforms` does not hold.
+fn matrixOf(cursor: *Cursor) ?style.Transforms {
+    const part = cursor.next() orelse return null;
+    if (cursor.next() != null or !std.ascii.eqlIgnoreCase(cursor.text(part.start), "matrix(")) return null;
+    var buffer: [6]Amount = undefined;
+    const args = cursor.amounts(part, &buffer) orelse return null;
+    if (args.len != buffer.len) return null;
+    var m: [6]f32 = undefined;
+    for (args, &m) |argument, *slot| {
+        if (argument.numeric.unit != .number) return null;
+        slot.* = @floatCast(argument.numeric.value);
+    }
+    const a, const b, const c, const d, const x, const y = m;
+    const width = std.math.hypot(a, b);
+    if (width == 0 or @abs(a * c + b * d) > 1e-4 * width * std.math.hypot(c, d)) return null;
+    return .{
+        .translate = .{ .x = x, .y = y, .z = 0 },
+        .rotate = .{ .x = 0, .y = 0, .z = std.math.radiansToDegrees(std.math.atan2(b, a)) },
+        .scale = .{ .x = width, .y = (a * d - b * c) / width, .z = 1 },
+    };
+}
+
+fn pixels(amount: Amount) ?f32 {
+    const numeric = amount.numeric;
     if (numeric.unit == .number and numeric.value == 0) return 0;
     const canonical = numeric.canonical();
     if (canonical.unit != .px) return null;
     return @floatCast(canonical.value);
 }
 
-fn degrees(numeric: values.Numeric) ?f32 {
+fn degrees(amount: Amount) ?f32 {
+    const numeric = amount.numeric;
     if (numeric.unit == .number and numeric.value == 0) return 0;
     const canonical = numeric.canonical();
     if (canonical.unit != .deg) return null;
     return @floatCast(canonical.value);
 }
 
-fn fraction(numeric: values.Numeric) ?f32 {
+fn fraction(amount: Amount) ?f32 {
+    const numeric = amount.numeric;
     return switch (numeric.unit) {
         .number => @floatCast(numeric.value),
         .percent => @floatCast(numeric.value / 100),
@@ -1838,93 +1967,93 @@ fn fraction(numeric: values.Numeric) ?f32 {
     };
 }
 
-/// Sets the translation along x, or along y, to a length or a percentage
-/// of the border box. Returns whether it is either.
-fn translateAlong(t: *style.Transforms, comptime axis: []const u8, numeric: values.Numeric) bool {
-    if (numeric.unit == .percent) {
-        @field(t.translate_fraction, axis) = @floatCast(numeric.value / 100);
+/// Sets the translation along x, or along y, to a length, a percentage
+/// of the border box, or a sum of both. Returns whether it is one.
+fn translateAlong(t: *style.Transforms, comptime axis: []const u8, amount: Amount) bool {
+    if (amount.numeric.unit == .percent) {
+        @field(t.translate_fraction, axis) = @floatCast(amount.numeric.value / 100);
         @field(t.translate, axis) = 0;
         return true;
     }
-    @field(t.translate, axis) = pixels(numeric) orelse return false;
-    @field(t.translate_fraction, axis) = 0;
+    @field(t.translate, axis) = pixels(amount) orelse return false;
+    @field(t.translate_fraction, axis) = @floatCast(amount.fraction);
     return true;
 }
 
-fn translate2(t: *style.Transforms, args: []const values.Numeric) bool {
+fn translate2(t: *style.Transforms, args: []const Amount) bool {
     if (args.len < 1 or args.len > 2) return false;
     if (!translateAlong(t, "x", args[0])) return false;
     if (args.len == 2 and !translateAlong(t, "y", args[1])) return false;
     return true;
 }
 
-fn translateX(t: *style.Transforms, args: []const values.Numeric) bool {
+fn translateX(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     return translateAlong(t, "x", args[0]);
 }
 
-fn translateY(t: *style.Transforms, args: []const values.Numeric) bool {
+fn translateY(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     return translateAlong(t, "y", args[0]);
 }
 
-fn translateZ(t: *style.Transforms, args: []const values.Numeric) bool {
+fn translateZ(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     t.translate.z = pixels(args[0]) orelse return false;
     return true;
 }
 
-fn translate3(t: *style.Transforms, args: []const values.Numeric) bool {
+fn translate3(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 3) return false;
     if (!translateAlong(t, "x", args[0]) or !translateAlong(t, "y", args[1])) return false;
     t.translate.z = pixels(args[2]) orelse return false;
     return true;
 }
 
-fn rotateX(t: *style.Transforms, args: []const values.Numeric) bool {
+fn rotateX(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     t.rotate.x = degrees(args[0]) orelse return false;
     return true;
 }
 
-fn rotateY(t: *style.Transforms, args: []const values.Numeric) bool {
+fn rotateY(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     t.rotate.y = degrees(args[0]) orelse return false;
     return true;
 }
 
-fn rotateZ(t: *style.Transforms, args: []const values.Numeric) bool {
+fn rotateZ(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     t.rotate.z = degrees(args[0]) orelse return false;
     return true;
 }
 
-fn scale2(t: *style.Transforms, args: []const values.Numeric) bool {
+fn scale2(t: *style.Transforms, args: []const Amount) bool {
     if (args.len < 1 or args.len > 2) return false;
     t.scale.x = fraction(args[0]) orelse return false;
     t.scale.y = if (args.len == 2) fraction(args[1]) orelse return false else t.scale.x;
     return true;
 }
 
-fn scaleX(t: *style.Transforms, args: []const values.Numeric) bool {
+fn scaleX(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     t.scale.x = fraction(args[0]) orelse return false;
     return true;
 }
 
-fn scaleY(t: *style.Transforms, args: []const values.Numeric) bool {
+fn scaleY(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     t.scale.y = fraction(args[0]) orelse return false;
     return true;
 }
 
-fn scaleZ(t: *style.Transforms, args: []const values.Numeric) bool {
+fn scaleZ(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 1) return false;
     t.scale.z = fraction(args[0]) orelse return false;
     return true;
 }
 
-fn scale3(t: *style.Transforms, args: []const values.Numeric) bool {
+fn scale3(t: *style.Transforms, args: []const Amount) bool {
     if (args.len != 3) return false;
     t.scale = .{ .x = fraction(args[0]) orelse return false, .y = fraction(args[1]) orelse return false, .z = fraction(args[2]) orelse return false };
     return true;

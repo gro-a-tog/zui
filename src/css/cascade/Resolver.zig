@@ -228,16 +228,8 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
         if (try resolver.fill(gpa, rules, customs, index, context)) |value| return .{ .value = value };
     }
     if (needs.contains(.customs)) {
-        if (needs.contains(.attributes)) {
-            if (resolver.scratch == null) resolver.scratch = .init(gpa);
-            const run = try attributes.substitute(gpa, resolver.scratch.?.allocator(), customs, sheet, resolver.declared, tokens) orelse return .unset;
-            tokens = customs.tokensOf(run);
-            source = customs.sourceOf(sheet.source);
-        }
-        switch (try customs.substitute(gpa, sheet.source, context.customs, tokens)) {
-            .tokens => |substituted| tokens = substituted,
-            .invalid, .context => return .unset,
-        }
+        tokens = try resolver.substituted(gpa, sheet, customs, context.customs, needs, tokens) orelse return .unset;
+        source = customs.sourceOf(sheet.source);
         // What the custom properties brought may need more.
         needs = Rules.needsOf(tokens, source, contextual.property);
         needs.insert(.customs);
@@ -253,6 +245,37 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
     const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context, weight);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
+}
+
+/// `tokens` with what `map` holds in the place of each `var()`, and what the
+/// element declares in the place of each `attr()`, or null when that makes
+/// them invalid at computed-value time. They point into
+/// `Customs.sourceOf`, and hold until the next substitution.
+inline fn substituted(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, customs: *Customs, map: Customs.Map, needs: Rules.Needs, tokens: []const Token) Allocator.Error!?[]const Token {
+    var read_tokens = tokens;
+    if (needs.contains(.attributes)) {
+        if (resolver.scratch == null) resolver.scratch = .init(gpa);
+        const run = try attributes.substitute(gpa, resolver.scratch.?.allocator(), customs, sheet, resolver.declared, tokens) orelse return null;
+        read_tokens = customs.tokensOf(run);
+    }
+    return switch (try customs.substitute(gpa, sheet.source, map, read_tokens)) {
+        .tokens => |found| found,
+        .invalid, .context => null,
+    };
+}
+
+/// Writes the declaration of `contextual` to `out` with what `resolve` would
+/// put in the place of what it needs, or nothing where it computes to no
+/// value.
+pub fn writeDeclaration(resolver: *Resolver, gpa: Allocator, out: *std.Io.Writer.Allocating, sheet: *const Sheet, customs: *Customs, contextual: Rules.Contextual, context: Context, weight: Weight) Allocator.Error!void {
+    const declaration = sheet.declarations[contextual.declaration];
+    var tokens = sheet.tokens[declaration.value.start..declaration.value.end];
+    if (contextual.needs.contains(.customs)) tokens = try resolver.substituted(gpa, sheet, customs, context.customs, contextual.needs, tokens) orelse return;
+    const start = out.written().len;
+    out.writer.print("{s}: ", .{sheet.propertyName(declaration)}) catch return error.OutOfMemory;
+    const is_written = writeValue(&out.writer, customs.sourceOf(sheet.source), contextual.property, tokens, context, &resolver.place, weight) catch return error.OutOfMemory;
+    if (!is_written) return out.shrinkRetainingCapacity(start);
+    out.writer.writeAll("; ") catch return error.OutOfMemory;
 }
 
 /// The contextual value at `index` built from its holes, when it compiles

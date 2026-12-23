@@ -18,6 +18,7 @@ const Seen = @import("../invalidate/Seen.zig");
 const Sets = @import("../invalidate/Sets.zig");
 const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
+const OwnKeyframes = @import("OwnKeyframes.zig");
 const query = @import("../query.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
@@ -72,6 +73,8 @@ counters: Counters = .empty,
 afters: std.ArrayList(After) = .empty,
 /// What the sheet says of transitions and animations.
 motions: Motions,
+/// The keyframes read for the elements whose values they need.
+own_keyframes: OwnKeyframes = .{},
 matched: Matched = .{},
 /// By view, as an index into the window's views.
 views: std.ArrayList(View) = .empty,
@@ -683,6 +686,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.views.deinit(gpa);
     styles.matched.deinit(gpa);
     styles.motions.deinit(gpa);
+    styles.own_keyframes.deinit(gpa);
     styles.sets.deinit(gpa);
     styles.seen.deinit(gpa);
     styles.pending.deinit(gpa);
@@ -843,6 +847,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.flipped = 0;
     styles.motions.deinit(gpa);
     styles.motions = next_motions;
+    styles.own_keyframes.reset(gpa);
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
     // The custom properties and contextual values point into the sheet, and
@@ -955,7 +960,7 @@ fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
-    const is_forgetting = styles.customs.isFull() or styles.resolver.isFull();
+    const is_forgetting = styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull();
     if (is_forgetting) try styles.forgetCustoms(core);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
     if (is_forgetting) {
@@ -984,6 +989,7 @@ fn walkCounters(styles: *Styles, core: *Core) Allocator.Error!void {
 fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
     try styles.resolver.forget(core.gpa);
+    styles.own_keyframes.forget(core.gpa);
     styles.custom_motions.forgetMaps();
     styles.live_readers.clear();
     for (styles.views.items) |*view| {
@@ -1015,7 +1021,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     styles.pass +%= 1;
     styles.resolver.trim();
-    if (styles.customs.isFull() or styles.resolver.isFull()) {
+    if (styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull()) {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(gpa);
@@ -1944,7 +1950,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 if (marks_mode) own.spacing = try styles.markImportantMode(shared.applicable.items, own.spacing);
                 if (hyphenates) hyphenated = shared.applicable.items;
-                const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
+                var moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
+                if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, &moves);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
@@ -2782,7 +2789,9 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     }, &subject);
     // The transitions the element's new values call for start as a body's
     // change starts them.
-    try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable, &subject));
+    var moves = try styles.motions.resolve(gpa, &styles.rules, applicable, &subject);
+    if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, &moves);
+    try styles.setMotions(core, row, node, moves);
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
     // Only a rule that sets a margin, a flex field, a containment or
@@ -2871,6 +2880,28 @@ fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, applica
         .transition = moves.transition,
         .has_animation = moves.animation != null,
     }, tape, .{ .customs = &styles.customs, .resolver = &styles.resolver, .rules = &styles.rules, .motions = &styles.custom_motions });
+}
+
+/// Puts in `moves` the keyframes that `element` runs through, where their
+/// values need what it knows: its custom properties `customs`, and the font
+/// and the color that its `own` over those of the group `outer` give it.
+noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, moves: *Motions.Built) Allocator.Error!void {
+    const animated = moves.animation orelse return;
+    const around = core.groups.get(outer);
+    const shown = around.with(own);
+    var up: Parent = .init(styles, core, element, around, customs);
+    up.font_size = shown.size;
+    up.line_height = shown.line_height;
+    up.own_color = shown.color;
+    up.font = shown.font;
+    const zoom = if (styles.rules.has_zoom) zooming.insideOf(styles, core, element) else 1;
+    if (zoom != 1) {
+        up.font_size.? /= zoom;
+        // Below 0 it is a number.
+        if (shown.line_height > 0) up.line_height.? /= zoom;
+    }
+    moves.animation = try styles.own_keyframes.resolve(core.gpa, styles, &up, animated, zoom);
+    if (up.failure) |err| return err;
 }
 
 /// Gives element `node` of view `row` the transition and the animation
@@ -3315,7 +3346,7 @@ pub const Parent = struct {
     /// whose `lh` is the parent's, as css-values-4 §font-relative-lengths
     /// has it. `rem` in the root's `font-size` is the initial font size.
     /// `currentcolor` in `color` is the parent's color.
-    fn contextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
+    pub fn contextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
         if (styles.rules.has_font_metrics or value.needs.intersectWith(rare_needs).count() != 0) return parent.rareContextOf(styles, value);
         const proportions = parent.core.font_proportions;
         return parent.contextWith(styles, value.property, proportions, proportions, .light, null);
@@ -5009,4 +5040,5 @@ test "a cell takes what a sibling that declared the same computed, and one that 
 
 test {
     _ = @import("plain_examples.zig");
+    _ = OwnKeyframes;
 }
