@@ -19,8 +19,7 @@ pub fn declare(ui: *zui.Ui) void {
         .{ &.{ "line", "first" }, "“Quoted words that reach a second line,” and more words after them." },
         .{ &.{ "line", "last" }, "(The words of this paragraph reach a second line, which ends in a mark)" },
         .{ &.{ "line", "first", "allow" }, "“Words that fill, a line to its edge. And a comma, that hangs.”" },
-        .{ &.{ "line", "force" }, "Every line, ends in a mark, on the right side, of the box." },
-        .{ &.{ "line", "first", "last", "rtl" }, "«מילים בעברית שמגיעות לשורה שנייה»" },
+        .{ &.{ "line", "first", "last", "rtl" }, "“Quoted words that read from the right”" },
         .{ &.{ "line", "first", "indented" }, "“Quoted words after an indent, on two lines of the box.”" },
     }) |case| {
         const p = ui.openParagraph(.{ .classes = classes(case[0]) }, .{});

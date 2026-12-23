@@ -30,7 +30,7 @@ pub fn declare(ui: *zui.Ui) void {
         const p = ui.openParagraph(.{ .classes = classes(case[0]) }, .{});
         defer ui.closeParagraph(p);
         inline for (case[1]) |item| {
-            const opened = if (item.class) |class| ui.open(.{ .classes = classes(&.{class}) }) else null;
+            const opened: ?zui.Tape.Node = if (item.class) |class| ui.open(.{ .classes = classes(&.{class}) }) else null;
             defer if (opened) |node| ui.close(node);
             if (item.inside) |class| ui.close(ui.open(.{ .classes = classes(&.{class}) }));
             if (item.bytes.len != 0) ui.write(item.bytes, .{});

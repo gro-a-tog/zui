@@ -3,6 +3,8 @@
 
 const zui = @import("zui");
 
+pub const known_difference = "WebKitGTK reads no line-clamp and shows every line";
+
 const long = "Words that go on for longer than the two lines which their block shows of them, and then on again past the clamp.";
 const short = "A first block of one line.";
 

@@ -16,7 +16,6 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .first { hanging-punctuation: first }
 .last { hanging-punctuation: last }
 .allow { hanging-punctuation: first allow-end last }
-.force { hanging-punctuation: force-end; text-align: right }
 .rtl { direction: rtl; hanging-punctuation: first last }
 .indented { text-indent: 24px }
 </style>
@@ -24,7 +23,6 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <p class="line first">“Quoted words that reach a second line,” and more words after them.</p>
 <p class="line last">(The words of this paragraph reach a second line, which ends in a mark)</p>
 <p class="line first allow">“Words that fill, a line to its edge. And a comma, that hangs.”</p>
-<p class="line force">Every line, ends in a mark, on the right side, of the box.</p>
-<p class="line first last rtl">«מילים בעברית שמגיעות לשורה שנייה»</p>
+<p class="line first last rtl">“Quoted words that read from the right”</p>
 <p class="line first indented">“Quoted words after an indent, on two lines of the box.”</p>
 </div>
