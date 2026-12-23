@@ -354,6 +354,25 @@ pub fn System(comptime Stack: type) type {
             return system.fallback_runs.items;
         }
 
+        /// The top and the bottom, from its baseline in device pixels, of a
+        /// line of `line-height: normal` in `font` at `px` that `other` draws
+        /// part of, as `fallbackMetrics` grows one. Null where `other` has the
+        /// metrics of the font's face, as the first face of a list has the
+        /// list's.
+        pub fn fallbackBounds(system: *Self, gpa: Allocator, font: text.Font, other: text.FontId, px: f32) Error!?[2]f32 {
+            const face = try system.matchFont(gpa, font);
+            if (face == other) return null;
+            const shaped_px = @as(f32, @floatFromInt(system.keySize(px))) / 64;
+            const own = system.stack.metrics(face, shaped_px);
+            const found = system.stack.metrics(other, shaped_px);
+            if (std.meta.eql(own, found)) return null;
+            const half = own.line_gap / 2;
+            const ascent = @round(@max(own.ascent + half, found.ascent + found.line_gap / 2) - half);
+            const descent = @round(@max(own.descent + half, found.descent + found.line_gap / 2) - half);
+            const leading = @round(own.line_gap) / 2;
+            return .{ -ascent - leading, descent + leading };
+        }
+
         /// A number for `spacing.Device.own` that no line had before.
         pub fn nextOwn(system: *Self) u32 {
             system.owns +%= 1;
@@ -726,12 +745,6 @@ pub fn System(comptime Stack: type) type {
             if (comptime !@hasDecl(Stack, "decorationMetrics")) return .{};
             const face = try system.matchFont(gpa, font);
             return system.stack.decorationMetrics(face, px * system.text_scale);
-        }
-
-        /// The face the stack chose for `font`, which draws every glyph
-        /// of it that the stack draws in no other.
-        pub fn faceOf(system: *Self, gpa: Allocator, font: text.Font) Error!text.FontId {
-            return system.matchFont(gpa, font);
         }
 
         fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {

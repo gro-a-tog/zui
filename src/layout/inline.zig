@@ -4340,14 +4340,16 @@ test "a run in a larger font makes its line as tall as its layout bounds, and th
 
 /// A text stack that draws "W" in a face of its own, half as tall again
 /// as the font's, as a stack draws a character its font lacks in another
-/// face, and counts each glyph it draws so, as the FreeType stack counts
-/// its runs. Every other call passes to the testing stack.
+/// face, and "V" in one of the font's metrics, as the first face of a list
+/// is. Counts each glyph it draws so, as the FreeType stack counts its runs.
+/// Every other call passes to the testing stack.
 const FallbackText = struct {
     inner: TestText,
     runs: u32 = 0,
 
     const TestText = @import("../testing.zig").Backend.Text;
     const face: text.FontId = @fromBackingInt(std.math.maxInt(u16));
+    const twin: text.FontId = @fromBackingInt(std.math.maxInt(u16) - 1);
 
     pub const Options = TestText.Options;
 
@@ -4372,8 +4374,11 @@ const FallbackText = struct {
         const first = out.items.len;
         try stack.inner.shape(gpa, bytes, font, px, direction, out);
         for (out.items[first..]) |*glyph| {
-            if (glyph.glyph != 'W') continue;
-            glyph.font = face;
+            glyph.font = switch (glyph.glyph) {
+                'V' => twin,
+                'W' => face,
+                else => continue,
+            };
             stack.runs +%= 1;
         }
     }
@@ -4425,6 +4430,17 @@ test "a row that a fallback face draws part of is as tall as that face's layout 
     defer leaf.deinit();
     try leaf.frame();
     try testing.expectEqual(24, leaf.core.tapeOf(Core.root).nodes.items(.rect)[1].h);
+}
+
+fn declareTwin(ui: *Ui, _: TestProps) void {
+    ui.write("aaa V aaa W", .{});
+}
+
+test "a row keeps the height of its font where another face has the same metrics, though the next row grows" {
+    var window: Core.Window(FallbackBackend) = try .init(testing.allocator, testing.io, Paragraph(declareTwin), .{ .width = 40 }, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(16 + 24, window.core.tapeOf(Core.root).nodes.items(.rect)[1].h);
 }
 
 fn declareShort(ui: *Ui, _: TestProps) void {

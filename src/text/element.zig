@@ -1561,7 +1561,7 @@ fn buildParagraph(
                 try builder.addItem(own_gpa, unit.text_start, glyphs);
                 const System = @TypeOf(system.*);
                 if (comptime @hasDecl(System, "counts_fallbacks") and System.counts_fallbacks) {
-                    if (system.lines.at(ref).has_fallback and run.line_height == 0) try addFallbacks(system, gpa, own_gpa, shaped, base, run.font, system.lines.at(ref));
+                    if (system.lines.at(ref).has_fallback and run.line_height == 0) try addFallbacks(system, gpa, own_gpa, shaped, base, run.font, run.size * scale);
                 }
             }
         }
@@ -1622,27 +1622,24 @@ pub fn advanceOf(system: anytype, gpa: Allocator, bytes: []const u8, font: text.
     return sum;
 }
 
-/// Keeps in `shaped` each stretch of the glyphs from `base` on, which `item`
-/// gave for a run of `font` in `line-height: normal`, that the stack drew in
-/// another face, so that each line holding one grows to every face's bounds
-/// and the others keep the font's (CSS 2.2 §10.8). `own_gpa` holds `shaped`.
-/// Out of line, as few items draw in another face.
-noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, shaped: *inline_layout.Shaped, base: usize, font: text.Font, item: *const LineCache.Line) !void {
-    const face = try system.faceOf(gpa, font);
-    const bounds: [2]f32 = .{ -item.baseline, item.line_height - item.baseline };
+/// Keeps in `shaped` each stretch of the glyphs from `base` on, which a run of
+/// `font` at `px` in `line-height: normal` shaped, that the stack drew in a
+/// face of other metrics, so that each line holding one grows to that face's
+/// bounds and the others keep the font's (CSS 2.2 §10.8). `own_gpa` holds
+/// `shaped`. Out of line, as few items draw in another face.
+noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, shaped: *inline_layout.Shaped, base: usize, font: text.Font, px: f32) !void {
     const glyphs = shaped.glyphs.items;
     const owners = shaped.owners.items;
     const units = shaped.units.items;
     var at = base;
     while (at < glyphs.len) {
-        if (glyphs[at].font == face) {
-            at += 1;
-            continue;
-        }
+        const face = glyphs[at].font;
         const box = units[owners[at]].box;
         var end = at + 1;
-        while (end < glyphs.len and glyphs[end].font != face and units[owners[end]].box == box) end += 1;
-        try shaped.fallbacks.append(own_gpa, .{ .first = @intCast(at), .end = @intCast(end), .box = box, .bounds = bounds });
+        while (end < glyphs.len and glyphs[end].font == face and units[owners[end]].box == box) end += 1;
+        if (try system.fallbackBounds(gpa, font, face, px)) |bounds| {
+            try shaped.fallbacks.append(own_gpa, .{ .first = @intCast(at), .end = @intCast(end), .box = box, .bounds = bounds });
+        }
         at = end;
     }
 }
