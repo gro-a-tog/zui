@@ -609,6 +609,9 @@ pub const Lines = struct {
     /// layout with floats left, which only a paragraph with floats reads.
     float_sizes: std.ArrayList(geometry.Size) = .empty,
     own: std.ArrayList(float.Area) = .empty,
+    /// How much further down each of those goes than the flow puts it, where
+    /// the columns around take it over a break. Empty where none does.
+    float_drops: std.ArrayList(f32) = .empty,
     /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
     areas: std.ArrayList(float.Area) = .empty,
     /// How far the paragraph's lines start in from its start edge, in
@@ -671,6 +674,7 @@ pub const Lines = struct {
         lines.row_xs.deinit(gpa);
         lines.row_advances.deinit(gpa);
         lines.float_sizes.deinit(gpa);
+        lines.float_drops.deinit(gpa);
         lines.own.deinit(gpa);
         lines.areas.deinit(gpa);
         lines.* = undefined;
@@ -1132,7 +1136,8 @@ pub const Lines = struct {
     /// flow puts its top at `top`, among the floats placed before it, as
     /// `float.place` does, and has the lines after it go around it.
     fn placeFloat(lines: *Lines, side: style.Float, size: geometry.Size, top: f32, limit: f32) void {
-        const area = float.place(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top }, 0, limit);
+        const drop = if (lines.own.items.len < lines.float_drops.items.len) lines.float_drops.items[lines.own.items.len] else 0;
+        const area = float.placeLower(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top }, 0, limit, drop);
         lines.own.appendAssumeCapacity(area);
         lines.areas.appendAssumeCapacity(area);
     }

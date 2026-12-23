@@ -456,7 +456,7 @@ fn runAs(
     }
     if (flexible and !displays.intersectWith(table_displays).eql(.empty)) pass.tables = try prepareTables(scratch, tape, pass.columns, space.scale);
     if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
-    if (!displays.subsetOf(.initOne(.flex))) try prepareBlocks(scratch, tape.rare_layouts.items, pass.columns, nodes.items(.parent), space.height);
+    if (!displays.subsetOf(.initOne(.flex))) try prepareBlocks(scratch, tape.rare_layouts.items, pass.columns, nodes.items(.parent), nodes.items(.key), space.height);
 
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     try pass.placeRoot(.horizontal, space.width, content, space.width);
@@ -2260,13 +2260,13 @@ fn Pass(
             const margin_left = columns.marginOn(flexbox, .left, width, 0);
             const margin_top = columns.marginOn(flexbox, .top, width, 0);
             const rect = columns.rect[c];
-            const area = css_float.place(floats.current(), .{
+            const area = css_float.placeLower(floats.current(), .{
                 .side = flexbox.float,
                 .width = floats.widths.items[c] + margin_left + columns.marginOn(flexbox, .right, width, 0),
                 .height = rect.h + margin_top + columns.marginOn(flexbox, .bottom, width, 0),
                 .top = flow,
                 .clear = flexbox.clear,
-            }, left, left + width);
+            }, left, left + width, if (floats.drops.items.len == 0) 0 else floats.drops.items[c]);
             try floats.areas.append(pass.scratch.gpa, area);
             const moved = @round((area.left + margin_left) * pass.scale) / pass.scale - rect.x;
             if (moved != 0) {
@@ -5288,7 +5288,7 @@ fn shiftedCorner(corner: LineCache.Corner, shift: LineCache.Corner) LineCache.Co
 /// block formatting context, and empties what block flow keeps of each
 /// element but whether the first has a definite height, in a space `room`
 /// high.
-fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, room: f32) Allocator.Error!void {
+fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, keys: []const Tape.Key, room: f32) Allocator.Error!void {
     const entries = &scratch.block.entries;
     try entries.resize(scratch.gpa, columns.end.len);
     @memset(entries.items, .{});
@@ -5304,7 +5304,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLa
         var c = n + 1;
         while (c < columns.end[n]) : (c = columns.end[c]) entries.items[c].is_in_flow = true;
     }
-    if (has_float or (scratch.columns != null and scratch.columns.?.is_running)) return prepareFloats(scratch, rare_layouts, columns, parents);
+    if (has_float or (scratch.columns != null and scratch.columns.?.is_running)) return prepareFloats(scratch, rare_layouts, columns, parents, keys);
     if (scratch.floats) |floats| floats.is_active = false;
 }
 
@@ -5313,7 +5313,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLa
 /// pass going up walks once it has measured what is inside. A float whose
 /// parent lays out as a flex or a grid container is an item there, and
 /// does not float, as css-flexbox-1 section 3 has it.
-noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32) Allocator.Error!void {
+noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, keys: []const Tape.Key) Allocator.Error!void {
     const gpa = scratch.gpa;
     const floats = scratch.floats orelse made: {
         const made = try gpa.create(css_float.Scratch);
@@ -5327,6 +5327,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
     try floats.offsets.resize(gpa, count);
     @memset(floats.offsets.items, std.math.nan(f32));
     try floats.widths.resize(gpa, count);
+    floats.drops.clearRetainingCapacity();
     floats.areas.clearRetainingCapacity();
     floats.first = 0;
     const entries = scratch.block.entries.items;
@@ -5349,6 +5350,10 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
     if (!cut.is_running) return;
     for (rare_layouts) |*flexbox| {
         if (cut.isContainer(flexbox)) floats.roots.items[flexbox.node] = true;
+    }
+    if (cut.drops.items.len != 0) {
+        try floats.drops.resize(gpa, count);
+        for (floats.drops.items, keys) |*drop, key| drop.* = cut.dropOf(key);
     }
     floats.is_active = true;
 }

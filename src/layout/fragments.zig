@@ -137,6 +137,8 @@ pub const Place = struct {
     /// Whether it is a box on the lines of a paragraph that is broken, which
     /// goes from `over` to `bottom` in the flow, where its paragraph stands.
     is_line: bool = false,
+    /// Whether it is a float that a break took over to a later column.
+    is_dropped: bool = false,
 
     pub fn isSet(place: Place) bool {
         return !std.math.isNan(place.top);
@@ -1645,11 +1647,17 @@ const Walk = struct {
             k += 1;
             if (top < walk.startOf(k)) top = walk.startOf(k);
         }
+        // The break before it took its margin (css-break-3 §5.2).
+        if (@abs(top - margin[0] - walk.startOf(k)) <= tolerance and walk.scratch.dropOf(walk.tape.nodes.items(.key)[c]) != 0) top = walk.startOf(k);
         // The margin under a float that no break goes through needs room too.
         const under = if (walk.isMonolithic(c) or walk.declaredOf(c).break_inside == .avoid) rect.h + margin[1] else 0;
         const is_past = !walk.state.is_whole and (if (is_pinned or top <= walk.startOf(k) + tolerance) false else (top > walk.endOf(k) - tolerance and rect.h > tolerance) or (under != 0 and top + under > walk.endOf(k) + tolerance));
         if (is_past) walk.noteShortage(top + under - walk.endOf(k));
-        const end = (if (is_past) null else try walk.box(c, top, k, is_pinned or (!walk.state.is_whole and top <= walk.startOf(k) + tolerance))) orelse try walk.afterBreak(c, k, top);
+        const end = (if (is_past) null else try walk.box(c, top, k, is_pinned or (!walk.state.is_whole and top <= walk.startOf(k) + tolerance))) orelse dropped: {
+            const end = try walk.afterBreak(c, k, top);
+            walk.cutOf().places.items[c].is_dropped = true;
+            break :dropped end;
+        };
         walk.state.best = best;
         const bottom = end.bottom + margin[1];
         try floats.append(walk.gpaOf(), .{
@@ -2615,6 +2623,7 @@ pub noinline fn cutFlow(tape: *Tape, scale: f32, rows: []const TextRow) Allocato
         if (container.outer == none and container.out == none) try cutOne(&walk, @intCast(m));
     }
     noteHeights(&walk, none);
+    try dropFloats(&walk, 0, @intCast(tape.nodes.len));
     putDown(tape, 0, @intCast(tape.nodes.len), 0);
 }
 
@@ -2632,6 +2641,79 @@ fn noteHeights(walk: *const Walk, out: u32) void {
         const now = walk.rects[n].h - padding.top - padding.bottom;
         if (!walk.hasOwnHeight(n) and @abs(@max(held, walk.leastHeight(n)) - now) > tolerance) walk.scratch.is_changed = true;
     }
+}
+
+/// Has layout put each float from element `first` up to `end` that a break took
+/// over as far down as its new column starts, so that what is beside it goes
+/// around it there (CSS 2.2 §9.5).
+fn dropFloats(walk: *const Walk, first: u32, end: u32) Allocator.Error!void {
+    const scratch = walk.scratch;
+    if (scratch.is_last) return;
+    for (walk.tape.rare_layouts.items) |*record| {
+        const f = record.node;
+        if (record.float == .none or f < first or f >= end) continue;
+        const place = scratch.cut.places.items[f];
+        if (!place.is_dropped) continue;
+        const by = place.top + walk.marginOf(f, .top) - shiftUnder(walk, f, place) - walk.rects[f].y;
+        if (by <= tolerance) continue;
+        try scratch.dropFloat(walk.tape.nodes.items(.key)[f], by);
+        const holder = holderOf(walk, f) orelse continue;
+        const kept = &walk.paragraphs.?.kept.items[holder.paragraph];
+        const drops = &kept.lines.float_drops;
+        if (drops.items.len <= holder.index) try drops.appendNTimes(walk.paragraphs.?.gpa, 0, holder.index + 1 - drops.items.len);
+        drops.items[holder.index] += by;
+        kept.limit = std.math.nan(f32);
+    }
+}
+
+/// Has the next layout of `tape` place the floats of each paragraph anew,
+/// from where the flow puts them.
+fn forgetDrops(tape: *const Tape) void {
+    const paragraphs = tape.paragraphScratch() orelse return;
+    for (paragraphs.kept.items) |*kept| {
+        if (kept.lines.float_drops.items.len == 0) continue;
+        kept.lines.float_drops.clearRetainingCapacity();
+        kept.laid_contents = kept.contents -% 1;
+    }
+}
+
+/// How far the cut moved what comes after float `f` where the column starts
+/// that `f` went over to.
+fn shiftUnder(walk: *const Walk, f: u32, place: Place) f32 {
+    const cut = walk.cutOf();
+    const flow = walk.scratch.all()[place.flow].node;
+    for (cut.pieces.items) |piece| {
+        // The rest of the lines around it.
+        if (piece.flow == place.flow and piece.column == place.first and piece.node < f and walk.ends[piece.node] > f) return piece.by.y;
+    }
+    var n = walk.ends[f];
+    while (n < walk.ends[flow]) : (n += 1) {
+        const at = cut.places.items[n];
+        if (!at.isSet() or at.flow != place.flow or walk.isOut(n) or walk.floatOf(n) != .none) {
+            n = walk.ends[n] - 1;
+            continue;
+        }
+        if (at.first > place.first) break;
+        if (at.first == place.first) return at.top - walk.rects[n].y;
+        for (cut.pieces.items) |piece| {
+            if (piece.node == n and piece.column == place.first) return piece.by.y;
+        }
+    }
+    return 0;
+}
+
+/// The paragraph whose lines hold float `f`, and which of its floats that is.
+fn holderOf(walk: *const Walk, f: u32) ?struct { paragraph: u32, index: usize } {
+    var at = f;
+    while (at != 0) {
+        at = walk.parents[at];
+        const p = walk.paragraphOf(at) orelse continue;
+        const kept = &walk.paragraphs.?.kept.items[p];
+        const i = std.mem.findScalar(u32, kept.floats.items, f - at) orelse return null;
+        const letter = &kept.typographic;
+        return .{ .paragraph = p, .index = i + @intFromBool(letter.isLetterFloating() and i >= letter.letter_float) };
+    }
+    return null;
 }
 
 /// Whether a line of a flex container or a row of a grid or a table holds
@@ -2718,6 +2800,7 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         for (scratch.all(), 0..) |*container, m| {
             if (container.out == n and (container.outer == none or scratch.all()[container.outer].out != n)) try cutOne(&walk, @intCast(m));
         }
+        try dropFloats(&walk, n, end);
         putDown(tape, n, end, 0);
     } else {
         // It breaks where it stands with nothing around it moved.
@@ -2920,6 +3003,7 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
             column.at = .{ .x = container.left + column.by.x, .y = row.y + around.y + moved };
         }
     }
+    if (scratch.drops.items.len != 0) forgetDrops(tape);
     cut.broken.clearRetainingCapacity();
     std.sort.pdq(Piece, cut.pieces.items, {}, isPieceBefore);
     for (cut.places.items, 0..) |place, i| {
@@ -3624,8 +3708,20 @@ test "text-box-trim cuts the lines at both ends of every column of the container
     }
 }
 
+test "a box beside a float that goes over to the next column takes the room that it leaves, CSS 2.2 §9.5" {
+    const avoiding: style.Lengths = .{ .columns = .{ .break_inside = .avoid } };
+    const float: Tree = .{ .box = .{ .display = .block, .float = .left, .margin = .{ .top = .{ .fixed = 10 } }, .width = .{ .fixed = 40 }, .height = .{ .fixed = 50 }, .lengths = &avoiding } };
+    const beside: Tree = .{ .box = .{ .display = .flow_root, .height = .{ .fixed = 40 } } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 20 }},
+        &.{.{ 100, 0, 40, 50 }},
+        &.{.{ 0, 20, 100, 40 }},
+        &.{.{ 140, 0, 60, 40 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), float, beside, beside }));
+}
+
 const FloatInLines = struct {
-    pub const Props = struct { before: []const u8, after: []const u8, float: [2]f32 };
+    pub const Props = struct { before: []const u8, after: []const u8, float: [2]f32, avoids: bool = false };
 
     pub fn render(_: *FloatInLines, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .display = .block, .width = .{ .fixed = 300 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto, .orphans = 1, .widows = 2 } } });
@@ -3633,7 +3729,7 @@ const FloatInLines = struct {
         const paragraph = ui.openParagraph(.{ .display = .block }, .{});
         defer ui.closeParagraph(paragraph);
         ui.write(props.before, .{ .size = 20, .line_height = 20, .wrap = .words });
-        ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = props.float[0] }, .height = .{ .fixed = props.float[1] } }));
+        ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = props.float[0] }, .height = .{ .fixed = props.float[1] }, .lengths = if (props.avoids) &.{ .columns = .{ .break_inside = .avoid } } else null }));
         ui.write(props.after, .{ .size = 20, .line_height = 20, .wrap = .words });
     }
 };
@@ -3643,6 +3739,9 @@ test "a float in a paragraph goes with the lines around it, and the lines that i
         .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 90 } }, .pieces = &.{ .{ 0, 1, 1 }, .{ 1, 3, 2 } }, .float = .{ 0, 1 } },
         // The widows take the third line over, and the float beside it.
         .{ .props = .{ .before = "aaaa bbbb cccc dddd eeee ", .after = "ffff gggg hhhh", .float = .{ 0, 10 } }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } }, .float = .{ 1, 1 } },
+        // The two lines above the break have all of the width, since the
+        // float that they went around has no room beside them.
+        .{ .props = .{ .before = "aaaa bbbb ", .after = "cccc dddd eeee ffff gggg hhhh", .float = .{ 50, 50 }, .avoids = true }, .pieces = &.{ .{ 0, 3, 0 }, .{ 3, 5, 1 } }, .float = .{ 1, 1 } },
     }) |case| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();

@@ -104,6 +104,10 @@ const Role = struct {
     spanned: u32 = none,
 };
 
+/// How much further down a float goes than the flow puts it, so that what is
+/// beside it goes around where it stands once the content is cut.
+const Drop = struct { key: Tape.Key, by: f32 };
+
 pub const Scratch = struct {
     gpa: Allocator,
     /// The containers of the tape in the order of their elements, of which
@@ -123,6 +127,8 @@ pub const Scratch = struct {
     is_changed: bool = false,
     is_last: bool = false,
     cut: fragments.Cut = .{},
+    /// The floats that a break took over to a later column.
+    drops: std.ArrayList(Drop) = .empty,
 
     pub fn deinit(scratch: *Scratch) void {
         for (scratch.containers.items) |*container| container.deinit(scratch.gpa);
@@ -130,12 +136,34 @@ pub const Scratch = struct {
         scratch.roles.deinit(scratch.gpa);
         scratch.records.deinit(scratch.gpa);
         scratch.cut.deinit(scratch.gpa);
+        scratch.drops.deinit(scratch.gpa);
         scratch.* = undefined;
     }
 
     /// The containers of this layout.
     pub fn all(scratch: *const Scratch) []Container {
         return scratch.containers.items[0..scratch.used];
+    }
+
+    /// How much further down the float with `key` goes than the flow of its
+    /// container puts it.
+    pub fn dropOf(scratch: *const Scratch, key: Tape.Key) f32 {
+        for (scratch.drops.items) |drop| {
+            if (drop.key == key) return drop.by;
+        }
+        return 0;
+    }
+
+    /// Has the passes put the float with `key` `by` further down, and run
+    /// again.
+    pub fn dropFloat(scratch: *Scratch, key: Tape.Key, by: f32) Allocator.Error!void {
+        scratch.is_changed = true;
+        for (scratch.drops.items) |*drop| {
+            if (drop.key != key) continue;
+            drop.by += by;
+            return;
+        }
+        try scratch.drops.append(scratch.gpa, .{ .key = key, .by = by });
     }
 
     /// The container that element `n` is, or null.
@@ -253,6 +281,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     const parents = nodes.items(.parent);
     const ends = nodes.items(.end);
     const lengths = layout_scratch.lengths.items;
+    scratch.drops.clearRetainingCapacity();
     try scratch.records.resize(gpa, nodes.len);
     @memset(scratch.records.items, none);
     try scratch.roles.resize(gpa, lengths.len);
