@@ -7,6 +7,7 @@ const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const filter_reach = @import("filter_reach.zig");
 const style = @import("../style.zig");
+const Harness = @import("../testing/Harness.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -72,6 +73,26 @@ test "a drop shadow shows of an element that a clip hides, and follows what chan
         try window.frame();
         try testing.expectEqual(green, colorAt(&window, 15, 10));
         try testing.expectEqual(white, colorAt(&window, 25, 10));
+    }
+}
+
+test "a change that a clip hides damages what the filter around it shows" {
+    for ([_]bool{ false, true }) |mounts| {
+        hidden_width = 10;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Cast, .{ .mounts = mounts }, .{ .size = .{ .w = 44, .h = 40 }, .has_damage = true });
+        const drawn = &driver.window.core.scene;
+        drawn.damage.clear();
+        hidden_width = 20;
+        driver.window.invalidate();
+        try driver.settle();
+        try testing.expect(drawn.damage.holds(.of(.{ .x = 10, .y = 0, .w = 10, .h = 20 }, drawn.scale, drawn.pixelSize())));
+        // A frame that changes nothing damages nothing.
+        drawn.damage.clear();
+        driver.window.invalidate();
+        try driver.settle();
+        try testing.expect(drawn.damage.isEmpty());
     }
 }
 
