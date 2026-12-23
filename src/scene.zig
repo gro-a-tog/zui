@@ -4737,9 +4737,9 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
-    // A clip path paints nothing outside the border box, nor does a mask
-    // unless a layer of it paints past it.
-    if (effect.clip_path != null) bounds = intersect(bounds, rect);
+    // A clip path paints nothing outside its shape, nor does a mask outside
+    // the border box unless a layer of it paints past it.
+    if (effect.clip_path) |shape| bounds = intersect(bounds, shape.extent(rect));
     if (mask) |images| {
         var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
         if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {

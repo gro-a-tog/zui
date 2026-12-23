@@ -688,6 +688,60 @@ pub const ClipPath = union(enum) {
     polygon: []const Point,
 
     pub const Point = struct { x: Distance, y: Distance };
+
+    /// A rectangle that holds the shape cut from `box`, which may reach past
+    /// the box.
+    pub fn extent(shape: ClipPath, box: geometry.Rect) geometry.Rect {
+        const size: geometry.Size = .{ .w = box.w, .h = box.h };
+        switch (shape) {
+            .inset => |inset| {
+                const left = inset.left.resolve(box.w);
+                const top = inset.top.resolve(box.h);
+                return .{
+                    .x = box.x + left,
+                    .y = box.y + top,
+                    .w = @max(box.w - left - inset.right.resolve(box.w), 0),
+                    .h = @max(box.h - top - inset.bottom.resolve(box.h), 0),
+                };
+            },
+            .circle => |circle| {
+                const center: geometry.Point = .{ .x = circle.center.x.resolve(box.w), .y = circle.center.y.resolve(box.h) };
+                const radius = circle.radius.ofCircle(center, size);
+                return around(box, center, .{ radius, radius });
+            },
+            .ellipse => |ellipse| {
+                const center: geometry.Point = .{ .x = ellipse.center.x.resolve(box.w), .y = ellipse.center.y.resolve(box.h) };
+                return around(box, center, .{ ellipse.x.ofEllipse(false, center, size), ellipse.y.ofEllipse(true, center, size) });
+            },
+            .polygon => |points| {
+                if (points.len == 0) return .{ .x = box.x, .y = box.y, .w = 0, .h = 0 };
+                var least: @Vector(2, f32) = @splat(std.math.inf(f32));
+                var most: @Vector(2, f32) = @splat(-std.math.inf(f32));
+                for (points) |point| {
+                    const at: @Vector(2, f32) = .{ point.x.resolve(box.w), point.y.resolve(box.h) };
+                    least = @min(least, at);
+                    most = @max(most, at);
+                }
+                return .{ .x = box.x + least[0], .y = box.y + least[1], .w = most[0] - least[0], .h = most[1] - least[1] };
+            },
+        }
+    }
+
+    fn around(box: geometry.Rect, center: geometry.Point, radii: [2]f32) geometry.Rect {
+        return .{ .x = box.x + center.x - radii[0], .y = box.y + center.y - radii[1], .w = 2 * radii[0], .h = 2 * radii[1] };
+    }
+
+    test extent {
+        const box: geometry.Rect = .{ .x = 10, .y = 20, .w = 40, .h = 20 };
+        const inset: ClipPath = .{ .inset = .{ .top = .pixels(5), .left = .pixels(-20), .right = .share(0.25) } };
+        try std.testing.expectEqual(geometry.Rect{ .x = -10, .y = 25, .w = 50, .h = 15 }, inset.extent(box));
+        const circle: ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(30) } } };
+        try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 60 }, circle.extent(box));
+        const ellipse: ClipPath = .{ .ellipse = .{ .center = .top_left } };
+        try std.testing.expectEqual(geometry.Rect{ .x = 10, .y = 20, .w = 0, .h = 0 }, ellipse.extent(box));
+        const polygon: ClipPath = .{ .polygon = &.{ .{ .x = .pixels(-5), .y = .{} }, .{ .x = .share(1), .y = .{} }, .{ .x = .{}, .y = .share(2) } } };
+        try std.testing.expectEqual(geometry.Rect{ .x = 5, .y = 20, .w = 45, .h = 40 }, polygon.extent(box));
+    }
 };
 
 /// A shadow cast by what an element paints, by its alpha, as

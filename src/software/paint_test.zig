@@ -375,6 +375,21 @@ test "a clip path cuts the element and what is inside it to its shape" {
     try drawn.expect(45, 20, white);
 }
 
+test "a clip path shows what its element and a child paint outside the border box, as far as the shape reaches" {
+    const inset: style.ClipPath = .{ .inset = .{ .top = .{}, .bottom = .{}, .left = .pixels(-10), .right = .pixels(-10) } };
+    const circle: style.ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(20) } } };
+    const child: style.Box = sized(40, 10, .{ .background = red });
+    for ([_]style.ClipPath{ inset, circle }) |shape| {
+        const box = sized(20, 20, .{ .margin = .all(20), .shadow = .{ .spread = 15, .color = blue }, .clip_path = &shape });
+        var drawn = try draw(.{ .box = &box, .child = &child }, .{ .w = 60, .h = 60 });
+        defer drawn.deinit();
+        try drawn.expect(12, 30, blue);
+        try drawn.expect(47, 26, red);
+        try drawn.expect(7, 30, white);
+        try drawn.expect(52, 26, white);
+    }
+}
+
 test "a clip path cuts in a tape that positions an element, the positioned element inside it too" {
     // css-masking-1 makes the element a stacking context, so its
     // positioned child paints inside its group.
