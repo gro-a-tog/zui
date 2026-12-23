@@ -1009,9 +1009,14 @@ pub fn isMovingCustoms(styles: *const Styles, now: std.Io.Timestamp) bool {
 /// restyles the elements whose states changed, and marks their views for
 /// what that changed. An element that went ends its motions.
 pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (styles.isMovingCustoms(core.scene.animations.now)) return styles.moveCustoms(core);
+}
+
+/// The rest of `stepCustomMotions`. Out of line, so that its loops do not
+/// share the registers of the whole frame, which LLVM inlines it into.
+noinline fn moveCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
     const now = core.scene.animations.now;
-    if (!motions.isMoving(now)) return;
     const gpa = core.gpa;
     styles.pass +%= 1;
     styles.resolver.trim();
