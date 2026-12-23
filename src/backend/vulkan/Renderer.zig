@@ -1533,9 +1533,9 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         var behind: u64 = undefined;
         if (found == null or found.?.stamp != backdrop.stamp) {
             backdrop.mode = .whole;
-            damage.add(backdrop.reads);
+            damage.add(backdrop.box);
             behind = Effects.behindStamp(drawn, group.*, size);
-        } else if (!touches(damage, backdrop.reads)) {
+        } else if (!touches(damage, backdrop.box)) {
             backdrop.mode = .keep;
             behind = found.?.behind;
         } else {
@@ -1544,7 +1544,7 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
             if (backdrop.mode == .patch) {
                 const changed = damage.*;
                 for (changed.rects()) |rect| {
-                    if (rect.overlaps(backdrop.reads)) damage.add(backdrop.grow(rect, 2));
+                    if (rect.overlaps(backdrop.box)) damage.add(backdrop.grow(rect, 2));
                 }
             }
         }
@@ -1561,8 +1561,11 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         for (plan.draws.items) |group| {
             if (group.end_backdrop == group.first_backdrop or group.parent != Effects.none or group.backdrop.mode != .none) continue;
             const behind = plan.steps.items[group.first_backdrop].rect;
-            if (!touches(damage, behind) or damage.holds(behind)) continue;
+            // A texture that holds the picture draws all of itself again.
+            const reaches = touches(damage, behind) or (group.holds_backdrop and touches(damage, group.rect));
+            if (!reaches or (damage.holds(behind) and (!group.holds_backdrop or damage.holds(group.rect)))) continue;
             damage.add(behind);
+            if (group.holds_backdrop) damage.add(group.rect);
             is_widened = true;
         }
     }
@@ -2452,13 +2455,15 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
     const backdrop = steps[group.first_backdrop..group.end_backdrop];
     if (group.backdrop.mode != .none) {
         renderer.recordKeptBackdrop(commands, frame, drawn, index, size, area);
-    } else if (backdrop.len != 0 and (backdrop[backdrop.len - 1].to != null or meetArea(areaOf(backdrop[backdrop.len - 1].rect), area) != null)) {
+    } else if (backdrop.len != 0 and (group.holds_backdrop or backdrop[backdrop.len - 1].to != null or meetArea(areaOf(backdrop[backdrop.len - 1].rect), area) != null)) {
         // A picture into the target that the area does not meet draws
         // nothing there, and nothing else reads what its filters draw.
-        for (backdrop, 1..) |step, n| {
-            renderer.recordStep(commands, frame, drawn, step, if (n == backdrop.len) cuts else .{}, size, area);
-            if (step.what == .pass and n != backdrop.len) frame.pixels_filtered += step.rect.pixels();
+        const filters = if (group.holds_backdrop) backdrop else backdrop[0 .. backdrop.len - 1];
+        for (filters) |step| {
+            renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
+            if (step.what == .pass) frame.pixels_filtered += step.rect.pixels();
         }
+        if (!group.holds_backdrop) renderer.recordStep(commands, frame, drawn, backdrop[backdrop.len - 1], cuts, size, area);
     }
     if (!effects.isKept(group)) {
         if (renderer.isPatched(frame, index)) {
@@ -2509,7 +2514,7 @@ fn recordKeptBackdrop(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         .none => unreachable,
         .keep => {},
         .whole => {
-            renderer.recordBackdropFilters(commands, frame, drawn, group.*, backdrop.reads, backdrop.box);
+            renderer.recordBackdropFilters(commands, frame, drawn, group.*, backdrop.box, backdrop.box);
             // The other areas of the frame draw the picture this one
             // filtered.
             backdrop.mode = .keep;
@@ -2532,7 +2537,7 @@ fn recordBackdropFilters(renderer: *Renderer, commands: vk.CommandBuffer, frame:
     const backdrop = group.backdrop;
     const steps = frame.plan.steps.items[group.first_backdrop..group.end_backdrop];
     renderer.copyBehind(commands, steps[0].to, reads);
-    const at_home: scene.PixelRect = .{ .x = reads.x - backdrop.reads.x + backdrop.home.x, .y = reads.y - backdrop.reads.y + backdrop.home.y, .w = reads.w, .h = reads.h };
+    const at_home: scene.PixelRect = .{ .x = reads.x - backdrop.box.x + backdrop.home.x, .y = reads.y - backdrop.box.y + backdrop.home.y, .w = reads.w, .h = reads.h };
     for (steps[1 .. steps.len - 1]) |step| {
         const cut = if (step.to == .kept) out else at_home;
         renderer.recordLayerPass(commands, frame, drawn, step, .{}, areaOf(cut));
@@ -2567,6 +2572,12 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             if (drawing) |layer| renderer.endLayer(commands, layer);
             drawing = null;
             try renderer.recordGroupSteps(commands, frame, drawn, run.first, size, area);
+            continue;
+        }
+        if (run.part == .backdrop) {
+            if (drawing) |layer| renderer.endLayer(commands, layer);
+            drawing = null;
+            renderer.recordStep(commands, frame, drawn, frame.plan.steps.items[run.first], .{}, size, area);
             continue;
         }
         if (run.part == .fold or run.part == .folded) {

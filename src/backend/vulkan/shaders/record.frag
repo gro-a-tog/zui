@@ -374,6 +374,13 @@ vec4 sourceAt(vec2 at) {
     return textureLod(a8, vec3(at / vec2(textureSize(a8, 0).xy), 0.0), 0.0);
 }
 
+// Where a pass's source, mirrored at each of its edges, takes the texel for
+// `at`: the software renderer's `Edge.mirrored`.
+vec2 mirrored(vec2 at) {
+    vec2 from = mod(at - texel_bounds.xy, 2.0 * texel_bounds.zw);
+    return texel_bounds.xy + min(from, 2.0 * texel_bounds.zw - from);
+}
+
 // An estimate of the signed distance from a point to an ellipse, as the
 // software renderer measures one.
 float ellipseDistance(vec2 from_center, vec2 radii) {
@@ -752,13 +759,15 @@ void main() {
             float deviation = widths.x / 64.0;
             int radius = int(ceil(3.0 * deviation));
             vec2 step_by = record_kind == kind_blur_across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+            bool mirrors = (uint(inner.x + 0.5) & 1u) != 0u;
             vec4 sum = vec4(0.0);
             float total = 0.0;
             for (int i = -radius; i <= radius; i++) {
                 float x = float(i);
                 float weight = exp(-(x * x) / (2.0 * deviation * deviation));
                 total += weight;
-                sum += sourceAt(at + step_by * x) * weight;
+                vec2 tap = at + step_by * x;
+                sum += sourceAt(mirrors ? mirrored(tap) : tap) * weight;
             }
             pixel = sum / total;
         } else if (record_kind == kind_color) {
@@ -833,10 +842,9 @@ void main() {
             vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
             pixel = fill * sourceAt(at - offset).a;
         } else {
-            // A backdrop filter's picture, in place of what is behind it
-            // inside the element's rounded border box.
-            float covered = shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy);
-            pixel = vec4(sourceAt(at).rgb * covered, covered);
+            // A backdrop filter's picture inside the element's rounded
+            // border box, faded by `b.z` of 65535.
+            pixel = sourceAt(at) * (shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy) * (1.0 - widths.z / 65535.0));
         }
         // A group's composite and its backdrop's picture are cut by the
         // curves around the group, which the renderer moved to where the

@@ -299,7 +299,7 @@ const Splitter = struct {
         while (i > 0) {
             i -= 1;
             const around = splitter.open[i];
-            if (splitter.scene.effects.items[segment].groups.items[around.group].is_bounded) return;
+            if (splitter.scene.effects.items[segment].groups.items[around.group].isBounded()) return;
             drawn = .{ .x = drawn.x - around.reach, .y = drawn.y - around.reach, .w = drawn.w + 2 * around.reach, .h = drawn.h + 2 * around.reach };
             const rect = &splitter.scene.segments.items[segment].records.items[around.record].rect;
             rect.* = scenes.hull(rect.*, drawn);
@@ -335,6 +335,7 @@ const Splitter = struct {
             const map: Map = .init(item.matrix, splitter.scene.scale);
             const index: u32 = @intCast(placed.items.len);
             try placed.append(splitter.gpa, try map.group(splitter.arena, splitter.scene.effects.items[item.segment].groups.items[named.index], splitter.scene.filters));
+            placed.items[index].backdrop_alpha *= item.opacity;
             splitter.open[splitter.depth] = .{
                 .group = index,
                 .record = @intCast(records.items.len),

@@ -909,6 +909,7 @@ fn pass(kind: u32) Vec4 {
         const deviation = widths[0] / 64.0;
         const radius: i32 = @intFromFloat(@ceil(3.0 * deviation));
         const step_by: Vec2 = if (kind == kind_blur_across) .{ 1.0, 0.0 } else .{ 0.0, 1.0 };
+        const mirrors = @as(u32, @intFromFloat(in.inner.*[0] + 0.5)) & 1 != 0;
         var sum = vec4(0);
         var total: f32 = 0;
         var i: i32 = -radius;
@@ -916,7 +917,8 @@ fn pass(kind: u32) Vec4 {
             const x: f32 = @floatFromInt(i);
             const weight = @exp(-(x * x) / (2.0 * deviation * deviation));
             total += weight;
-            sum += sourceAt(at + step_by * vec2(x)) * vec4(weight);
+            const tap = at + step_by * vec2(x);
+            sum += sourceAt(if (mirrors) mirrored(tap) else tap) * vec4(weight);
         }
         return sum / vec4(total);
     }
@@ -990,11 +992,9 @@ fn pass(kind: u32) Vec4 {
         const result = @as(Vec3, @splat(source[3])) * (@as(Vec3, @splat(1.0 - backdrop[3])) * cs + @as(Vec3, @splat(backdrop[3])) * mixed);
         return .{ result[0], result[1], result[2], source[3] };
     }
-    // A backdrop filter's picture, in place of what is behind it inside the
-    // element's rounded border box.
-    const covered = shapeCoverage(@intFromFloat(widths[1] + 0.5), here);
-    const behind = sourceAt(at);
-    return .{ behind[0] * covered, behind[1] * covered, behind[2] * covered, covered };
+    // A backdrop filter's picture inside the element's rounded border box,
+    // faded by `b[2]` of 65535.
+    return sourceAt(at) * vec4(shapeCoverage(@intFromFloat(widths[1] + 0.5), here) * (1.0 - widths[2] / 65535.0));
 }
 
 /// What `record.vert`'s `blurredShape` works out for a blurred rounded
@@ -1455,6 +1455,18 @@ fn sourceAt(at: Vec2) Vec4 {
     const bounds = in.texel_bounds.*;
     if (at[0] < bounds[0] or at[1] < bounds[1] or at[0] >= bounds[0] + bounds[2] or at[1] >= bounds[1] + bounds[3]) return vec4(0);
     return sample(a8, at, 0.0);
+}
+
+/// Where a pass's source, mirrored at each of its edges, takes the texel
+/// for `at`.
+fn mirrored(at: Vec2) Vec2 {
+    const bounds = in.texel_bounds.*;
+    var result: Vec2 = undefined;
+    inline for (0..2) |axis| {
+        const from = fmod(at[axis] - bounds[axis], 2.0 * bounds[axis + 2]);
+        result[axis] = bounds[axis] + @min(from, 2.0 * bounds[axis + 2] - from);
+    }
+    return result;
 }
 
 /// An estimate of the signed distance from a point to an ellipse.

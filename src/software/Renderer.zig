@@ -414,7 +414,14 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                         kept.bounds = bounds;
                     }
                     const group = &scene.effects.items[item.segment].groups.items[mark.index];
-                    if (group.backdrop_filter.len != 0 and renderer.is_kept and touches(areas, bounds)) areas.add(bounds);
+                    if (group.backdrop_filter.len != 0) {
+                        const box: Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
+                        const reads = PixelRect.of(box, scene.scale, renderer.size).intersect(whole);
+                        if (renderer.is_kept and (touches(areas, bounds) or touches(areas, reads))) {
+                            areas.add(bounds);
+                            areas.add(reads);
+                        }
+                    }
                     // A picture moves with no record changed, so a group
                     // around it draws again when it does.
                     if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| effects.hashPicture(hasher, shown);
@@ -504,20 +511,22 @@ fn openGroup(
     var through = scene.placements.items[item.placement];
     if (renderer.open_groups.items.len == 0) through.clip = intersect(through.clip, cut);
     _ = placement;
-    if (group.backdrop_filter.len != 0) try renderer.drawBackdrop(group, through, scene.scale, scene.filters);
+    const holds_backdrop = group.holdsBackdrop();
+    if (group.backdrop_filter.len != 0 and !holds_backdrop) try renderer.drawBackdrop(group, through, scene.scale, scene.filters, null);
     const kept = &renderer.kept.items[kept_index];
     const bounds = kept.bounds;
-    const was_kept = kept.is_drawn;
-    try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = through, .curve = scene.curveOf(item.placement), .group = group, .was_kept = was_kept });
-    if (was_kept) {
-        renderer.groups_kept += 1;
-        return closeOf(scene, at);
+    const was_kept = kept.is_drawn and !holds_backdrop;
+    if (!was_kept) {
+        renderer.groups_drawn += 1;
+        try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, bounds.w) * bounds.h);
+        @memset(kept.pixels.items, @splat(0));
+        kept.layer = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = kept.pixels.items };
+        if (holds_backdrop) try renderer.drawBackdrop(group, through, scene.scale, scene.filters, &kept.layer);
     }
-    renderer.groups_drawn += 1;
-    try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, bounds.w) * bounds.h);
-    @memset(kept.pixels.items, @splat(0));
-    kept.layer = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = kept.pixels.items };
-    return null;
+    try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = through, .curve = scene.curveOf(item.placement), .group = group, .was_kept = was_kept });
+    if (!was_kept) return null;
+    renderer.groups_kept += 1;
+    return closeOf(scene, at);
 }
 
 /// Ends the innermost open group: filters its texture, cuts it to its clip
@@ -529,7 +538,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     const group = open.group;
     if (!open.was_kept) {
         try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, effects.scratchLength(group.filter, scene.filters, scene.scale, kept.layer.width, kept.layer.height));
-        try effects.filter(&kept.layer, group.filter, scene.filters, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
+        try effects.filter(&kept.layer, group.filter, scene.filters, .transparent, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
         const has_mask = open.is_masking;
         if (has_mask and open.mask_look.is_folded) try renderer.foldMask(&open);
         if (group.clip_path != null or has_mask) {
@@ -636,37 +645,44 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.
 }
 
 /// Draws a group's backdrop filter: what is under its element's border
-/// box, filtered, in place of itself inside the box's rounded corners. A
-/// filter that runs a row at a time keeps no plane of what is under the
-/// box, as `drawBackdropRows` says. Any other takes a plane of it.
-fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement) Allocator.Error!void {
-    const reach = style.Filter.reachOf(group.backdrop_filter, filters);
+/// box, filtered, over it inside the box's rounded corners, or into
+/// `target`, a layer that holds nothing yet. A filter that runs a row at a
+/// time keeps no plane of what is under the box, as `drawBackdropRows` says.
+/// Any other takes a plane of it.
+fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer) Allocator.Error!void {
+    const alpha = group.backdrop_alpha * placement.opacity;
+    if (!(alpha > 0)) return;
     const box = effectBox(group.box, placement, scale);
     const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
-    const grown: Rect = .{ .x = box.min[0] / scale - reach, .y = box.min[1] / scale - reach, .w = (box.max[0] - box.min[0]) / scale + 2 * reach, .h = (box.max[1] - box.min[1]) / scale + 2 * reach };
-    const area = PixelRect.of(grown, scale, renderer.size).intersect(whole);
+    const area = PixelRect.of(.{ .x = box.min[0] / scale, .y = box.min[1] / scale, .w = (box.max[0] - box.min[0]) / scale, .h = (box.max[1] - box.min[1]) / scale }, scale, renderer.size).intersect(whole);
     if (area.isEmpty()) return;
     const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = group.radii });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
     const cut: Box = .init(placement.clip, .{}, scale);
     if (group.backdrop_path == null) if (effects.RowFilter.of(group.backdrop_filter)) |row_filter| {
-        return renderer.drawBackdropRows(row_filter, area, .{ .min = box.min, .max = box.max }, quad, cut, scale);
+        return renderer.drawBackdropRows(row_filter, area, .{ .min = box.min, .max = box.max }, quad, cut, scale, alpha, target);
     };
     const count = @as(usize, area.w) * area.h;
     try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, count + effects.scratchLength(group.backdrop_filter, filters, scale, area.w, area.h));
     const behind = renderer.scratch.items[0..count];
     var layer: effects.Layer = .{ .x = @intCast(area.x), .y = @intCast(area.y), .width = area.w, .height = area.h, .pixels = behind };
     for (0..area.h) |row| renderer.readRow(area, row, 0, behind[row * area.w ..][0..area.w]);
-    try effects.filter(&layer, group.backdrop_filter, filters, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
+    try effects.filter(&layer, group.backdrop_filter, filters, .mirror, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
     var it = renderer.pixelsInside(.{ .min = box.min, .max = box.max }, cut);
     while (it.next()) |pixel| {
         const inside = if (group.backdrop_path) |shape| effects.clipCoverage(shape, .{ .min = box.min, .max = box.max }, scale, pixel.center) else quad.coverageAt(pixel.center)[0];
-        const covered = inside * renderer.cutCoverage(pixel.center);
-        if (covered <= 0) continue;
-        const below = renderer.pixelAtCanvas(pixel);
-        const filtered = layer.sample(@intCast(pixel.x), @intCast(pixel.y));
-        renderer.storeAtCanvas(pixel, below + (filtered - below) * splat4(covered));
+        renderer.storeBackdrop(target, pixel, layer.sample(@intCast(pixel.x), @intCast(pixel.y)), inside * alpha);
     }
+}
+
+/// Draws `filtered`, a pixel of the picture of a backdrop filter, over what
+/// is behind it as far as `covered` says, inside the curves that cut now, or
+/// into `target`, which those curves cut when it composites.
+fn storeBackdrop(renderer: *Renderer, target: ?*effects.Layer, pixel: PixelIterator.Pixel, filtered: effects.Color, covered: f32) void {
+    if (target) |layer| return storeAt(layer, pixel, filtered * splat4(covered));
+    const shown = covered * renderer.cutCoverage(pixel.center);
+    if (shown <= 0) return;
+    renderer.storeAtCanvas(pixel, effects.over(filtered * splat4(shown), renderer.pixelAtCanvas(pixel)));
 }
 
 /// Draws a backdrop whose filter runs a row at a time (`effects.RowFilter`),
@@ -674,14 +690,15 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
 /// before any row within its radius comes down onto the canvas inside the
 /// box's corners, so the canvas still holds what was behind where a row goes
 /// across, and each pixel gets the sum a plane gives it.
-fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: PixelRect, box: Box, quad: Quad, cut: Box, scale: f32) Allocator.Error!void {
+fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: PixelRect, box: Box, quad: Quad, cut: Box, scale: f32, alpha: f32, target: ?*effects.Layer) Allocator.Error!void {
     const width: usize = area.w;
     const height: usize = area.h;
     const deviation = row_filter.deviation * scale;
     try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, row_filter.scratchLength(scale, width, height));
     const ring_length = effects.blurLength(width, height, deviation);
     const line = renderer.scratch.items[ring_length..][0..width];
-    const radius = if (deviation > 0) try effects.makeKernel(&renderer.kernel, renderer.gpa, deviation) else 0;
+    const taps: effects.Taps = if (deviation > 0) try .init(&renderer.kernel, renderer.gpa, deviation, .mirror, width, height) else .{ .across = &.{}, .down = &.{} };
+    const radius = taps.down.len / 2;
     var blurred: ?effects.Ring = if (deviation > 0) .init(renderer.scratch.items[0..ring_length], width, height, radius) else null;
     const it = renderer.pixelsInside(box, cut);
     // The area holds every pixel the box covers.
@@ -697,9 +714,9 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: Pi
             while (ring.next < @min(height, row + radius + 1)) {
                 renderer.readRow(area, ring.next, 0, line);
                 effects.applyColors(row_filter.before, line);
-                effects.blurAcross(renderer.kernel.items, line, ring.take());
+                effects.blurAcross(taps.across, .mirror, line, ring.take());
             }
-            ring.blurDown(renderer.kernel.items, height, row, first, drawn);
+            ring.blurDown(taps.down, .mirror, height, row, first, drawn);
         } else {
             renderer.readRow(area, row, first, drawn);
             effects.applyColors(row_filter.before, drawn);
@@ -707,10 +724,7 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: Pi
         effects.applyColors(row_filter.after, drawn);
         for (drawn, columns.start..) |filtered, x| {
             const pixel: PixelIterator.Pixel = .{ .x = x, .y = y, .center = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 } };
-            const covered = quad.coverageAt(pixel.center)[0] * renderer.cutCoverage(pixel.center);
-            if (covered <= 0) continue;
-            const below = renderer.pixelAtCanvas(pixel);
-            renderer.storeAtCanvas(pixel, below + (filtered - below) * splat4(covered));
+            renderer.storeBackdrop(target, pixel, filtered, quad.coverageAt(pixel.center)[0] * alpha);
         }
     }
 }
@@ -742,14 +756,17 @@ fn pixelAtCanvas(renderer: *const Renderer, pixel: PixelIterator.Pixel) effects.
 }
 
 fn storeAtCanvas(renderer: *Renderer, pixel: PixelIterator.Pixel, color: effects.Color) void {
-    if (renderer.canvas()) |layer| {
-        const local_x = @as(i32, @intCast(pixel.x)) - layer.x;
-        const local_y = @as(i32, @intCast(pixel.y)) - layer.y;
-        if (local_x < 0 or local_y < 0 or local_x >= layer.width or local_y >= layer.height) return;
-        layer.pixels[@as(usize, @intCast(local_y)) * layer.width + @as(usize, @intCast(local_x))] = color;
-        return;
-    }
+    if (renderer.canvas()) |layer| return storeAt(layer, pixel, color);
     renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4].* = toBytes(color);
+}
+
+/// Stores the premultiplied `color` of a pixel of the window in `layer`,
+/// unless it is outside the layer.
+fn storeAt(layer: *effects.Layer, pixel: PixelIterator.Pixel, color: effects.Color) void {
+    const local_x = @as(i32, @intCast(pixel.x)) - layer.x;
+    const local_y = @as(i32, @intCast(pixel.y)) - layer.y;
+    if (local_x < 0 or local_y < 0 or local_x >= layer.width or local_y >= layer.height) return;
+    layer.pixels[@as(usize, @intCast(local_y)) * layer.width + @as(usize, @intCast(local_x))] = color;
 }
 
 /// The texture records draw into now: the innermost open group's, or its
@@ -3886,11 +3903,11 @@ test "a frame with a backdrop blur holds its group's layer, the ring of its blur
     try frame.draw();
     const held = failing.allocated_bytes - failing.freed_bytes - image_bytes;
 
-    // The glass reaches the window's edges with its blur's reach, 12
-    // pixels, so the ring holds 25 of the window's rows, and one row more.
-    try testing.expectEqual((2 * 12 + 1 + 1) * width, frame.renderer.scratch.capacity);
     try testing.expectEqual(1, frame.renderer.kept.items.len);
     const kept = frame.renderer.kept.items[0];
+    // The blur reaches 12 pixels, so the ring holds 25 of the glass's rows,
+    // and one row more.
+    try testing.expectEqual((2 * 12 + 1 + 1) * @as(usize, kept.bounds.w), frame.renderer.scratch.capacity);
     try testing.expectEqual(@as(usize, kept.bounds.w) * kept.bounds.h, kept.pixels.capacity);
     try testing.expectEqual(0, kept.mask_pixels.capacity);
     // The text's page holds the rows its glyphs reached, and the pictures'

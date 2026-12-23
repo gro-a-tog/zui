@@ -1438,12 +1438,28 @@ pub const Group = struct {
     /// records drew it. Whoever made the group keeps what it points at, and
     /// moves the picture by writing to it, which changes no record.
     picture: ?*const Picture = null,
+    /// What multiplies the picture of its backdrop filter: the opacity of
+    /// its element and of each one around it.
+    backdrop_alpha: f32 = 1,
+    /// Whether the records of a mask follow those of its element.
+    has_mask: bool = false,
     /// What the group draws but for its 3D contexts, whose boxes the sort
     /// adds to the rectangle of its open record.
     bounds: Rect = .{},
+
     /// Whether its clip path or its mask leaves nothing outside `bounds`,
     /// wherever a context inside it draws.
-    is_bounded: bool = false,
+    pub fn isBounded(group: *const Group) bool {
+        return group.clip_path != null or group.has_mask;
+    }
+
+    /// Whether the picture of its backdrop filter goes into its texture,
+    /// under what its records draw, since another effect of the group draws
+    /// the two as one. Any other picture draws over what is behind it before
+    /// the texture does, which comes to the same.
+    pub fn holdsBackdrop(group: *const Group) bool {
+        return group.backdrop_filter.len != 0 and (group.filter.len != 0 or group.isBounded() or group.blend != .normal);
+    }
 };
 
 /// How an effect group shows its texture as a picture: a view transition's
@@ -2470,7 +2486,7 @@ fn paintStacked(
         const into = if (is_held) held else out;
         const into_index = if (is_held) spatial.segment else out_index;
         if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
-            try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found]);
+            try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
             open_groups += 1;
@@ -3439,7 +3455,7 @@ noinline fn paintDecorated(
     const decor = tape.decors.items[run.decor];
     const rect = nodes.items(.rect)[n];
     var drawn: ?Rect = undefined;
-    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor]);
+    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], alpha);
     if (hasOwnEffect(decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
@@ -4391,7 +4407,7 @@ noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator.Err
 /// Opens the effect group of `decor`, an element of `tape` painted into
 /// segment `index`: adds the group to the segment's `Effects` and appends
 /// the record that opens it, whose rectangle `closeGroup` sets.
-noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32, decor: *Tape.Decor) Allocator.Error!void {
+noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32, decor: *Tape.Decor, alpha: f32) Allocator.Error!void {
     if (scene.effects.items.len <= index) try growEffects(scene, gpa, index);
     const groups = &scene.effects.items[index].groups;
     const nodes = tape.nodes.slice();
@@ -4406,7 +4422,7 @@ noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segm
             radii = plain;
         } else {
             backdrop_filter = &.{};
-            try contoured.paintBackdrop(scene, gpa, segment, index, edge.corners, rect, effect.backdrop_filter);
+            try contoured.paintBackdrop(scene, gpa, segment, index, edge.corners, rect, effect.backdrop_filter, alpha);
         }
     };
     try groups.append(gpa, .{
@@ -4416,6 +4432,8 @@ noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segm
         .backdrop_filter = backdrop_filter,
         .clip_path = effect.clip_path,
         .blend = if (effect.blend.mixes()) effect.blend else .normal,
+        .backdrop_alpha = alpha,
+        .has_mask = if (effect.images) |images| images.hasMask() else false,
     });
     decor.group = @intCast(groups.items.len - 1);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len - decor.node + tape.decors.items.len);
@@ -4450,7 +4468,6 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const closed = &scene.effects.items[index].groups.items[group];
     closed.box = rect;
     closed.bounds = bounds;
-    closed.is_bounded = effect.clip_path != null or mask != null;
     return bounds;
 }
 
@@ -7178,7 +7195,7 @@ fn growGroups(scene: *Scene, index: u32) ?Rect {
                 i -= 1;
                 const opened = &records[open[i]];
                 const group = &groups[opened.groupOf().?.index];
-                if (group.is_bounded) break;
+                if (group.isBounded()) break;
                 const reach = style.Filter.reachOf(group.filter, scene.filters);
                 box = .{ .x = box.x - reach, .y = box.y - reach, .w = box.w + 2 * reach, .h = box.h + 2 * reach };
                 opened.rect = hull(opened.rect, box);

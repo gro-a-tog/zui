@@ -42,22 +42,23 @@ pub const Layer = struct {
 /// Applies `filters` in order to `layer`, at `scale` device pixels to a
 /// logical pixel, a `url` as the primitives of the element it names in
 /// `elements`. A `url` that names none makes the list apply nothing
-/// (filter-effects-1 §FilterProperty). `scratch` must hold `scratchLength`
+/// (filter-effects-1 §FilterProperty). A blur reads `edge` past the edges of
+/// the layer. `scratch` must hold `scratchLength`
 /// colors, and `kernel` takes the widest blur's taps.
-pub fn filter(layer: *Layer, filters: []const style.Filter, elements: []const style.paint.FilterElement, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
+pub fn filter(layer: *Layer, filters: []const style.Filter, elements: []const style.paint.FilterElement, edge: Edge, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
     if (!style.Filter.resolves(filters, elements)) return;
     for (filters) |function| {
         switch (function) {
-            .url => |id| try filter(layer, style.paint.FilterElement.find(elements, id).?.primitives, &.{}, scale, scratch, kernel, gpa),
-            else => try primitive(layer, function, scale, scratch, kernel, gpa),
+            .url => |id| try filter(layer, style.paint.FilterElement.find(elements, id).?.primitives, &.{}, edge, scale, scratch, kernel, gpa),
+            else => try primitive(layer, function, edge, scale, scratch, kernel, gpa),
         }
     }
 }
 
 /// Applies one filter function or primitive to `layer`.
-fn primitive(layer: *Layer, function: style.Filter, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
+fn primitive(layer: *Layer, function: style.Filter, edge: Edge, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
     switch (function) {
-        .blur => |deviation| try blur(layer, deviation * scale, scratch, kernel, gpa),
+        .blur => |deviation| try blur(layer, deviation * scale, edge, scratch, kernel, gpa),
         .drop_shadow => |cast| try dropShadow(layer, cast, scale, scratch, kernel, gpa),
         // A primitive of an element that names another element is skipped.
         .url => {},
@@ -92,21 +93,39 @@ pub fn applyColors(functions: []const style.Filter, colors: []Color) void {
     }
 }
 
+/// What a blur reads past the edges of what it blurs.
+pub const Edge = enum {
+    /// Nothing, as past what an element paints.
+    transparent,
+    /// The same pixels mirrored at the edge, as a backdrop filter reads past
+    /// the border box of its element, filter-effects-2 §BackdropFilterProperty.
+    mirror,
+
+    /// The index that `at - before`, a place in a row of `len` pixels or
+    /// past its ends, has in the row mirrored at each end.
+    fn mirrored(at: usize, before: usize, len: usize) usize {
+        const place = @as(isize, @intCast(at)) - @as(isize, @intCast(before));
+        const within: usize = @intCast(@mod(place, @as(isize, @intCast(2 * len))));
+        return if (within < len) within else 2 * len - 1 - within;
+    }
+};
+
 /// Blurs `layer` by a Gaussian of standard deviation `deviation` device
-/// pixels, as `blur()` does, transparent past its edges. `scratch` must hold
+/// pixels, as `blur()` does, with `edge` past its edges. `scratch` must hold
 /// `blurLength` colors. It runs across each row, keeping the rows within the
 /// kernel's radius in a `Ring`, then down each column back into the layer.
-pub fn blur(layer: *Layer, deviation: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
-    if (!(deviation > 0)) return;
-    const radius = try makeKernel(kernel, gpa, deviation);
+pub fn blur(layer: *Layer, deviation: f32, edge: Edge, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
+    if (!(deviation > 0) or layer.pixels.len == 0) return;
     const width: usize = layer.width;
     const height: usize = layer.height;
+    const taps: Taps = try .init(kernel, gpa, deviation, edge, width, height);
+    const radius = taps.down.len / 2;
     var ring: Ring = .init(scratch, width, height, radius);
     for (0..height) |row| {
         while (ring.next < @min(height, row + radius + 1)) {
-            blurAcross(kernel.items, layer.pixels[ring.next * width ..][0..width], ring.take());
+            blurAcross(taps.across, edge, layer.pixels[ring.next * width ..][0..width], ring.take());
         }
-        ring.blurDown(kernel.items, height, row, 0, layer.pixels[row * width ..][0..width]);
+        ring.blurDown(taps.down, edge, height, row, 0, layer.pixels[row * width ..][0..width]);
     }
 }
 
@@ -118,34 +137,64 @@ pub fn blurLength(width: usize, height: usize, deviation: f32) usize {
     return Ring.rowsOf(height, radiusOf(deviation)) * width;
 }
 
+/// The widest standard deviation of a blur, in device pixels, which is what
+/// a pass of the Vulkan renderer holds. A wider one draws as this one does.
+const max_deviation = 65535.0 / 64.0;
+
 /// How many pixels a blur of `deviation` device pixels reaches on each
 /// side: three deviations, rounded up.
 fn radiusOf(deviation: f32) usize {
-    return @trunc(@ceil(3 * deviation));
+    return @trunc(@ceil(3 * std.math.clamp(deviation, 0, max_deviation)));
 }
 
-/// Fills `kernel` with the weights of a Gaussian of standard deviation
-/// `deviation` device pixels, from its radius on one side of its middle to
-/// its radius on the other, which add up to one, and returns the radius.
-pub fn makeKernel(kernel: *std.ArrayList(f32), gpa: Allocator, deviation: f32) Allocator.Error!usize {
-    const radius = radiusOf(deviation);
-    kernel.clearRetainingCapacity();
-    try kernel.ensureTotalCapacity(gpa, 2 * radius + 1);
-    var total: f32 = 0;
-    for (0..2 * radius + 1) |i| {
-        const x = @as(f32, @floatFromInt(i)) - @as(f32, @floatFromInt(radius));
-        const weight = @exp(-(x * x) / (2 * deviation * deviation));
-        kernel.appendAssumeCapacity(weight);
-        total += weight;
+/// The weights of a blur's taps along a row and down a column, each from
+/// the farthest one before the pixel, which is half of them away.
+pub const Taps = struct {
+    across: []const f32,
+    down: []const f32,
+
+    /// The weights of a Gaussian of standard deviation `deviation` device
+    /// pixels, which add up to one, for a layer `width` by `height`, in
+    /// `kernel`. A layer mirrored at its edges repeats after twice its size,
+    /// so the taps that reach farther fold into those that do not.
+    pub fn init(kernel: *std.ArrayList(f32), gpa: Allocator, deviation: f32, edge: Edge, width: usize, height: usize) Allocator.Error!Taps {
+        const radius = radiusOf(deviation);
+        const shown = std.math.clamp(deviation, 0, max_deviation);
+        const len = 2 * radius + 1;
+        const folds: [2]bool = .{ edge == .mirror and len > 2 * width, edge == .mirror and len > 2 * height };
+        kernel.clearRetainingCapacity();
+        try kernel.ensureTotalCapacity(gpa, len + @as(usize, if (folds[0]) 2 * width else 0) + @as(usize, if (folds[1]) 2 * height else 0));
+        var total: f32 = 0;
+        for (0..len) |i| {
+            const x = @as(f32, @floatFromInt(i)) - @as(f32, @floatFromInt(radius));
+            const weight = @exp(-(x * x) / (2 * shown * shown));
+            kernel.appendAssumeCapacity(weight);
+            total += weight;
+        }
+        for (kernel.items) |*weight| weight.* /= total;
+        const whole = kernel.items[0..len];
+        return .{
+            .across = if (folds[0]) folded(kernel, whole, width) else whole,
+            .down = if (folds[1]) folded(kernel, whole, height) else whole,
+        };
     }
-    for (kernel.items) |*weight| weight.* /= total;
-    return radius;
-}
 
-/// Blurs the row `from` across by `kernel` into `to`, as wide, with nothing
-/// past its ends. Each pixel adds its taps from the left, as the way down
-/// adds its rows from the top.
-pub fn blurAcross(kernel: []const f32, from: []const Color, to: []Color) void {
+    /// `whole`, appended to `kernel` as the weights of `2 * size` taps, each
+    /// the sum of those a multiple of `2 * size` apart.
+    fn folded(kernel: *std.ArrayList(f32), whole: []const f32, size: usize) []const f32 {
+        const taps = kernel.addManyAsSliceAssumeCapacity(2 * size);
+        @memset(taps, 0);
+        // The middle one stays in the middle.
+        const before = 2 * size - (whole.len / 2 - size) % (2 * size);
+        for (whole, before..) |weight, at| taps[at % taps.len] += weight;
+        return taps;
+    }
+};
+
+/// Blurs the row `from` across by `kernel` into `to`, as wide, with `edge`
+/// past its ends. Each pixel adds its taps inside the row from the left, as
+/// the way down adds its rows from the top, and then those past its ends.
+pub fn blurAcross(kernel: []const f32, edge: Edge, from: []const Color, to: []Color) void {
     const radius = kernel.len / 2;
     for (to, 0..) |*out, column| {
         // The taps whose pixels are inside the row.
@@ -153,6 +202,10 @@ pub fn blurAcross(kernel: []const f32, from: []const Color, to: []Color) void {
         const end = @min(kernel.len, from.len + radius - column);
         var sum: Color = @splat(0);
         for (kernel[first..end], column + first - radius..) |weight, at| sum += from[at] * @as(Color, @splat(weight));
+        if (edge == .mirror and end - first != kernel.len) {
+            for (kernel[0..first], column..) |weight, at| sum += from[Edge.mirrored(at, radius, from.len)] * @as(Color, @splat(weight));
+            for (kernel[end..], column + end..) |weight, at| sum += from[Edge.mirrored(at, radius, from.len)] * @as(Color, @splat(weight));
+        }
         out.* = sum;
     }
 }
@@ -203,9 +256,9 @@ pub const Ring = struct {
     /// Blurs row `row` of a layer `height` rows tall down by `kernel` into
     /// `out`, from the columns of the rows across that start at `start`.
     /// Each pixel adds the rows from the top, so that a pixel gets the sum a
-    /// pass down a whole plane gets. Asserts that the ring holds every row
-    /// the kernel reaches.
-    pub fn blurDown(ring: *const Ring, kernel: []const f32, height: usize, row: usize, start: usize, out: []Color) void {
+    /// pass down a whole plane gets, and then `edge` past the first and the
+    /// last. Asserts that the ring holds every row the kernel reaches.
+    pub fn blurDown(ring: *const Ring, kernel: []const f32, edge: Edge, height: usize, row: usize, start: usize, out: []Color) void {
         const radius = kernel.len / 2;
         const low = row -| radius;
         const high = @min(height, row + radius + 1);
@@ -218,6 +271,14 @@ pub const Ring = struct {
             for (out, across) |*sum, color| sum.* += color * @as(Color, @splat(weight));
             slot += 1;
             if (slot == ring.rows) slot = 0;
+        }
+        if (edge == .transparent or high - low == kernel.len) return;
+        // A row mirrored past an edge is no farther from this one than the
+        // kernel reaches, so the ring still holds it.
+        for (kernel, row..) |weight, at| {
+            if (at >= low + radius and at < high + radius) continue;
+            const across = ring.colors[(Edge.mirrored(at, radius, height) % ring.rows) * ring.width + start ..][0..out.len];
+            for (out, across) |*sum, color| sum.* += color * @as(Color, @splat(weight));
         }
     }
 };
@@ -276,7 +337,7 @@ fn dropShadow(layer: *Layer, cast: style.DropShadow, scale: f32, scratch: []Colo
         }
     }
     var shadow_layer: Layer = .{ .x = layer.x, .y = layer.y, .width = layer.width, .height = layer.height, .pixels = shadow };
-    try blur(&shadow_layer, cast.blur * scale, scratch[n..], kernel, gpa);
+    try blur(&shadow_layer, cast.blur * scale, .transparent, scratch[n..], kernel, gpa);
     for (layer.pixels, shadow) |*pixel, below| pixel.* = over(pixel.*, below);
 }
 
@@ -640,7 +701,7 @@ test "a filter element of a blur and a color matrix that steepens alpha joins tw
             pixel.* = if (inside) .{ 1, 1, 1, 1 } else @splat(0);
         }
         var layer: Layer = .{ .x = 0, .y = 0, .width = width, .height = height, .pixels = &pixels };
-        try filter(&layer, &filters, &elements, 1, &scratch, &kernel, testing.allocator);
+        try filter(&layer, &filters, &elements, .transparent, 1, &scratch, &kernel, testing.allocator);
         middle.* = layer.at(24, 10)[3];
         try expectColor(.{ 1, 1, 1, 1 }, layer.at(@intFromFloat(24 - gap / 2), 10));
     }
@@ -651,7 +712,7 @@ test "a filter element of a blur and a color matrix that steepens alpha joins tw
 
     var pixels: [width * height]Color = @splat(.{ 0, 0, 0, 0.5 });
     var layer: Layer = .{ .x = 0, .y = 0, .width = width, .height = height, .pixels = &pixels };
-    try filter(&layer, &.{ .{ .opacity = 0 }, .{ .url = "gone" } }, &elements, 1, &scratch, &kernel, testing.allocator);
+    try filter(&layer, &.{ .{ .opacity = 0 }, .{ .url = "gone" } }, &elements, .transparent, 1, &scratch, &kernel, testing.allocator);
     try expectColor(.{ 0, 0, 0, 0.5 }, layer.at(0, 0));
 }
 
@@ -683,7 +744,7 @@ test "a blur keeps what it spreads and spreads it as a Gaussian" {
     var kernel: std.ArrayList(f32) = .empty;
     defer kernel.deinit(testing.allocator);
     var layer: Layer = .{ .x = 0, .y = 0, .width = 21, .height = 21, .pixels = &pixels };
-    try blur(&layer, 2, &scratch, &kernel, testing.allocator);
+    try blur(&layer, 2, .transparent, &scratch, &kernel, testing.allocator);
     var total: f32 = 0;
     for (pixels) |pixel| total += pixel[3];
     try testing.expectApproxEqAbs(1, total, 1e-4);
@@ -710,17 +771,20 @@ test "a clip path's shapes cover what css-shapes-1 says" {
     try testing.expectEqual(0, clipCoverage(&ellipse, box, 1, .{ 95.5, 5.5 }));
 }
 
-/// A blur over a whole plane of scratch, across and then down, which the
-/// ring must match to the bit.
-fn blurPlane(layer: *Layer, deviation: f32, plane: []Color, kernel: *std.ArrayList(f32)) !void {
-    const radius = try makeKernel(kernel, testing.allocator, deviation);
+/// A blur over a whole plane of scratch, across and then down, with every
+/// tap of the kernel, which the ring must match to the bit past the edges of
+/// a transparent layer.
+fn blurPlane(layer: *Layer, deviation: f32, edge: Edge, plane: []Color, kernel: *std.ArrayList(f32)) !void {
     const w = layer.width;
     const h = layer.height;
+    const taps: Taps = try .init(kernel, testing.allocator, deviation, .transparent, w, h);
+    const radius = taps.across.len / 2;
     for (0..h) |row| {
         for (0..w) |column| {
             var sum: Color = @splat(0);
-            for (kernel.items, 0..) |weight, i| {
-                const from = @as(isize, @intCast(column)) + @as(isize, @intCast(i)) - @as(isize, @intCast(radius));
+            for (taps.across, 0..) |weight, i| {
+                var from = @as(isize, @intCast(column)) + @as(isize, @intCast(i)) - @as(isize, @intCast(radius));
+                if (edge == .mirror) from = reflected(from, w);
                 if (from < 0 or from >= w) continue;
                 sum += layer.pixels[row * w + @as(usize, @intCast(from))] * @as(Color, @splat(weight));
             }
@@ -730,14 +794,22 @@ fn blurPlane(layer: *Layer, deviation: f32, plane: []Color, kernel: *std.ArrayLi
     for (0..h) |row| {
         for (0..w) |column| {
             var sum: Color = @splat(0);
-            for (kernel.items, 0..) |weight, i| {
-                const from = @as(isize, @intCast(row)) + @as(isize, @intCast(i)) - @as(isize, @intCast(radius));
+            for (taps.across, 0..) |weight, i| {
+                var from = @as(isize, @intCast(row)) + @as(isize, @intCast(i)) - @as(isize, @intCast(radius));
+                if (edge == .mirror) from = reflected(from, h);
                 if (from < 0 or from >= h) continue;
                 sum += plane[@as(usize, @intCast(from)) * w + column] * @as(Color, @splat(weight));
             }
             layer.pixels[row * w + column] = sum;
         }
     }
+}
+
+/// `place` turned back at each edge of `len` pixels until it is inside.
+fn reflected(place: isize, len: u32) isize {
+    var at = place;
+    while (at < 0 or at >= len) at = if (at < 0) -1 - at else 2 * @as(isize, len) - 1 - at;
+    return at;
 }
 
 test "a blur that keeps a ring of rows gives the bits that a blur over a plane gives" {
@@ -747,7 +819,8 @@ test "a blur that keeps a ring of rows gives the bits that a blur over a plane g
     var kernel: std.ArrayList(f32) = .empty;
     defer kernel.deinit(gpa);
     for ([_][2]u32{ .{ 7, 3 }, .{ 30, 40 }, .{ 64, 9 }, .{ 13, 100 } }) |size| {
-        for ([_]f32{ 0.4, 1, 2.5, 6 }) |deviation| {
+        for ([_]struct { f32, Edge }{ .{ 0.4, .transparent }, .{ 1, .transparent }, .{ 2.5, .transparent }, .{ 6, .transparent }, .{ 0.4, .mirror }, .{ 2.5, .mirror }, .{ 6, .mirror }, .{ 30, .mirror } }) |pair| {
+            const deviation, const edge = pair;
             const count = size[0] * size[1];
             const pixels = try gpa.alloc(Color, count);
             defer gpa.free(pixels);
@@ -760,13 +833,18 @@ test "a blur that keeps a ring of rows gives the bits that a blur over a plane g
             const plane = try gpa.alloc(Color, count);
             defer gpa.free(plane);
             var by_plane: Layer = .{ .x = 0, .y = 0, .width = size[0], .height = size[1], .pixels = expected };
-            try blurPlane(&by_plane, deviation, plane, &kernel);
+            try blurPlane(&by_plane, deviation, edge, plane, &kernel);
 
             const ring = try gpa.alloc(Color, blurLength(size[0], size[1], deviation));
             defer gpa.free(ring);
             var by_ring: Layer = .{ .x = 0, .y = 0, .width = size[0], .height = size[1], .pixels = pixels };
-            try blur(&by_ring, deviation, ring, &kernel, gpa);
-            try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(expected), std.mem.sliceAsBytes(pixels));
+            try blur(&by_ring, deviation, edge, ring, &kernel, gpa);
+            // A mirrored layer adds its taps in another order.
+            if (edge == .mirror) {
+                for (expected, pixels) |a, b| try testing.expect(@reduce(.And, @abs(a - b) < @as(Color, @splat(1e-5))));
+            } else {
+                try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(expected), std.mem.sliceAsBytes(pixels));
+            }
             if (size[1] > 2 * radiusOf(deviation) + 1) try testing.expect(ring.len < count);
         }
     }

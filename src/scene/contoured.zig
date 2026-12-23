@@ -401,11 +401,11 @@ pub fn openContent(target: *scene.Scene, gpa: Allocator, segment: *Segment, inde
 }
 
 /// Draws the backdrop filter of the element at `rect` inside its edge
-/// `corners`, in a group that holds nothing else.
-pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, corners: contour.Corners, rect: Rect, filters: []const style.Filter) Allocator.Error!void {
+/// `corners`, faded by `alpha`, in a group that holds nothing else.
+pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, corners: contour.Corners, rect: Rect, filters: []const style.Filter, alpha: f32) Allocator.Error!void {
     var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = corners };
     const groups = &target.effects.items[index].groups;
-    try groups.append(gpa, .{ .box = rect, .radii = .{}, .backdrop_filter = filters });
+    try groups.append(gpa, .{ .box = rect, .radii = .{}, .backdrop_filter = filters, .backdrop_alpha = alpha });
     const group: u32 = @intCast(groups.items.len - 1);
     const run = try painter.open(.{}, .{}, false);
     try painter.append(.group(group, rect, .open));
