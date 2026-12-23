@@ -2295,7 +2295,7 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top);
+        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top or step.kind == .cut);
         tops += @intFromBool(step.kind == .top);
     }
     const nodes = tape.nodes.slice();
@@ -2386,6 +2386,12 @@ fn paintStacked(
                 // With no scroll container around it, it moves inside its
                 // parent's content box.
                 break :drawn sticky.bounds;
+            },
+            .cut => drawn: {
+                scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
+                openRun(out, .{}, position.cutOf(tape, step.index).?);
+                out.stacking.sources.appendAssumeCapacity(position.none);
+                break :drawn null;
             },
             .top => drawn: {
                 const run: u32 = @intCast(out.clips.items.len);
@@ -2714,7 +2720,7 @@ const StackedGroup = struct {
         const node = tape.decors.items[group.decor].node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own => step.index,
+            .own, .cut => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
@@ -2796,6 +2802,7 @@ fn paintHeldStep(
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, sticky.offset(port, scroll, scene.scale), everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
+        .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
         .close => {
             const closed = &spatial.runs.items[scratch.pending.pop().? & ~held_mark];
             closed.end = @intCast(held.records.items.len);
@@ -4128,16 +4135,7 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
 /// is `rect` and which the shape may reach past.
 fn clipReach(shape: *const style.ClipPath, rect: Rect) Rect {
     switch (shape.*) {
-        .inset => |inset| {
-            const x = inset.left.resolve(rect.w);
-            const y = inset.top.resolve(rect.h);
-            return .{
-                .x = rect.x + x,
-                .y = rect.y + y,
-                .w = @max(rect.w - inset.right.resolve(rect.w) - x, 0),
-                .h = @max(rect.h - inset.bottom.resolve(rect.h) - y, 0),
-            };
-        },
+        .inset => |inset| return inset.within(rect),
         .circle => |circle| return aroundCenter(rect, circle.center, circle.radius, circle.radius, @sqrt((rect.w * rect.w + rect.h * rect.h) / 2), null),
         .ellipse => |ellipse| return aroundCenter(rect, ellipse.center, ellipse.x, ellipse.y, rect.w, rect.h),
         .polygon => |points| {

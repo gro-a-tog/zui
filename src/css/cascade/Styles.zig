@@ -4260,6 +4260,26 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
     return .of(inline_layout.TextAlign, if (parent.own) |own| own.text_align else .start);
 }
 
+/// The `clip` that the element `parent` describes inherits, by the rules of
+/// the elements around it, since a tape keeps the `clip` of an absolutely
+/// positioned element alone.
+noinline fn inheritedClip(rules: *const Rules, parent: *Parent) Style.Value {
+    const initial = Style.initial.get(.clip);
+    const styles = parent.styles orelse return initial;
+    var above = parent.*;
+    // An `em` of the element above measures the font that the element inherits.
+    above.font_size = null;
+    above.font = null;
+    while (tree.parent(parent.core, above.element)) |up| {
+        above.element = up;
+        const found = winnerBelow(rules, styles.matched.rulesOf(up), .clip, .highest, null, &above) orelse return initial;
+        if (rules.isInherit(found.value)) continue;
+        const value = valueAt(rules, found.value, &above) orelse return initial;
+        return if (value.isKeyword()) initial else value;
+    }
+    return initial;
+}
+
 /// The value the cascade gives `property`, with its keywords resolved, or
 /// null when the element's own field wins. `color` is the element's
 /// computed color, which `currentcolor` reads. An inherited property that
@@ -4318,7 +4338,7 @@ noinline fn resolveFrom(
             // The root has no parent, and inherits the initial values
             // (css-cascade-5 §inheriting). `text-align` inherits, though
             // the style holds it whole.
-            .inherit => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited()) parent.get().inheritedOf(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
+            .inherit => return if (property == .text_align) inheritedAlign(parent) else if (property == .clip) inheritedClip(rules, parent) else if (!property.isInherited()) parent.get().inheritedOf(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
             .unset => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited() or parent.isRoot()) initialOf(property, color) else .inherit,
             .revert => {
                 // What the user agent origin says: the look of a component

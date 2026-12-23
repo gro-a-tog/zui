@@ -1367,7 +1367,8 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     }
     layers.backgrounds = effect.backgrounds;
     layers.more_shadows = effect.moreShadows();
-    layers.clip_path = effect.clip_path;
+    // `clip` keeps its rectangle where `clip-path` does, and is none.
+    if (effect.clip_path) |path| layers.clip_path = if (path.isClip()) null else path;
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
     layers.images = effect.images;

@@ -55,6 +55,8 @@ pub const Scratch = struct {
     /// `clips`, and its index in `stacked`, or `none`.
     clip_of: std.ArrayList(u32) = .empty,
     member: std.ArrayList(u32) = .empty,
+    /// Written by paint: whether `clip` cuts an element, as `cutOf` says.
+    has_cuts: bool = false,
     /// Scratch of paint: the stacked elements in declaration order, their
     /// indices sorted by stacking context and level, and a stack that the
     /// walks push to and pop from.
@@ -1451,7 +1453,7 @@ pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
-    /// For `own`, `open` and `top`, the element, as an index into `nodes`. For
+    /// For `own`, `open`, `cut` and `top`, the element, as an index into `nodes`. For
     /// `copy`, the clip, as an index into `clips`. For `sticky`, the sticky
     /// element, as an index into `Scratch.stickies`. For `plane_open` and
     /// `plane_close`, the element's 3D record, as an index into the tape's
@@ -1472,6 +1474,9 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
+        /// Open a run cut by what `clip` leaves of the element, as `cutOf`
+        /// says.
+        cut,
         /// Close the innermost run open.
         close,
         /// Open the run of an anchored element, which src/scene.zig
@@ -1545,6 +1550,16 @@ pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
         .relative, .absolute => record.z_index != null,
         .static => false,
     };
+}
+
+/// The rectangle that `clip` cuts element `n` and everything inside it to
+/// (css-masking-1 §clip-property), or null when it cuts nothing, or cuts
+/// the group that the element's effects paint into.
+pub fn cutOf(tape: *const Tape, n: u32) ?Rect {
+    const effect = &tape.decors.items[tape.decorOf(n) orelse return null].effect;
+    const path = effect.clip_path orelse return null;
+    if (!path.isClip() or effect.isGroup()) return null;
+    return path.inset.within(tape.nodes.items(.rect)[n]);
 }
 
 /// The opacity of element `n`, between 0 and 1.
@@ -1679,6 +1694,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     // the proxies, all in declaration order. A slot's own record comes
     // before what its view hands, which is inside it.
     scratch.stacked.clearRetainingCapacity();
+    scratch.has_cuts = false;
     const records = scratch.records.items;
     const decors = tape.decors.items;
     const proxies = scratch.proxies.items;
@@ -1708,6 +1724,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
         const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
         const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
+        if (decor_node == n and decors[d].effect.clip_path != null and !decors[d].isGroup()) scratch.has_cuts = true;
         // css-transforms-1 section 2 and css-transforms-2 section 3.1: an
         // element with a plane, and one that contains what is positioned
         // inside it by what it declares of 3D space, makes a stacking
@@ -1975,6 +1992,8 @@ const Planner = struct {
         // which nothing else paints into.
         const plane = planeOf(planner.tape, n);
         if (plane != none) try planner.step(.plane_open, plane);
+        const is_cut = scratch.has_cuts and cutOf(planner.tape, n) != null;
+        if (is_cut) try planner.step(.cut, n);
         try planner.own(n, alpha);
         const clips = scratch.clip_of.items[n] != none;
         if (clips) try planner.step(.open, n);
@@ -1995,6 +2014,7 @@ const Planner = struct {
             if (!stacked[order[at]].is_lifted) try planner.member(order[at], n, alpha);
         }
         if (clips) try planner.step(.close, 0);
+        if (is_cut) try planner.step(.close, 0);
         if (plane != none) try planner.step(.plane_close, plane);
     }
 
@@ -2010,7 +2030,9 @@ const Planner = struct {
         const mark = scratch.pending.items.len;
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
-        if (planner.tape.clips.items.len != 0) {
+        if (scratch.has_cuts) {
+            try planner.pushCuts(stacked.node, around);
+        } else if (planner.tape.clips.items.len != 0) {
             var walk: Applying = .init(scratch, planner.tape, stacked.node);
             while (walk.next()) |outer| {
                 if (outer.node == around) break;
@@ -2022,7 +2044,7 @@ const Planner = struct {
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
+            try planner.copy(scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2033,6 +2055,10 @@ const Planner = struct {
         if (stacked.is_context) {
             try planner.context(stacked.node, alpha);
         } else {
+            if (scratch.has_cuts and cutOf(planner.tape, stacked.node) != null) {
+                try planner.step(.cut, stacked.node);
+                opened += 1;
+            }
             try planner.own(stacked.node, alpha);
             const clips = scratch.clip_of.items[stacked.node] != none;
             if (clips) try planner.step(.open, stacked.node);
@@ -2040,6 +2066,32 @@ const Planner = struct {
             if (clips) try planner.step(.close, 0);
         }
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// Marks an index in `Scratch.pending` as an element that `clip` cuts,
+    /// rather than a clip to copy.
+    const cut_mark: u32 = 1 << 31;
+
+    /// Opens the run that copies `pending`, a clip, or an element that
+    /// `clip` cuts when `cut_mark` marks it.
+    fn copy(planner: *Planner, pending: u32) Allocator.Error!void {
+        if (pending & cut_mark != 0) return planner.step(.cut, pending & ~cut_mark);
+        try planner.step(.copy, pending);
+    }
+
+    /// Pushes what cuts element `n` between it and `around`, from the
+    /// innermost out: the clips that apply to it, and every element that
+    /// `clip` cuts, which cuts what it holds wherever its containing block is
+    /// (css-masking-1 §clip-property). Out of line, as few tapes have one.
+    noinline fn pushCuts(planner: *Planner, n: u32, around: u32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        var walk: Applying = .init(scratch, planner.tape, n);
+        while (walk.next()) |outer| {
+            if (outer.node == around) break;
+            const clip = scratch.clip_of.items[outer.node];
+            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+            if (cutOf(planner.tape, outer.node) != null) try scratch.pending.append(scratch.gpa, cut_mark | outer.node);
+        }
     }
 
     /// Places what a mounted view hands, the proxy `stacked`, among the
@@ -2053,18 +2105,13 @@ const Planner = struct {
         const mark = scratch.pending.items.len;
         if (stacked.position != .fixed and slot != around) {
             if (scratch.clip_of.items[slot] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[slot]);
-            var walk: Applying = .init(scratch, planner.tape, slot);
-            while (walk.next()) |outer| {
-                if (outer.node == around) break;
-                const clip = scratch.clip_of.items[outer.node];
-                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
-            }
+            try planner.pushCuts(slot, around);
         }
         var opened: u32 = 0;
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
+            try planner.copy(scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2407,6 +2454,7 @@ pub fn reach(tape: *const Tape, n: u32, point: Point, scale: f32) ?Point {
 /// came into the plane. With `outermost` of `none`, every one does.
 pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermost: u32) ?Point {
     const scratch = tape.positionScratch().?;
+    if (scratch.has_cuts and isOutsideCut(tape, n, point, scale, outermost)) return null;
     const clips = tape.clips.items;
     // What every mover around the element adds, then each clip's rectangle
     // checked in the coordinates of the movers around it alone.
@@ -2425,6 +2473,19 @@ pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermos
         }
     }
     return .{ .x = point.x + total.x, .y = point.y + total.y };
+}
+
+/// Whether `clip` cuts away what `reachWithin` finds of element `n` at
+/// `point`. Out of line, as few tapes have a `clip`.
+noinline fn isOutsideCut(tape: *const Tape, n: u32, point: Point, scale: f32, outermost: u32) bool {
+    var at = n;
+    while (true) : (at = tape.nodes.items(.parent)[at]) {
+        if (cutOf(tape, at)) |rect| {
+            const shift = shiftWithin(tape, at, scale, outermost);
+            if (!contains(rect, .{ .x = point.x + shift.x, .y = point.y + shift.y })) return true;
+        }
+        if (at == 0 or at == outermost) return false;
+    }
 }
 
 /// How far paint moves element `n` up and to the left of where layout put

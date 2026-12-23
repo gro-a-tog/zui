@@ -519,13 +519,7 @@ pub const ShapeRadius = union(enum) {
 /// The reference box is the border box, and a share is of that box.
 pub const ClipPath = union(enum) {
     /// The box moved in by each side's distance, with rounded corners.
-    inset: struct {
-        top: Distance = .{},
-        right: Distance = .{},
-        bottom: Distance = .{},
-        left: Distance = .{},
-        radius: geometry.Corners = .{},
-    },
+    inset: Inset,
     /// A share of a circle's radius is of the box's diagonal over the
     /// square root of two.
     circle: struct { radius: ShapeRadius = .closest_side, center: Position = .center },
@@ -533,7 +527,34 @@ pub const ClipPath = union(enum) {
     /// The points, in order, filled by the nonzero rule.
     polygon: []const Point,
 
+    pub const Inset = struct {
+        top: Distance = .{},
+        right: Distance = .{},
+        bottom: Distance = .{},
+        left: Distance = .{},
+        radius: geometry.Corners = .{},
+        /// Whether `clip` gave it, which cuts an element and makes no
+        /// stacking context of it (css-masking-1 §clip-property).
+        is_clip: bool = false,
+
+        /// The box it leaves of `box`, whose corners it may round.
+        pub fn within(inset: Inset, box: geometry.Rect) geometry.Rect {
+            const x = inset.left.resolve(box.w);
+            const y = inset.top.resolve(box.h);
+            return .{
+                .x = box.x + x,
+                .y = box.y + y,
+                .w = @max(box.w - inset.right.resolve(box.w) - x, 0),
+                .h = @max(box.h - inset.bottom.resolve(box.h) - y, 0),
+            };
+        }
+    };
     pub const Point = struct { x: Distance, y: Distance };
+
+    /// Whether `clip` gave the shape, as `Inset.is_clip` says.
+    pub fn isClip(path: *const ClipPath) bool {
+        return path.* == .inset and path.inset.is_clip;
+    }
 };
 
 /// A shadow cast by what an element paints, by its alpha, as

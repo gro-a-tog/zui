@@ -5860,6 +5860,7 @@ const Values = struct {
             .right = if (edges[1]) |right| .{ .px = -right, .percent = 1 } else .{},
             .bottom = if (edges[2]) |bottom| .{ .px = -bottom, .percent = 1 } else .{},
             .left = .pixels(edges[3] orelse 0),
+            .is_clip = true,
         } }) orelse null;
     }
 
