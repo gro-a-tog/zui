@@ -3,6 +3,10 @@
 # holds only the files that `.paths` of build.zig.zon names. The package is
 # an archive of the repository's index, so this tests what is staged.
 # Run from anywhere.
+#
+# ZUI_LOCAL_PACKAGES names a directory of fetched packages, laid out as
+# zig-pkg/ is, which the project takes instead of fetching them. It is for a
+# dependency pinned at a commit that is not published yet.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
@@ -30,5 +34,9 @@ fetch() {
 }
 hash=$(fetch "$work/zui.tar.gz")
 fetch --save=zui "$work/zui.tar.gz"
+if [ -n "${ZUI_LOCAL_PACKAGES:-}" ]; then
+    mkdir -p zig-pkg
+    cp -R "$ZUI_LOCAL_PACKAGES"/. zig-pkg/
+fi
 zig build --cache-dir "$root/.zig-cache/package-probe"
 ./zig-out/bin/consumer
