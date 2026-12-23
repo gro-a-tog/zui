@@ -90,6 +90,8 @@ pub const Row = struct {
 /// What the walks so far found of a row of columns.
 pub const Plan = struct {
     phase: enum {
+        /// Where it stands is still to say what room it has.
+        unknown,
         /// Its content stands in one column, to be measured.
         measuring,
         /// `height` is a guess, no more than the height that holds all of
@@ -652,18 +654,22 @@ const Walk = struct {
         };
         if (c.declared.column_height) |own| limit = @min(limit, own);
         limit = @max(limit, 0);
-        if (r == c.plan.items.len) {
+        if (r == c.plan.items.len) try c.plan.append(gpa, .{ .phase = .unknown });
+        const plan = &c.plan.items[r];
+        if (plan.phase == .unknown) {
             const is_measured = if (walk.state.outer) |outer| walk.isMeasured(outer) else false;
-            try c.plan.append(gpa, if (walk.is_out)
+            const skips = plan.skips;
+            plan.* = if (walk.is_out)
                 .{ .phase = .settled, .height = if (limit < inf) limit else c.rows.items[r - 1].height, .is_filled = true }
             else if (c.declared.column_fill == .balance or (limit == inf and is_measured))
                 .{}
             else if (limit < inf)
                 .{ .phase = .settled, .height = limit, .is_filled = true }
             else
-                .{ .is_filled = true });
+                .{ .is_filled = true };
+            plan.skips = skips;
         }
-        const height = @min(c.plan.items[r].height, if (c.plan.items[r].phase == .measuring) inf else limit);
+        const height = @min(plan.height, if (plan.phase == .measuring) inf else limit);
         const start = if (c.columns.items.len == 0) walk.contentTop(c.node) else blk: {
             const last = &c.columns.items[c.columns.items.len - 1];
             break :blk last.start + last.height;
@@ -671,7 +677,7 @@ const Walk = struct {
         try c.rows.append(gpa, .{ .y = at, .outer = k, .first = @intCast(c.columns.items.len), .height = height, .limit = limit });
         const least = @max(height, least_height);
         try c.columns.append(gpa, .{ .start = start, .height = least, .room = least, .row = @intCast(r) });
-        walk.state.shortage = c.plan.items[r].shortage;
+        walk.state.shortage = plan.shortage;
         walk.state.tallest = 0;
         walk.state.hang = 0;
         walk.state.lowest = start;
@@ -741,6 +747,7 @@ const Walk = struct {
         const plan = &c.plan.items[r];
         const last_bottom = @max(y, walk.state.lowest);
         switch (plan.phase) {
+            .unknown => unreachable,
             // A row that nothing filled is as high as its content.
             .settled => if (plan.is_filled and k == row.first and c.columns.items.len == k + 1) {
                 const floor = if (c.floor_row == r) c.floor else 0;
@@ -805,7 +812,7 @@ const Walk = struct {
         }
         if (r != 0) {
             if (plan.skips) return null;
-            plan.skips = true;
+            plan.* = .{ .phase = .unknown, .skips = true };
             return walk.restart(walk.state.flow);
         }
         if (walk.state.is_pinned) return null;
@@ -1600,8 +1607,8 @@ const Walk = struct {
             var column = cursor.column;
             var is_fresh = false;
             if (walk.state.is_after_span and cursor.has_content and cursor.natural + cursor.shift <= walk.startOf(column) + tolerance) {
-                // No other column holds more where none is around these.
-                is_fresh = if (walk.state.outer) |around| around.is_whole else false;
+                // The columns beside it hold no more.
+                is_fresh = true;
                 // The margins of what spans the columns do not reach here.
                 top = walk.startOf(column) + walk.topMargin(c);
                 previous = null;
