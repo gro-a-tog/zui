@@ -1588,7 +1588,8 @@ fn Pass(
                 .fixed => |length| length <= 0,
                 .percent => false,
             };
-            const has_minimum = !(flexbox.min_height == .auto or flexbox.min_height.isZero());
+            const has_minimum = flexbox.min_height != .auto and
+                (!flexbox.min_height.isZero() or (flexbox.min_height == .percent and columns.lengthsOf(flexbox).min_height != 0));
             // A height that the aspect ratio gives is not `auto` to margin
             // collapsing: no margin collapses through the box, and the
             // bottom margin of its last child goes no further than its
@@ -3041,6 +3042,10 @@ fn Pass(
             const has_maxima = maxima.items.len != mark;
 
             const is_multi = flexbox.wrap != .nowrap;
+            // A `calc-size()` of a height of content leaves the lines of a
+            // column without end, as that height does (section 9.2).
+            const is_endless = is_multi and axis == .vertical and columns.layout[n].height == .fit and columns.lengthsOf(flexbox).calculations.height != null;
+            const end = if (is_endless) std.math.inf(f32) else inner;
             const gap = pass.mainGap(n, inner);
             var line = items;
             var index: f32 = 0;
@@ -3056,7 +3061,7 @@ fn Pass(
                     // line, unless it is the first of its own. The tolerance
                     // keeps a sum of fractions from pushing out a child that
                     // fits exactly.
-                    if (is_multi and count > 0 and added > inner + 1e-3) break;
+                    if (is_multi and count > 0 and added > end + 1e-3) break;
                     used = added;
                     count += 1;
                     after = probe;
