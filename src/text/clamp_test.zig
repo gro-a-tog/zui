@@ -145,12 +145,14 @@ test "a box out of flow after the clamp point shows where no hidden box contains
         .close,
         .{ .block = "float" },
         .close,
+        .{ .block = "out" },
+        .close,
         .close,
     }, ".c { position: relative; line-clamp: 1 } .plain, .around { height: 10px } .around { position: relative } .out { position: absolute; top: 5px; width: 6px; height: 7px } .float { float: left; width: 8px; height: 9px }");
     defer window.deinit();
     try testing.expectEqual(16, rectOf(&window, 0).h);
     try testing.expectEqual(0, rectOf(&window, 4).h);
-    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 5, .w = 6, .h = 7 }, rectOf(&window, 5));
+    for ([_]u32{ 5, 9 }) |n| try testing.expectEqual(geometry.Rect{ .x = 0, .y = 5, .w = 6, .h = 7 }, rectOf(&window, n));
     for ([_]u32{ 6, 7, 8 }) |n| try testing.expectEqual(0, rectOf(&window, n).h);
 }
 
@@ -237,15 +239,16 @@ test "the lines of a box contained in size are none of the clamp around it (css-
 }
 
 test "a clamp balances the lines before the point that it finds in lines not balanced (css-overflow-4 §5.3)" {
-    // Unbalanced, the lines are "aa bb cc", "dd ee ff" and "gg".
-    const items: []const Item = &.{ .{ .paragraph = "c" }, .{ .text = "aa bb cc dd ee ff gg" }, .close };
-    const wraps = ".c { width: 64px; white-space: normal; text-wrap: balance; ";
+    // Unbalanced, the lines are "aa bb cc dd", "ee ff gg hh" and "ii", and
+    // balanced they are three of three words.
+    const items: []const Item = &.{ .{ .paragraph = "c" }, .{ .text = "aa bb cc dd ee ff gg hh ii" }, .close };
+    const wraps = ".c { width: 88px; white-space: normal; text-wrap: balance; ";
     var window = try open(items, wraps ++ "line-clamp: 2 no-ellipsis }");
     defer window.deinit();
-    try expectLines(&window, 0, &.{ "aa bb cc", "dd ee ff" }, .none);
+    try expectLines(&window, 0, &.{ "aa bb cc dd", "ee ff gg hh" }, .none);
     var auto = try open(items, wraps ++ "line-clamp: auto no-ellipsis; max-height: 40px }");
     defer auto.deinit();
-    try expectLines(&auto, 0, &.{ "aa bb cc", "dd ee ff" }, .none);
+    try expectLines(&auto, 0, &.{ "aa bb cc dd", "ee ff gg hh" }, .none);
 }
 
 test "an auto clamp moves up where balancing left its last line no room (css-overflow-4 §5.3)" {
