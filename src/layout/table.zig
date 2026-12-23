@@ -264,6 +264,9 @@ pub const Table = struct {
     /// Filled in by the caller before `measure`: the least width of its
     /// widest caption, with the caption's margins.
     caption_min: f32 = 0,
+    /// Written by the pass going up: the width that it gave the table's box,
+    /// before the box around it had a say.
+    measured_width: f32 = 0,
 
     pub const empty: Table = .{};
 
@@ -307,6 +310,7 @@ pub const Table = struct {
         table.collapsed_min = 0;
         table.collapsed_max = 0;
         table.caption_min = 0;
+        table.measured_width = 0;
     }
 
     /// What the horizontal spacing takes around and between the columns: none

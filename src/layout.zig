@@ -1226,13 +1226,15 @@ fn Pass(
                 assert(columns.end[i] <= columns.end.len);
                 const layout = &columns.layout[i];
                 const rect = &columns.rect[i];
+                if (flexible and pass.isTableBox(i)) {
+                    @branchHint(.unlikely);
+                    padded = try pass.measureTable(axis, i);
+                    continue;
+                }
                 const has_flexbox = flexible and columns.flexbox[i] != Tape.RareLayout.none;
-                const is_table = flexible and pass.isTableBox(i);
                 const measured = switch (columns.kind[i]) {
                     .box, .icon => if (gridded and columns.isGridRoot(i))
                         try pass.gridContent(axis, i)
-                    else if (is_table)
-                        try pass.tableContent(axis, i)
                     else if (has_flexbox) (if (columns.end[i] == i + 1) pass.childlessContent(axis, i) else try pass.ownContent(axis, i)) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
@@ -1242,25 +1244,49 @@ fn Pass(
                 const content = if (has_flexbox and pass.has_contain and columns.isContained(axis, i)) try pass.bareContent(axis, i) else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
-                const extent: f32 = switch (axis.sizing(layout)) {
-                    .fit => |fit| atLeast(atMost(padded, fit.max), fit.min),
-                    // Only here does a scroll container's content count, since
-                    // a percent adds nothing and the other two ignore the
-                    // content.
-                    .grow => if (axis.scrolls(layout.scroll)) padding else padded,
-                    .fixed => |length| @max(length, 0),
-                    .percent => if (axis == .horizontal and has_flexbox and columns.isPercentAuto(i)) padded else 0,
-                    // Only an element with a rare layout record sizes to its
-                    // content so.
-                    .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
-                };
+                const extent = try pass.declaredExtent(axis, i, has_flexbox, padding, padded);
                 axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, extent, padded) else extent;
-                if (is_table) axis.extent(rect).* = pass.tableExtent(axis, i, if (axis == .horizontal and pass.isEndlessTable(i)) css_table.endless else axis.extent(rect).*);
             }
             // What a root that grows or is a percent takes where the space
             // has no bound.
             const root = &columns.layout[begin];
             if (axis.scrolls(root.scroll) and axis.sizing(root) != .fit) return axis.leading(root.padding) + axis.trailing(root.padding);
+            return padded;
+        }
+
+        /// The extent that the size of element `i` gives it, whose padding is
+        /// `padding` and whose content and padding are `padded`.
+        /// `has_flexbox` is whether it has a rare layout record.
+        inline fn declaredExtent(pass: Self, comptime axis: Axis, i: usize, has_flexbox: bool, padding: f32, padded: f32) Error!f32 {
+            const layout = &pass.columns.layout[i];
+            return switch (axis.sizing(layout)) {
+                .fit => |fit| atLeast(atMost(padded, fit.max), fit.min),
+                // Only here does a scroll container's content count, since
+                // a percent adds nothing and the other two ignore the
+                // content.
+                .grow => if (axis.scrolls(layout.scroll)) padding else padded,
+                .fixed => |length| @max(length, 0),
+                .percent => if (axis == .horizontal and has_flexbox and pass.columns.isPercentAuto(i)) padded else 0,
+                // Only an element with a rare layout record sizes to its
+                // content so.
+                .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
+            };
+        }
+
+        /// `measure` for table `i`, whose box holds its columns and its rows.
+        /// Out of line, so that every other element pays one test for it.
+        noinline fn measureTable(pass: Self, comptime axis: Axis, i: usize) Error!f32 {
+            const columns = pass.columns;
+            const layout = &columns.layout[i];
+            const measured = if (gridded and columns.isGridRoot(i)) try pass.gridContent(axis, i) else try pass.tableContent(axis, i);
+            const content = if (pass.has_contain and columns.isContained(axis, i)) try pass.bareContent(axis, i) else measured;
+            const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
+            const padded = content + padding;
+            const extent = try pass.declaredExtent(axis, i, true, padding, padded);
+            const held = try pass.heldExtent(axis, i, extent, padded);
+            const given = pass.tableExtent(axis, i, if (axis == .horizontal and pass.isEndlessTable(i)) css_table.endless else held);
+            axis.extent(&columns.rect[i]).* = given;
+            if (axis == .horizontal) pass.tables.?.tableOf(i).measured_width = given;
             return padded;
         }
 
@@ -1821,10 +1847,14 @@ fn Pass(
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         // Inlined, so what a child declares stays in registers on its way to the
                         // width equation: a call costs every block about 50 instructions.
-                        const used = block.widths(inner, try @call(.always_inline, Self.declaredAcross, .{ pass, c, inner }));
+                        const used = block.widths(inner, try @call(.always_inline, Self.declaredAcross, .{ pass, c, inner, false }));
                         columns.rect[c].x = start + used.margin_left;
                         columns.rect[c].w = used.width;
                         entries[c].width = used.width;
+                    }
+                    if (flexible and pass.tables != null) {
+                        @branchHint(.unlikely);
+                        try pass.arrangeTables(n, start, inner);
                     }
                 },
                 .vertical => {
@@ -1837,6 +1867,21 @@ fn Pass(
                         columns.rect[c].y = start + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
                     }
                 },
+            }
+        }
+
+        /// Gives each table among the children of block container `n` its place
+        /// across, which `blockArrange` gave it as though it were a block of
+        /// no columns.
+        noinline fn arrangeTables(pass: Self, n: usize, start: f32, inner: f32) Error!void {
+            const columns = pass.columns;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (!pass.isTableBox(c)) continue;
+                const used = block.widths(inner, try pass.declaredAcross(c, inner, true));
+                columns.rect[c].x = start + used.margin_left;
+                columns.rect[c].w = used.width;
+                pass.scratch.block.entries.items[c].width = used.width;
             }
         }
 
@@ -1889,8 +1934,9 @@ fn Pass(
         /// minimum and maximum. Each margin is resolved once, a limit
         /// looks for its lengths only when it is a percent, and an aspect
         /// ratio's work is out of line behind one test, since every block
-        /// of a block container comes here in every layout.
-        fn declaredAcross(pass: Self, c: usize, inner: f32) Error!block.Declared {
+        /// of a block container comes here in every layout. `is_table` is
+        /// whether `c` is a table, which its columns hold to their width.
+        fn declaredAcross(pass: Self, c: usize, inner: f32, is_table: bool) Error!block.Declared {
             const columns = pass.columns;
             const layout = &columns.layout[c];
             const flexbox = columns.rareLayoutOf(c);
@@ -1924,7 +1970,7 @@ fn Pass(
                 },
                 .grow, .fixed, .percent, .min_content, .max_content, .fit_content => {},
             }
-            if (flexible and pass.tables != null) pass.boundTable(c, inner, &declared);
+            if (flexible and is_table) pass.boundTable(c, inner, &declared);
             if (flexbox.aspect_ratio > 0) try pass.ratioAcross(c, &declared);
             return declared;
         }
@@ -2066,7 +2112,7 @@ fn Pass(
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         if (!pass.isFloat(c)) {
-                            const declared = try pass.declaredAcross(c, inner);
+                            const declared = try pass.declaredAcross(c, inner, flexible and pass.isTableBox(c));
                             const used = if (is_reversed) block.widthsReversed(inner, declared) else block.widths(inner, declared);
                             columns.rect[c].x = start + used.margin_left;
                             columns.rect[c].w = used.width;
@@ -2290,7 +2336,8 @@ fn Pass(
         fn fitBeside(pass: Self, n: usize, c: usize, flow: f32, left: f32, width: f32, floats: *css_float.Scratch) Error!f32 {
             const rect = &pass.columns.rect[c];
             const right = left + width;
-            const declared = try pass.declaredAcross(c, width);
+            const is_table = flexible and pass.isTableBox(c);
+            const declared = try pass.declaredAcross(c, width, is_table);
             const is_shrunk = pass.columns.layout[c].width == .fit_content or
                 (pass.columns.layout[c].width == .fit and pass.isTableBox(c));
             const is_reversed = pass.scratch.block.entries.items[n].is_right_to_left;
@@ -2315,7 +2362,7 @@ fn Pass(
                     const start = if (is_left) @max(band.left, inner_left) else inner_left;
                     const end = if (is_right) @min(band.right, inner_right) else inner_right;
                     if (is_shrunk) _ = try pass.measure(.horizontal, c, pass.columns.end[c], pass.context);
-                    var inside = if (is_shrunk) try pass.declaredAcross(c, @max(end - start, 0)) else declared;
+                    var inside = if (is_shrunk) try pass.declaredAcross(c, @max(end - start, 0), is_table) else declared;
                     if (inside.margin_left != null) inside.margin_left = 0;
                     if (inside.margin_right != null) inside.margin_right = 0;
                     const used = if (is_reversed) block.widthsReversed(end - start, inside) else block.widths(end - start, inside);
@@ -3845,13 +3892,13 @@ fn Pass(
         /// Holds a table among blocks to its least width, and gives one with
         /// no width of its own the width that shrinks to fit its columns in
         /// `inner`, never past their largest (CSS 2.2 section 17.5.2).
-        fn boundTable(pass: Self, c: usize, inner: f32, declared: *block.Declared) void {
-            if (!pass.isTableBox(c)) return;
-            const least = pass.tables.?.tableOf(c).leastWidth(pass.columns.layout[c].padding);
+        noinline fn boundTable(pass: Self, c: usize, inner: f32, declared: *block.Declared) void {
+            const table = pass.tables.?.tableOf(c);
+            const least = table.leastWidth(pass.columns.layout[c].padding);
             declared.least = @max(declared.least, least);
             if (pass.columns.layout[c].width != .fit) return;
             const around = (declared.margin_left orelse 0) + (declared.margin_right orelse 0);
-            declared.width = @max(@min(inner - around, pass.columns.rect[c].w), least);
+            declared.width = @max(@min(inner - around, table.measured_width), least);
         }
 
         /// Fills in the least and the largest width of each cell of
@@ -4044,7 +4091,7 @@ fn Pass(
                     if (n == 0) pass.tables.?.root_width = rect.w;
                     table.sizeColumns(@max(rect.w - insets.left - insets.right, 0));
                     for (table.captions.items) |caption| {
-                        const used = block.widths(rect.w, try pass.declaredAcross(caption.node, rect.w));
+                        const used = block.widths(rect.w, try pass.declaredAcross(caption.node, rect.w, false));
                         columns.rect[caption.node].x = rect.x + used.margin_left;
                         columns.rect[caption.node].w = used.width;
                     }
@@ -5279,10 +5326,8 @@ fn FloatLeaf(
 /// in the tape itself. A table or a part of one that is a paragraph stays
 /// a box, with a leaf for its lines inside it, so that a table places them.
 fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Allocator.Error!void {
-    const has_parts = for (tape.rare_layouts.items) |*record| {
-        if (record.display.isTableKind()) break true;
-    } else false;
-    return if (has_parts) gatherParagraphsOf(true, paragraphs, tape) else gatherParagraphsOf(false, paragraphs, tape);
+    const has_tables = if (tape.layout_scratch) |scratch| scratch.has_tables else false;
+    return if (has_tables) gatherParagraphsOf(true, paragraphs, tape) else gatherParagraphsOf(false, paragraphs, tape);
 }
 
 /// `gatherParagraphs` for a tape with parts of a table when `tabled` is true,
@@ -5297,6 +5342,8 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
     const kept = &paragraphs.copy_nodes;
     kept.clearRetainingCapacity();
     paragraphs.found.clearRetainingCapacity();
+    // Each paragraph that the tape declares is one element of it at the most.
+    try paragraphs.found.ensureTotalCapacity(gpa, paragraphs.declared.items.len);
     try paragraphs.before.resize(gpa, nodes.len + 1);
     const before = paragraphs.before.items;
     if (tabled) {
@@ -5315,7 +5362,7 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
         const p = paragraphs.paragraphOfAnchor(payloads[i + 1]) orelse continue;
         if (paragraphs.declared.items[p].key != keys[i]) continue;
         if (is_part) try kept.append(gpa, @intCast(i));
-        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p, .is_table_part = is_part });
+        paragraphs.found.appendAssumeCapacity(.{ .node = @intCast(i), .paragraph = p, .is_table_part = is_part });
         inside_end = ends[i];
     }
     before[nodes.len] = @intCast(kept.items.len);
@@ -5916,7 +5963,7 @@ fn needsCopy(tape: *const Tape) Allocator.Error!bool {
         tables.unseen.clearRetainingCapacity();
     }
     for (tape.rare_layouts.items) |record| {
-        if (record.display == .contents or record.display == .none or record.display.isTableKind()) return needsCopyOf(tape);
+        if (record.display.mayNeedCopy()) return needsCopyOf(tape);
     }
     return scratch.trims_margins;
 }
@@ -6018,6 +6065,13 @@ fn BoxLeaf(
 /// parts of a table. Notes each element whose `display` is `none`, or that a
 /// column drops, and that is inside no other, which paint passes over.
 fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
+    const is_mended = if (scratch.tables) |tables| tables.missing.items.len + tables.unseen.items.len != 0 else false;
+    return if (is_mended) gatherBoxesOf(true, scratch, tape) else gatherBoxesOf(false, scratch, tape);
+}
+
+/// `gatherBoxes` for a tape where `needsCopy` found a box missing or an
+/// element that a column drops when `mended` is true, and none otherwise.
+fn gatherBoxesOf(comptime mended: bool, scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const gpa = scratch.gpa;
     const kept = &scratch.block;
     const nodes = tape.nodes.slice();
@@ -6025,8 +6079,8 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
     const kinds = nodes.items(.kind);
-    const missing: []css_table.Missing = if (scratch.tables) |tables| tables.missing.items else &.{};
-    const unseen: []const u32 = if (scratch.tables) |tables| tables.unseen.items else &.{};
+    const missing: []css_table.Missing = if (mended) scratch.tables.?.missing.items else &.{};
+    const unseen: []const u32 = if (mended) scratch.tables.?.unseen.items else &.{};
     // A tape's records need not follow its elements, so each element finds
     // its own through an index.
     const index = &scratch.flexbox_index;
@@ -6042,14 +6096,14 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     var next_unseen: usize = 0;
     for (0..nodes.len) |i| {
         kept.before.items[i] = @intCast(kept.nodes.items.len);
-        while (next < missing.len and missing[next].inside.at == i) : (next += 1) {
+        if (mended) while (next < missing.len and missing[next].inside.at == i) : (next += 1) {
             missing[next].box = @intCast(kept.nodes.items.len);
             // A box that CSS makes reads as what holds it does.
             try kept.nodes.append(gpa, parents[i]);
-        }
+        };
         const display: style.Display = if (index.items[i] == Tape.RareLayout.none) .flex else tape.rare_layouts.items[index.items[i]].display;
-        const is_unseen = next_unseen < unseen.len and unseen[next_unseen] == i;
-        next_unseen += @intFromBool(is_unseen);
+        const is_unseen = mended and next_unseen < unseen.len and unseen[next_unseen] == i;
+        if (mended) next_unseen += @intFromBool(is_unseen);
         if (i >= hidden_end and (display == .none or is_unseen)) {
             hidden_end = ends[i];
             try kept.hidden.append(gpa, @intCast(i));
@@ -6072,15 +6126,21 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     try boxes.nodes.ensureTotalCapacity(gpa, kept.nodes.items.len);
     next = 0;
     for (kept.nodes.items, 0..) |node, i| {
-        const is_missing = next < missing.len and missing[next].box == i;
+        const is_missing = mended and next < missing.len and missing[next].box == i;
         var element = if (is_missing) css_table.missing_element else nodes.get(node);
         element.end = before[if (is_missing) missing[next].inside.limit else element.end];
-        element.parent = @intCast(i -| 1);
-        if (i != 0) {
-            while (boxes.nodes.items(.end)[element.parent] <= i) element.parent = boxes.nodes.items(.parent)[element.parent];
+        if (mended) {
+            next += @intFromBool(is_missing);
+            element.parent = @intCast(i -| 1);
+            if (i != 0) {
+                while (boxes.nodes.items(.end)[element.parent] <= i) element.parent = boxes.nodes.items(.parent)[element.parent];
+            }
+        } else {
+            var parent = element.parent;
+            while (before[parent + 1] == before[parent]) parent = parents[parent];
+            element.parent = before[parent];
         }
         boxes.nodes.appendAssumeCapacity(element);
-        next += @intFromBool(is_missing);
     }
     // An element's own box is the last one made at it.
     for (tape.rare_layouts.items) |flexbox| {
