@@ -1675,7 +1675,7 @@ fn Pass(
         /// before its edges moved to device pixels. Snapping can make a box hold a
         /// line the line cache would cut, so a box that was narrower than the line
         /// before snapping is cut again at that width and takes it, so that paint
-        /// cuts it alike.
+        /// cuts it alike, and so is one that was wider and held more of a line.
         fn cutExactly(pass: Self, c: usize) Error!void {
             const columns = pass.columns;
             const rect = &columns.rect[c];
@@ -1688,8 +1688,15 @@ fn Pass(
             // cuts it.
             const blocks = &pass.scratch.block;
             blocks.is_paragraph_heard = false;
-            const held = try leafSize(pass.context, node, @max(rect.w - extra, 0));
-            if (blocks.is_paragraph_heard or held.w <= exact + wrap.tolerance) return;
+            const snapped = @max(rect.w - extra, 0);
+            const is_wider = exact > snapped;
+            const held = try leafSize(pass.context, node, if (is_wider) exact else snapped);
+            if (blocks.is_paragraph_heard) return;
+            if (held.w <= exact + wrap.tolerance) {
+                rect.w = exact + extra;
+                if (is_wider) rect.h = pass.flowExtent(c, held.h);
+                return;
+            }
             const whole = (try leafSize(pass.context, node, null)).w;
             if (exact + wrap.tolerance >= whole) return;
             const cut = @max(@min(exact, whole - (wrap.snap + wrap.tolerance) / pass.scale), 0);
@@ -2001,6 +2008,7 @@ fn Pass(
                         columns.rect[c].x = if (flexbox.float == .left) start + left else start + inner - right - width;
                         columns.rect[c].w = width;
                         floats.widths.items[c] = width;
+                        pass.scratch.block.entries.items[c].width = width;
                     }
                 },
                 .vertical => {
@@ -4923,7 +4931,8 @@ fn ParagraphLeaf(
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
-            const held = try leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            const asked = if (width) |given| (if (leaf.scratch.has_parents) flowWidth(leaf.scratch, leaf.copy, at, @backingInt(node), given) else given) else null;
+            const held = try leafSize(leaf.context, @fromBackingInt(at + 1), asked);
             if (held.h == 0 and leaf.scratch.paragraphs.?.isPhantom(at)) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
             return held;
         }
@@ -4950,6 +4959,22 @@ fn ParagraphLeaf(
             return leafCorner(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]));
         }
     };
+}
+
+/// The width to ask the paragraph at element `at` for, which is element `n`
+/// of `copy`, where layout asks for `width`. Tells it the width that block
+/// flow gave its content box, when `width` is that with its edges on device
+/// pixels.
+noinline fn flowWidth(scratch: *Tape.LayoutScratch, copy: *const Tape, at: u32, n: u32, width: f32) f32 {
+    // A tape of plain rows and columns has no block flow, and leaves the
+    // entries of the layout before it.
+    if (copy.rare_layouts.items.len == 0 and copy.grids.items.len == 0) return width;
+    // An element of the copy that makes no box is missing from the entries.
+    const entries = scratch.block.entries.items;
+    const exact = entries[if (entries.len == copy.nodes.len) n else scratch.block.before.items[n]].width;
+    if (exact == 0) return width;
+    const padding = copy.nodes.items(.layout)[n].padding;
+    return scratch.paragraphs.?.holdFlowWidth(at, @max(exact - padding.left - padding.right, 0), width);
 }
 
 /// Lays out the copy of a tape that `gatherParagraphs` made.
@@ -5160,7 +5185,7 @@ fn placeParagraphs(
             const shift = context.shiftOf(kept.shift);
             if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
         }
-        if (!kept.is_shaped or kept.limit != width * scale or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
+        if (!kept.is_shaped or kept.limit != kept.takeWidth(width, scale) or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
         const x = rect.x + padding.left;
         const y = rect.y + padding.top;
         const inside = rects[n + 1 .. ends[n]];

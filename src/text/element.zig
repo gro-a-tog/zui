@@ -20,6 +20,7 @@ const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
 const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
+const justify = @import("justify.zig");
 const line_break = @import("line_break.zig");
 const LineCache = @import("LineCache.zig");
 const autospace = @import("autospace.zig");
@@ -900,9 +901,10 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
         const paragraphs = tape.paragraphScratch() orelse return 0;
         const p = paragraphs.paragraphOfAnchor(index) orelse return 0;
         const kept = &paragraphs.kept.items[p];
-        if (may_shape and kept.limit != width * scale) {
+        const limit = kept.takeWidth(width, scale);
+        if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
-            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
+            try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
     }
@@ -942,7 +944,7 @@ fn measureParagraph(
 ) @TypeOf(system.*).Error!geometry.Size {
     const paragraphs = tape.paragraphScratch() orelse return .{};
     const p = paragraphs.paragraphOfAnchor(index) orelse return .{};
-    const limit = if (width) |logical| logical * scale else std.math.inf(f32);
+    const limit = if (width) |logical| paragraphs.kept.items[p].takeWidth(logical, scale) else std.math.inf(f32);
     // A clamp of a block around the paragraph counts the lines of the
     // texts before it, which a paragraph with no width has not.
     const clamped: Clamped = if (tape.texts.items[index].spacing != .none)
@@ -1865,7 +1867,7 @@ fn rulesOf(tape: *const Tape, id: style_text_spacing.Id) line_break.Rules {
 
 /// The spacing of the run of `unit`, or for an atomic inline that of the
 /// inline box around it.
-fn spacingOfUnit(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, unit: inline_layout.Unit) style_text_spacing.Id {
+pub fn spacingOfUnit(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, unit: inline_layout.Unit) style_text_spacing.Id {
     const n = declared.node + unit.element;
     if (unit.is_atomic or tape.nodes.items(.kind)[n] != .text) return spacingOfBox(tape, declared, shaped, unit.box);
     return tape.texts.items[tape.nodes.items(.payload)[n]].spacing;
@@ -2197,8 +2199,14 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
         kept.lines.indent = .{};
         // Content that a fallback face drew in takes the rare path, whose
         // lines grow to that face.
+        kept.lines.wrapping = .{};
         kept.lines.is_rare = kept.shaped.fallbacks.items.len != 0;
     }
+    // Ideographs that `justify` spreads take it too.
+    const justifies = declared.text_align == .justify or kept.lines.wrapping.align_last == .justify;
+    kept.lines.has_ideographs = justifies and justify.holdsIdeograph(kept.shaped.text.items);
+    if (justifies) try justify.noteRuns(tape, declared, kept, own_gpa, kept.lines.wrapping.justify) else kept.lines.reaches.clearRetainingCapacity();
+    if (kept.lines.has_ideographs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
     // Content with a break after a solidus takes the rare path, whose
     // cutters rank it below the others, and so does a first line whose look
     // changes the metrics of its boxes.

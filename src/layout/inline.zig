@@ -10,7 +10,10 @@ const assert = std.safety.assert;
 const float = @import("float.zig");
 const geometry = @import("../geometry.zig");
 const bidi = @import("../text/bidi.zig");
+const justify = @import("../text/justify.zig");
 const line_break = @import("../text/line_break.zig");
+const run_spacing = @import("../text/spacing.zig");
+const utf8 = @import("../edit/utf8.zig");
 const LineCache = @import("../text/LineCache.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
@@ -730,6 +733,17 @@ pub const Lines = struct {
     /// clamps.
     max_lines: u32 = std.math.maxInt(u32),
     goes_on: bool = false,
+    /// Whether the content holds ideographs and `justify` spreads it, which
+    /// `text-justify: auto` does beside each of them.
+    has_ideographs: bool = false,
+    /// For each unit, which places its `text-justify` spreads, where one of a
+    /// paragraph that `justify` spreads differs from the paragraph's own, or
+    /// nothing.
+    reaches: std.ArrayList(justify.Reach) = .empty,
+    /// How far the width the lines are cut at reaches past the edge of their
+    /// box, in device pixels, which they align within, so that a clip at the
+    /// edge cuts no glyph.
+    overhang: f32 = 0,
     /// The edges that `text-box-trim` cuts the line boxes to, which
     /// `text/element.zig` sets for a paragraph that holds the first or the
     /// last line of an element that trims, with `is_rare`. Most paragraphs
@@ -761,6 +775,7 @@ pub const Lines = struct {
         lines.around.deinit(gpa);
         lines.row_levels.deinit(gpa);
         lines.row_xs.deinit(gpa);
+        lines.reaches.deinit(gpa);
         lines.row_advances.deinit(gpa);
         lines.row_order.deinit(gpa);
         lines.row_ranks.deinit(gpa);
@@ -801,6 +816,7 @@ pub const Lines = struct {
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
+        const edge = limit - lines.overhang;
         var top: f32 = 0;
         var widest: f32 = 0;
         const last = lines.lines.items.len - 1;
@@ -811,7 +827,7 @@ pub const Lines = struct {
             line.top = top;
             on.advance(content.units, line.*);
             @call(.always_inline, stack, .{ lines, content, line, index == last, on, false });
-            @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
+            @call(.always_inline, alignLine, .{ content, line, edge, side, index == last });
             try @call(.always_inline, place, .{ lines, gpa, content, line.*, index == last, on });
             top += line.height;
             widest = @max(widest, line.width);
@@ -926,7 +942,7 @@ pub const Lines = struct {
             lines.stack(content, line, is_last and !is_clamped, on, true);
             // A clamped paragraph's last line shown is no last line of the
             // paragraph, which goes on past it.
-            try lines.alignAndPlace(gpa, content, line, if (content.isRightToLeft(line.first)) 0 else by, room, text_align, is_last, is_last and !is_clamped, on);
+            try lines.alignAndPlace(gpa, content, line, if (content.isRightToLeft(line.first)) 0 else by, room - lines.overhang, text_align, is_last, is_last and !is_clamped, on);
             top += line.height;
             widest = @max(widest, by + line.width);
         }
@@ -963,10 +979,16 @@ pub const Lines = struct {
             alignLine(content, line, room, side, is_end);
         }
         line.offset += left;
-        const spreads = side == .justify and wrapping.justify == .inter_character;
+        const reach: justify.Reach = if (side != .justify or (is_last_like and wrapping.align_last != .justify)) .separators else switch (wrapping.justify) {
+            .inter_character => .all,
+            .auto => if (lines.has_ideographs) .ideographs else .separators,
+            .none, .inter_word => .separators,
+        };
+        const spreads = reach != .separators or (side == .justify and lines.reaches.items.len != 0 and (!is_last_like or wrapping.align_last == .justify));
         if (spreads) line.stretch = 0;
+        const first_fragment = lines.fragments.items.len;
         if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
-        if (spreads and ((line.is_soft and !is_end) or wrapping.align_last == .justify)) lines.spreadCharacters(content, line.*, room);
+        if (spreads and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, contentEnd(content, line.*), room, line.offset - left, reach, first_fragment);
     }
 
     /// The most lines that `line-clamp` and `max_lines` leave the
@@ -1186,23 +1208,6 @@ pub const Lines = struct {
         return kept orelse clusterEnd(content, line, room);
     }
 
-    /// Spreads the room `line` leaves within `limit` between each two of
-    /// its clusters, as `text-justify: inter-character` asks, by moving
-    /// the glyphs that `place` put.
-    fn spreadCharacters(lines: *Lines, content: Content, line: Line, limit: f32) void {
-        const end = contentEnd(content, line);
-        if (end <= line.first + 1) return;
-        var gaps: u32 = 0;
-        for (line.first + 1..end) |g| gaps += @intFromBool(content.glyphs[g].cluster != content.glyphs[g - 1].cluster);
-        if (gaps == 0) return;
-        const each = (limit - line.width) / @as(f32, @floatFromInt(gaps));
-        var added: f32 = 0;
-        for (line.first + 1..line.end) |g| {
-            if (g < end and content.glyphs[g].cluster != content.glyphs[g - 1].cluster) added += each;
-            lines.positions.items[g].x += added;
-        }
-    }
-
     /// `layOut` for a paragraph with levels, whose lines go into visual order
     /// once they are cut. A loop of its own, since a branch to `placeReordered`
     /// in the common loop costs the benchmark's warm paragraph 0.2% more
@@ -1217,7 +1222,7 @@ pub const Lines = struct {
             line.top = top;
             on.advance(content.units, line.*);
             lines.stack(content, line, index == last, on, false);
-            alignLine(content, line, limit, side, index == last);
+            alignLine(content, line, limit - lines.overhang, side, index == last);
             try lines.placeReordered(gpa, content, line.*, index == last, on);
             top += line.height;
             widest = @max(widest, line.width);
@@ -1523,9 +1528,10 @@ pub const Lines = struct {
         if (std.math.isInf(limit)) return;
         const free = limit - line.width;
         // The start of a line too long for its width is at the right in a
-        // paragraph that reads right to left.
-        if (free <= 0) {
-            if (content.isRightToLeft(line.first)) line.offset = free;
+        // paragraph that reads right to left. A width that layout rounded up
+        // from the line's own leaves less than a pixel, which is no space.
+        if (free < 1) {
+            if (free < 0 and content.isRightToLeft(line.first)) line.offset = free;
             return;
         }
         switch (text_align) {
@@ -1950,9 +1956,10 @@ fn hangOf(content: Content, line: Line) f32 {
 
 /// Whether the character at byte `at` of `bytes` is a word separator, where
 /// `justify` adds room. False past the end.
-fn startsSeparator(bytes: []const u8, at: u32) bool {
+pub fn startsSeparator(bytes: []const u8, at: u32) bool {
     if (at >= bytes.len) return false;
-    return bytes[at] == ' ' or std.mem.startsWith(u8, bytes[at..], "\u{a0}");
+    // Few letters but those of ASCII start with a lower byte than the rest.
+    return bytes[at] == ' ' or (bytes[at] >= 0xc2 and run_spacing.isWordSeparator(utf8.decodeFirst(bytes[at..]).value));
 }
 
 /// The glyph after the last one of `line` that is not white space that
@@ -2962,6 +2969,9 @@ pub const Kept = struct {
     laid_contents: u32 = 0,
     limit: f32 = std.math.nan(f32),
     text_align: TextAlign = .start,
+    /// The width block flow gave the content box, and the width its edges
+    /// left it when they moved to device pixels, in logical pixels.
+    flow_width: struct { exact: f32 = 0, snapped: f32 = std.math.nan(f32) } = .{},
     /// The spacing of the paragraph's anchor, whose indent `lines` took.
     spacing: style.text_spacing.Id = .none,
     /// How many times `lines` changed, which tells records made from it
@@ -3474,6 +3484,24 @@ pub const Scratch = struct {
     pub fn paragraphOfAnchor(scratch: *const Scratch, anchor: u32) ?u32 {
         const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, anchor, orderAnchor) orelse return null;
         return @intCast(found);
+    }
+
+    /// Has the paragraph at element `node` cut its lines at `exact` when
+    /// layout asks for them `asked` wide, both in logical pixels, where less
+    /// than one is between the two. Returns the width to ask it for: a box
+    /// that is asked at its exact width is as wide as its edges left it.
+    pub fn holdFlowWidth(scratch: *Scratch, node: u32, exact: f32, asked: f32) f32 {
+        if (@abs(exact - asked) >= 1) return asked;
+        const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, node, orderNode) orelse return asked;
+        const kept = &scratch.kept.items[found];
+        const held = &kept.flow_width;
+        if (held.exact == exact) {
+            if (asked == held.snapped) return asked;
+            if (asked == exact) return held.snapped;
+        }
+        held.* = .{ .exact = exact, .snapped = asked };
+        kept.limit = std.math.nan(f32);
+        return asked;
     }
 
     /// Whether the paragraph at element `node` holds nothing that makes a

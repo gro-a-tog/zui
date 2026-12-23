@@ -1,6 +1,6 @@
-//! White space and line breaking of paragraphs under a sheet (css-text-3 §4
-//! and §5), on the testing backend, whose glyphs are half as wide as the font
-//! size and lines as high.
+//! White space, line breaking and alignment of paragraphs under a sheet
+//! (css-text-3 §4 to §7), on the testing backend, whose glyphs are half as wide
+//! as the font size and lines as high.
 
 const std = @import("std");
 const testing = std.testing;
@@ -284,6 +284,136 @@ fn expectTrimmed(comptime items: []const Item, comptime sheet: []const u8, shown
     try testing.expectEqualStrings(shown, keptOf(&window).shaped.text.items);
 }
 
+test "a line may break before and after an atomic inline beside any character but a glue or a joiner (css-text-3 §5.1)" {
+    // An atomic inline is 3 bytes of the text, U+FFFC.
+    const box = "\u{fffc}";
+    var before = try open(&.{ .{ .text = "a (" }, .{ .atomic = "o" } }, ".p { width: 26px; white-space: normal }");
+    defer before.deinit();
+    try expectLines(&before, &.{ "a (", box });
+    var after = try open(&.{ .{ .atomic = "o" }, .{ .text = ":bb" } }, ".p { width: 30px; white-space: normal }");
+    defer after.deinit();
+    try expectLines(&after, &.{ box, ":bb" });
+    var joined = try open(&.{ .{ .atomic = "o" }, .{ .text = "\u{2060}bb" } }, ".p { width: 20px; white-space: normal }");
+    defer joined.deinit();
+    try expectLines(&joined, &.{box ++ "\u{2060}bb"});
+}
+
+test "the lines of a block are cut at its exact width, and align within its whole pixels" {
+    const words: []const Item = &.{.{ .text = "aaa bb" }};
+    // The words are 48 wide, and the box from 0 to 47.6 is drawn to 48.
+    var narrow = try open(words, ".outer { width: 47.6px } .p { white-space: normal }");
+    defer narrow.deinit();
+    try expectLines(&narrow, &.{ "aaa ", "bb" });
+    // They are 48.3 wide in a box of 48.4 that is drawn to 48.
+    var wide = try open(words, ".outer { width: 48.4px } .p { white-space: normal; letter-spacing: 0.05px }");
+    defer wide.deinit();
+    try expectLines(&wide, &.{"aaa bb"});
+    var right = try open(words, ".outer { width: 100.4px } .p { white-space: normal; text-align: right }");
+    defer right.deinit();
+    try testing.expectEqual(100 - 48, penOf(&right, 0).x);
+}
+
+test "a plain text is cut at the exact width of its block, and not at its whole pixels" {
+    const Plain = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
+            defer ui.close(outer);
+            ui.write("aaa bb", .{});
+        }
+    };
+    const sheet = ".outer { font-size: 16px; white-space: normal; letter-spacing: 0.05px; width: ";
+    inline for (.{ .{ "48.4px }", 1 }, .{ "48.2px }", 2 } }) |case| {
+        var window: Window = try .init(testing.allocator, testing.io, Plain, .{}, .{ .sheet = sheet ++ case[0] });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(case[1] * 16, rectOf(&window, 0).h);
+    }
+}
+
+test "a line that leaves less than a pixel stays at the start" {
+    inline for (.{ "center", "right" }) |side| {
+        var window = try open(&.{.{ .text = "aaa" }}, ".p { width: 24.6px; white-space: normal; text-align: " ++ side ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(0, penOf(&window, 0).x);
+    }
+}
+
+test "match-parent takes the side the parent aligns to, by the direction of the parent (css-text-3 §6.1)" {
+    const words: []const Item = &.{.{ .text = "ab" }};
+    const p = " .p { width: 80px; direction: ltr; text-align: match-parent }";
+    inline for (.{
+        .{ ".outer { direction: rtl }", 64 },
+        .{ ".outer { direction: rtl; text-align: end }", 0 },
+        .{ ".outer { text-align: center }", 32 },
+        // The last line alone takes the parent's own last line.
+        .{ ".outer { direction: rtl; text-align: justify }", 64 },
+        .{ ".outer { direction: rtl; text-align: justify; text-align-last: end }", 0 },
+        .{ ".outer { text-align: justify; text-align-last: center }", 32 },
+    }) |case| {
+        var window = try open(words, case[0] ++ p);
+        defer window.deinit();
+        try testing.expectEqual(case[1], penOf(&window, 0).x);
+    }
+}
+
+test "text-align sets the last line too, and text-align-all leaves it (css-text-3 §6.1, §6.2)" {
+    inline for (.{
+        .{ "text-align: justify-all", 32 },
+        .{ "text-align: justify", 16 },
+        .{ "text-align-last: justify; text-align: justify", 16 },
+        .{ "text-align-last: justify; text-align-all: justify", 32 },
+        .{ "text-align: justify; text-align-last: justify", 32 },
+    }) |case| {
+        var window = try open(&.{.{ .text = "a b" }}, ".p { width: 40px; white-space: normal; " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], penOf(&window, 2).x);
+    }
+}
+
+test "justify adds room beside each ideograph, and none between two letters (css-text-3 §7.4)" {
+    var window = try open(&.{ .{ .text = "国国" }, .{ .open = "b" }, .{ .text = "国a" }, .close, .{ .text = "b国国国" } }, ".p { width: 61px; white-space: normal; text-align: justify }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "国国国ab国国", "国" });
+    // The 5 that the line leaves go to its five places, one to each.
+    for ([_]u32{ 0, 3, 6, 9, 10, 11, 14 }, [_]f32{ 0, 9, 18, 27, 35, 44, 53 }) |offset, x| {
+        try testing.expectEqual(x, penOf(&window, offset).x);
+    }
+    const fragment = keptOf(&window).lines.fragments.items[0].rect;
+    try testing.expectEqual(18, fragment.x);
+    try testing.expectEqual(17, fragment.w);
+    // A control among them, 8 wide on this backend, takes no room of its own.
+    var isolated = try open(&.{.{ .text = "国\u{2066}国国国\u{2069}" }}, ".p { width: 34px; white-space: normal; text-align: justify }");
+    defer isolated.deinit();
+    for ([_]u32{ 0, 6, 9 }, [_]f32{ 0, 17, 26 }) |offset, x| try testing.expectEqual(x, penOf(&isolated, offset).x);
+}
+
+test "each run spreads by its own text-justify" {
+    const words: []const Item = &.{ .{ .text = "a b " }, .{ .open = "b" }, .{ .text = "c d" }, .close, .{ .text = " eeee" } };
+    const p = ".p { width: 64px; white-space: normal; text-align: justify }";
+    // The line is 56 wide, so 8 are left for the places after its spaces.
+    var window = try open(words, p ++ ".b { text-justify: none }");
+    defer window.deinit();
+    try testing.expectEqual(32 + 8, penOf(&window, 4).x);
+    try testing.expectEqual(48 + 8, penOf(&window, 6).x);
+}
+
+test "justify adds room after a word separator of any script (css-text-3 §7.1)" {
+    var window = try open(&.{.{ .text = "a\u{1361}b cccc" }}, ".p { width: 40px; white-space: normal; text-align: justify }");
+    defer window.deinit();
+    try testing.expectEqual(40 - 8, penOf(&window, 4).x);
+}
+
+test "a vertical tab and a form feed end a line and show a glyph (css-text-3 §4)" {
+    inline for (.{ "a\x0bb", "a\x0cb" }) |words| {
+        var window = try open(&.{ .{ .open = "b" }, .{ .text = words }, .close }, ".p { white-space: normal }");
+        defer window.deinit();
+        try expectLines(&window, &.{ words[0..2], "b" });
+        try testing.expectEqual(3, keptOf(&window).shaped.glyphs.items.len);
+    }
+}
+
 /// A list item that holds one text, and whose display is the sheet's.
 fn ListItem(comptime words: []const u8) type {
     return struct {
@@ -348,60 +478,5 @@ test "an inline box whose display is none leaves its text out of the lines (css-
         defer window.deinit();
         try expectLines(&window, &.{"ac"});
         try testing.expectEqual(8, penOf(&window, 1).x);
-    }
-}
-
-test "match-parent takes the side the parent aligns to, by the direction of the parent (css-text-3 §6.1)" {
-    const words: []const Item = &.{.{ .text = "ab" }};
-    const p = " .p { width: 80px; direction: ltr; text-align: match-parent }";
-    inline for (.{
-        .{ ".outer { direction: rtl }", 64 },
-        .{ ".outer { direction: rtl; text-align: end }", 0 },
-        .{ ".outer { text-align: center }", 32 },
-        // The last line alone takes the parent's own last line.
-        .{ ".outer { direction: rtl; text-align: justify }", 64 },
-        .{ ".outer { direction: rtl; text-align: justify; text-align-last: end }", 0 },
-        .{ ".outer { text-align: justify; text-align-last: center }", 32 },
-    }) |case| {
-        var window = try open(words, case[0] ++ p);
-        defer window.deinit();
-        try testing.expectEqual(case[1], penOf(&window, 0).x);
-    }
-}
-
-test "text-align sets the last line too, and text-align-all leaves it (css-text-3 §6.1, §6.2)" {
-    inline for (.{
-        .{ "text-align: justify-all", 32 },
-        .{ "text-align: justify", 16 },
-        .{ "text-align-last: justify; text-align: justify", 16 },
-        .{ "text-align-last: justify; text-align-all: justify", 32 },
-        .{ "text-align: justify; text-align-last: justify", 32 },
-    }) |case| {
-        var window = try open(&.{.{ .text = "a b" }}, ".p { width: 40px; white-space: normal; " ++ case[0] ++ " }");
-        defer window.deinit();
-        try testing.expectEqual(case[1], penOf(&window, 2).x);
-    }
-}
-
-test "a line may break before and after an atomic inline beside any character but a glue or a joiner (css-text-3 §5.1)" {
-    // An atomic inline is 3 bytes of the text, U+FFFC.
-    const box = "\u{fffc}";
-    var before = try open(&.{ .{ .text = "a (" }, .{ .atomic = "o" } }, ".p { width: 26px; white-space: normal }");
-    defer before.deinit();
-    try expectLines(&before, &.{ "a (", box });
-    var after = try open(&.{ .{ .atomic = "o" }, .{ .text = ":bb" } }, ".p { width: 30px; white-space: normal }");
-    defer after.deinit();
-    try expectLines(&after, &.{ box, ":bb" });
-    var joined = try open(&.{ .{ .atomic = "o" }, .{ .text = "\u{2060}bb" } }, ".p { width: 20px; white-space: normal }");
-    defer joined.deinit();
-    try expectLines(&joined, &.{box ++ "\u{2060}bb"});
-}
-
-test "a vertical tab and a form feed end a line and show a glyph (css-text-3 §4)" {
-    inline for (.{ "a\x0bb", "a\x0cb" }) |words| {
-        var window = try open(&.{ .{ .open = "b" }, .{ .text = words }, .close }, ".p { white-space: normal }");
-        defer window.deinit();
-        try expectLines(&window, &.{ words[0..2], "b" });
-        try testing.expectEqual(3, keptOf(&window).shaped.glyphs.items.len);
     }
 }

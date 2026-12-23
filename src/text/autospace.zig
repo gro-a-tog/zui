@@ -113,7 +113,7 @@ const Class = enum {
 
 /// Whether `char`, which is no punctuation, is kana, a CJK stroke, or of the
 /// Han script by its script extensions.
-fn isIdeograph(char: u21) bool {
+pub fn isIdeograph(char: u21) bool {
     return switch (char) {
         0x3041...0x30ff, 0x31c0...0x31ff => true,
         0x2e80...0x2fd5, 0x3005...0x3007, 0x3013, 0x3021...0x302d, 0x3030, 0x3037...0x303f => true,

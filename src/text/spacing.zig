@@ -201,7 +201,7 @@ fn unitsIn(unit: []const u8) u32 {
 
 /// Whether `cluster` is one character of the general category Cf, such as a
 /// bidirectional control or a zero width space.
-fn isFormat(cluster: []const u8) bool {
+pub fn isFormat(cluster: []const u8) bool {
     const first = utf8.decodeFirst(cluster);
     return first.len == cluster.len and uucode.get(.general_category, first.value) == .other_format;
 }
@@ -223,21 +223,26 @@ fn isCursive(cluster: []const u8) bool {
     };
 }
 
-/// How many word separators `unit` holds, as css-text-3 §8.1 lists them:
-/// the space, the no-break space, the Ethiopic word space, the Aegean word
-/// separators, the Ugaritic word divider and the Phoenician word separator.
+/// How many word separators `unit` holds.
 fn separatorsIn(unit: []const u8) u32 {
     var count: u32 = 0;
     var at: usize = 0;
     while (at < unit.len) {
         const decoded = utf8.decodeFirst(unit[at..]);
         at += decoded.len;
-        switch (decoded.value) {
-            ' ', 0xa0, 0x1361, 0x10100, 0x10101, 0x1039f, 0x1091f => count += 1,
-            else => {},
-        }
+        count += @intFromBool(isWordSeparator(decoded.value));
     }
     return count;
+}
+
+/// Whether `char` is a word separator, as css-text-3 §7.1 lists them: the
+/// space, the no-break space, the Ethiopic word space, the Aegean word
+/// separators, the Ugaritic word divider and the Phoenician word separator.
+pub fn isWordSeparator(char: u21) bool {
+    return switch (char) {
+        ' ', 0xa0, 0x1361, 0x10100, 0x10101, 0x1039f, 0x1091f => true,
+        else => false,
+    };
 }
 
 const testing = std.testing;
