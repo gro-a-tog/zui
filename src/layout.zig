@@ -154,6 +154,7 @@ fn edgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: 
     const rects = nodes.items(.rect);
     var e = n;
     while (kinds[e] == .box and ends[e] > e + 1) {
+        if (laidOutRecord(tape, e).contain.layout) return rects[e].y + rects[e].h;
         if (isLaidOutBlock(tape, e)) return blockEdgeBaseline(tape, context, e, is_first) orelse (rects[e].y + rects[e].h);
         if (is_first) {
             e += 1;
@@ -176,7 +177,8 @@ fn blockEdgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_fi
     var found: ?f32 = null;
     var c = n + 1;
     while (c < ends[n]) : (c = ends[c]) {
-        if (laidOutRecord(tape, c).float != .none) continue;
+        const record = laidOutRecord(tape, c);
+        if (record.float != .none or record.contain.layout) continue;
         const own = if (kinds[c] != .box)
             leafEdgeBaseline(tape, context, c, is_first)
         else if (ends[c] == c + 1)
@@ -370,7 +372,7 @@ fn runAs(
             displays.insert(flexbox.display);
             has_order = has_order or flexbox.order != 0;
             has_share = has_share or flexbox.has_padding_share;
-            has_contain = has_contain or flexbox.contain != .none;
+            has_contain = has_contain or flexbox.contain != Tape.RareLayout.Contain.none;
         }
         scratch.is_ordered = has_order;
         scratch.has_padding_share = has_share;
@@ -632,7 +634,7 @@ const Columns = struct {
     /// it had no content along `axis`, as size containment has it
     /// (css-contain-3 §containment-size).
     fn isContained(columns: Columns, comptime axis: Axis, i: usize) bool {
-        return switch (columns.rareLayoutOf(i).contain) {
+        return switch (columns.rareLayoutOf(i).contain.size) {
             .none => false,
             .inline_size => axis == .horizontal,
             .size => true,
@@ -1196,7 +1198,7 @@ fn Pass(
                 // A grid still places its items, and a leaf still sizes
                 // itself, inside an element whose size is contained. Only a
                 // tape with such an element looks for one.
-                const content = if (has_flexbox and pass.has_contain and columns.isContained(axis, i)) 0 else measured;
+                const content = if (has_flexbox and pass.has_contain and columns.isContained(axis, i)) try pass.bareContent(axis, i) else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent: f32 = switch (axis.sizing(layout)) {
@@ -1535,9 +1537,11 @@ fn Pass(
             // bottom margin of its last child goes no further than its
             // bottom edge (css-sizing-4 §5.1, "Margin collapsing").
             const has_ratio = flexbox.aspect_ratio > 0;
+            // Nor does it past the bottom of a box whose height its children
+            // have no say in (css-contain-2 §containment-size).
             return .{
                 .top = layout.padding.top == 0,
-                .bottom = layout.padding.bottom == 0 and layout.height != .fixed,
+                .bottom = layout.padding.bottom == 0 and layout.height != .fixed and flexbox.contain.size != .size,
                 .through = layout.padding.top == 0 and layout.padding.bottom == 0 and is_auto and !has_minimum and !has_ratio,
                 .has_ratio = has_ratio,
             };
@@ -2572,6 +2576,7 @@ fn Pass(
             var e = c;
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
+                if (pass.hasNoBaseline(e)) return offset + columns.rect[e].h;
                 if (flexible and columns.isBlock(e)) return offset + (pass.blockBaseline(e, .first) orelse columns.rect[e].h);
                 const layout = &columns.layout[e];
                 const first = e + 1;
@@ -2593,11 +2598,18 @@ fn Pass(
             return offset + columns.layout[e].padding.top + found.first;
         }
 
+        /// Whether element `e` has no baseline whatever it holds, as layout
+        /// containment leaves it (css-contain-2 §containment-layout).
+        fn hasNoBaseline(pass: Self, e: usize) bool {
+            return flexible and pass.has_contain and pass.columns.rareLayoutOf(e).contain.layout;
+        }
+
         /// What the context says of the baselines of element `e` when it is
         /// a leaf, at the width its content box has now.
         fn baselinesOf(pass: Self, e: usize) ?Baselines {
             const columns = pass.columns;
             if (columns.kind[e] != .text and columns.kind[e] != .slot) return null;
+            if (pass.hasNoBaseline(e)) return null;
             const padding = columns.layout[e].padding;
             const width = @max(columns.rect[e].w - padding.left - padding.right, 0);
             return leafBaselines(pass.context, @fromBackingInt(@intCast(e)), width);
@@ -2610,6 +2622,7 @@ fn Pass(
             var e = c;
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
+                if (pass.hasNoBaseline(e)) return offset;
                 if (flexible and columns.isBlock(e)) {
                     const found = pass.blockBaseline(e, .last) orelse return offset;
                     return offset + @max(columns.rect[e].h - found, 0);
@@ -2670,7 +2683,7 @@ fn Pass(
                 const found = pass.baselinesOf(c) orelse return null;
                 return columns.layout[c].padding.top + if (is_first) found.first else found.last;
             }
-            if (columns.end[c] == c + 1) return null;
+            if (columns.end[c] == c + 1 or pass.hasNoBaseline(c)) return null;
             if (columns.isBlock(c)) return pass.blockBaseline(c, if (is_first) .first else .last);
             return if (is_first) pass.ascentOf(c) else columns.rect[c].h - pass.descentOf(c);
         }
@@ -3251,7 +3264,7 @@ fn Pass(
                     .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
                 },
             };
-            if (columns.flexbox[c] != Tape.RareLayout.none and columns.isContained(axis, c)) return padding;
+            if (columns.flexbox[c] != Tape.RareLayout.none and columns.isContained(axis, c)) return padding + try pass.bareContent(axis, c);
             return inside + padding;
         }
 
@@ -3309,7 +3322,7 @@ fn Pass(
                         .grow, .fixed, .percent => 0,
                     },
                 };
-                const padded = if (flexible and columns.isContained(.horizontal, i)) padding else inside + padding;
+                const padded = if (flexible and columns.isContained(.horizontal, i)) padding + try pass.bareContent(.horizontal, i) else inside + padding;
                 if (i == c) return padded;
                 const extra = boxExtra(flexbox, padding);
                 const own = switch (layout.width) {
@@ -3532,6 +3545,20 @@ fn Pass(
             const size = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
             if (axis == .vertical and parts.layout.has_height_dependent) return pass.gridAgain(n, parts, space, size);
             return size;
+        }
+
+        /// What element `n`, whose size is contained along `axis`, needs there
+        /// as though it had no content: nothing, or the tracks and gaps of a
+        /// grid (css-contain-2 §containment-size).
+        noinline fn bareContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
+            if (!gridded or !pass.columns.isGridRoot(n)) return 0;
+            const gpa = pass.scratch.gpa;
+            const template = pass.columns.gridOf(n).?.template.?;
+            const spaces = pass.gridSpaces(n, null);
+            const layout = &pass.scratch.bare_grid;
+            _ = try layout.place(gpa, template, &.{}, spaces);
+            try layout.measure(gpa, gridAxis(axis), template, &.{}, GridSizes{ .pass = pass, .nodes = &.{} });
+            return try layout.sizeTracks(gpa, gridAxis(axis), template, &.{}, spaces[@intFromBool(axis == .vertical)]);
         }
 
         /// The second round of css-grid-2 §12.1, steps 3 and 4, for the
@@ -3802,8 +3829,10 @@ fn Pass(
         /// the height of its content and its padding.
         fn cellAscent(pass: Self, c: usize, content: f32) f32 {
             const columns = pass.columns;
+            const none = content - columns.layout[c].padding.bottom;
+            if (pass.hasNoBaseline(c)) return none;
             if (!columns.isBlock(c)) return pass.ascentOf(c);
-            return pass.blockBaseline(c, .first) orelse (content - columns.layout[c].padding.bottom);
+            return pass.blockBaseline(c, .first) orelse none;
         }
 
         /// The height the captions of `table` take, with their margins.
@@ -5121,7 +5150,7 @@ fn leastOf(
         for (tape.rare_layouts.items, 0..) |flexbox, i| {
             index.items[flexbox.node] = @intCast(i);
             has_table = has_table or flexbox.display.isTableKind();
-            has_contain = has_contain or flexbox.contain != .none;
+            has_contain = has_contain or flexbox.contain != Tape.RareLayout.Contain.none;
         }
     }
     if (gridded) {
@@ -7304,7 +7333,7 @@ test "an element with size containment is sized as if it had no content, css-con
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
     const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 200 }, .direction = .row });
-    const contained = [_]Tape.RareLayout.Contain{ .inline_size, .size, .none };
+    const contained = [_]Tape.RareLayout.Contain{ .{ .size = .inline_size }, .{ .size = .size }, .none };
     for (contained) |contain| {
         const box = try append(&tape, .box, root, .{ .padding = .all(5) });
         try tape.appendRareLayout(std.testing.allocator, .{ .node = @backingInt(box), .contain = contain }, null);

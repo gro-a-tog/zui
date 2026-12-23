@@ -1,0 +1,220 @@
+//! Containment (css-contain-2 §containment-types) and `content-visibility`
+//! (§content-visibility), as tests of what a user of zui sees. Each declares
+//! elements in a window on the testing backend, styles it with a sheet read
+//! at run time as `examples.zig` does, and reads back where they stand, what
+//! they show and what takes input.
+
+const std = @import("std");
+const testing = std.testing;
+const Tape = @import("../../Tape.zig");
+const Core = @import("../../Window.zig");
+const Ui = @import("../../Ui.zig");
+const geometry = @import("../../geometry.zig");
+const Harness = @import("../../testing/Harness.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
+const Element = examples.Element;
+
+/// An element named `name` with the class of that name, holding `children`.
+fn box(comptime name: []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(&.{name}) }, .children = children };
+}
+
+/// The text that the box `which` of the element named `name` shows.
+fn shown(window: *const TestWindow, comptime name: []const u8, which: Tape.Generated) []const u8 {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const nodes = tape.nodes.slice();
+    const generated = Tape.generatedBoxes(nodes, examples.find(window, .named(name)))[@backingInt(which)].?;
+    std.safety.assert(nodes.items(.kind)[generated + 1] == .text);
+    return tape.textBytes(tape.texts.items[nodes.items(.payload)[generated + 1]]);
+}
+
+test "a box whose size is contained is as big as an empty one, and a grid as its tracks and gaps (css-contain-2 §containment-size)" {
+    const root = box("root", &.{
+        box("sized", &.{box("first", &.{})}),
+        box("minimum", &.{box("second", &.{})}),
+        box("grid", &.{box("cell", &.{})}),
+        box("last", &.{}),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: block; width: 200px }
+        \\.sized { display: block; contain: size }
+        \\.first { display: block; height: 40px }
+        \\.minimum { display: block; contain: size; min-height: 10px }
+        \\.second { display: block; height: 10px; margin-bottom: 30px }
+        \\.grid { display: grid; contain: size; grid-template: 20px 5px / 30px 30px; gap: 3px }
+        \\.cell { height: 90px }
+        \\.last { display: block; height: 1px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(geometry.Rect{ .w = 200 }, examples.rect(&window, .named("sized")));
+    // The child overflows the box, which is no taller for it.
+    try testing.expectEqual(40, examples.rect(&window, .named("first")).h);
+    // The child's margin does not collapse through the end of a box whose
+    // height it has no say in.
+    try testing.expectEqual(10, examples.rect(&window, .named("minimum")).h);
+    try testing.expectEqual(10, examples.rect(&window, .named("grid")).y);
+    try testing.expectEqual(28, examples.rect(&window, .named("grid")).h);
+    try testing.expectEqual(38, examples.rect(&window, .named("last")).y);
+}
+
+test "a box whose layout is contained starts a formatting context, holds positioned boxes, and has no baseline (css-contain-2 §containment-layout)" {
+    const root = box("root", &.{
+        box("contained", &.{ box("float", &.{}), box("fixed", &.{}) }),
+        box("row", &.{
+            .{ .box = .{ .id = .named("plain"), .classes = examples.classes(&.{"item"}) }, .text = "x" },
+            .{ .box = .{ .id = .named("bare"), .classes = examples.classes(&.{ "item", "layout" }) }, .text = "x" },
+        }),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: block; width: 200px; padding: 10px }
+        \\.contained { display: block; contain: layout }
+        \\.float { float: left; width: 20px; height: 30px; margin-top: 5px }
+        \\.fixed { position: fixed; right: 0; bottom: 0; width: 4px; height: 4px }
+        \\.row { display: flex; flex-direction: row; align-items: baseline }
+        \\.item { padding-bottom: 12px; font-size: 16px; line-height: 20px }
+        \\.layout { contain: layout }
+    );
+    defer window.deinit();
+    const contained = examples.rect(&window, .named("contained"));
+    try testing.expectEqual(35, contained.h);
+    const fixed = examples.rect(&window, .named("fixed"));
+    try testing.expectEqual(contained.x + contained.w, fixed.x + fixed.w);
+    try testing.expectEqual(contained.y + contained.h, fixed.y + fixed.h);
+    // Its bottom edge stands where the baseline of the other is.
+    const plain = examples.rect(&window, .named("plain"));
+    const bare = examples.rect(&window, .named("bare"));
+    try testing.expect(bare.y < plain.y);
+    try testing.expectEqual(plain.h, bare.h);
+}
+
+test "a box whose paint is contained cuts what is inside it at its padding edge, and holds positioned boxes (css-contain-2 §containment-paint)" {
+    const root = box("root", &.{box("pane", &.{ box("wide", &.{}), box("badge", &.{}) })});
+    var window = try examples.open(&root,
+        \\.root { display: block; padding: 10px }
+        \\.pane { display: block; contain: paint; width: 60px; height: 40px; border: 5px solid black }
+        \\.wide { display: block; width: 90px; height: 90px }
+        \\.badge { position: absolute; top: 0; right: 0; width: 4px; height: 4px }
+    );
+    defer window.deinit();
+    const pane = examples.rect(&window, .named("pane"));
+    const badge = examples.rect(&window, .named("badge"));
+    try testing.expectEqual([2]f32{ pane.x + pane.w - 5, pane.y + 5 }, .{ badge.x + badge.w, badge.y });
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const clip = tape.clips.items[tape.clipOf(examples.find(&window, .named("pane"))).?];
+    try testing.expectEqual(geometry.Rect{ .x = pane.x + 5, .y = pane.y + 5, .w = pane.w - 10, .h = pane.h - 10 }, clip.rect);
+}
+
+test "style containment keeps the counters and the quotes inside it from those outside (css-contain-2 §containment-style)" {
+    const root = box("root", &.{
+        .{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{"item"}) } },
+        box("scope", &.{
+            box("wrap", &.{.{ .box = .{ .id = .named("b"), .classes = examples.classes(&.{ "item", "open" }) } }}),
+            .{ .box = .{ .id = .named("c"), .classes = examples.classes(&.{"item"}) } },
+        }),
+        .{ .box = .{ .id = .named("d"), .classes = examples.classes(&.{ "item", "open" }) } },
+    });
+    var window = try examples.open(&root,
+        \\.root { counter-reset: n 10; quotes: "<" ">" "[" "]" }
+        \\.scope { contain: style }
+        \\.item { counter-increment: n }
+        \\.item::before { content: counters(n, ".") }
+        \\.open::after { content: open-quote }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("11", shown(&window, "a", .before));
+    // The count inside starts at 0 at the contained element, so the element
+    // after the one that began it goes on with it.
+    try testing.expectEqualStrings("11.1", shown(&window, "b", .before));
+    try testing.expectEqualStrings("11.2", shown(&window, "c", .before));
+    try testing.expectEqualStrings("12", shown(&window, "d", .before));
+    try testing.expectEqualStrings("<", shown(&window, "b", .after));
+    try testing.expectEqualStrings("<", shown(&window, "d", .after));
+}
+
+/// A button in a panel of the class `panel`, and one after it. The first
+/// declares that it is visible, whatever holds it.
+const Panel = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct { inside: u32 = 0, after: u32 = 0 };
+
+    const colors: struct { inside: geometry.Color, panel: geometry.Color } = .{ .inside = .rgb(0x0000ff), .panel = .rgb(0x008000) };
+
+    pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const panel = ui.open(.{ .id = .named("panel"), .classes = examples.classes(&.{"panel"}), .background = colors.panel });
+            defer ui.close(panel);
+            const inside = ui.open(.{ .id = .named("inside"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 }, .background = colors.inside, .clickable = true, .focusable = true });
+            defer ui.close(inside);
+            ui.styleVisibility(.visible);
+            if (ui.wasClicked(inside)) props.log.inside += 1;
+            ui.write("inside", .{});
+        }
+        const after = ui.open(.{ .id = .named("after"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        defer ui.close(after);
+        if (ui.wasClicked(after)) props.log.after += 1;
+        ui.write("after", .{});
+    }
+};
+
+test "`content-visibility: hidden` lays a box out as empty, and what is inside it shows nothing and takes no input (css-contain-2 §content-visibility)" {
+    const gpa = testing.allocator;
+    var harness: Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    var log: Panel.Log = .{};
+    const driver = try harness.openWindow(Panel, .{ .log = &log }, .{
+        .size = .{ .w = 200, .h = 200 },
+        .sheet = ".panel { content-visibility: hidden; padding: 30px }",
+    });
+    try driver.enableAccessibility();
+    try testing.expectEqual(60, (try driver.find(.{ .id = .named("panel") })).rect.h);
+    const records = try driver.records(gpa);
+    defer gpa.free(records);
+    var panels: usize = 0;
+    for (records) |record| {
+        if (record.kind != .quad or record.rect.w == 0) continue;
+        if (std.meta.eql(record.color, Panel.colors.panel)) panels += 1;
+        try testing.expect(!std.meta.eql(record.color, Panel.colors.inside));
+    }
+    try testing.expectEqual(1, panels);
+    try driver.click(.{ .id = .named("inside") });
+    try testing.expectEqual(0, log.inside);
+    // The focus passes over it, and a screen reader finds only the other.
+    try driver.key("tab");
+    try testing.expect(try driver.isFocused(.{ .id = .named("after") }));
+    try testing.expect(std.meta.isError(driver.findAccessible(.{ .role = .label, .name = "inside" })));
+    _ = try driver.findAccessible(.{ .role = .label, .name = "after" });
+}
+
+test "`content-visibility` adds its containment to that of `contain`, and `auto` shows what is inside" {
+    const root = box("root", &.{ box("automatic", &.{box("tall", &.{})}), box("both", &.{box("late", &.{})}) });
+    var window = try examples.open(&root,
+        \\.root { display: block; width: 100px }
+        \\.automatic { display: block; content-visibility: auto }
+        \\.tall { display: block; height: 20px; margin: 5px }
+        \\.both { display: block; contain: size; content-visibility: auto }
+        \\.late { display: block; height: 20px }
+    );
+    defer window.deinit();
+    // The margins stay inside a box whose layout is contained.
+    try testing.expectEqual(30, examples.rect(&window, .named("automatic")).h);
+    try testing.expectEqual(0, examples.rect(&window, .named("both")).h);
+}
+
+test "a steady frame of contained boxes allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Panel.Log = .{};
+    const driver = try harness.openWindow(Panel, .{ .log = &log }, .{
+        .size = .{ .w = 200, .h = 200 },
+        .sheet = ".panel { display: grid; grid-template: 20px / 30px; content-visibility: hidden; counter-increment: n } .panel::before { content: counter(n) }",
+    });
+    for (0..2) |_| {
+        driver.window.invalidate();
+        try driver.settle();
+    }
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+}

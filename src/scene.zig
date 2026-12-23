@@ -4955,7 +4955,9 @@ pub const PaddingCurve = struct {
 
 /// The far corner of the boxes in flow inside the element of clip `index`
 /// of `tape`, as far as no clip inside it cuts them, which add to its
-/// scrollable overflow (css-overflow-3 section 2.2).
+/// scrollable overflow (css-overflow-3 section 2.2). What stands past the
+/// edges of a box with layout containment is ink and adds none
+/// (css-contain-2 section 3.2).
 noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -4968,6 +4970,8 @@ noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
     const end = ends[clips[index].node];
     var far: geometry.Point = .{};
     var next = index + 1;
+    // A box with containment keeps a record of its transform.
+    var transforms: []const Tape.Transform = tape.declaredTransforms();
     var at = clips[index].node + 1;
     while (at < end) {
         if (positions) |scratch| if (scratch.positionOf(at).isOutOfFlow()) {
@@ -4977,7 +4981,10 @@ noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
         far.x = @max(far.x, rects[at].x + rects[at].w);
         far.y = @max(far.y, rects[at].y + rects[at].h);
         while (next < clips.len and clips[next].node < at) next += 1;
-        at = if (next < clips.len and clips[next].node == at) ends[at] else at + 1;
+        const is_cut = next < clips.len and clips[next].node == at;
+        while (transforms.len != 0 and transforms[0].node < at) transforms = transforms[1..];
+        const is_contained = transforms.len != 0 and transforms[0].node == at and transforms[0].is_contained;
+        at = if (is_cut or (is_contained and position.isLayoutContained(tape, at))) ends[at] else at + 1;
     }
     return far;
 }
@@ -5039,6 +5046,9 @@ inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
             bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
         }
         clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
+    } else if (clip.is_empty) {
+        clip.rect.w = 0;
+        clip.rect.h = 0;
     }
     clip.offset = clip.clamp(clip.offset);
     return clip.rect;

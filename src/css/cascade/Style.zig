@@ -1581,7 +1581,8 @@ pub const Records = struct {
     pub const Handed = bitpack struct(u8) {
         direction: Optional(text.bidi.Direction) = .none,
         visibility: Optional(style.Visibility) = .none,
-        unused: u3 = 0,
+        skips_contents: bool = false,
+        unused: u2 = 0,
 
         pub fn of(direction: ?text.bidi.Direction, visibility: ?style.Visibility) Handed {
             return .{ .direction = .fromOptional(direction), .visibility = .fromOptional(visibility) };
@@ -1627,7 +1628,11 @@ pub const Records = struct {
             .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| &tape.declaredPositions()[i] else null,
             .inline_align = alignment,
             .text_align = if (paragraph) |found| found.text_align else null,
-            .handed = if (inherited) |found| .of(found.direction, found.visibility) else .{},
+            .handed = if (inherited) |found| handed: {
+                var handed: Handed = .of(found.direction, found.visibility);
+                handed.skips_contents = found.skips_contents;
+                break :handed handed;
+            } else .{},
             .paragraph_bidi = if (paragraph) |found| found.unicode_bidi else null,
         };
     }
@@ -1757,7 +1762,7 @@ pub const Records = struct {
         const y = b orelse return false;
         return std.meta.eql(x.matrix, y.matrix) and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
-            x.backface == y.backface and x.transition == y.transition and x.animation == y.animation and
+            x.backface == y.backface and x.is_contained == y.is_contained and x.transition == y.transition and x.animation == y.animation and
             eqlIndividual(x.individual, y.individual);
     }
 
@@ -1785,7 +1790,7 @@ pub const Records = struct {
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return x.scroll == y.scroll and x.scrollbar == y.scrollbar;
+        return x.scroll == y.scroll and x.scrollbar == y.scrollbar and x.is_empty == y.is_empty;
     }
 
     fn eqlPosition(a: ?*const Tape.Position, b: ?*const Tape.Position) bool {
@@ -2555,21 +2560,9 @@ pub fn nextRecords(
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 
     if (declared_records.clip != null or (clips and has_box)) {
-        const key = tape.nodes.items(.key)[node];
-        var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = used.scroll, .scrollbar = s.rare(.scrollbars).scrollbar_width };
-        // A clip that scrolls keeps its offset across restyles and renders,
-        // as `Tape.appendClipAssumeCapacity` keeps it across renders.
-        const held: ?Tape.Clip = if (current.clip) |found| found.* else if (tape.clipByKey(key)) |_| null else last: {
-            for (tape.last_clips.items) |last| if (last.key == key) break :last last;
-            break :last null;
-        };
-        if (held) |found| {
-            clip.parent = found.parent;
-            clip.offset = found.offset;
-            clip.rect = found.rect;
-            clip.content = found.content;
-            clip.list = found.list;
-        }
+        var clip = nextClip(tape, node, current);
+        clip.scroll = used.scroll;
+        clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
         result.clip = try Records.copyOne(arena, clip);
     }
 
@@ -2596,6 +2589,82 @@ pub fn nextRecords(
     }
     result.handed = .of(s.text_direction, s.rare(.layers).visibility);
     return result;
+}
+
+/// A clip of the element at `node` that scrolls nowhere, with what paint and
+/// the window wrote in the clip it holds in `current` or held before its last
+/// render: a clip that scrolls keeps its offset across restyles and renders,
+/// as `Tape.appendClipAssumeCapacity` keeps it across renders.
+fn nextClip(tape: *const Tape, node: u32, current: Records) Tape.Clip {
+    const key = tape.nodes.items(.key)[node];
+    var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = .none };
+    const held: ?Tape.Clip = if (current.clip) |found| found.* else if (tape.clipByKey(key)) |_| null else last: {
+        for (tape.last_clips.items) |last| if (last.key == key) break :last last;
+        break :last null;
+    };
+    if (held) |found| {
+        clip.parent = found.parent;
+        clip.offset = found.offset;
+        clip.rect = found.rect;
+        clip.content = found.content;
+        clip.list = found.list;
+    }
+    return clip;
+}
+
+/// Adds to `records`, the next ones of the element at `node`, what `contain`
+/// contains of it: its size, a formatting context, a containing block, a
+/// stacking context, and a clip (css-contain-2 §3). `current` is what the
+/// tape holds of it.
+pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, contain: Tape.RareLayout.Contain, current: Records) Allocator.Error!void {
+    if (records.flexbox == null) records.flexbox = .{ .node = node };
+    const record = &records.flexbox.?;
+    const display = record.display;
+    record.contain = contain;
+    // A table and what is inside one keep the size their cells give them,
+    // and only a cell and a caption are boxes that hold a formatting context.
+    if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
+    const has_no_box = display == .contents or @backingInt(display) >= @backingInt(style.Display.table_row_group);
+    if (has_no_box or isInlineBox(tape, node, records)) {
+        record.contain = .{ .style = contain.style and display != .contents };
+        return;
+    }
+    if (!contain.context and !contain.layout and !contain.paint) return;
+    if (record.context == .around) record.context = .own;
+    if (!contain.layout and !contain.paint) return;
+    var transform: Tape.Transform = if (records.transform) |found| found.* else .init(node, .{});
+    if (records.transform == null) if (current.transform) |held| {
+        transform.role = held.role;
+        transform.outer = held.outer;
+        transform.plane = held.plane;
+    };
+    transform.is_contained = true;
+    if (contain.paint) transform.style = .flat;
+    records.handed.skips_contents = contain.skips_contents;
+    records.transform = try Records.copyOne(arena, transform);
+    if (!contain.paint or (records.clip != null and !contain.skips_contents)) return;
+    var clip = nextClip(tape, node, current);
+    clip.is_empty = contain.skips_contents;
+    records.clip = try Records.copyOne(arena, clip);
+}
+
+/// Whether the element at `node`, whose next records are `records`, is an
+/// inline box of a paragraph that lines may split.
+fn isInlineBox(tape: *const Tape, node: u32, records: *const Records) bool {
+    const record = records.flexbox orelse return false;
+    if (record.display != .@"inline" or record.float != .none) return false;
+    if (records.position) |placed| if (placed.position.isOutOfFlow()) return false;
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    const parents = tape.nodes.items(.parent);
+    var at = node;
+    while (parents[at] != at) {
+        at = parents[at];
+        if (find(Tape.Paragraph, paragraphs.declared.items, at) != null) return true;
+        const around = find(Tape.RareLayout, tape.rare_layouts.items, at) orelse return false;
+        const display = tape.rare_layouts.items[around].display;
+        if (display != .@"inline" and display != .contents) return false;
+    }
+    return false;
 }
 
 /// Writes `next` into the tape as the records of the element at `node`,
@@ -2660,6 +2729,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         // A visibility gives the tape the list that keeps it off the
         // inlined paths, which `declareVisibility` makes.
         if (next.handed.visibility != current.handed.visibility) try tape.declareVisibility(gpa, node, next.handed.visibility.unwrap());
+        if (next.handed.skips_contents != current.handed.skips_contents) try tape.declareSkipped(gpa, node, next.handed.skips_contents);
     }
 
     if (next.inline_align) |own| {
@@ -2679,6 +2749,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
             tape.clips.items[i].scrollbar = record.scrollbar;
+            tape.clips.items[i].is_empty = record.is_empty;
         } else {
             try tape.clips.ensureUnusedCapacity(gpa, 1);
             tape.clips.appendAssumeCapacity(record.*);

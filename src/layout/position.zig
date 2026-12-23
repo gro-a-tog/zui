@@ -448,13 +448,14 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
 /// and `fixed` elements inside it by what it declares of CSS's 3D space: a
 /// transform other than `none` (css-transforms-1 section 2), an individual
 /// transform (css-transforms-2 section 5), a perspective,
-/// or `preserve-3d` (css-transforms-2 sections 8 and 9). A transition or an
-/// animation of its transform, with none declared, makes it no containing
-/// block, as `transform: none` makes none.
+/// or `preserve-3d` (css-transforms-2 sections 8 and 9), or by layout or
+/// paint containment (css-contain-2 section 3). A transition or an animation
+/// of its transform, with none declared, makes it no containing block, as
+/// `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
     const declared = tape.declaredTransforms()[found];
-    if (declared.individual.isSet()) return true;
+    if (declared.individual.isSet() or declared.is_contained) return true;
     return declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
 }
 
@@ -483,12 +484,29 @@ pub fn farCornerOut(scratch: *const Scratch, tape: *const Tape, n: u32) ?Point {
         if (out >= ends[n]) break;
         if (scratch.positionOf(out) != .absolute) continue;
         const around = containerAround(scratch, tape, out, .absolute) orelse continue;
-        if (around < n) continue;
+        if (around < n or isInContained(tape, out, n)) continue;
         const rect = rects[out];
         const far: Point = .{ .x = rect.x + rect.w, .y = rect.y + rect.h };
         corner = if (corner) |known| .{ .x = @max(known.x, far.x), .y = @max(known.y, far.y) } else far;
     }
     return corner;
+}
+
+/// Whether layout containment makes what stands past the edges of element
+/// `n` of `tape` ink (css-contain-2 §containment-layout).
+pub fn isLayoutContained(tape: *const Tape, n: u32) bool {
+    return tape.rare_layouts.items.len != 0 and rareLayoutOf(tape, n).contain.layout;
+}
+
+/// Whether an element between `n` and `around` has layout containment.
+fn isInContained(tape: *const Tape, n: u32, around: u32) bool {
+    if (tape.declaredTransforms().len == 0) return false;
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (at > around) : (at = parents[at]) {
+        if (isLayoutContained(tape, at)) return true;
+    }
+    return false;
 }
 
 /// Lays out `tape`, whose elements declare at least one `Tape.Position`, as

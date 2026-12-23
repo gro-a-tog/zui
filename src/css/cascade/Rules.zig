@@ -183,16 +183,17 @@ pub const CustomApplication = struct {
 };
 
 /// What one declaration of `container-type`, `container-name`,
-/// `container` or `contain` says.
+/// `container`, `contain` or `content-visibility` says.
 pub const ContainerApplication = struct {
     is_important: bool,
     /// Its declaration's index in the sheet.
     order: u22,
     /// Whether it sets the type, the names, or both, as the shorthand does,
-    /// or the size containment of `contain`.
+    /// or what `contain` or `content-visibility` contains.
     sets_kind: bool,
     sets_names: bool,
     sets_contain: bool = false,
+    sets_visibility: bool = false,
     value: query.Container,
     contain: Tape.RareLayout.Contain = .none,
 };
@@ -1990,7 +1991,7 @@ const Builder = struct {
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                 }
                 for (b.containers.items[containers_start..]) |application| {
-                    if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
+                    if (application.sets_kind or application.sets_contain or application.sets_visibility) b.record_rules.set(r);
                 }
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
                 b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
@@ -2384,20 +2385,21 @@ fn isValidControlColor(tokens: []const tokenizer.Token, source: []const u8) bool
     return reader.isEnd();
 }
 
-/// What a declaration of `container-type`, `container-name`, `container`
-/// or `contain` says, or null for a declaration of another property. A
-/// value that is not valid, or a CSS-wide keyword other than one that
-/// gives the initial value, applies nothing.
+/// What a declaration of `container-type`, `container-name`, `container`,
+/// `contain` or `content-visibility` says, or null for a declaration of
+/// another property. A value that is not valid, or a CSS-wide keyword other
+/// than one that gives the initial value, applies nothing.
 fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
     const name = d.property.text() orelse return null;
-    const Which = enum { kind, names, both, contain };
-    const which: Which = if (std.mem.eql(u8, name, "container-type")) .kind else if (std.mem.eql(u8, name, "container-name")) .names else if (std.mem.eql(u8, name, "container")) .both else if (std.mem.eql(u8, name, "contain")) .contain else return null;
+    const Which = enum { @"container-type", @"container-name", container, contain, @"content-visibility" };
+    const which = std.meta.stringToEnum(Which, name) orelse return null;
     var application: ContainerApplication = .{
         .is_important = d.important,
         .order = 0,
-        .sets_kind = which == .kind or which == .both,
-        .sets_names = which == .names or which == .both,
+        .sets_kind = which == .@"container-type" or which == .container,
+        .sets_names = which == .@"container-name" or which == .container,
         .sets_contain = which == .contain,
+        .sets_visibility = which == .@"content-visibility",
         .value = .{},
     };
     const value = sheet.tokens[d.value.start..d.value.end];
@@ -2409,14 +2411,15 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
         if (std.ascii.eqlIgnoreCase(word, "inherit")) return .{ .skip = .context };
     }
     switch (which) {
-        .kind => {
+        .@"container-type" => {
             const found = query.Container.parseType(sheet, d.value) orelse return .{ .skip = .value };
             application.value.kind = found.kind;
             application.value.is_scroll_state = found.is_scroll_state;
         },
-        .names => application.value = query.Container.parseNames(sheet, d.value) orelse return .{ .skip = .value },
-        .both => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
+        .@"container-name" => application.value = query.Container.parseNames(sheet, d.value) orelse return .{ .skip = .value },
+        .container => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
         .contain => application.contain = query.Container.parseContain(sheet, d.value) orelse return .{ .skip = .value },
+        .@"content-visibility" => application.contain = query.Container.parseVisibility(sheet, d.value) orelse return .{ .skip = .value },
     }
     return .{ .container = application };
 }

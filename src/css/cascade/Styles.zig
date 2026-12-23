@@ -1588,9 +1588,9 @@ noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *
     return container;
 }
 
-/// The size containment that `contain` among `entries` gives an element,
-/// each declaration taken by its rank, with what the kind of `container`
-/// implies (css-contain-3 §containment-size, css-conditional-5
+/// What `contain` and `content-visibility` among `entries` contain of an
+/// element, each declaration taken by its rank, with what the kind of
+/// `container` implies (css-contain-3 §contain-property, css-conditional-5
 /// §container-type). Inline, as `containerOf` is; the rest is
 /// `containmentAmong`.
 inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
@@ -1600,17 +1600,23 @@ inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?q
 
 noinline fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
     const kind: query.Container.Kind = if (container) |found| found.kind else .normal;
-    var contain: ?struct { Rules.Rank, Tape.RareLayout.Contain } = null;
+    const Won = struct { rank: Rules.Rank, contain: Tape.RareLayout.Contain };
+    var contain: ?Won = null;
+    var visibility: ?Won = null;
     for (entries) |entry| {
         const ranks = rules.ranksAt(entry, subject);
         for (rules.containersOf(entry)) |application| {
-            if (!application.sets_contain) continue;
+            if (!application.sets_contain and !application.sets_visibility) continue;
             var rank = if (application.is_important) ranks.important else ranks.normal;
             rank.order = application.order;
-            if (contain == null or contain.?[0].isBelow(rank)) contain = .{ rank, application.contain };
+            const won = if (application.sets_contain) &contain else &visibility;
+            if (won.* == null or won.*.?.rank.isBelow(rank)) won.* = .{ .rank = rank, .contain = application.contain };
         }
     }
-    return query.Container.containment(if (contain) |found| found[1] else .none, kind);
+    var all = kind.containment();
+    if (contain) |won| all = query.Container.both(all, won.contain);
+    if (visibility) |won| all = query.Container.both(all, won.contain);
+    return all;
 }
 
 /// Whether a rule that matches `element`, its gates open or shut, sets
@@ -1626,15 +1632,6 @@ fn setsRecords(styles: *const Styles, element: tree.Element) bool {
 /// so that the same records with another node there are another element's.
 fn isNodeFree(records: Style.Records) bool {
     return records.grid == null and records.transform == null and records.clip == null and records.position == null and records.inline_align == null;
-}
-
-/// `records` of element `node` with the size containment `contain` in its
-/// rare layout record, which it gains for a containment.
-fn withContain(records: Style.Records, node: u32, contain: Tape.RareLayout.Contain) Style.Records {
-    var result = records;
-    if (contain != .none and result.flexbox == null) result.flexbox = .{ .node = node };
-    if (result.flexbox) |*record| record.contain = contain;
-    return result;
 }
 
 /// The size a container at `node` of view `row` is queried at: its content
@@ -1928,6 +1925,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .end = nodes.items(.end)[node],
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
+                .is_scope = contain.style and computed.display != .contents,
                 .use = use,
             }, &subject);
             pointer = shared.pointer;
@@ -2774,6 +2772,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .end = nodes.items(.end)[node],
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
+        .is_scope = contain.style and styled.computed.display != .contents,
         .use = use,
     }, &subject);
     // The transitions the element's new values call for start as a body's
@@ -2788,7 +2787,8 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_records = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        const next_records = withContain(try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
+        var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
+        if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             try Style.writeRecords(tape, gpa, node, next_records, current);
@@ -3794,7 +3794,7 @@ fn put(
     const is_bare = declared.isBare() and current.isEmpty();
     // Building and comparing the records cost each cell of the benchmark's
     // sheet about 450 instructions, the same for every cell of one style.
-    const next_records = withContain(if (is_bare and shared.bare_records != null) reused: {
+    var next_records = if (is_bare and shared.bare_records != null) reused: {
         var reused = shared.bare_records.?;
         if (reused.flexbox) |*record| record.node = node;
         break :reused reused;
@@ -3802,7 +3802,8 @@ fn put(
         const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
         if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
-    }, node, contain);
+    };
+    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);

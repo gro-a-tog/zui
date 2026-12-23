@@ -315,14 +315,32 @@ pub const RareLayout = struct {
         scroll_container,
     };
 
-    /// Size containment, of css-contain-3 §containment-size and
-    /// §containment-inline-size: along a contained axis, the element is
-    /// sized as if it had no content.
-    pub const Contain = enum(u2) {
-        none,
-        /// Along the inline axis, which is the horizontal one.
-        inline_size,
-        size,
+    /// What `contain` keeps inside an element (css-contain-2 §3).
+    pub const Contain = bitpack struct(u8) {
+        size: Size = .none,
+        layout: bool = false,
+        paint: bool = false,
+        style: bool = false,
+        /// Whether it starts a formatting context of its own and contains no
+        /// layout, as a query container does (css-conditional-5
+        /// §container-type).
+        context: bool = false,
+        /// Whether what is inside it is neither drawn nor reached, as under
+        /// `content-visibility: hidden` (css-contain-2 §using-cv-hidden).
+        skips_contents: bool = false,
+        _: u1 = 0,
+
+        pub const none: Contain = .{};
+
+        /// Size containment, of css-contain-3 §containment-size and
+        /// §containment-inline-size: along a contained axis, the element is
+        /// sized as if it had no content.
+        pub const Size = enum(u2) {
+            none,
+            /// The horizontal axis, which text runs along here.
+            inline_size,
+            size,
+        };
     };
 
     /// Whether the children of a block container with this record, which
@@ -606,6 +624,9 @@ pub const Inherited = struct {
     /// The visibility it declared with `Ui.styleVisibility` or a sheet gave it,
     /// or null for what the elements around it hand down.
     visibility: ?style.Visibility = null,
+    /// Whether a sheet hides everything inside it, whatever visibility that
+    /// declares, as `content-visibility: hidden` does.
+    skips_contents: bool = false,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -892,6 +913,10 @@ pub const Transform = struct {
     perspective: ?f32,
     perspective_origin: style.Origin,
     backface: style.BackfaceVisibility,
+    /// Whether layout or paint containment makes it a stacking context and the
+    /// containing block of what is placed inside it (css-contain-2
+    /// §containment-layout).
+    is_contained: bool = false,
     /// How the element moves to new values of what it declares, which
     /// `animation` reads when the body that declares it ends.
     transition: ?*const style.Transition,
@@ -1090,6 +1115,8 @@ pub const Clip = struct {
     /// cuts what the clip holds and keeps the pointer from it outside the curve
     /// (css-backgrounds-3 §corner-clipping). The radii are the element's.
     is_round: bool = false,
+    /// Whether it cuts everything inside it away.
+    is_empty: bool = false,
     /// How far the children are moved up and to the left, in logical
     /// pixels. Paint keeps it between zero and what `content` allows.
     offset: geometry.Point = .{},
@@ -1774,6 +1801,9 @@ pub const LayoutScratch = struct {
     grid_items: std.ArrayList(grid.Item) = .empty,
     grid_nodes: std.ArrayList(u32) = .empty,
     grid_subgrids: std.ArrayList(grid.Subgrid) = .empty,
+    /// Scratch of layout: a grid with no items, which sizes the tracks of a
+    /// container whose size is contained.
+    bare_grid: grid.Layout = .empty,
     /// What layout keeps for block flow and for the elements whose
     /// `display` makes no box.
     block: block.Scratch = .{},
@@ -1863,6 +1893,7 @@ pub const LayoutScratch = struct {
         scratch.grid_items.deinit(gpa);
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
+        scratch.bare_grid.deinit(gpa);
         scratch.block.deinit(gpa);
         if (scratch.position) |positions| {
             positions.deinit();
@@ -2534,6 +2565,14 @@ pub fn declareVisibility(tape: *Tape, gpa: Allocator, node: u32, visibility: ?st
     }
     const record = try tape.inheritedRecord(gpa, node);
     record.visibility = visibility;
+}
+
+/// Keeps whether element `node` hides everything inside it, as
+/// `declareVisibility` keeps a visibility.
+pub fn declareSkipped(tape: *Tape, gpa: Allocator, node: u32, skips_contents: bool) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    try tape.declareVisibility(gpa, node, record.visibility);
+    (try tape.inheritedRecord(gpa, node)).skips_contents = skips_contents;
 }
 
 /// The record of element `node` in `inherited`, made empty when it has

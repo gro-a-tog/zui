@@ -3115,12 +3115,16 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     if (layouts[n].scroll != .none) return null;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
+    if (rare_layouts[found].contain.layout) return null;
     const takes_last = rare_layouts[found].display == .inline_block;
     // An inline block whose `overflow` is not `visible` stands on its
     // bottom margin edge, one that clips and does not scroll too (CSS 2.2
     // section 10.8.1). A flex or a grid container takes its baseline from
     // what it holds all the same (css-align-3 section 9.1).
-    if (takes_last and tape.clipOf(n) != null) return null;
+    // Paint containment clips and leaves the baseline (css-contain-2
+    // §containment-paint).
+    const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
+    if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
     var baseline: ?f32 = null;
     var c = n;
     while (c < ends[n]) {
@@ -3130,8 +3134,9 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
             .box => {
                 // A float inside is out of flow, and so is a positioned
                 // box that its parent lays out as though it were not
-                // there, and so are their lines.
-                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c))) {
+                // there, and so are their lines. A box with layout
+                // containment has no baseline (css-contain-2 section 3.2).
+                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c) or hasNoBaseline(tape, c))) {
                     c = ends[c];
                     continue;
                 }
@@ -3174,6 +3179,13 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
         }
     }
     return baseline;
+}
+
+/// Whether layout containment leaves element `n` with no baseline.
+fn hasNoBaseline(tape: *const Tape, n: u32) bool {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    return rare_layouts[found].contain.layout;
 }
 
 /// The bottom margin of element `c` inside an atomic inline of the
