@@ -740,7 +740,7 @@ noinline fn runCut(
 ) Error!?geometry.Size {
     try gather(scratch, tape, 0);
     const size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
-    try fragments.cutFlow(tape, space.scale, &.{});
+    try fragments.cutFlow(tape, space.scale);
     const columns = tape.layout_scratch.?.columns.?;
     if (columns.is_changed and !columns.is_last) return null;
     try moveRelative(scratch, tape, 0, @intCast(tape.nodes.len), space);
