@@ -171,6 +171,10 @@ pub const Cell = struct {
     /// between its `min_width` and `max_width`.
     min: f32 = 0,
     max: f32 = 0,
+    /// Filled in by the caller before `measure`: how much wider than its
+    /// widest line the size of its content is, which rounds up to a device
+    /// pixel.
+    overrun: f32 = 0,
     /// Filled in by the caller before `sizeRows`: the height of its border
     /// box at its width, with its content at the top, and how far its
     /// baseline is below its top, or null where it has no baseline.
@@ -915,6 +919,13 @@ pub const Table = struct {
         const columns = table.columns.items;
         const scale = table.options.scale;
         var offset = spacing;
+        if (!table.options.is_collapsed) {
+            for (columns) |*column| {
+                column.offset = offset;
+                offset += column.size + spacing;
+            }
+            return;
+        }
         for (columns, 0..) |*column, i| {
             // The lines between columns stand on whole device pixels, so that
             // the halves of a collapsed border meet on one. Of two pixels as
@@ -1611,6 +1622,9 @@ pub const Scratch = struct {
     tables: std.ArrayList(Table) = .empty,
     /// How many of `tables` the tape being laid out has.
     count: u32 = 0,
+    /// Filled in by the caller once it places the table that is the root of
+    /// the tape: its width, before that rounds to device pixels.
+    root_width: f32 = 0,
     /// Each element's place in the tables, on a tape that has a table.
     places: std.ArrayList(Place) = .empty,
     /// The rare layout record of each element of the tape that paint reads, as
@@ -2793,10 +2807,9 @@ test "a table narrower than its columns' largest widths shares the room by them,
     table.measure();
     table.sizeColumns(200);
     // Each column in turn takes its share of what is left by its largest
-    // width, never below its least: 200 * 100 / 300, on a whole device
-    // pixel, then the rest.
-    try testing.expectEqual(67, table.columns.items[0].size);
-    try testing.expectEqual(133, table.columns.items[1].size);
+    // width, never below its least, and then the rest.
+    try testing.expectApproxEqAbs(200.0 * 100.0 / 300.0, table.columns.items[0].size, 0.001);
+    try testing.expectApproxEqAbs(200.0 * 200.0 / 300.0, table.columns.items[1].size, 0.001);
     // Below the least widths, the columns keep them and run past.
     table.sizeColumns(40);
     try testing.expectEqual(50, table.columns.items[0].size);
@@ -3430,9 +3443,9 @@ test "a percentage of a content box in fixed layout has the cell's border and pa
     try expectRect(driver, .named("middle"), .{ .x = 50, .w = 100, .h = 0 });
 }
 
-test "the lines between columns stand on whole device pixels, and the table keeps its width" {
+test "the lines between columns whose borders collapse stand on whole device pixels, and the table keeps its width" {
     const gpa = testing.allocator;
-    var table = testTable(.{ .layout = .fixed });
+    var table = testTable(.{ .layout = .fixed, .is_collapsed = true });
     defer table.deinit(gpa);
     try table.startGroup(gpa, .{ .node = none, .first = 0 });
     try table.startRow(gpa, .{});
@@ -4337,6 +4350,67 @@ const Lines = struct {
         ui.write("a", .{});
     }
 };
+
+const Letters = struct {
+    pub const Props = struct {};
+
+    /// A letter of a test's font is half its size wide.
+    const look: style.Text = .{ .size = 17 };
+
+    pub fn render(_: *Letters, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const line = ui.openParagraph(.{ .id = .named("line"), .display = .table }, .{});
+            defer ui.closeParagraph(line);
+            for (0..5) |_| ui.write("a b", look);
+        }
+        inline for (.{ "texts", "blocks" }) |name| {
+            const table = ui.open(.{ .id = .named(name), .display = .table });
+            defer ui.close(table);
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            for (0..5) |_| {
+                const has_block = comptime std.mem.eql(u8, name, "blocks");
+                const cell = if (has_block) ui.open(.{ .display = .table_cell }) else ui.openParagraph(.{ .display = .table_cell }, .{});
+                defer if (has_block) ui.close(cell) else ui.closeParagraph(cell);
+                if (!has_block) {
+                    ui.write("a b", look);
+                    continue;
+                }
+                const text = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(text);
+                ui.write("a b", look);
+            }
+        }
+    }
+};
+
+test "the columns of a table are as wide as their texts, which stand as far apart as on one line (CSS 2.2 §17.5.2.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Letters, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    const line = (try driver.find(.{ .id = .named("line") })).rect;
+    inline for (.{ "texts", "blocks" }) |name| {
+        const table = (try driver.find(.{ .id = .named(name) })).rect;
+        try testing.expectApproxEqAbs(line.w, table.w, 1);
+        // No text wraps in a cell whose edges round to fewer pixels than its
+        // line takes.
+        try testing.expectEqual(line.h, table.h);
+    }
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var starts: [3][10]f32 = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        starts[count / 10][count % 10] = record.rect.x;
+        count += 1;
+    }
+    try testing.expectEqual(30, count);
+    try testing.expectEqual(starts[0], starts[1]);
+    try testing.expectEqual(starts[0], starts[2]);
+}
 
 test "the lines of a cell go inside its half of the borders that collapse, of which a hidden one takes nothing (CSS 2.2 §17.6.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});

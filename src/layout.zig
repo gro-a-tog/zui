@@ -95,6 +95,23 @@ pub fn leafBaselines(context: anytype, node: Tape.Node, width: f32) ?Baselines {
     return context.baseline(node, width);
 }
 
+/// How much wider, in device pixels, the size that leaf `node` last answered
+/// `context` is than its widest line, or 0 for a context with no `overrun`
+/// method, which answers for no paragraph.
+fn leafOverrun(context: anytype, node: Tape.Node) f32 {
+    if (comptime !std.meta.hasMethod(@TypeOf(context), "overrun")) return 0;
+    return context.overrun(node);
+}
+
+/// How much wider than its widest line the size of `lines` is, a whole
+/// number of device pixels, or 0 where they are as wide.
+fn overrunOf(lines: *const inline_layout.Lines) f32 {
+    var widest: f32 = 0;
+    for (lines.lines.items) |line| widest = @max(widest, line.width);
+    const over = lines.size.w - widest;
+    return if (over > wrap.tolerance and over < 1) over else 0;
+}
+
 /// Whether `Context` keeps the corners of texts, as `run` says a context
 /// with a `corner` method does.
 pub fn keepsCorners(comptime Context: type) bool {
@@ -427,6 +444,10 @@ fn runAs(
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     try pass.placeRoot(.horizontal, space.width, content, space.width);
     try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, nodes.len });
+    if (flexible and pass.tables != null) {
+        @branchHint(.unlikely);
+        pass.keepTextWidths();
+    }
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len, context });
     try pass.placeRoot(.vertical, space.height, content, space.width);
@@ -3746,7 +3767,7 @@ fn Pass(
             const table = pass.tables.?.tableOf(n);
             switch (axis) {
                 .horizontal => {
-                    try pass.measureCells(table);
+                    try pass.measureCells(table, true);
                     table.measure();
                     return @max(table.max, table.caption_min - pass.insetsAcross(n));
                 },
@@ -3767,7 +3788,7 @@ fn Pass(
         /// and padding, as `minContent` reads it: its columns at their least.
         fn tableMinContent(pass: Self, n: usize) Error!f32 {
             const table = pass.tables.?.tableOf(n);
-            try pass.measureCells(table);
+            try pass.measureCells(table, false);
             table.measure();
             return @max(table.min, table.caption_min - pass.insetsAcross(n));
         }
@@ -3808,14 +3829,21 @@ fn Pass(
         /// Fills in the least and the largest width of each cell of
         /// `table`, from the cell's content. A cell's own width is the most it
         /// takes where its content needs less, as css-tables-3
-        /// §computing-cell-measures has it.
-        fn measureCells(pass: Self, table: *css_table.Table) Error!void {
+        /// §computing-cell-measures has it. `is_first` while the pass going up
+        /// asks, which has just measured the content at its largest.
+        fn measureCells(pass: Self, table: *css_table.Table, is_first: bool) Error!void {
             table.caption_min = 0;
             for (table.captions.items) |caption| {
                 table.caption_min = @max(table.caption_min, try pass.minContribution(caption.node));
             }
             for (table.cells.items) |*cell| {
                 const c = cell.node;
+                const content = try pass.contentOf(.horizontal, c);
+                // The texts still have the lines that the pass going up asked
+                // for, and measuring the least width takes them.
+                if (is_first) cell.overrun = if (table.options.is_collapsed) 0 else content - try pass.exactWidth(.largest, c, content);
+                const word = try pass.minContent(c);
+                const exact_word = if (table.options.is_collapsed) word else try pass.exactWidth(.least, c, word);
                 // A `calc()` whose length is negative takes nothing from
                 // the content where its percentage counts as none.
                 const insets = pass.columns.layout[c].padding;
@@ -3823,12 +3851,102 @@ fn Pass(
                 // A maximum bounds the least too, as css-sizing-3
                 // §intrinsic-contribution has it, down to the cell's padding.
                 const largest = @max(cell.max_width, cell.used.left + cell.used.right);
-                const least = @max(@min(try pass.minContent(c) - lacking, largest), cell.min_width);
-                const most = @min(try pass.contentOf(.horizontal, c) - lacking, largest);
+                const least = @max(@min(exact_word - lacking, largest), cell.min_width);
+                const most = @min(content - cell.overrun - lacking, largest);
                 cell.min = least;
                 switch (cell.width) {
                     .fixed => |width| cell.max = @max(least, width),
                     .auto, .percent => cell.max = @max(least, most),
+                }
+            }
+        }
+
+        /// Which width of its content an element is measured at.
+        const Extreme = enum {
+            least,
+            largest,
+
+            /// The width that a text is asked its size at.
+            fn room(extreme: Extreme) ?f32 {
+                return switch (extreme) {
+                    .least => 0,
+                    .largest => null,
+                };
+            }
+
+            /// Where the size measured at it is: `minContent` leaves it in the
+            /// position of the element, and the pass going up in its extent.
+            fn of(extreme: Extreme, rect: *const geometry.Rect) f32 {
+                return switch (extreme) {
+                    .least => rect.x,
+                    .largest => rect.w,
+                };
+            }
+        };
+
+        /// The width of element `n`, which was measured `width` wide, with the
+        /// widest line of its texts as wide as it is. The size of a paragraph
+        /// rounds up to a device pixel, and the columns of a table do not, or
+        /// the texts of a row would stand further apart than on one line.
+        /// Only blocks that take the width of their content pass it on.
+        fn exactWidth(pass: Self, extreme: Extreme, n: usize, width: f32) Error!f32 {
+            const columns = pass.columns;
+            if (columns.kind[n] == .text) {
+                const node: Tape.Node = @fromBackingInt(@intCast(n));
+                _ = try leafSize(pass.context, node, extreme.room());
+                return width - leafOverrun(pass.context, node) / pass.scale;
+            }
+            if (!columns.isBlock(n)) return width;
+            var widest: f32 = 0;
+            var exact: f32 = 0;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                const own = extreme.of(&columns.rect[c]);
+                const outside = pass.margins(.horizontal, c, null);
+                widest = @max(widest, own + outside);
+                exact = @max(exact, (if (pass.isAutoWide(c)) try pass.exactWidth(extreme, c, own) else own) + outside);
+            }
+            // Where floats, or a size it declares, had a say in its width, the
+            // lines alone do not give it.
+            const insets = pass.insetsAcross(n);
+            return if (@abs(widest + insets - width) * pass.scale <= wrap.tolerance) exact + insets else width;
+        }
+
+        /// Whether element `c`, a child of a block container, is as wide as its
+        /// content where it is measured, and fills its parent where it is
+        /// placed: a text or a block with `width: auto` and no limit.
+        fn isAutoWide(pass: Self, c: usize) bool {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            return std.meta.eql(columns.layout[c].width, .{ .fit = .{} }) and flexbox.min_width == .auto and flexbox.max_width == .auto and flexbox.float == .none and !pass.isTableBox(c);
+        }
+
+        /// Gives each text in the cells of tables that keep their borders apart
+        /// the width it was placed with, which the pass across rounded to
+        /// device pixels: in a pixel less, its widest line would wrap.
+        noinline fn keepTextWidths(pass: Self) void {
+            for (pass.tables.?.tables.items[0..pass.tables.?.count]) |*table| {
+                if (table.options.is_collapsed) continue;
+                for (table.cells.items, 0..) |cell, i| {
+                    pass.keepTextWidth(cell.node, table.cellWidth(i) - pass.insetsAcross(cell.node));
+                }
+            }
+        }
+
+        /// `keepTextWidths` for the texts of block container `n`, whose content
+        /// box is `inner` wide.
+        fn keepTextWidth(pass: Self, n: usize, inner: f32) void {
+            const columns = pass.columns;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (!pass.isAutoWide(c)) continue;
+                const width = inner - pass.margins(.horizontal, c, inner);
+                // A float beside it took some of the width.
+                if (@abs(columns.rect[c].w - width) * pass.scale >= 1) continue;
+                if (columns.kind[c] == .text) {
+                    columns.rect[c].w = width;
+                } else if (columns.isBlock(c)) {
+                    pass.keepTextWidth(c, width - pass.insetsAcross(c));
                 }
             }
         }
@@ -3906,6 +4024,7 @@ fn Pass(
             switch (axis) {
                 .horizontal => {
                     const left = rect.x + insets.left;
+                    if (n == 0) pass.tables.?.root_width = rect.w;
                     table.sizeColumns(@max(rect.w - insets.left - insets.right, 0));
                     for (table.captions.items) |caption| {
                         const used = block.widths(rect.w, try pass.declaredAcross(caption.node, rect.w));
@@ -4903,12 +5022,21 @@ noinline fn sizeParagraphPart(
     const limit = space.width;
     var size = try runParagraphs(false, Error, part, space, leaf, leafSize);
     const root = &part.nodes.items(.layout)[0];
+    const is_table = part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0 and part.rare_layouts.items[0].display.isTable();
     if (root.width == .fit and size.w > limit + wrap.tolerance) {
         const widest = part.nodes.items(.rect)[0].w;
         const margins = size.w - widest;
         const least = try leastWidth(Error, part, space, leaf, leafSize);
         fixWidth(part, @min(@max(limit - margins, least), widest));
         size = try runParagraphs(false, Error, part, space, leaf, leafSize);
+    } else if (is_table) {
+        // Its columns are as wide as their texts, which end between device
+        // pixels as the lines of a paragraph do.
+        const rect = &part.nodes.items(.rect)[0];
+        const over = rect.w - tape.layout_scratch.?.tables.?.root_width;
+        if (@abs(over) * space.scale >= 1) return size;
+        size.w -= over;
+        rect.w -= over;
     } else if (root.width == .fit or root.width.isIntrinsic()) {
         // A box that shrinks to fit the lines of its own paragraph, or of
         // the one paragraph that it holds and nothing beside, is as wide
@@ -4918,14 +5046,9 @@ noinline fn sizeParagraphPart(
         // text. A size of its content is one of its lines too
         // (css-sizing-3 section 5.1).
         const sole = soleParagraph(paragraphs, part, space.scale) orelse return size;
-        const lines = &paragraphs.kept.items[sole].lines;
-        var widest: f32 = 0;
-        for (lines.lines.items) |line| widest = @max(widest, line.width);
-        const over = lines.size.w - widest;
-        if (over > wrap.tolerance and over < 1) {
-            size.w -= over / space.scale;
-            part.nodes.items(.rect)[0].w -= over / space.scale;
-        }
+        const over = overrunOf(&paragraphs.kept.items[sole].lines) / space.scale;
+        size.w -= over;
+        part.nodes.items(.rect)[0].w -= over;
     } else {
         keepRootFraction(part, space.scale, &size);
     }
@@ -4935,10 +5058,8 @@ noinline fn sizeParagraphPart(
 /// The paragraph whose lines alone give the root of `part` its width, as
 /// an index into the declared ones: the root itself, or the one paragraph
 /// inside it through boxes that each hold one child as wide as their
-/// content box. Null where anything else has a say in the width, as the
-/// columns of a table have, which are whole pixels wide.
+/// content box. Null where anything else has a say in the width.
 fn soleParagraph(paragraphs: *const inline_layout.Scratch, part: *const Tape, scale: f32) ?u32 {
-    if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0 and part.rare_layouts.items[0].display.isTableKind()) return null;
     const nodes = part.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
@@ -5151,6 +5272,14 @@ fn ParagraphLeaf(
             return leafSizeAround(Error, leaf.context, @fromBackingInt(at), width, around);
         }
 
+        pub fn overrun(leaf: @This(), node: Tape.Node) f32 {
+            const at = leaf.nodes[@backingInt(node)];
+            if (leaf.kinds[at] != .box) return 0;
+            const paragraphs = leaf.scratch.paragraphs.?;
+            const index = std.sort.binarySearch(inline_layout.Found, paragraphs.found.items, at, orderFound) orelse return 0;
+            return overrunOf(&paragraphs.kept.items[paragraphs.found.items[index].paragraph].lines);
+        }
+
         pub const corner = if (keepsCorners(Context)) cornerOf else {};
 
         /// A paragraph keeps its corner at its own element, where
@@ -5351,6 +5480,7 @@ fn placeParagraphs(
     const layouts = nodes.items(.layout);
     const ends = nodes.items(.end);
     var next_record: usize = 0;
+    const has_tables = if (tape.layout_scratch.?.tables) |tables| tables.count != 0 else false;
     for (paragraphs.found.items) |found| {
         const n = found.node;
         const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[n].padding;
@@ -5369,6 +5499,7 @@ fn placeParagraphs(
         // page, so a paragraph that moved off the device pixel it was
         // placed for places it again.
         if (comptime keepsCorners(@TypeOf(context))) kept.corner = leafCorner(context, @fromBackingInt(n)).*;
+        if (has_tables and !found.is_table_part) rects[n].w = roundedWidth(rect, kept.corner.offset().x, scale);
         // Inside a float or an atomic inline, the corner counts how far
         // that box stands from its device pixel on its line.
         if (comptime keepsCorners(@TypeOf(context)) and isFloatLeaf(@TypeOf(context))) kept.corner = shiftedCorner(kept.corner, kept.shift);
@@ -5387,6 +5518,12 @@ fn placeParagraphs(
             to.* = .{ .x = x + placed.x, .y = y + placed.y, .w = placed.w, .h = placed.h };
         }
     }
+}
+
+/// The width of `rect` with its right edge on a device pixel, as its left one
+/// is, `corner` device pixels before where the layout put it.
+fn roundedWidth(rect: geometry.Rect, corner: f32, scale: f32) f32 {
+    return @floor((rect.x + rect.w) * scale + corner + 0.5) / scale - rect.x;
 }
 
 /// Adds to the padding of cell `n`, a paragraph, how far `vertical-align`
@@ -5617,6 +5754,10 @@ fn BoxLeaf(
 
         pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
             return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width, around);
+        }
+
+        pub fn overrun(leaf: @This(), node: Tape.Node) f32 {
+            return leafOverrun(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]));
         }
 
         pub const corner = if (keepsCorners(Context)) cornerOf else {};
