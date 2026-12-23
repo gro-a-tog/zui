@@ -639,6 +639,7 @@ const Walk = struct {
         const padding = walk.layouts[c.node].padding;
         const height = @max(walk.rects[c.node].h - padding.top - padding.bottom, 0);
         if (walk.hasOwnHeight(c.node)) return height;
+        if (walk.heightInLine(c.node)) |line| return line;
         const record = walk.recordOf(c.node) orelse return inf;
         return switch (record.max_height) {
             .percent => if (c.held != null and height + tolerance < c.held.?) height else inf,
@@ -1179,15 +1180,39 @@ const Walk = struct {
         const is_grid = walk.isGrid(parent);
         if (!is_grid) {
             if (walk.layouts[parent].direction != .row) return false;
-            // The one line of a container with a height of its own has it too.
-            const wraps = if (walk.recordOf(parent)) |record| record.wrap != .nowrap else false;
-            if (!wraps and walk.hasOwnHeight(parent)) return false;
+            if (walk.hasDefiniteLine(parent)) return false;
         }
+        return walk.alignsToStretch(n);
+    }
+
+    /// Whether flex container `n` has one line, as high as `n` itself.
+    fn hasDefiniteLine(walk: *const Walk, n: u32) bool {
+        const wraps = if (walk.recordOf(n)) |record| record.wrap != .nowrap else false;
+        return !wraps and walk.hasOwnHeight(n);
+    }
+
+    /// The height of the content box of `n` where it is a flex item stretched
+    /// to a line with a height of its own, which is definite (css-flexbox-1
+    /// §9.8). Null for any other element.
+    fn heightInLine(walk: *const Walk, n: u32) ?f32 {
+        if (n == 0 or walk.isOut(n) or walk.hasOwnHeight(n)) return null;
+        const parent = walk.parents[n];
+        if (walk.isBlockContainer(walk.displayOf(parent)) or walk.displayOf(parent).isTableKind() or walk.isGrid(parent)) return null;
+        if (walk.layouts[parent].direction != .row or !walk.hasDefiniteLine(parent) or !walk.alignsToStretch(n)) return null;
+        const around = walk.layouts[parent].padding;
+        const own = walk.layouts[n].padding;
+        const line = walk.rects[parent].h - around.top - around.bottom - walk.marginOf(n, .top) - walk.marginOf(n, .bottom);
+        return @min(@max(line - own.top - own.bottom, 0), walk.mostHeight(n));
+    }
+
+    /// Whether the alignment of flex or grid item `n` stretches it.
+    fn alignsToStretch(walk: *const Walk, n: u32) bool {
+        const parent = walk.parents[n];
         if (walk.recordOf(n)) |record| {
             if (record.margin.top == .auto or record.margin.bottom == .auto) return false;
             if (record.align_self != .auto) return record.align_self == .stretch;
         }
-        if (!is_grid) return walk.layouts[parent].align_cross == .stretch;
+        if (!walk.isGrid(parent)) return walk.layouts[parent].align_cross == .stretch;
         const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, parent, orderGrid).?;
         const template = walk.tape.grids.items[found].template orelse return true;
         return switch (template.align_items) {
@@ -1515,7 +1540,9 @@ const Walk = struct {
             // Between the top of a box and that of its first child is a place
             // to break only where a float keeps them apart (css-break-3 §4.1).
             const lead = walk.captionsAbove(c);
-            const is_apart = previous == null and !cursor.has_content and top > walk.contentTop(n) + cursor.shift + walk.topMargin(c) + tolerance;
+            // A margin alone may go past the end of the column (§5.2).
+            const is_apart = previous == null and !cursor.has_content and (top > walk.contentTop(n) + cursor.shift + walk.topMargin(c) + tolerance or
+                (!walk.state.is_whole and walk.topMargin(c) > tolerance and top > walk.endOf(column) - tolerance));
             var pinned = is_fresh or (is_pinned and !cursor.has_content and !is_apart);
             if (previous != null or is_apart) {
                 const joint = if (previous) |last| walk.before(c, walk.after(last, .{})) else Joint{};
@@ -3567,6 +3594,22 @@ test "a formatting context holds the floats inside it in the column where they e
         &.{.{ 0, 20, 100, 10 }},
         &.{.{ 100, 0, 20, 50 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .{ .box = .{ .display = .flow_root }, .of = &.{inner} } }));
+}
+
+test "columns in a flex item stretched to a line with a height of its own are no higher, css-flexbox-1 §9.8" {
+    const inner: Tree = .{ .box = .{ .display = .block, .width = .{ .fixed = 50 }, .lengths = &two }, .of = &.{ .kept(40), .kept(40), .kept(40) } };
+    try expectCut(&.{
+        &.{.{ 0, 0, 50, 60 }},
+        &.{.{ 0, 0, 25, 40 }},
+        &.{.{ 25, 0, 25, 40 }},
+        &.{.{ 50, 0, 25, 40 }},
+    }, .{ .box = .{ .display = .flex, .direction = .row, .align_cross = .stretch, .height = .{ .fixed = 60 } }, .of = &.{inner} });
+}
+
+test "a margin that goes past the end of the column ends there, css-break-3 §5.2" {
+    var pushed: Tree = .high(80);
+    pushed.box.margin = .{ .top = .{ .fixed = 130 } };
+    try expectCut(&.{&.{ .{ 100, 0, 100, 60 }, .{ 200, 0, 100, 20 } }}, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{pushed}));
 }
 
 test "a line that holds columns is as high as they are and not as their content, css-flexbox-1 §9.4" {
