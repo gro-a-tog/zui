@@ -2158,6 +2158,8 @@ css/CSS2/normal-flow/max-height-applies-to-008.xht
 css/CSS2/normal-flow/max-height-applies-to-016.xht
 css/CSS2/normal-flow/max-height-applies-to-017.html
 css/CSS2/normal-flow/max-height-applies-to-018.html
+css/CSS2/normal-flow/max-height-separates-margin-min-content.html
+css/CSS2/normal-flow/max-height-separates-margin.html
 css/CSS2/normal-flow/max-width-001.xht
 css/CSS2/normal-flow/max-width-002.xht
 css/CSS2/normal-flow/max-width-004.xht

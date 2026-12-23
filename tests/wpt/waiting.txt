@@ -21,6 +21,9 @@ css/selectors/has-style-sharing-pseudo-008.html
 # Contradicts CSS 2.2 §4.3.2: the test spaces letters by 6em at a font size of 20px, which is 120px, and its reference moves them by 96px. Passing it would mean an em of 16px. None of the six browser builds on wpt.fyi passes it.
 css/CSS2/text/letter-spacing-080.xht
 
+# Contradicts css/CSS2/normal-flow/max-height-separates-margin.html, which WebKitGTK, Chrome and Firefox pass: it wants the margin of a last child to pass the bottom of a block that `max-height` cuts (CSS 2.2 §8.3.1 and §10.7). No development build of a browser on wpt.fyi passes it, and WebKit did until 2.55.1.
+css/CSS2/margin-padding-clear/margin-collapse-038.xht
+
 # Contradict css-overflow-4 §4.2 (003 is 008 with the prefixed clamp beside it, as 008's comment says, and was recorded on lane wpt-crashes' branch alone, where it stopped crashing while `font` was still ignored): each expects the line "unbreakable" to give way whole to the block ellipsis, where the draft breaks it at any character once no soft wrap opportunity fits, as block-ellipsis-043, -044 and -045.tentative assert. Passing them fails 043. None of the six browser builds on wpt.fyi passes them.
 css/css-text/white-space/text-wrap-balance-line-clamp-003.html
 css/css-text/white-space/text-wrap-balance-line-clamp-008.html
@@ -198,6 +201,3 @@ css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
 css/css-values/calc-width-table-auto-1.html
 css/css-values/calc-width-table-fixed-1.html
-
-# Contradicts css/CSS2/normal-flow/max-height-separates-margin.html, which WebKitGTK, Chrome and Firefox pass: it wants the margin of a last child to pass the bottom of a block that `max-height` cuts (CSS 2.2 §8.3.1 and §10.7). No development build of a browser on wpt.fyi passes it, and WebKit did until 2.55.1.
-css/CSS2/margin-padding-clear/margin-collapse-038.xht
