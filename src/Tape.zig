@@ -1813,6 +1813,9 @@ pub const LayoutScratch = struct {
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
+    /// Written by layout: what each column that wraps and each of its items
+    /// has across before its edges move to device pixels, by its element.
+    wrapped: std.ArrayList(Wrapped) = .empty,
     /// Written by layout: whether `block.entries` holds an entry for each
     /// element of the tape being laid out, which it does once the tape has a
     /// block container.
@@ -1855,10 +1858,16 @@ pub const LayoutScratch = struct {
     /// declared.
     pub const NaturalWidth = struct { record: u32, width: style.Sizing, height: style.Sizing, min_height: style.Length, max_height: style.Length };
 
+    /// What an element has across before its edges move to device pixels: its
+    /// width as an item of a column that wraps, and where its content box
+    /// starts and how wide it is as such a column.
+    pub const Wrapped = struct { width: f32, start: f32, inner: f32 };
+
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
         scratch.natural_widths.deinit(gpa);
+        scratch.wrapped.deinit(gpa);
         scratch.corners.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);

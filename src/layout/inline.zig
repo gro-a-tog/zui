@@ -5147,6 +5147,26 @@ test "a preserved space before the end of a paragraph that wraps counts in its w
     try testing.expectEqual([4]f32{ 0, 8, 24, 32 }, xs);
 }
 
+test "the space that collapses at the end of a paragraph goes before a font shapes the letter ahead of it (css-text-3 §4.1.2)" {
+    const Trailing = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("shown")} }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("ab ", .{});
+            const box = ui.open(.{ .padding = .symmetric(2, 0) });
+            ui.write("cd ", .{});
+            ui.close(box);
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Trailing, .{}, .{ .sheet = ".shown { white-space: normal }" });
+    defer window.deinit();
+    try window.frame();
+    const kept = &window.core.tapeOf(Core.root).paragraphScratch().?.kept.items[0];
+    try testing.expectEqualStrings("ab cd", kept.shaped.text.items);
+}
+
 /// A paragraph that ends in a line feed, which a sheet has keep its line
 /// feeds where `Props` names a class for it.
 const EndsInBreak = struct {

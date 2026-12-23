@@ -190,6 +190,11 @@ pub fn declare(ui: *zui.Ui) void {
         }
     }
     {
+        const zeros_2 = ui.openParagraph(.{ .classes = classes(&.{ "zeros", "c" }) }, .{});
+        defer ui.closeParagraph(zeros_2);
+        ui.write("000000000", .{});
+    }
+    {
         const words_2 = ui.openParagraph(.{ .classes = classes(&.{"words"}) }, .{});
         defer ui.closeParagraph(words_2);
         ui.write("On ", .{});
@@ -213,16 +218,11 @@ pub fn declare(ui: *zui.Ui) void {
             defer ui.close(box_3);
             ui.write("Willow", .{});
         }
-        ui.write(" line ", .{});
+        ui.write(" on ", .{});
         {
             const box_3 = ui.open(.{ .classes = classes(&.{ "box", "c" }) });
             defer ui.close(box_3);
-            ui.write("jagged ", .{});
-            {
-                const box_4 = ui.open(.{ .classes = classes(&.{ "box", "a" }) });
-                defer ui.close(box_4);
-                ui.write("little", .{});
-            }
+            ui.write("jagged", .{});
         }
         ui.write(" end", .{});
     }

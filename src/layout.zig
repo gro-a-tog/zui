@@ -1784,7 +1784,11 @@ fn Pass(
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 columns.rect[c].x = 0;
+                // A line is as wide as its items were before their edges
+                // moved to device pixels.
+                const exact = columns.rect[c].w;
                 try pass.arrange(.horizontal, c, columns.end[c]);
+                columns.rect[c].w = exact;
                 _ = try pass.measure(.vertical, c, columns.end[c], pass.context);
             }
             try pass.breakColumn(n, inner);
@@ -4894,18 +4898,29 @@ fn Pass(
                 try pass.alignLine(axis, n, .init(columns, n), line, start, inner, .{ .start = start, .inner = inner }, basis, axis == .horizontal and flexbox.is_rtl);
                 return;
             }
-            if (axis == .horizontal) {
-                var c = n + 1;
-                while (c < columns.end[n]) : (c = columns.end[c]) {
-                    const rect = &columns.rect[c];
-                    // Each item fits the container, whatever its line leaves
-                    // it (§9.4 step 7).
-                    rect.w = try pass.fitColumn(c, inner - pass.margins(.horizontal, c, basis), pass.crossSize(.horizontal, n, c, inner), inner);
-                    rect.x = start + columns.marginOn(columns.rareLayoutOf(c), .left, basis, 0);
-                }
-                return;
-            }
+            if (axis == .horizontal) return pass.startColumns(n, start, inner, basis);
             try pass.alignLines(axis, n, start, inner, basis);
+        }
+
+        /// Puts the children of column `n`, which wraps, at the start of its
+        /// content box, which starts at `start` and is `inner` wide, and
+        /// notes for `alignColumns` how wide each is. Out of line, as few
+        /// columns wrap.
+        noinline fn startColumns(pass: *const Self, n: usize, start: f32, inner: f32, basis: ?f32) Error!void {
+            const columns = pass.columns;
+            const exact = &pass.scratch.wrapped;
+            if (exact.items.len < columns.end.len) try exact.resize(pass.scratch.gpa, columns.end.len);
+            exact.items[n].start = start;
+            exact.items[n].inner = inner;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                const rect = &columns.rect[c];
+                // Each item fits the container, whatever its line leaves
+                // it (§9.4 step 7).
+                rect.w = try pass.fitColumn(c, inner - pass.margins(.horizontal, c, basis), pass.crossSize(.horizontal, n, c, inner), inner);
+                rect.x = start + columns.marginOn(columns.rareLayoutOf(c), .left, basis, 0);
+                exact.items[c].width = rect.w;
+            }
         }
 
         /// Sizes and places the lines of `n`, which wraps, across its
@@ -5094,6 +5109,12 @@ fn Pass(
             return columns.clampLimits(.horizontal, flexbox, pass.extraAcross(c), inner, width);
         }
 
+        /// `exact`, where the edge or the width `at` was before it moved to
+        /// a device pixel, or `at` where it has since become another.
+        fn beforePixel(pass: *const Self, at: f32, exact: f32) f32 {
+            return if (@abs(at - exact) * pass.scale < 1) exact else at;
+        }
+
         /// Places the children of column `n`, which wraps, across it, once
         /// the pass down the column has made its lines, and lays each
         /// child's subtree out across again at its new width and place.
@@ -5101,10 +5122,17 @@ fn Pass(
             const columns = pass.columns;
             const rect = columns.rect[n];
             const layout = &columns.layout[n];
-            const start = rect.x + layout.padding.left;
-            const inner = @max(rect.w - layout.padding.left - layout.padding.right, 0);
-            try pass.alignLines(.horizontal, n, start, inner, inner);
+            // The pass across moved every edge to a device pixel since
+            // `startColumns` noted where it was.
+            const exact = pass.scratch.wrapped.items;
+            const start = pass.beforePixel(rect.x + layout.padding.left, exact[n].start);
+            const inner = pass.beforePixel(@max(rect.w - layout.padding.left - layout.padding.right, 0), exact[n].inner);
             var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                columns.rect[c].w = pass.beforePixel(columns.rect[c].w, exact[c].width);
+            }
+            try pass.alignLines(.horizontal, n, start, inner, inner);
+            c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const last = columns.end[c];
                 if (last > c + 1) _ = try pass.measure(.horizontal, c + 1, last, pass.context);
@@ -9639,4 +9667,83 @@ test "a maximum height that cuts a grid leaves its rows as high as their content
         .{ .x = 0, .y = 0, .w = 50, .h = 60 },
         .{ .x = 0, .y = 60, .w = 50, .h = 60 },
     }, tape);
+}
+
+/// Paragraphs of a font whose glyphs are 7.5 wide, in the containers that
+/// place a box by the width of another.
+const Halves = struct {
+    pub const Props = struct {};
+
+    fn word(ui: *Ui, comptime name: []const u8, over: style.Box, bytes: []const u8) void {
+        var box = over;
+        box.id = .named(name);
+        const p = ui.openParagraph(box, .{});
+        ui.write(bytes, .{});
+        ui.closeParagraph(p);
+    }
+
+    pub fn render(_: *Halves, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .{ .fixed = 200 } });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 15, .line_height = 16 });
+        {
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            word(ui, "in a row", .{}, "a");
+            word(ui, "after it", .{}, "abc");
+        }
+        {
+            const column = ui.open(.{ .height = .{ .fixed = 16 }, .wrap = .wrap, .align_content = .start });
+            defer ui.close(column);
+            word(ui, "in a column", .{}, "a");
+            word(ui, "beside it", .{}, "b");
+        }
+        {
+            const flow = ui.open(.{ .display = .block, .height = .{ .fixed = 16 } });
+            defer ui.close(flow);
+            word(ui, "floating", .{ .float = .right }, "a");
+            word(ui, "before it", .{ .float = .right }, "abc");
+        }
+        {
+            const flow = ui.open(.{ .position = .relative, .display = .block, .height = .{ .fixed = 16 } });
+            defer ui.close(flow);
+            word(ui, "from the right", .{ .position = .absolute, .inset = &.{ .right = .{ .fixed = 0 } } }, "a");
+        }
+        {
+            const flow = ui.open(.{ .display = .block, .height = .{ .fixed = 16 } });
+            defer ui.close(flow);
+            const p = ui.openParagraph(.{ .position = .relative, .float = .left }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("abcde", .{});
+            ui.close(ui.open(.{ .id = .named("in the middle"), .position = .absolute, .inset = &.{ .left = .{ .percent = 0.54 } }, .width = .{ .fixed = 5 }, .height = .{ .fixed = 5 } }));
+        }
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        const inner = ui.openParagraph(.{ .display = .inline_block }, .{});
+        ui.write("a", .{});
+        ui.closeParagraph(inner);
+        ui.close(ui.open(.{ .id = .named("on a line"), .display = .inline_block, .width = .{ .fixed = 5.5 }, .height = .{ .fixed = 5 } }));
+    }
+};
+
+test "a text is as wide as its glyphs to whatever stands beside it, and no edge moves to a device pixel before (css-sizing-3 §5.1)" {
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(std.testing.allocator, std.testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Halves, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    // Each pair of edges rounds on its own from where the glyphs put it. A
+    // width that took the next whole pixel would end each box one later.
+    inline for ([_]struct { []const u8, f32, f32 }{
+        .{ "in a row", 0, 8 },         .{ "after it", 8, 22 },
+        .{ "in a column", 0, 8 },      .{ "beside it", 8, 7 },
+        .{ "floating", 193, 7 },       .{ "before it", 170, 23 },
+        .{ "from the right", 193, 7 }, .{ "in the middle", 20, 5 },
+        .{ "on a line", 8, 5 },
+    }) |case| {
+        const name, const x, const width = case;
+        const rect = (try driver.find(.{ .id = .named(name) })).rect;
+        errdefer std.debug.print("{s}: {any}\n", .{ name, rect });
+        try std.testing.expectEqual(x, rect.x);
+        try std.testing.expectEqual(width, rect.w);
+    }
 }
