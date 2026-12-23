@@ -3007,6 +3007,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
     try declared.setRare(arena, .text_spacing, .of(spacing.*));
     try declared.setRare(arena, .text_wrap, .of(spacing.wrapping));
+    if (spacing.emphasis) |emphasis| try declared.setRare(arena, .emphasis, .of(emphasis.*));
 }
 
 /// What the element `element` hands down over its parent's group `outer`:
@@ -3097,6 +3098,14 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     }
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
     made.text_box = group.scope(made.text_box, element.node);
+    if (group.emphasis) |own| {
+        const emphasis = own.over(if (made.emphasis) |inherited| inherited.* else .{});
+        made.emphasis = if (std.meta.eql(emphasis, .{})) null else kept: {
+            const kept = try arena.create(style.Emphasis);
+            kept.* = emphasis;
+            break :kept kept;
+        };
+    }
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }

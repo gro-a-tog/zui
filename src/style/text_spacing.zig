@@ -11,6 +11,7 @@ const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
 const text_overflow = @import("../text/wrapping.zig").text_overflow;
+pub const Emphasis = @import("../text/emphasis.zig").Emphasis;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -49,6 +50,10 @@ pub const TextSpacing = struct {
     /// `overflow` is `strings`, and otherwise ignored. A value from the
     /// window's table points into the table, good until its next `intern`.
     overflow_strings: ?*const text_overflow.Sides = null,
+    /// The emphasis marks of the text, or null for CSS's initial values of
+    /// `text-emphasis` and its kin. A value from the window's table points into
+    /// the table, as `overflow_strings` does.
+    emphasis: ?*const Emphasis = null,
 
     pub const none: TextSpacing = .{};
 
@@ -250,12 +255,15 @@ pub const Table = struct {
     values: std.array_hash_map.Auto(Key, void) = .empty,
     /// The strings of the values that have some, each pair kept once.
     strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
+    /// The emphasis marks of the values that have some, each kept once.
+    emphases: std.array_hash_map.Auto(Emphasis, void) = .empty,
 
     pub const empty: Table = .{};
 
     pub fn deinit(table: *Table, gpa: Allocator) void {
         table.values.deinit(gpa);
         table.strings.deinit(gpa);
+        table.emphases.deinit(gpa);
         table.* = undefined;
     }
 
@@ -265,6 +273,7 @@ pub const Table = struct {
         const key = &table.values.keys()[@backingInt(id) - 1];
         var result = key.value();
         if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
+        if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
         return result;
     }
 
@@ -275,6 +284,11 @@ pub const Table = struct {
             const strings = (try table.strings.getOrPut(gpa, value.overflow_strings.?.*)).index + 1;
             // Past as many pairs as an id counts, a text shows an ellipsis.
             if (std.math.cast(u16, strings)) |index| key.strings = index else key.wrapping = @bitCast(asEllipsis(value.wrapping));
+        }
+        if (value.emphasis) |emphasis| {
+            const index = (try table.emphases.getOrPut(gpa, emphasis.*)).index + 1;
+            // Past as many as an id counts, a text shows no marks.
+            key.emphasis = std.math.cast(u16, index) orelse 0;
         }
         if (std.meta.eql(key, Key.of(.none))) return .none;
         const index = table.values.getIndex(key) orelse made: {
@@ -316,6 +330,8 @@ const Key = extern struct {
     /// The index of the strings of `text-overflow` in the table, plus one,
     /// or 0 for none.
     strings: u16 = 0,
+    /// The index of its emphasis marks in the table, plus one, or 0 for none.
+    emphasis: u16 = 0,
     variant: text.Variant,
 
     fn of(spacing: TextSpacing) Key {

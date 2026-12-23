@@ -984,6 +984,7 @@ pub const System = @import("text/system.zig").System;
 pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
 pub const bidi = @import("text/bidi.zig");
+pub const emphasis = @import("text/emphasis.zig");
 pub const line_break = @import("text/line_break.zig");
 pub const spacing = @import("text/spacing.zig");
 pub const transform = @import("text/transform.zig");

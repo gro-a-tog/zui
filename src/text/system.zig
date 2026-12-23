@@ -13,12 +13,14 @@ const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Atlas = @import("Atlas.zig");
 const LineCache = @import("LineCache.zig");
+const SelectionRows = @import("element.zig").SelectionRows;
 const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
 const spacing = @import("spacing.zig");
 const wrap = @import("wrap.zig");
 const Character = @import("hyphenation.zig").Character;
 const Side = @import("text_overflow.zig").Side;
+const emphasis = @import("emphasis.zig");
 
 pub fn System(comptime Stack: type) type {
     text.check(Stack);
@@ -63,6 +65,10 @@ pub fn System(comptime Stack: type) type {
         /// cut asked for in place of the ellipsis. A line names its own by
         /// its index here, `LineCache.Line.string_mark`.
         strings: std.array_hash_map.Auto(StringKey, wrap.Ellipsis) = .empty,
+        /// Each emphasis mark beside texts of each font at each size.
+        emphases: std.array_hash_map.Auto(EmphasisKey, emphasis.Shaped) = .empty,
+        /// Room for the glyphs of one row that paint marks for emphasis.
+        mark_rows: SelectionRows = .empty,
         /// The last number `nextOwn` gave.
         owns: u32 = 0,
         /// The text a transform shows, for the text being shaped.
@@ -85,6 +91,7 @@ pub fn System(comptime Stack: type) type {
 
         const EllipsisKey = struct { font: text.Font, size: u32 };
         const HyphenKey = struct { font: text.Font, size: u32, character: Character };
+        const EmphasisKey = struct { font: text.Font, size: u32, mark: emphasis.Mark };
         const StringKey = struct { font: text.Font, size: u32, direction: bidi.Direction, string: Side };
 
         /// What `line` and `emit` fail with: the allocator, an atlas too
@@ -129,6 +136,8 @@ pub fn System(comptime Stack: type) type {
             system.ellipses.deinit(gpa);
             system.hyphens.deinit(gpa);
             system.strings.deinit(gpa);
+            system.emphases.deinit(gpa);
+            system.mark_rows.deinit(gpa);
             system.transformed.deinit(gpa);
             system.* = undefined;
         }
@@ -523,6 +532,32 @@ pub fn System(comptime Stack: type) type {
             return .{ .glyphs = system.placed.items, .width = cached.whole.w };
         }
 
+        /// `mark` as it stands beside a text in `font` at `px` device pixels: in
+        /// that font at half the size, or in the face that has its glyph, with
+        /// that face's ascent and descent (css-text-decor-4 §3.1). The glyphs are
+        /// the system's until it forgets its fonts. May move the cached lines.
+        pub noinline fn shapeEmphasis(system: *Self, gpa: Allocator, mark: *const emphasis.Mark, font: text.Font, px: f32) Error!emphasis.Shaped {
+            if (mark.len == 0) return .{};
+            const half = px / 2;
+            const key: EmphasisKey = .{ .font = font, .size = system.keySize(half), .mark = mark.* };
+            if (system.emphases.get(key)) |shaped| return shaped;
+            try system.emphases.ensureUnusedCapacity(gpa, 1);
+            const drawn = try system.shapeString(gpa, mark.slice(), font, half, .left_to_right);
+            const glyphs = try gpa.dupe(text.ShapedGlyph, drawn.glyphs);
+            errdefer gpa.free(glyphs);
+            const cached = system.lines.at(try system.line(gpa, .none, mark.slice(), font, half, null, .{ .direction = .left_to_right }));
+            const ascent = cached.rowBaseline(0);
+            const shaped: emphasis.Shaped = .{
+                .glyphs = glyphs,
+                .size = key.size,
+                .width = drawn.width,
+                .ascent = ascent,
+                .descent = cached.whole.h - ascent,
+            };
+            system.emphases.putAssumeCapacity(key, shaped);
+            return shaped;
+        }
+
         /// The ellipsis that `shapeEllipsis` gave `cached`, or the string that
         /// `shapeOverflow` did, or a mark of no glyph for a line it gave none.
         fn ellipsisOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
@@ -829,7 +864,9 @@ pub fn System(comptime Stack: type) type {
             }
             system.ellipses.clearRetainingCapacity();
             system.hyphens.clearRetainingCapacity();
+            for (system.emphases.values()) |mark| gpa.free(mark.glyphs);
             system.strings.clearRetainingCapacity();
+            system.emphases.clearRetainingCapacity();
         }
 
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, and

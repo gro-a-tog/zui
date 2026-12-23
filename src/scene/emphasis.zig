@@ -1,0 +1,402 @@
+//! Paints the emphasis marks of css-text-decor-4 §3, each centered over the
+//! character it is for. `text/emphasis.zig` says which characters take one and
+//! makes room for them on the lines.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const grapheme = @import("../edit/grapheme.zig");
+const geometry = @import("../geometry.zig");
+const Point = geometry.Point;
+const Rect = geometry.Rect;
+const Color = geometry.Color;
+const decoration_inset = @import("decoration_inset.zig");
+const inline_layout = @import("../layout/inline.zig");
+const scene = @import("../scene.zig");
+const Tape = @import("../Tape.zig");
+const text = @import("../text.zig");
+const caret = @import("../text/caret.zig");
+const emphasis = @import("../text/emphasis.zig");
+const Emphasis = emphasis.Emphasis;
+const typographic = @import("../text/typographic.zig");
+const text_shadow = @import("text_shadow.zig");
+const visibility = @import("../visibility.zig");
+
+/// Appends to `segment` the marks of text element `n` of `tape`, after the
+/// glyphs that paint just appended for it, and returns a rectangle that holds
+/// them, or null for none. `p` is the paragraph whose lines the text is on, or
+/// null for a text on rows of its own. Marks in the color of the text join its
+/// records, so that a look that colors one colors the other.
+pub noinline fn paint(
+    target: *scene.Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *scene.Segment,
+    p: ?u32,
+    n: u32,
+) @TypeOf(system.*).Error!?Rect {
+    const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
+    // A hidden text paints in no color, and `unmute` clears its own records.
+    if (run.color.a == 0) {
+        const inherited: visibility.Visibility = if (text_shadow.segmentIndex(target, segment)) |index| target.hiding.inheritedOf(index) else .visible;
+        if (visibility.isHiddenUnder(tape, n, inherited)) return null;
+    }
+    var painter: Painter = .{ .target = target, .gpa = gpa, .records = &segment.records };
+    if (p) |paragraph| {
+        try painter.paintParagraph(system, tape, paragraph, n);
+    } else if (emphasis.of(tape, run.*)) |marks| {
+        try painter.paintRows(system, tape, marks, n);
+    }
+    if (painter.drawn != null) try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
+    return painter.drawn;
+}
+
+const Painter = struct {
+    target: *scene.Scene,
+    gpa: Allocator,
+    records: *std.ArrayList(scene.Record),
+    drawn: ?Rect = null,
+    /// What `begin` set for the text whose marks follow.
+    marks: Emphasis = .{},
+    shaped: emphasis.Shaped = .{},
+    color: Color = .transparent,
+    /// How far below the text's baseline that of its marks stands, in device
+    /// pixels.
+    rise: f32 = 0,
+    /// The letter spacing after each character, in device pixels.
+    letter: f32 = 0,
+
+    /// Shapes the mark of `marks` for the texts that show as `run` does, and
+    /// returns whether it shows anything.
+    fn begin(painter: *Painter, system: anytype, run: Tape.Text, marks: Emphasis, letter_spacing: f32) @TypeOf(system.*).Error!bool {
+        const px = run.size * painter.target.scale;
+        painter.marks = marks;
+        painter.color = marks.color orelse run.color;
+        painter.letter = letter_spacing * painter.target.scale;
+        painter.shaped = try system.shapeEmphasis(painter.gpa, &marks.mark, run.font, px);
+        const metrics = try system.fontMetrics(painter.gpa, run.font, px);
+        painter.rise = switch (marks.position.side) {
+            .over => -@round(metrics.ascent) - painter.shaped.descent,
+            .under => @round(metrics.descent) + painter.shaped.ascent,
+            .auto => unreachable,
+        };
+        return painter.shaped.glyphs.len != 0;
+    }
+
+    /// Has the records of `run` reach to the last mark, where the marks take
+    /// the color of the text.
+    fn end(painter: *const Painter, run: *Tape.Text) void {
+        if (painter.marks.color != null or run.first_record == run.end_record) return;
+        run.end_record = @intCast(painter.records.items.len);
+    }
+
+    fn paintParagraph(painter: *Painter, system: anytype, tape: *Tape, p: u32, n: u32) @TypeOf(system.*).Error!void {
+        const scratch = tape.paragraphScratch().?;
+        const declared = scratch.declared.items[p];
+        const kept = &scratch.kept.items[p];
+        const element = n - declared.node;
+        // The anchor of a paragraph draws nothing.
+        if (element == 1 or !kept.is_shaped or std.math.isNan(kept.limit)) return;
+        const nodes = tape.nodes.slice();
+        const run = &tape.texts.items[nodes.items(.payload)[n]];
+        const scale = painter.target.scale;
+        const box = nodes.items(.rect)[declared.node];
+        const padding = nodes.items(.layout)[declared.node].padding;
+        const at = kept.corner.offset();
+        const left = (box.x + padding.left) * scale + at.x;
+        const top = (box.y + padding.top) * scale;
+        const bytes = kept.shaped.text.items;
+        const glyphs = kept.shaped.glyphs.items;
+        const positions = kept.lines.positions.items;
+        const levels = kept.shaped.levels.items;
+        const units = kept.shaped.units.items;
+        const rows = &system.mark_rows;
+        var u = std.sort.lowerBound(inline_layout.Unit, units, element, orderUnit);
+        while (u < units.len and units[u].element == element) : (u += 1) {
+            const unit = units[u];
+            if (unit.is_atomic) continue;
+            const shown = if (unit.pseudo != .none) typographic.runOf(tape, declared, scratch.firstsOf(declared.node).?, unit) else run.*;
+            const marks = emphasis.of(tape, shown) orelse continue;
+            if (!try painter.begin(system, shown, marks, tape.spacings.?.get(shown.spacing).letter_spacing)) continue;
+            for (kept.lines.lines.items) |line| {
+                const first, const last = decoration_inset.spanOn(kept, unit, line) orelse continue;
+                rows.glyphs.clearRetainingCapacity();
+                rows.levels.clearRetainingCapacity();
+                try rows.glyphs.ensureTotalCapacity(painter.gpa, last - first);
+                try rows.levels.ensureTotalCapacity(painter.gpa, last - first);
+                for (first..last) |g| {
+                    if (kept.lines.isHidden(@intCast(g))) continue;
+                    var placed = glyphs[g];
+                    placed.x = positions[g].x;
+                    rows.glyphs.appendAssumeCapacity(placed);
+                    if (levels.len != 0) rows.levels.appendAssumeCapacity(levels[g]);
+                }
+                const baseline = top + @floor(positions[first].y + at.y + 0.5);
+                try painter.paintRow(system, bytes, glyphs[unit.first..unit.end], unit.text_end, rows.levels.items, .{ .x = left, .y = baseline });
+            }
+        }
+        painter.end(run);
+    }
+
+    fn paintRows(painter: *Painter, system: anytype, tape: *Tape, marks: Emphasis, n: u32) @TypeOf(system.*).Error!void {
+        const nodes = tape.nodes.slice();
+        const run = &tape.texts.items[nodes.items(.payload)[n]];
+        if (run.line.index == text.LineRef.none.index or !try painter.begin(system, run.*, marks, tape.spacings.?.get(run.spacing).letter_spacing)) return;
+        const scale = painter.target.scale;
+        const rect = nodes.items(.rect)[n];
+        const at = tape.cornerOf(n).offset();
+        const rows = &system.mark_rows;
+        for (0..system.lines.at(run.line).rowSlice().len) |i| {
+            const line = system.lines.at(run.line);
+            const row = line.rowSlice()[i];
+            var levels = try rows.place(system, painter.gpa, line, row);
+            // The ellipsis among the glyphs is no character of the text.
+            if (row.keepsEnd() and row.tailStart() > row.headEnd()) {
+                const mark = row.headEnd() - row.first;
+                _ = rows.glyphs.orderedRemove(mark);
+                if (levels.len != 0) {
+                    _ = rows.levels.orderedRemove(mark);
+                    levels = rows.levels.items[0..rows.glyphs.items.len];
+                }
+            }
+            const baseline = rect.y * scale + @floor(line.rowBaseline(i) + at.y + 0.5);
+            try painter.paintRow(system, line.text, line.glyphs, @intCast(line.text.len), levels, .{ .x = rect.x * scale + at.x, .y = baseline });
+        }
+        painter.end(run);
+    }
+
+    /// Draws the marks of the characters of `bytes` whose glyphs
+    /// `mark_rows.glyphs` holds where they stand right of `origin`, which is on
+    /// their baseline, in device pixels. `all` holds every glyph of the text,
+    /// whose last byte is before `text_end`.
+    fn paintRow(
+        painter: *Painter,
+        system: anytype,
+        bytes: []const u8,
+        all: []const text.ShapedGlyph,
+        text_end: u32,
+        levels: []const text.bidi.Level,
+        origin: Point,
+    ) @TypeOf(system.*).Error!void {
+        const rows = &system.mark_rows;
+        if (rows.glyphs.items.len == 0) return;
+        try caret.rowClusters(painter.gpa, rows.glyphs.items, levels, &rows.work);
+        for (rows.work.items) |cluster| {
+            // A mark goes with the whole character, which a font may lack a
+            // part of and another shape as a cluster of its own.
+            if (!grapheme.isBoundary(bytes, cluster.start)) continue;
+            const shown = bytes[cluster.start..clusterEnd(all, cluster.start, text_end)];
+            var count: f32 = 0;
+            var counted = grapheme.iterator(shown);
+            while (counted.next()) |character| count += @floatFromInt(@intFromBool(emphasis.takesRoom(character)));
+            if (count == 0) continue;
+            // The characters of a ligature share its width, and none of them is
+            // in the middle of the letter spacing right of it.
+            const share = (cluster.right - cluster.left) / count;
+            const start = if (cluster.level & 1 == 1) cluster.right - share else cluster.left;
+            var center = start + (share - painter.letter) / 2;
+            var characters = grapheme.iterator(shown);
+            while (characters.next()) |character| {
+                if (!emphasis.takesRoom(character)) continue;
+                if (!painter.marks.skip.takes(character)) try painter.paintMark(system, .{ .x = origin.x + center - painter.shaped.width / 2, .y = origin.y + painter.rise });
+                center += if (cluster.level & 1 == 1) -share else share;
+            }
+        }
+    }
+
+    /// Draws one mark whose left end and baseline are at `pen`.
+    fn paintMark(painter: *Painter, system: anytype, pen: Point) @TypeOf(system.*).Error!void {
+        // Not `ensureUnusedCapacity`, which paint calls for every text.
+        try painter.records.ensureTotalCapacity(painter.gpa, painter.records.items.len + painter.shaped.glyphs.len);
+        for (painter.shaped.glyphs) |glyph| {
+            var record = try system.glyphRecord(painter.gpa, painter.shaped.size, glyph, pen.x + glyph.x, pen.y, painter.target.scale, painter.target) orelse continue;
+            record.color = switch (record.kind) {
+                // A glyph in color takes only the alpha.
+                .image => .{ .r = 255, .g = 255, .b = 255, .a = painter.color.a },
+                else => painter.color,
+            };
+            painter.records.appendAssumeCapacity(record);
+            painter.drawn = if (painter.drawn) |inside| hull(inside, record.rect) else record.rect;
+        }
+    }
+};
+
+/// One past the last byte of the shaped cluster that starts at `start`: the
+/// start of the next one in the text among `glyphs`, or `text_end`.
+fn clusterEnd(glyphs: []const text.ShapedGlyph, start: u32, text_end: u32) u32 {
+    var end = text_end;
+    for (glyphs) |glyph| {
+        if (glyph.cluster > start and glyph.cluster < end) end = glyph.cluster;
+    }
+    return end;
+}
+
+/// The smallest rectangle that holds both.
+fn hull(a: Rect, b: Rect) Rect {
+    const x = @min(a.x, b.x);
+    const y = @min(a.y, b.y);
+    return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
+}
+
+fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
+    return std.math.order(element, unit.element);
+}
+
+const testing = std.testing;
+const Harness = @import("../testing/Harness.zig");
+const Record = scene.Record;
+const Ui = @import("../Ui.zig");
+
+/// A column 10 from the corner of a text of its own, "a <=", in a box of class
+/// `link`, and a paragraph below it of class `words`, both in 16 pixels, where
+/// the testing font is 12 high over the baseline and 4 under it, a character and
+/// the one glyph of "<=" are 8 wide, and a mark is half of all that.
+const Page = struct {
+    pub const Props = struct {
+        renders: *u32,
+        hides: bool = false,
+    };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        ui.styleText(.{ .size = 16 });
+        {
+            const link = ui.open(.{ .id = .named("link"), .classes = &.{.named("link")} });
+            defer ui.close(link);
+            if (props.hides) ui.styleVisibility(.hidden);
+            ui.write("a <=", .{});
+        }
+        const words = ui.openParagraph(.{ .id = .named("words"), .classes = &.{.named("words")} }, .{});
+        defer ui.closeParagraph(words);
+        ui.write("bc", .{});
+    }
+};
+
+const Fixture = struct {
+    renders: u32 = 0,
+    harness: Harness,
+
+    fn init(fixture: *Fixture, sheet: []const u8, hides: bool) !*Harness.Driver {
+        fixture.* = .{ .harness = .init(testing.allocator, testing.io, .{}) };
+        errdefer fixture.harness.deinit();
+        return fixture.harness.openWindow(Page, .{ .renders = &fixture.renders, .hides = hides }, .{ .size = .{ .w = 100, .h = 100 }, .sheet = sheet });
+    }
+};
+
+/// Checks that the glyphs `width` wide that `driver` draws have
+/// their middle and their bottom at `places`, and are in `color`.
+fn expectGlyphs(driver: *const Harness.Driver, width: f32, places: []const Point, color: Color) !void {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph or record.rect.w != width) continue;
+        errdefer std.debug.print("glyph {d} is {}\n", .{ count, record.rect });
+        try testing.expect(count < places.len);
+        try testing.expectEqual(places[count], Point{ .x = record.rect.x + record.rect.w / 2, .y = record.rect.y + record.rect.h });
+        try testing.expectEqual(color, record.color);
+        count += 1;
+    }
+    try testing.expectEqual(places.len, count);
+}
+
+test "a mark stands over the middle of each character but a space, and the line grows for it" {
+    var fixture: Fixture = undefined;
+    const driver = try fixture.init(".link, .words { text-emphasis: '*' }", false);
+    defer fixture.harness.deinit();
+    try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 24, .h = 24 }, (try driver.find(.{ .id = .named("link") })).rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 34, .w = 16, .h = 24 }, (try driver.find(.{ .id = .named("words") })).rect);
+    try expectGlyphs(driver, 4, &.{
+        .{ .x = 14, .y = 16 },
+        // The two characters of a ligature share its width.
+        .{ .x = 28, .y = 16 },
+        .{ .x = 32, .y = 16 },
+        .{ .x = 14, .y = 40 },
+        .{ .x = 22, .y = 40 },
+    }, .rgb(0));
+}
+
+test "marks under the text stand below its descent and take no line of their own where the line has room" {
+    var fixture: Fixture = undefined;
+    const driver = try fixture.init(
+        \\.link, .words { text-emphasis: '*' #ff0000; text-emphasis-position: under left }
+        \\.words { line-height: 40px }
+    , false);
+    defer fixture.harness.deinit();
+    // The line of 40 has 12 under the text's 16, which hold the marks' 8.
+    try testing.expectEqual(24, (try driver.find(.{ .id = .named("link") })).rect.h);
+    try testing.expectEqual(40, (try driver.find(.{ .id = .named("words") })).rect.h);
+    try expectGlyphs(driver, 4, &.{
+        .{ .x = 14, .y = 32 },
+        .{ .x = 28, .y = 32 },
+        .{ .x = 32, .y = 32 },
+        .{ .x = 14, .y = 68 },
+        .{ .x = 22, .y = 68 },
+    }, .rgb(0xff0000));
+}
+
+test "a mark stands over the middle of its character and not of the letter spacing after it" {
+    var fixture: Fixture = undefined;
+    const driver = try fixture.init(".words { letter-spacing: 6px; text-emphasis: '*' }", false);
+    defer fixture.harness.deinit();
+    try expectGlyphs(driver, 4, &.{ .{ .x = 14, .y = 32 }, .{ .x = 28, .y = 32 } }, .rgb(0));
+}
+
+test "a background clipped to the text shows in its marks too" {
+    var fixture: Fixture = undefined;
+    const driver = try fixture.init(".words { background: #ff0000; background-clip: text; text-emphasis: '*' #00ff00 }", false);
+    defer fixture.harness.deinit();
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var masks: usize = 0;
+    for (records) |record| masks += @intFromBool(record.kind == .glyph and record.rect.w == 4 and std.meta.eql(record.color, .rgb(0xffffff)));
+    try testing.expectEqual(2, masks);
+}
+
+test "a hover look recolors the marks in the color of the text, and leaves those in a color of their own" {
+    var fixture: Fixture = undefined;
+    const driver = try fixture.init(
+        \\.link { color: #ff0000; text-emphasis: '*' }
+        \\.link:hover { color: #0000ff }
+    , false);
+    defer fixture.harness.deinit();
+    const places = [_]Point{ .{ .x = 14, .y = 16 }, .{ .x = 28, .y = 16 }, .{ .x = 32, .y = 16 } };
+    try expectGlyphs(driver, 4, &places, .rgb(0xff0000));
+    try driver.hover(.{ .id = .named("link") });
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try expectGlyphs(driver, 4, &places, .rgb(0x0000ff));
+
+    var own: Fixture = undefined;
+    const beside = try own.init(
+        \\.link { color: #ff0000; text-emphasis: '*' #00ff00 }
+        \\.link:hover { color: #0000ff }
+    , false);
+    defer own.harness.deinit();
+    try beside.hover(.{ .id = .named("link") });
+    try expectGlyphs(beside, 4, &places, .rgb(0x00ff00));
+}
+
+test "a hidden text shows no mark, though the mark has a color of its own" {
+    var fixture: Fixture = undefined;
+    const driver = try fixture.init(".link { text-emphasis: '*' #00ff00 }", true);
+    defer fixture.harness.deinit();
+    try testing.expectEqual(24, (try driver.find(.{ .id = .named("link") })).rect.h);
+    try expectGlyphs(driver, 4, &.{}, .rgb(0));
+}
+
+test "a line through a text crosses over its marks, whose shadow lies under both" {
+    var fixture: Fixture = undefined;
+    const driver = try fixture.init(".words { text-emphasis: '*'; text-decoration: line-through; text-shadow: 0 1px #00ff00 }", false);
+    defer fixture.harness.deinit();
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The shadows of two glyphs, two marks and the line, then those.
+    const drawn = records[records.len - 10 ..];
+    for (drawn, 0..) |record, i| {
+        try testing.expectEqual(if (i % 5 == 4) Record.Kind.quad else Record.Kind.glyph, record.kind);
+        try testing.expectEqual(([_]f32{ 8, 8, 4, 4, 16 })[i % 5], record.rect.w);
+        try testing.expectEqual(if (i < 5) Color.rgb(0x00ff00) else Color.rgb(0), record.color);
+    }
+}

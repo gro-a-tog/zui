@@ -11,6 +11,7 @@ const Core = @import("../../Window.zig");
 const tree = @import("../tree.zig");
 const text = @import("../../text.zig");
 const fonts = @import("../fonts.zig");
+const Emphasis = @import("Emphasis.zig");
 const Wrapping = @import("Wrapping.zig");
 const text_spacing = style.text_spacing;
 const Spacing = @This();
@@ -38,6 +39,8 @@ text_box_trim: ?text_spacing.TextBox.Trim = null,
 text_box_edge: ?text_spacing.TextBox.Edge = null,
 /// How the texts wrap, or null while the element sets none of it.
 text_wrap: ?*const Wrapping = null,
+/// The emphasis marks of the texts, or null while the element sets none of it.
+emphasis: ?*const Emphasis = null,
 
 /// Each property at its initial value: `normal` spacing, no indent, tabs
 /// of eight spaces, no transform, the family a text has by default, an
@@ -88,6 +91,8 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_language_override = variant.language_override,
         .text_box_trim = .{ .start = whole.text_box.trims_start, .end = whole.text_box.trims_end },
         .text_box_edge = .{ .over = whole.text_box.over, .under = whole.text_box.under },
+        // `Styles.attachSpacing` sets any other.
+        .emphasis = &Emphasis.initial,
     };
 }
 
@@ -120,6 +125,8 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         // own.
         .hyphenation = inherited.hyphenation,
         .text_box = spacing.textBoxOver(inherited.text_box),
+        // `Styles.spacingOf` puts the group's over it.
+        .emphasis = inherited.emphasis,
         .overflow_strings = if (spacing.text_wrap) |group| group.text_overflow_strings else null,
     };
 }

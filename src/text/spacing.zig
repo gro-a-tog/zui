@@ -45,6 +45,8 @@ pub const Device = struct {
     /// The strings of `text-overflow`, of which a row shows the one at its
     /// end, or null where it shows none.
     overflow: ?*const wrapping.text_overflow.Sides = null,
+    /// The emphasis marks that make the rows taller, or null for none.
+    emphasis: ?*const style.Emphasis = null,
 
     /// What `spacing` gives a text at `scale` device pixels to the logical
     /// pixel.
@@ -62,6 +64,7 @@ pub const Device = struct {
             .hyphen = spacing.wrapping.hyphens.showsHyphen(),
             .hyphenation = hyphenationOf(spacing),
             .overflow = if (spacing.wrapping.overflow == .strings) spacing.overflow_strings else null,
+            .emphasis = spacing.emphasis,
         };
     }
 
@@ -88,6 +91,10 @@ pub const Device = struct {
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
         if (!device.hyphenation.isNone()) hasher.update(std.mem.asBytes(&device.hyphenation));
         if (device.overflow) |sides| hasher.update(std.mem.asBytes(sides));
+        if (device.emphasis) |emphasis| {
+            hasher.update(std.mem.asBytes(&emphasis.mark));
+            hasher.update(std.mem.asBytes(&emphasis.position.side));
+        }
         return hasher.final();
     }
 

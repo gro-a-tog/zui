@@ -22,6 +22,7 @@ const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
 const LineCache = @import("LineCache.zig");
+const emphasis = @import("emphasis.zig");
 const spacing = @import("spacing.zig");
 const text_system = @import("system.zig");
 const transform = @import("transform.zig");
@@ -337,6 +338,34 @@ pub const SelectionRows = struct {
         return list.len - 1;
     }
 
+    /// Fills `rows.glyphs` with the glyphs that `row` of `line` shows, where
+    /// they stand on screen from the left of the text's box in device pixels, and
+    /// returns the level of each, or nothing where the line has no levels. The
+    /// ellipsis of a row that keeps its end is one of them, as `elidedGlyphs`
+    /// says.
+    pub fn place(rows: *SelectionRows, system: anytype, gpa: Allocator, line: *const LineCache.Line, row: wrap.Row) Allocator.Error![]const bidi.Level {
+        if (row.keepsEnd()) return elidedGlyphs(gpa, line, row, rows);
+        const shaped = line.glyphs[row.first..row.end];
+        try rows.glyphs.resize(gpa, shaped.len);
+        @memcpy(rows.glyphs.items, shaped);
+        if (line.levels.len == 0) {
+            for (rows.glyphs.items) |*glyph| glyph.x -= row.x;
+            return &.{};
+        }
+        try rows.levels.resize(gpa, shaped.len);
+        try rows.xs.resize(gpa, shaped.len);
+        try rows.advances.resize(gpa, shaped.len);
+        const mark_width = if (row.ellipsis != .none)
+            (if (system.ellipses.getPtr(.{ .font = line.key.font, .size = line.key.size })) |mark| mark.width else 0)
+        else if (row.hyphen)
+            line.hyphen_width
+        else
+            0;
+        line.placeRow(row, mark_width, rows.levels.items, rows.xs.items, rows.advances.items);
+        for (rows.glyphs.items, rows.xs.items) |*glyph, x| glyph.x = x;
+        return rows.levels.items;
+    }
+
     /// Adds a row that shows the glyphs of `rows.glyphs`, which stand where
     /// they do on screen in device pixels, `left` right of the box's
     /// corner. Its bytes end where the next row added starts.
@@ -387,33 +416,7 @@ pub fn selectionRows(
     }
     const cut_rows = line.rowSlice();
     for (cut_rows, 0..) |row, i| {
-        if (row.keepsEnd()) {
-            const levels = try elidedGlyphs(gpa, line, row, out);
-            const top = line.rowTop(i);
-            const bottom = if (i + 1 < cut_rows.len) line.rowTop(i + 1) else @max(top + line.line_height, line.wrapped.h);
-            try out.append(gpa, levels, 0, top, bottom, scale);
-            continue;
-        }
-        const shaped = line.glyphs[row.first..row.end];
-        try out.glyphs.resize(gpa, shaped.len);
-        @memcpy(out.glyphs.items, shaped);
-        var levels: []const bidi.Level = &.{};
-        if (line.levels.len != 0) {
-            try out.levels.resize(gpa, shaped.len);
-            try out.xs.resize(gpa, shaped.len);
-            try out.advances.resize(gpa, shaped.len);
-            const mark_width = if (row.ellipsis != .none)
-                (if (system.ellipses.getPtr(.{ .font = line.key.font, .size = line.key.size })) |mark| mark.width else 0)
-            else if (row.hyphen)
-                line.hyphen_width
-            else
-                0;
-            line.placeRow(row, mark_width, out.levels.items, out.xs.items, out.advances.items);
-            for (out.glyphs.items, out.xs.items) |*glyph, x| glyph.x = x;
-            levels = out.levels.items;
-        } else for (out.glyphs.items) |*glyph| {
-            glyph.x -= row.x;
-        }
+        const levels = try out.place(system, gpa, line, row);
         const top = line.rowTop(i);
         const bottom = if (i + 1 < cut_rows.len) line.rowTop(i + 1) else @max(top + line.line_height, line.wrapped.h);
         try out.append(gpa, levels, 0, top, bottom, scale);
@@ -658,6 +661,7 @@ noinline fn findStyled(
                 const side = strings.atEnd(system.lines.at(run.line).isRightToLeft());
                 if (ends_clamp or side.kind != .string) try system.shapeEllipsis(gpa, run.line) else try system.shapeOverflow(gpa, run.line, side);
             } else if (run.overflow != .visible or ends_clamp) try system.shapeEllipsis(gpa, run.line);
+            if (value.emphasis != null) if (emphasis.ofSpacing(value)) |marks| try emphasis.growRows(system, gpa, run.line, marks);
             if (value.wrapping.hyphens.showsHyphen() and (system.lines.at(run.line).breaking.has_patterns or std.mem.find(u8, bytes, wrap.soft_hyphen) != null)) {
                 try system.shapeHyphen(gpa, run.line, value.hyphenation.character);
             }
@@ -1525,6 +1529,7 @@ fn buildParagraph(
     if (tape.spacings != null) {
         if (builder.ends_at_break) shaped.is_phantom = phantom.isPhantom(shaped);
         try shapeMarks(system, gpa, tape, paragraphs, p, scale);
+        if (emphasis.isOn(tape)) try emphasis.makeRoom(system, gpa, tape, paragraphs, p, firsts, scale);
         if (std.mem.findScalar(u8, shaped.text.items, '\t') != null) try gatherTabs(system, gpa, tape, paragraphs, p, scale);
     }
 }

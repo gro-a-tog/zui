@@ -10,6 +10,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Ui = @import("../../Ui.zig");
 const Language = @import("../../text.zig").Language;
+const marksOf = @import("../../text.zig").emphasis.ofSpacing;
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const classes = examples.classes;
@@ -105,6 +106,71 @@ test "a transform follows the case rules of the language of the nearest lang att
     defer window.deinit();
     try testing.expectEqual(style.text_spacing.Language.turkic, spacing(&window, .named("upper")).text_transform.language);
     try testing.expectEqual(style.text_spacing.Language.other, spacing(&window, .named("english")).text_transform.language);
+}
+
+/// The emphasis marks that the element named `id` computed and hands down.
+fn emphasisOf(window: *const TestWindow, id: Tape.Id) style.Emphasis {
+    return if (spacing(window, id).emphasis) |emphasis| emphasis.* else .{};
+}
+
+test "text-emphasis sets the style and the color, resets neither the position nor the skip, and all of them inherit (css-text-decor-4 3)" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
+    } };
+    var window = try examples.open(&root, ".outer { text-emphasis-position: left under; text-emphasis-skip: symbols; text-emphasis: open #ff0000 dot }");
+    defer window.deinit();
+    // A color between the two words of the style is no value.
+    try testing.expectEqual(style.Emphasis{
+        .position = .{ .side = .under, .vertical = .left },
+        .skip = .{ .spaces = false, .punctuation = false, .symbols = true },
+    }, emphasisOf(&window, .named("outer")));
+    const whole = ".outer { text-emphasis-position: left under; text-emphasis-skip: symbols; text-emphasis: #ff0000 open dot }\n";
+    const outer: style.Emphasis = .{
+        .mark = .ofShape(.dot, .open),
+        .color = .rgb(0xff0000),
+        .position = .{ .side = .under, .vertical = .left },
+        .skip = .{ .spaces = false, .punctuation = false, .symbols = true },
+    };
+    var inner = outer;
+    inner.color = null;
+    try window.setSheet(whole ++ ".inner { text-emphasis-color: currentcolor }", null);
+    try window.frame();
+    try testing.expectEqual(outer, emphasisOf(&window, .named("outer")));
+    try testing.expectEqual(inner, emphasisOf(&window, .named("inner")));
+    inner = .{ .position = outer.position, .skip = outer.skip };
+    try window.setSheet(whole ++ ".inner { text-emphasis: none }", null);
+    try window.frame();
+    try testing.expectEqual(inner, emphasisOf(&window, .named("inner")));
+}
+
+test "text-emphasis-position: auto puts the marks under Chinese and over any other language" {
+    const lang: Tape.Attribute.Name = .fromName("lang");
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("zh"), .attributes = &.{.{ .name = lang, .value = "zh" }} }, .text = "a" },
+        .{ .box = .{ .id = .named("ja"), .attributes = &.{.{ .name = lang, .value = "ja" }} }, .text = "a" },
+    } };
+    var window = try examples.open(&root, ".outer { text-emphasis: dot; text-emphasis-position: auto }");
+    defer window.deinit();
+    try testing.expectEqual(.under, marksOf(spacing(&window, .named("zh"))).?.position.side);
+    try testing.expectEqual(.over, marksOf(spacing(&window, .named("ja"))).?.position.side);
+}
+
+test "text-emphasis-style takes a shape, a fill or both, or the first character of a string (css-text-decor-4 3.1)" {
+    const root: Element = .{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) }, .text = "a" };
+    var window = try examples.open(&root, ".p { text-emphasis-style: none }");
+    defer window.deinit();
+    const Mark = @FieldType(style.Emphasis, "mark");
+    for ([_]struct { []const u8, Mark }{
+        .{ ".p { text-emphasis-style: filled }", .ofShape(.circle, .filled) },
+        .{ ".p { text-emphasis-style: sesame }", .ofShape(.sesame, .filled) },
+        .{ ".p { text-emphasis-style: double-circle open }", .ofShape(.double_circle, .open) },
+        .{ ".p { text-emphasis-style: 'xy' }", .of("x") },
+        .{ ".p { text-emphasis-style: 'x'; text-emphasis-style: 'y' open; text-emphasis-style: open filled }", .of("x") },
+    }) |case| {
+        try window.setSheet(case[0], null);
+        try window.frame();
+        try testing.expectEqual(case[1], emphasisOf(&window, .named("p")).mark);
+    }
 }
 
 test "the lang of an element gives the texts inside it their language, and a lang inside goes over it" {

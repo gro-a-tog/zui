@@ -23,6 +23,8 @@ const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
+const emphasis = @import("scene/emphasis.zig");
+const marks = @import("text/emphasis.zig");
 const text_element = @import("text/element.zig");
 const video = @import("video.zig");
 const visibility = @import("visibility.zig");
@@ -1734,9 +1736,9 @@ pub fn paint(
     // The two walks are inlined by force: left to it, LLVM keeps one of them
     // out of line, which costs a frame whose root paints a hundred slots 400
     // instructions.
-    // A tape whose texts cast shadows walks as a decorated one does, whose
-    // walk casts them.
-    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
+    // A tape whose texts cast shadows or have emphasis marks walks as a
+    // decorated one does, whose walk paints them.
+    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null and !marks.isOn(tape)) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
     // The shadows the last paint cast go with its records, which only the
     // walks after the inlined one cast, so that it pays no test for them.
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
@@ -2894,7 +2896,7 @@ fn paintOwn(
                 // paints from that paragraph's lines, where the cursor
                 // starts.
                 if (holder == .paragraph) paragraphs.next = holder.paragraph;
-                const text_rect = if (tape.decorations != null or tape.text_shadows != null)
+                const text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
                     try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
                 else if (in_float)
                     try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -2947,7 +2949,7 @@ inline fn paintLaidText(
     // A run of a paragraph inside a float or an atomic inline paints from
     // that paragraph's lines, where the cursor starts.
     if (holder == .paragraph) paragraphs.next = holder.paragraph;
-    return if (tape.decorations != null or tape.text_shadows != null)
+    return if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
         try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
     else if (in_float)
         try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -3011,10 +3013,10 @@ fn paintTape(
         .ends = nodes.items(.end),
         .kinds = if (decorated) kinds else &.{},
         .len = nodes.len,
-        // Every text of a tape whose texts cast shadows paints as one
-        // inside an element that decorates text does, which casts them, so
+        // Every text of a tape whose texts cast shadows or have emphasis marks
+        // paints as one inside an element that decorates text does, so
         // that a walk of any other tape pays nothing at its texts.
-        .lines = if (decorated) @intFromBool(tape.text_shadows != null) else 0,
+        .lines = if (decorated) @intFromBool(tape.text_shadows != null or marks.isOn(tape)) else 0,
     };
     if (hiding) {
         runs.hidden = tape.layout_scratch.?.block.hidden.items;
@@ -3234,7 +3236,7 @@ noinline fn paintDecorated(
         },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
-            const text_rect = if (tape.decorations != null or tape.text_shadows != null) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+            const text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape)) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -3631,7 +3633,7 @@ fn appendBorderMask(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, s
 }
 
 /// Appends the glyphs of the texts of element `n` of `tape` and its
-/// descendants that layout shows, opaque, as the mask that cuts a layer
+/// descendants that layout shows, with their emphasis marks, opaque, as the mask that cuts a layer
 /// clipped to the text: as `paintText` and `paintInlineText` paint them,
 /// but in white, since a text of `color: transparent` shows its layer all
 /// the same. The texts keep the records their own paint gives them.
@@ -3666,6 +3668,7 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
             .none => own.declared.len,
         };
         _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
+        if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
     }
     const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {
@@ -4417,10 +4420,11 @@ noinline fn paintLinedRun(
 /// Paints text element `n` of `tape` with the lines that the elements
 /// around it draw: their underlines and overlines, then its glyphs, as
 /// `paintInlineText` paints them with `paragraphs` and `paintText` without,
-/// then their lines through, as `text_decoration.paintAround` says, with
-/// the shadows of the glyphs and the lines under all of them, as
-/// `text_shadow.cast` says. Returns a rectangle that holds them all. Out of line, as `paintText` is, so that a text with no decoration
-/// around it pays one test for it.
+/// and its emphasis marks, then their lines through, as
+/// `text_decoration.paintAround` says, with the shadows of the glyphs, the
+/// marks and the lines under all of them, as `text_shadow.cast` says. Returns a
+/// rectangle that holds them all. Out of line, as `paintText` is, so that a
+/// text with no decoration around it pays one test for it.
 noinline fn paintLinedText(
     scene: *Scene,
     gpa: Allocator,
@@ -4435,6 +4439,11 @@ noinline fn paintLinedText(
     const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .under);
     var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+    // The marks paint with the glyphs, before the lines through them.
+    if (marks.isOn(tape)) {
+        const p = if (paragraphs) |cursor| cursor.find(n) else null;
+        if (try emphasis.paint(scene, gpa, system, tape, segment, p, element)) |rect| drawn = hull(drawn, rect);
+    }
     const over = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over);
     // The shadows go under all of it, the lines among what they copy.
     if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element, lines)) |shadows| {

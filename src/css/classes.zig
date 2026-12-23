@@ -27,6 +27,7 @@ const scrolling = @import("../scroll.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const fonts = @import("fonts.zig");
 const Index = @import("match/Index.zig");
+const EmphasisTint = @import("cascade/Emphasis.zig").Tint;
 const text_wrap = style.text_wrap;
 const Color = geometry.Color;
 const Token = tokenizer.Token;
@@ -619,6 +620,10 @@ pub const Longhands = struct {
     text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
     line_clamp: ?text_wrap.Clamp = null,
     white_space_trim: ?text.white_space_trim.Trim = null,
+    text_emphasis_style: ?text.emphasis.Mark = null,
+    text_emphasis_color: ?EmphasisTint = null,
+    text_emphasis_position: ?text.emphasis.Position = null,
+    text_emphasis_skip: ?text.emphasis.Skip = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
     /// No field of the box holds them, so the cascade composes them into
@@ -674,13 +679,14 @@ pub const Longhands = struct {
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
     pub const of_spacing = [_]Name{
-        .letter_spacing,    .word_spacing,            .text_indent,             .tab_size,              .text_transform,
-        .font_family,       .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
-        .font_variant_caps, .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
-        .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
-        .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,     .font_language_override,  .white_space_trim,        .text_overflow_strings,
+        .letter_spacing,      .word_spacing,            .text_indent,             .tab_size,              .text_transform,
+        .font_family,         .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
+        .font_variant_caps,   .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
+        .font_synthesis,      .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
+        .text_wrap_style,     .overflow_wrap,           .word_break,              .line_break,            .hyphens,
+        .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
+        .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
+        .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2241,7 +2247,7 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values);
+        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values) orelse applyEmphasis(entry, property, values);
     }
 
     /// Reads `text-shadow`, as css-text-decor-3 §4.1 writes it, into its
@@ -2287,6 +2293,47 @@ const Builder = struct {
         } else {
             setLonghand(entry, .text_overflow, if (left == .ellipsis) .ellipsis_left else .ellipsis_right, at);
         }
+        return true;
+    }
+
+    /// Reads `text-emphasis` and its longhands, `text-emphasis-position` and
+    /// `text-emphasis-skip` (css-text-decor-4 §3) into the longhands. Returns
+    /// null when `property` is none of them, and false when zui cannot read the
+    /// value.
+    fn applyEmphasis(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "text-emphasis")) {
+            var mark: ?text.emphasis.Mark = null;
+            var tint: ?EmphasisTint = null;
+            while (!values.isEnd()) {
+                if (mark == null) if (values.emphasisMark()) |read| {
+                    mark = read;
+                    continue;
+                };
+                if (tint != null) return false;
+                tint = values.emphasisTint() orelse return false;
+            }
+            if (mark == null and tint == null) return false;
+            setLonghand(entry, .text_emphasis_style, mark orelse .none, at);
+            setLonghand(entry, .text_emphasis_color, tint orelse .{}, at);
+            return true;
+        }
+        if (eql(u8, property, "text-emphasis-style")) {
+            const mark = values.emphasisMark() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_emphasis_style, mark, at);
+        } else if (eql(u8, property, "text-emphasis-color")) {
+            const tint = values.emphasisTint() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_emphasis_color, tint, at);
+        } else if (eql(u8, property, "text-emphasis-position")) {
+            const position = values.emphasisPosition() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_emphasis_position, position, at);
+        } else if (eql(u8, property, "text-emphasis-skip")) {
+            setLonghand(entry, .text_emphasis_skip, values.emphasisSkip() orelse return false, at);
+        } else return null;
         return true;
     }
 
@@ -3783,6 +3830,11 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-align-last", &[_]Longhands.Name{.text_align_last} },
     .{ "text-justify", &[_]Longhands.Name{.text_justify} },
     .{ "text-overflow", &[_]Longhands.Name{ .text_overflow, .text_overflow_strings } },
+    .{ "text-emphasis", &[_]Longhands.Name{ .text_emphasis_style, .text_emphasis_color } },
+    .{ "text-emphasis-style", &[_]Longhands.Name{.text_emphasis_style} },
+    .{ "text-emphasis-color", &[_]Longhands.Name{.text_emphasis_color} },
+    .{ "text-emphasis-position", &[_]Longhands.Name{.text_emphasis_position} },
+    .{ "text-emphasis-skip", &[_]Longhands.Name{.text_emphasis_skip} },
     .{ "line-clamp", &[_]Longhands.Name{.line_clamp} },
     .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
@@ -4698,12 +4750,76 @@ const Values = struct {
     fn overflowSide(v: *Values) ?text_wrap.text_overflow.Side {
         const token = v.peek() orelse return null;
         if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "clip", .clip }, .{ "ellipsis", .ellipsis } });
-        v.index += 1;
-        // A string longer than the room is longer than a side keeps.
         var room: [256]u8 = undefined;
-        var decoded: std.ArrayList(u8) = .initBuffer(&room);
+        return .of(v.stringOf(token, &room));
+    }
+
+    /// The characters of the string `token`, the next one, which it passes over,
+    /// written into `room`: as many as it has room for.
+    fn stringOf(v: *Values, token: Token, room: []u8) []const u8 {
+        v.index += 1;
+        var decoded: std.ArrayList(u8) = .initBuffer(room);
         Index.decodeValue(.failing, &decoded, v.textOf(token)) catch {};
-        return .of(decoded.items);
+        return decoded.items;
+    }
+
+    /// A value of `text-emphasis-style`: `none`, a string, or a shape, a fill or
+    /// both (css-text-decor-4 §3.1). A fill alone fills a circle, as the shape is
+    /// in a horizontal line.
+    fn emphasisMark(v: *Values) ?text.emphasis.Mark {
+        const Mark = text.emphasis.Mark;
+        const fills = [_]struct { []const u8, Mark.Fill }{ .{ "filled", .filled }, .{ "open", .open } };
+        const token = v.peek() orelse return null;
+        if (token.tag == .string) {
+            var room: [256]u8 = undefined;
+            return .of(v.stringOf(token, &room));
+        }
+        if (v.maybeKeyword(Mark, &.{.{ "none", .none }})) |none| return none;
+        var fill = v.maybeKeyword(Mark.Fill, &fills);
+        const shape = v.maybeKeyword(Mark.Shape, &.{
+            .{ "dot", .dot },           .{ "circle", .circle }, .{ "double-circle", .double_circle },
+            .{ "triangle", .triangle }, .{ "sesame", .sesame },
+        });
+        if (fill == null) fill = v.maybeKeyword(Mark.Fill, &fills);
+        if (fill == null and shape == null) return null;
+        return .ofShape(shape orelse .circle, fill orelse .filled);
+    }
+
+    fn emphasisTint(v: *Values) ?EmphasisTint {
+        if (v.maybeKeyword(EmphasisTint, &.{.{ "currentcolor", .{} }})) |current| return current;
+        return .{ .color = v.color() orelse return null };
+    }
+
+    /// A value of `text-emphasis-position`: `auto`, or `over` or `under` with
+    /// `right` or `left`, or `right` when it is left out (§3.4).
+    fn emphasisPosition(v: *Values) ?text.emphasis.Position {
+        const Position = text.emphasis.Position;
+        const Vertical = @FieldType(Position, "vertical");
+        const sides = [_]struct { []const u8, text.emphasis.Side }{ .{ "over", .over }, .{ "under", .under } };
+        const verticals = [_]struct { []const u8, Vertical }{ .{ "right", .right }, .{ "left", .left } };
+        if (v.isKeyword("auto")) return .{ .side = .auto };
+        const before = v.maybeKeyword(Vertical, &verticals);
+        const side = v.maybeKeyword(text.emphasis.Side, &sides) orelse return null;
+        return .{ .side = side, .vertical = before orelse v.maybeKeyword(Vertical, &verticals) orelse .right };
+    }
+
+    /// A value of `text-emphasis-skip`: one or more of its keywords, each once
+    /// (§3.5).
+    fn emphasisSkip(v: *Values) ?text.emphasis.Skip {
+        const Field = std.meta.FieldEnum(text.emphasis.Skip);
+        var skip: text.emphasis.Skip = .{ .spaces = false, .punctuation = false };
+        while (!v.isEnd()) {
+            const field = v.maybeKeyword(Field, &.{
+                .{ "spaces", .spaces }, .{ "punctuation", .punctuation }, .{ "symbols", .symbols }, .{ "narrow", .narrow },
+            }) orelse return null;
+            switch (field) {
+                inline else => |tag| {
+                    if (@field(skip, @tagName(tag))) return null;
+                    @field(skip, @tagName(tag)) = true;
+                },
+            }
+        }
+        return if (std.meta.eql(skip, .{ .spaces = false, .punctuation = false })) null else skip;
     }
 
     /// A value of `scrollbar-color`: `auto`, which leaves both colors to

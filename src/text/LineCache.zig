@@ -329,6 +329,21 @@ pub const Line = struct {
         line.recut(limit, rule);
     }
 
+    /// Has each row reach at least `above` its baseline and `below` it, in
+    /// device pixels, and cuts the line again where that makes the rows taller.
+    pub fn reach(line: *Line, above: f32, below: f32) void {
+        if (line.tall) |tall| {
+            const half = tall.gap / 2;
+            tall.ascent = @max(tall.ascent, above - half);
+            tall.descent = @max(tall.descent, below - half);
+        }
+        const under = @max(line.line_height - line.baseline, below);
+        line.baseline = @max(line.baseline, above);
+        line.line_height = line.baseline + under;
+        line.recut(std.math.inf(f32), .{});
+        line.whole = line.wrapped;
+    }
+
     /// The rows of a line whose rows may end in its hyphen, cut for
     /// `limit` and ended in the hyphen where a soft hyphen or a break by
     /// the patterns ends them. Out of line, as few lines show a hyphen,
