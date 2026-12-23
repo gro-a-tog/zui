@@ -131,6 +131,9 @@ pub const Plan = struct {
             if (page.has_namespaces) try namespaces.declare(arena, document, node, box);
             display.* = guess(document, node);
         }
+        if (page.language) |language| if (document.attribute(0, "lang") == null) {
+            boxes[0].attributes = try std.mem.concat(arena, style.Attribute, &.{ boxes[0].attributes, &.{.{ .name = .fromName("lang"), .value = language }} });
+        };
         // CSS gives the root the viewport's width less its margins (CSS 2.2
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.

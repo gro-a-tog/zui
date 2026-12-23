@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const zui = @import("zui");
 const encoding = @import("encoding.zig");
+const eqlKeyword = zui.css.tokenizer.eqlKeyword;
 const Document = @import("Document.zig");
 const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
@@ -38,6 +39,9 @@ closed: u32,
 /// Whether the page's elements declare their namespaces: a sheet of it
 /// names one, or an element of it is in another than HTML's.
 has_namespaces: bool,
+/// The language of a root that declares none: the one a `meta` names, or
+/// else the one the page is served with (HTML §3.2.6.2).
+language: ?[]const u8,
 
 pub const Relation = enum { match, mismatch };
 
@@ -128,6 +132,7 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
         .fonts = loader.fonts.items,
         .closed = loader.closed,
         .has_namespaces = loader.has_namespaces or !read.isAllHtml(),
+        .language = loader.language orelse try loader.servedLanguage(),
     };
 }
 
@@ -155,6 +160,8 @@ const Loader = struct {
     fonts: std.ArrayList([]const u8) = .empty,
     closed: u32 = 0,
     has_namespaces: bool = false,
+    /// The language that a `meta` of the page names.
+    language: ?[]const u8 = null,
     /// Whether the page declares a shadow tree, whose sheets then hold for
     /// it alone.
     has_shadows: bool = false,
@@ -354,6 +361,9 @@ const Loader = struct {
         if (blocking_elements.get(name)) |what| return loader.block(.element, what);
         if (std.mem.eql(u8, name, "script")) return loader.block(.script, "script");
         if (std.mem.eql(u8, name, "meta")) {
+            if (document.attribute(node, "http-equiv")) |pragma| if (std.ascii.eqlIgnoreCase(pragma, "content-language")) {
+                if (languageOf(document.attribute(node, "content") orelse "")) |language| loader.language = language;
+            };
             const meta_name = document.attribute(node, "name") orelse return;
             if (!std.ascii.eqlIgnoreCase(meta_name, "fuzzy")) return;
             var fuzzy = Fuzzy.parse(document.attribute(node, "content") orelse "") catch return;
@@ -382,7 +392,7 @@ const Loader = struct {
             const media = document.attribute(node, "media");
             try loader.openMedia(media);
             switch (try loader.resolve(dir, href)) {
-                .path => |path| try loader.appendFile(path, 0),
+                .path => |path| try loader.appendFile(path, encoding.Encoding.of(document.attribute(node, "charset") orelse ""), 0),
                 .kept => try loader.appendData(href, 0),
                 .missing, .remote => |what| loader.block(.resource, what),
             }
@@ -414,7 +424,8 @@ const Loader = struct {
     }
 
     /// Appends the sheet at `path` of the root, with its imports in it.
-    fn appendFile(loader: *Loader, path: []const u8, depth: u32) InitError!void {
+    /// `environment` is the encoding that the link to it names, if any.
+    fn appendFile(loader: *Loader, path: []const u8, environment: ?encoding.Encoding, depth: u32) InitError!void {
         const bytes = loader.root.readFileAlloc(loader.io, path, loader.arena, .limited(zui.css.imports.max_bytes)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
@@ -422,7 +433,7 @@ const Loader = struct {
         };
         const served = try loader.servedAs(path);
         if (!isCssType(served.type)) return;
-        const found = encoding.sniff(bytes, served.charset, .utf_8);
+        const found = encoding.sniff(bytes, served.charset, environment orelse .utf_8);
         try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", try encoding.decode(loader.arena, bytes, found), depth);
     }
 
@@ -446,29 +457,49 @@ const Loader = struct {
     }
 
     /// The media type and the `charset` that a server of the tests gives the
-    /// file at `path`: those of the `Content-Type` in the file beside it
-    /// whose name ends in `.headers`, or the type its extension says.
+    /// file at `path`: those of its `Content-Type`, or the type its
+    /// extension says.
     fn servedAs(loader: *Loader, path: []const u8) InitError!struct { type: []const u8, charset: ?[]const u8 = null } {
-        const by_name = if (std.mem.endsWith(u8, path, ".txt")) "text/plain" else "text/css";
+        const value = try loader.header(path, "content-type") orelse
+            return .{ .type = if (std.mem.endsWith(u8, path, ".txt")) "text/plain" else "text/css" };
+        var parts = std.mem.splitScalar(u8, value, ';');
+        const kind = std.mem.trim(u8, parts.first(), " \t");
+        while (parts.next()) |part| {
+            const key, const label = std.mem.cutScalar(u8, part, '=') orelse continue;
+            if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, key, " \t"), "charset")) return .{ .type = kind, .charset = std.mem.trim(u8, label, " \t\"") };
+        }
+        return .{ .type = kind };
+    }
+
+    /// The language that a server of the tests gives the page, or null.
+    fn servedLanguage(loader: *Loader) InitError!?[]const u8 {
+        return languageOf(try loader.header(loader.path, "content-language") orelse return null);
+    }
+
+    /// The value of the header `name` that a server of the tests gives the
+    /// file at `path`, from the file beside it whose name ends in
+    /// `.headers`, or null when that names none.
+    fn header(loader: *Loader, path: []const u8, name: []const u8) InitError!?[]const u8 {
         const headers = try std.mem.concat(loader.arena, u8, &.{ path, ".headers" });
         const text = loader.root.readFileAlloc(loader.io, headers, loader.arena, .limited(1 << 16)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
-            else => return .{ .type = by_name },
+            else => return null,
         };
         var lines = std.mem.tokenizeAny(u8, text, "\r\n");
         while (lines.next()) |line| {
-            const name, const value = std.mem.cutScalar(u8, line, ':') orelse continue;
-            if (!std.ascii.eqlIgnoreCase(name, "content-type")) continue;
-            var parts = std.mem.splitScalar(u8, value, ';');
-            const kind = std.mem.trim(u8, parts.first(), " \t");
-            while (parts.next()) |part| {
-                const key, const label = std.mem.cutScalar(u8, part, '=') orelse continue;
-                if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, key, " \t"), "charset")) return .{ .type = kind, .charset = std.mem.trim(u8, label, " \t\"") };
-            }
-            return .{ .type = kind };
+            const its_name, const value = std.mem.cutScalar(u8, line, ':') orelse continue;
+            if (std.ascii.eqlIgnoreCase(its_name, name)) return std.mem.trim(u8, value, " \t");
         }
-        return .{ .type = by_name };
+        return null;
+    }
+
+    /// The one language that `value`, a `Content-Language`, names, or null
+    /// when it names none or several (HTML §4.2.5.3).
+    fn languageOf(value: []const u8) ?[]const u8 {
+        if (std.mem.findScalar(u8, value, ',') != null) return null;
+        var names = std.mem.tokenizeAny(u8, value, " \t\n\r\x0c");
+        return names.next();
     }
 
     /// Appends `text`, a sheet whose urls are relative to `dir`, with each
@@ -496,7 +527,7 @@ const Loader = struct {
                 if (has_namespace or depth == zui.css.imports.max_depth) continue;
                 for (import.openingParts()) |part| try loader.css.appendSlice(loader.arena, part);
                 switch (try loader.resolve(dir, import.url)) {
-                    .path => |path| try loader.appendFile(path, depth + 1),
+                    .path => |path| try loader.appendFile(path, null, depth + 1),
                     .kept => try loader.appendData(import.url, depth + 1),
                     .missing, .remote => |what| loader.block(.resource, what),
                 }
@@ -535,7 +566,7 @@ const Loader = struct {
             switch (token.tag) {
                 .function => {
                     const name = token.loc.slice(source);
-                    pending_function = std.ascii.eqlIgnoreCase(name, "url(") or std.ascii.eqlIgnoreCase(name, "src(");
+                    pending_function = eqlKeyword(name, "url(") or eqlKeyword(name, "src(");
                 },
                 .whitespace => {},
                 else => pending_function = false,

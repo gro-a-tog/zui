@@ -226,3 +226,37 @@ test "a sheet comes from a data url, and a style attribute drops a declaration w
     }
     try testing.expectEqual(null, std.mem.find(u8, page.sheet, "b{}"));
 }
+
+test "a page takes the language of its meta, or else of its header, and the charset of a link decodes its sheet" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "a");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/wide.css", .data = "p\x00{\x00}\x00" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/green.png", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/fr.html.headers", .data = "Content-Type: text/html\r\nContent-Language: fr\r\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/both.html.headers", .data = "content-language: fr, en" });
+    for ([_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "a/fr.html", "", "fr" },
+        .{ "a/fr.html", "<meta http-equiv=Content-Language content=' ja '>", "ja" },
+        .{ "a/fr.html", "<meta http-equiv=content-language content='ja, ko'>", "fr" },
+        .{ "a/both.html", "", null },
+        .{ "a/none.html", "", null },
+    }) |case| {
+        const path, const meta, const language = case;
+        errdefer std.debug.print("{s} {s}\n", .{ path, meta });
+        const source = try std.mem.concat(gpa, u8, &.{
+            "<!DOCTYPE html>",                                      meta,
+            "<link rel=stylesheet charset=utf-16le href=wide.css>", "<style>p { background: U\\r\\4c (\"green.png\") }</style><p>",
+        });
+        defer gpa.free(source);
+        const document = try html.parse(gpa, source);
+        var page: Page = try .init(gpa, testing.io, tmp.dir, path, document);
+        defer page.deinit();
+        try testing.expect(page.blocker == null);
+        try testing.expectEqualDeep(language, page.language);
+        try testing.expect(std.mem.find(u8, page.sheet, "p{}") != null);
+        // The name of a function may hold escapes, and its url is read.
+        try testing.expect(std.mem.find(u8, page.sheet, "\"a/green.png\"") != null);
+    }
+}
