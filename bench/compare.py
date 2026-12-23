@@ -214,6 +214,11 @@ def make(sha, short, patch, video):
     subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, check=True)
     if archive.wait() != 0:
         raise SystemExit(f"compare.py: git archive {sha} failed")
+    # What the checkout has fetched is not fetched again, and a package that
+    # only this machine has is found.
+    packages = os.path.join(ROOT, "zig-pkg")
+    os.makedirs(packages, exist_ok=True)
+    os.symlink(packages, os.path.join(tree, "zig-pkg"))
     # The tree lies inside the checkout, and git apply run inside a
     # repository skips, without a word, each path outside the directory it
     # runs in. With the repository out of its reach it patches the tree.
