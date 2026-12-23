@@ -394,8 +394,7 @@ pub const Unit = struct {
     pseudo: Pseudo = .none,
     /// The width of an outside marker (css-lists-3 §3.4), an atomic inline
     /// whose glyph has no advance, so that it takes no room on its line,
-    /// and which stands that far before the start of the line. 0 for any
-    /// other unit.
+    /// and which `Kept.hangMarker` places. 0 for any other unit.
     hang: f32 = 0,
 
     pub const Pseudo = enum(u8) { none, first_line, first_letter };
@@ -1564,10 +1563,10 @@ pub const Lines = struct {
             if (first >= end) continue;
             if (unit.is_atomic) {
                 const g = first;
-                const x = glyphs[g].x - line.x + line.offset + added - unit.hang;
+                const x = glyphs[g].x - line.x + line.offset + added;
                 const top = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
                 positions[g] = .{ .x = x, .y = top };
-                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = glyphs[g].advance + unit.hang, .h = unit.height });
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = glyphs[g].advance, .h = unit.height });
                 if (content.isSeparator(g)) added += line.stretch;
                 continue;
             }
@@ -1683,12 +1682,9 @@ pub const Lines = struct {
             const end = @min(unit.end, line.end);
             if (first >= end) continue;
             if (unit.is_atomic) {
-                // An outside marker hangs before the line's start, which is
-                // on its right where the paragraph reads right to left.
-                if (unit.hang != 0 and !content.isRightToLeft(line.first)) positions[first].x -= unit.hang;
                 const y = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
                 positions[first].y = y;
-                cover(&lines.unit_rects.items[unit_index], .{ .x = positions[first].x, .y = y, .w = content.glyphs[first].advance + unit.hang, .h = unit.height });
+                cover(&lines.unit_rects.items[unit_index], .{ .x = positions[first].x, .y = y, .w = content.glyphs[first].advance, .h = unit.height });
                 continue;
             }
             const y = baseline + lines.shiftOf(unit.box);
@@ -3099,6 +3095,34 @@ pub const Kept = struct {
             const rect = kept.float_rects.items[e - 1];
             kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
         }
+    }
+
+    /// Stands the outside marker of the paragraph, if it has one, before the
+    /// room of the first line, which `text-align` and `text-indent` move the
+    /// text of alone. A paragraph that reads right to left has it on its right.
+    pub noinline fn hangMarker(kept: *Kept, limit: f32) void {
+        const lines = &kept.lines;
+        if (lines.lines.items.len == 0) return;
+        const line = lines.lines.items[0];
+        for (kept.shaped.units.items, lines.unit_rects.items) |unit, *rect| {
+            if (unit.hang == 0) {
+                if (unit.end == 0) continue;
+                return;
+            }
+            const areas = if (lines.float_sizes.items.len != 0) lines.areas.items else lines.around.items;
+            const band = float.room(areas, line.top, line.top + line.height, 0, if (std.math.isInf(limit)) lines.size.w else limit);
+            rect.x = if (kept.shaped.base_level & 1 == 1) band.right else band.left - unit.hang;
+            rect.w = unit.hang;
+            return;
+        }
+    }
+
+    /// The width in device pixels that the lines are cut at in a content
+    /// box `width` logical pixels wide.
+    pub fn takeWidth(kept: *Kept, width: f32, scale: f32) f32 {
+        const limit = (if (width == kept.flow_width.snapped) kept.flow_width.exact else width) * scale;
+        kept.lines.overhang = @max(limit - width * scale, 0);
+        return limit;
     }
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {

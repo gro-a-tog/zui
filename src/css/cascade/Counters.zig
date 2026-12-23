@@ -644,17 +644,14 @@ pub const MarkerStyle = struct {
 };
 
 /// The `list-style-type`, `list-style-position` and `list-style-image` of
-/// the marker of the list item `item`, whose own rules that apply are
-/// `own`: those of its own rules, or of the rules of the nearest element
-/// around it that sets them, starting with its list item, since each
-/// inherits.
-pub fn markerOf(counters: *const Counters, styles: *const Styles, core: *const Core, item: tree.Element, own: []const u32) MarkerStyle {
+/// the list item `item`: those of its rules, or of the rules of the nearest
+/// element around it that sets them, since each inherits.
+pub fn markerOf(counters: *const Counters, styles: *const Styles, core: *const Core, item: tree.Element) MarkerStyle {
     var style: MarkerStyle = .{};
     const rules = &styles.rules;
-    const first = counters.winnersOf(rules, own, &.{ .core = core, .element = item });
-    var marker = first.marker;
-    var position = first.position;
-    var image = first.image;
+    var marker: ?lists.Marker = null;
+    var position: ?lists.Position = null;
+    var image: ?lists.Image = null;
     var at: ?tree.Element = item;
     while (at) |element| : (at = tree.parent(core, element)) {
         if (marker != null and position != null and image != null) break;

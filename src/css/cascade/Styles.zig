@@ -2238,11 +2238,12 @@ fn styleGenerated(
 noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared);
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
     const item: tree.Element = .{ .view = element.view, .node = parent };
-    const marker = styles.counters.markerOf(styles, core, item, slot.applicable.items);
+    const marker = styles.counters.markerOf(styles, core, item);
     if (made.content == .normal) {
-        if (marker.marker == .style and marker.marker.style == .none) return made;
+        if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
         made.use = .{ .marker = marker.marker };
     }
     slot.styled.computed.display = switch (marker.position) {

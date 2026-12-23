@@ -283,3 +283,60 @@ fn expectTrimmed(comptime items: []const Item, comptime sheet: []const u8, shown
     defer window.deinit();
     try testing.expectEqualStrings(shown, keptOf(&window).shaped.text.items);
 }
+
+/// A list item that holds one text, and whose display is the sheet's.
+fn ListItem(comptime words: []const u8) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
+            defer ui.close(outer);
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("item")} }, .{});
+            defer ui.closeParagraph(p);
+            ui.write(words, .{});
+        }
+    };
+}
+
+test "an outside marker hangs before the content box, wherever text-align and text-indent put the text (css-lists-3 §3.4)" {
+    // The marker follows the anchor of the paragraph, and its text is 24 wide.
+    const marker = 3;
+    const sheet = ".outer { width: 200px } .item { display: list-item; list-style-type: decimal; font-size: 16px; ";
+    inline for (.{
+        "text-align: right }",
+        "text-indent: 30px }",
+        "text-align: justify; width: 26px; white-space: pre-wrap }",
+    }) |rest| {
+        var window: Window = try .init(testing.allocator, testing.io, ListItem("国国国国"), .{}, .{ .sheet = sheet ++ rest });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(.marker, Tape.generatedOf(window.core.views.items(.tape)[Core.root].nodes.slice(), marker));
+        try testing.expectEqual(-24, rectOf(&window, marker).x);
+        try testing.expectEqual(24, rectOf(&window, marker).w);
+    }
+    var reversed: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = sheet ++ "direction: rtl; text-align: left }" });
+    defer reversed.deinit();
+    try reversed.frame();
+    try testing.expectEqual(200, rectOf(&reversed, marker).x);
+
+    // An item that holds a block is no paragraph, and its marker is its first
+    // child.
+    const Holder = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
+            defer ui.close(outer);
+            const item = ui.open(.{ .classes = comptime &.{.fromName("item")} });
+            defer ui.close(item);
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 } }));
+        }
+    };
+    inline for (.{ .{ "}", -24 }, .{ "direction: rtl }", 200 } }) |case| {
+        var held: Window = try .init(testing.allocator, testing.io, Holder, .{}, .{ .sheet = sheet ++ case[0] });
+        defer held.deinit();
+        try held.frame();
+        try testing.expectEqual(case[1], rectOf(&held, 2).x);
+    }
+}

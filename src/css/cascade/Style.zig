@@ -433,6 +433,18 @@ pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
     return @field(holder, @tagName(name)) != null;
 }
 
+/// This style of a marker with only the properties that apply to one, which
+/// are those of its text (css-lists-3 §3.1.1), and the rest as `base` has
+/// them, copied into `arena`.
+pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style) Allocator.Error!Style {
+    var result = base.*;
+    inline for (.{ "color", "font_size", "font_weight", "line_height", "text_direction", "unicode_bidi", "text_spacing" }) |name| {
+        @field(result, name) = @field(s, name);
+    }
+    try result.set(arena, .text_shadow, s.get(.text_shadow));
+    return result;
+}
+
 /// Gives this style the rare group `name` with the values `group` holds,
 /// written into `arena`, or none when they are zui's defaults.
 pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(name)) Allocator.Error!void {

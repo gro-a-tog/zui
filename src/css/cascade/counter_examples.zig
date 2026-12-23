@@ -274,6 +274,26 @@ test "`::marker` takes its own content, color and font size, over what its list 
     try testing.expectEqual(Color.rgb(0x000000), examples.textColor(&window, .named("one")));
 }
 
+test "a marker takes the properties of its text alone, and stands where its item's list-style-position says (css-lists-3 §3.1.1)" {
+    const root: Element = .{ .children = &.{item("one", &.{"li"})} };
+    var window = try examples.open(&root,
+        \\.li { display: list-item; list-style: decimal inside }
+        \\.li::marker { padding: 4px; margin-left: 9px; opacity: 0.5; letter-spacing: 2px; text-shadow: 1px 1px #000000; list-style: square outside }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    const marker = boxOf(core, Core.root, examples.find(&window, .named("one")), .marker).?;
+    const made = styleAt(core, Core.root, marker);
+    try testing.expectEqual(.@"inline", made.display);
+    try testing.expectEqual(0, made.padding.left);
+    try testing.expectEqual(1, made.opacity);
+    const tape = &core.views.items(.tape)[Core.root];
+    try testing.expectEqual(1, tape.text_shadows.?.around(tape, marker).shadows.len);
+    try testing.expectEqualStrings("1. ", shown(&window, .named("one"), .marker));
+    // Two characters and a space of 7 each, with 2 after each of them.
+    try testing.expectEqual(3 * (7 + 2), tape.nodes.items(.rect)[marker].w);
+}
+
 /// A list in two views: the first holds `count` items and a button that
 /// adds one, the second three, and each counts its renders.
 const Lists = struct {
