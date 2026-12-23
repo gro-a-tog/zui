@@ -873,10 +873,11 @@ pub const Animatable = enum(u6) {
     max_width,
     min_height,
     max_height,
-    /// `Box.filter`, function by function, and `Box.clip_path`, an
-    /// `inset()` or a `circle()` of a length, which move a repaint of the
-    /// element's view.
+    /// `Box.filter` and `Box.backdrop_filter`, function by function, and
+    /// `Box.clip_path`, an `inset()` or a `circle()` of a length, which move
+    /// a repaint of the element's view.
     filter,
+    backdrop_filter,
     clip_path,
     /// `Individual.distance`, how far along its motion path the element
     /// stands, which moves its plane.
@@ -1278,6 +1279,7 @@ pub const Keyframe = struct {
     min_height: ?Length = null,
     max_height: ?Length = null,
     filter: ?[]const Filter = null,
+    backdrop_filter: ?[]const Filter = null,
     clip_path: ?ClipPath = null,
     offset_distance: ?paint.Distance = null,
     offset_rotate: ?Offset.Rotation = null,

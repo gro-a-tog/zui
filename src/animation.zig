@@ -134,6 +134,9 @@ pub const Shown = struct {
     /// which moves between a size of content and a length whatever
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_calc_size: bool = false,
+    /// Of a filter list, which functions its numbers are of: the tag of each
+    /// plus one in four bits, the first function in the lowest.
+    filters: u32 = 0,
 
     pub const Class = enum(u2) {
         /// Numbers that move: a color, a length, edges, corners, a shadow.
@@ -148,6 +151,10 @@ pub const Shown = struct {
     };
 
     pub fn eql(a: Shown, b: Shown) bool {
+        if (a.filters != b.filters) {
+            const pair = pairFilters(a, b) orelse return false;
+            return css.eql(pair[0].vector, pair[1].vector);
+        }
         return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and a.is_calc_size == b.is_calc_size and css.eql(a.vector, b.vector);
     }
 
@@ -156,6 +163,7 @@ pub const Shown = struct {
     /// whether some side can. Two values that are both `none` and differ, as
     /// two hidden visibilities, do not.
     pub fn isInterpolable(a: Shown, b: Shown) bool {
+        if (a.filters != b.filters and pairFilters(a, b) == null) return false;
         return a.class == b.class and a.class != .discrete and !(a.is_none and b.is_none and !css.eql(a.vector, b.vector));
     }
 };
@@ -204,7 +212,7 @@ pub const Moving = struct {
         const shown = running.at(now);
         if (moving.flips) |from| return if (shown[0] < 0.5) from else moving.target;
         // A size on its way to or from a keyword moves as a length.
-        return .{ .vector = shown, .class = if (moving.target.class == .discrete) .fixed else moving.target.class, .autos = moving.target.autos };
+        return .{ .vector = shown, .class = if (moving.target.class == .discrete) .fixed else moving.target.class, .autos = moving.target.autos, .filters = moving.target.filters };
     }
 };
 
@@ -335,28 +343,13 @@ pub const Table = struct {
 /// a decor holds a filter list as a slice and a clip path behind a pointer,
 /// and a transform record holds the motion path behind a pointer.
 pub const Stored = struct {
-    filters: [filter_kinds.len]style.Filter = undefined,
+    filters: [@typeInfo(Vector).vector.len]style.Filter = undefined,
     clip: style.ClipPath = .{ .inset = .{} },
     /// The element's motion path as it declares it, with the turn that
     /// `offset-rotate` moves.
     offset: style.Offset = .{ .path = .{ .ray = .{ .angle = 0 } } },
 
     pub const Key = struct { element: Tape.Key, property: Property };
-};
-
-/// The filter functions that move, in the order in which a list of them
-/// moves function by function, with what each is when it does nothing
-/// (filter-effects-1 §interpolation-of-filters). A list of others, or of
-/// these in another order, does not move.
-const filter_kinds = [_]struct { std.meta.Tag(style.Filter), f32 }{
-    .{ .blur, 0 },
-    .{ .brightness, 1 },
-    .{ .contrast, 1 },
-    .{ .grayscale, 0 },
-    .{ .hue_rotate, 0 },
-    .{ .invert, 0 },
-    .{ .opacity, 1 },
-    .{ .saturate, 1 },
 };
 
 /// What an element showed of a property before a change, its before-change
@@ -549,6 +542,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         needs_decor = list.moves(.shadow) or list.moves(.opacity);
         needs_text = list.properties.intersectWith(text_properties);
         if (list.moves(.filter)) stores.insert(.filter);
+        if (list.moves(.backdrop_filter)) stores.insert(.backdrop_filter);
         if (list.moves(.clip_path)) stores.insert(.clip_path);
         if (list.moves(.offset_rotate)) stores.insert(.offset_rotate);
     }
@@ -557,10 +551,10 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         const sets = item.keyframes.properties();
         if (sets.contains(.shadow) or sets.contains(.opacity)) needs_decor = true;
         needs_text = needs_text.unionWith(sets.intersectWith(text_properties));
-        stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .clip_path, .offset_rotate })));
+        stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .backdrop_filter, .clip_path, .offset_rotate })));
     }
     if (stores.count() != 0) {
-        needs_decor = stores.contains(.filter) or stores.contains(.clip_path);
+        needs_decor = stores.contains(.filter) or stores.contains(.backdrop_filter) or stores.contains(.clip_path);
         var each = stores.iterator();
         while (each.next()) |property| try ensureStored(table, gpa, key, property);
     }
@@ -1120,11 +1114,19 @@ pub fn measure(core: *Core) bool {
 /// shows, at `now`, as css-transitions-1 §3 says: a value it cannot move to
 /// it jumps to, a running transition reverses or starts again from where it
 /// shows, and one at rest starts from where it rests.
-fn restart(moving: *Moving, after: Shown, now: Io.Timestamp) void {
+fn restart(moving: *Moving, next: Shown, now: Io.Timestamp) void {
+    var after = next;
     defer moving.target = after;
     if (!moving.target.isInterpolable(after)) {
         moving.running = null;
         return;
+    }
+    if (moving.target.filters != after.filters) {
+        // A list that gains functions goes on from what it shows, since what
+        // it was on its way from holds no numbers for them.
+        const shown = if (moving.target.filters < after.filters) moving.at(now) else moving.target;
+        if (moving.target.filters < after.filters) moving.running = null;
+        moving.target, after = pairFilters(shown, after).?;
     }
     const running: ?css.Transition = if (moving.running) |found| (if (found.isDone(now)) null else found) else null;
     if (moving.target.autos == after.autos) {
@@ -1229,7 +1231,11 @@ fn keyframeValue(keyframed: *const Keyframed, tape: *const Tape, property: Prope
     const to = values[interval.second];
     if (!from.isInterpolable(to)) return if (interval.fraction < 0.5) from else to;
     if (from.autos != to.autos) return betweenSides(from, to, interval.fraction);
-    return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = from.class, .autos = from.autos };
+    if (from.filters != to.filters) {
+        const pair = pairFilters(from, to).?;
+        return .{ .vector = css.lerp(pair[0].vector, pair[1].vector, interval.fraction), .filters = pair[0].filters };
+    }
+    return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = from.class, .autos = from.autos, .filters = from.filters };
 }
 
 /// The sides of a margin or an inset `fraction` of the way from `from` to
@@ -1267,6 +1273,7 @@ fn compose(property: Property, under: Shown, value: Shown, composition: style.An
             inline for (4..8) |i| sum.vector[i] = under.vector[i] + value.vector[i];
             return sum;
         },
+        .filter, .backdrop_filter => return composeFilters(under, value, composition),
         else => {},
     }
     if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none) return value;
@@ -2703,6 +2710,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .margin, .min_width, .max_width, .min_height, .max_height => rareLayoutShown(tape, node, property),
         .inset => sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}, if (lengthsAt(tape, node)) |lengths| lengths.inset else .{}),
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
+        .backdrop_filter => filterShown(if (decor) |found| found.effect.backdrop_filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
         .offset_distance => distanceShown(individualOf(tape, node).distance),
         .offset_rotate => rotationShown(if (individualOf(tape, node).offset) |offset| offset.rotate else .{}),
@@ -2760,44 +2768,128 @@ fn rotationOf(shown: Shown) style.Offset.Rotation {
 }
 
 fn isStored(property: Property) bool {
-    return property == .filter or property == .clip_path;
+    return property == .filter or property == .backdrop_filter or property == .clip_path;
 }
 
-/// A filter list as it moves: the amount of each function of
-/// `filter_kinds`, with what each is when it does nothing where the list
-/// leaves it out, so that `none` moves to a list from nothing. A list of
-/// other functions, or of these in another order, does not move.
+const FilterKind = std.meta.Tag(style.Filter);
+
+/// The function that the lowest four bits of `Shown.filters` name.
+fn filterKind(filters: u32) FilterKind {
+    return @fromBackingInt(@intCast((filters & 15) - 1));
+}
+
+/// How many numbers a function of `kind` moves by: an amount, or the
+/// offset, the blur and the color of a shadow.
+fn filterWidth(kind: FilterKind) usize {
+    return if (kind == .drop_shadow) 7 else 1;
+}
+
+/// The amount of a function of `kind` that does nothing
+/// (filter-effects-1 §FilterProperty).
+fn filterRest(kind: FilterKind) f32 {
+    return switch (kind) {
+        .brightness, .contrast, .opacity, .saturate => 1,
+        else => 0,
+    };
+}
+
+/// A filter list as it moves: the numbers of its functions, in order. A
+/// list with a `url()`, or with more numbers than a vector holds, does not
+/// move.
 fn filterShown(filters: []const style.Filter) Shown {
-    var amounts: [filter_kinds.len]f32 = undefined;
-    for (filter_kinds, &amounts) |kind, *amount| amount.* = kind[1];
-    var next: usize = 0;
-    for (filters) |filter| {
-        const at = for (filter_kinds[next..], next..) |kind, i| {
-            if (kind[0] == filter) break i;
-        } else return .{ .class = .discrete };
-        amounts[at] = switch (filter) {
-            .blur, .brightness, .contrast, .grayscale, .hue_rotate, .invert, .opacity, .saturate => |amount| amount,
-            else => unreachable,
-        };
-        next = at + 1;
+    var values: [@typeInfo(Vector).vector.len]f32 = @splat(0);
+    var kinds: u32 = 0;
+    var len: usize = 0;
+    for (filters, 0..) |filter, i| {
+        const width = filterWidth(filter);
+        if (len + width > values.len) return .{ .class = .discrete };
+        switch (filter) {
+            .color_matrix, .url => return .{ .class = .discrete },
+            .drop_shadow => |cast| {
+                const color: [values.len]f32 = colorShown(cast.color).vector;
+                values[len..][0..7].* = .{ cast.offset.x, cast.offset.y, cast.blur, color[0], color[1], color[2], color[3] };
+            },
+            inline else => |amount| values[len] = amount,
+        }
+        kinds |= (@as(u32, @backingInt(filter)) + 1) << @intCast(4 * i);
+        len += width;
     }
-    return .{ .vector = amounts };
+    return .{ .vector = values, .filters = kinds };
 }
 
-/// Writes the list `filterShown` holds into `buffer`: each function that
+/// Writes the list that `shown` holds into `buffer`: each function that
 /// does something, in order.
-fn filtersOf(vector: Vector, buffer: *[filter_kinds.len]style.Filter) []const style.Filter {
+fn filtersOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) []const style.Filter {
+    const values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
     var len: usize = 0;
-    inline for (filter_kinds, 0..) |kind, i| {
-        // A blur, an amount of gray, a turn and an inversion are never
-        // below nothing.
-        const amount = if (kind[0] == .hue_rotate) vector[i] else @max(vector[i], 0);
-        if (amount != kind[1]) {
-            buffer[len] = @unionInit(style.Filter, @tagName(kind[0]), amount);
-            len += 1;
-        }
+    var at: usize = 0;
+    var kinds = shown.filters;
+    while (kinds != 0) : (kinds >>= 4) {
+        const kind = filterKind(kinds);
+        defer at += filterWidth(kind);
+        const filter: style.Filter = switch (kind) {
+            .color_matrix, .url => unreachable,
+            .drop_shadow => shadow: {
+                const color = colorOf(numbers(4, values[at + 3 ..][0..4].*).vector, 0);
+                if (color.a == 0) continue;
+                break :shadow .{ .drop_shadow = .{ .offset = .{ .x = values[at], .y = values[at + 1] }, .blur = @max(values[at + 2], 0), .color = color } };
+            },
+            inline else => |tag| amount: {
+                // Only a turn is ever below nothing.
+                const amount = if (tag == .hue_rotate) values[at] else @max(values[at], 0);
+                if (amount == filterRest(tag)) continue;
+                break :amount @unionInit(style.Filter, @tagName(tag), amount);
+            },
+        };
+        buffer[len] = filter;
+        len += 1;
     }
     return buffer[0..len];
+}
+
+/// `a` and `b`, two filter lists, the shorter with the functions it lacks
+/// after its own, each doing nothing, or null when their functions differ,
+/// which move at once (filter-effects-1 §interpolation-of-filters).
+fn pairFilters(a: Shown, b: Shown) ?[2]Shown {
+    // A list that goes on after another is the greater number.
+    const kinds = @max(a.filters, b.filters);
+    return .{ fillFilters(a, kinds) orelse return null, fillFilters(b, kinds) orelse return null };
+}
+
+fn fillFilters(shown: Shown, kinds: u32) ?Shown {
+    if (shown.class == .discrete) return null;
+    var values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
+    var own = shown.filters;
+    var rest = kinds;
+    var at: usize = 0;
+    while (rest != 0) : ({
+        own >>= 4;
+        rest >>= 4;
+    }) {
+        const kind = filterKind(rest);
+        if (own == 0) values[at] = filterRest(kind) else if ((own & 15) != (rest & 15)) return null;
+        at += filterWidth(kind);
+    }
+    return .{ .vector = values, .filters = kinds };
+}
+
+/// The filter list `value` over `under`: the functions of both in order for
+/// `add`, and for `accumulate` those of each pair added to what they are
+/// past doing nothing (filter-effects-1 §addition).
+fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Composition) Shown {
+    if (under.class == .discrete or value.class == .discrete) return value;
+    if (composition == .accumulate) {
+        const pair = pairFilters(under, value) orelse return value;
+        const nothing = fillFilters(.{}, pair[0].filters).?;
+        return .{ .vector = pair[0].vector + pair[1].vector - nothing.vector, .filters = pair[0].filters };
+    }
+    var buffers: [2][@typeInfo(Vector).vector.len]style.Filter = undefined;
+    const first = filtersOf(under, &buffers[0]);
+    const second = filtersOf(value, &buffers[1]);
+    if (first.len + second.len > buffers[0].len) return value;
+    @memcpy(buffers[0][first.len..][0..second.len], second);
+    const both = filterShown(buffers[0][0 .. first.len + second.len]);
+    return if (both.class == .discrete) value else both;
 }
 
 /// A clip path as it moves: an `inset()` with no rounded corners by its
@@ -3123,13 +3215,15 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         },
         // A new filter list or clip path draws other layers, which the
         // records of the element cannot say, so the view paints again.
-        .filter, .clip_path => {
+        .filter, .backdrop_filter, .clip_path => {
             if (shown.class == .discrete) return false;
             const index = tape.decorOf(node) orelse return false;
             const stored = table.stored.get(.{ .element = nodes.items(.key)[node], .property = property }) orelse return false;
             const effect = &tape.decors.items[index].effect;
             if (property == .filter) {
-                effect.filter = filtersOf(v, &stored.filters);
+                effect.filter = filtersOf(shown, &stored.filters);
+            } else if (property == .backdrop_filter) {
+                effect.backdrop_filter = filtersOf(shown, &stored.filters);
             } else {
                 stored.clip = clipOf(shown);
                 effect.clip_path = &stored.clip;
@@ -3323,6 +3417,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .min_height => lengthShown(keyframe.min_height.?, 0),
         .max_height => lengthShown(keyframe.max_height.?, 0),
         .filter => filterShown(keyframe.filter.?),
+        .backdrop_filter => filterShown(keyframe.backdrop_filter.?),
         .clip_path => clipShown(&keyframe.clip_path.?),
         .offset_distance => distanceShown(keyframe.offset_distance.?),
         .offset_rotate => rotationShown(keyframe.offset_rotate.?),
@@ -5162,6 +5257,71 @@ test "a sheet moves a margin, a filter and a clip path, laying out only for the 
     try testing.expectEqual(0, painted.lastFrame().stats.layouts);
     try testing.expectEqual(1, painted.lastFrame().stats.segments_painted);
     try testing.expectEqualSlices(style.Filter, &.{.{ .brightness = 1.5 }}, (try swatchDecor(painted)).effect.filter);
+}
+
+test "a list of filters moves function by function in any order, the shorter by functions that do nothing, and two lists that do not pair jump (filter-effects-1 §interpolation-of-filters)" {
+    const Case = struct { []const u8, []const u8, []const style.Filter };
+    const cases = [_]Case{
+        .{ "sepia(1) blur(4px)", "sepia(0.5) blur(8px)", &.{ .{ .sepia = 0.75 }, .{ .blur = 6 } } },
+        .{ "none", "saturate(3) drop-shadow(10px -20px 4px #ff000080)", &.{ .{ .saturate = 2 }, .{ .drop_shadow = .{ .offset = .{ .x = 5, .y = -10 }, .blur = 2, .color = .{ .r = 255, .g = 0, .b = 0, .a = 64 } } } } },
+        .{ "blur(4px) hue-rotate(90deg) hue-rotate(20deg)", "blur(8px)", &.{ .{ .blur = 6 }, .{ .hue_rotate = 45 }, .{ .hue_rotate = 10 } } },
+        .{ "blur(4px) sepia(1)", "sepia(1) blur(4px)", &.{ .{ .sepia = 1 }, .{ .blur = 4 } } },
+    };
+    for (cases) |case| for ([_][]const u8{ "filter", "backdrop-filter" }) |property| {
+        var on = false;
+        var renders: u32 = 0;
+        const sheet = try testing.allocator.print(
+            \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; {s}: {s}; transition: {s} 1s linear; }}
+            \\.swatch:open {{ {s}: {s}; }}
+        , .{ property, case[0], property, property, case[1] });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        on = true;
+        driver.window.invalidate();
+        try harness.advance(.zero);
+        try harness.advance(.fromMilliseconds(500));
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        const effect = (try swatchDecor(driver)).effect;
+        try testing.expectEqualDeep(case[2], if (std.mem.eql(u8, property, "filter")) effect.filter else effect.backdrop_filter);
+        try harness.advance(.fromMilliseconds(500));
+        try testing.expect(!driver.window.hasFrameTimers());
+    };
+}
+
+test "a filter sent to a longer list and back mid-way goes on from what it shows" {
+    const timing: motion.Timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } };
+    const blurred = filterShown(&.{.{ .blur = 8 }});
+    const both = filterShown(&.{ .{ .blur = 8 }, .{ .brightness = 3 } });
+    var moving: Moving = .{ .view = 0, .node = 0, .renders = 0, .declared = blurred, .target = filterShown(&.{}), .timing = timing, .delay = .zero };
+    var buffer: [@typeInfo(Vector).vector.len]style.Filter = undefined;
+    const start: Io.Timestamp = .zero;
+    restart(&moving, blurred, start);
+    const first = start.addDuration(.fromMilliseconds(500));
+    try testing.expectEqualDeep(&[_]style.Filter{.{ .blur = 4 }}, filtersOf(moving.at(first), &buffer));
+    restart(&moving, both, first);
+    try testing.expectEqualDeep(&[_]style.Filter{.{ .blur = 4 }}, filtersOf(moving.at(first), &buffer));
+    const second = first.addDuration(.fromMilliseconds(500));
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 6 }, .{ .brightness = 2 } }, filtersOf(moving.at(second), &buffer));
+    restart(&moving, filterShown(&.{}), second);
+    const third = second.addDuration(.fromMilliseconds(500));
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 3 }, .{ .brightness = 1.5 } }, filtersOf(moving.at(third), &buffer));
+    try testing.expect(moving.target.eql(filterShown(&.{})));
+    try testing.expectEqual(0, filtersOf(moving.at(second.addDuration(.fromSeconds(1))), &buffer).len);
+}
+
+test "a filter that adds goes after the element's own, and one that accumulates adds to it past doing nothing (filter-effects-1 §addition)" {
+    const under = filterShown(&.{ .{ .blur = 2 }, .{ .brightness = 1.5 } });
+    const value = filterShown(&.{ .{ .blur = 3 }, .{ .brightness = 2 } });
+    var buffer: [@typeInfo(Vector).vector.len]style.Filter = undefined;
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 2 }, .{ .brightness = 1.5 }, .{ .blur = 3 }, .{ .brightness = 2 } }, filtersOf(compose(.filter, under, value, .add), &buffer));
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 5 }, .{ .brightness = 2.5 } }, filtersOf(compose(.backdrop_filter, under, value, .accumulate), &buffer));
+    // More functions than a value holds, and a list that does not pair,
+    // replace.
+    const shadow = filterShown(&.{.{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 } } }});
+    try testing.expect(compose(.filter, under, shadow, .add).eql(shadow));
+    try testing.expect(compose(.filter, under, shadow, .accumulate).eql(shadow));
 }
 
 test "an animation that adds or accumulates goes over the element's own value, and one that replaces does not (css-animations-2 §animation-composition)" {

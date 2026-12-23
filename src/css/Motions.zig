@@ -413,6 +413,7 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
         .min_height => .min_height,
         .max_height => .max_height,
         .filter => .filter,
+        .backdrop_filter => .backdrop_filter,
         .clip_path => .clip_path,
         .offset_distance => .offset_distance,
         .offset_rotate => .offset_rotate,
@@ -747,6 +748,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "min-height", &.{.min_height} },
         .{ "max-height", &.{.max_height} },
         .{ "filter", &.{.filter} },
+        .{ "backdrop-filter", &.{.backdrop_filter} },
         .{ "clip-path", &.{.clip_path} },
         .{ "offset-distance", &.{.offset_distance} },
         .{ "offset-rotate", &.{.offset_rotate} },
@@ -1282,6 +1284,9 @@ const Builder = struct {
                 // keyframe keeps a copy.
                 .filter => if (box.filter) |filters| {
                     frame.filter = try arena.dupe(style.Filter, filters);
+                },
+                .backdrop_filter => if (box.backdrop_filter) |filters| {
+                    frame.backdrop_filter = try arena.dupe(style.Filter, filters);
                 },
                 .clip_path => if (box.clip_path) |found| {
                     if (found) |shape| {
