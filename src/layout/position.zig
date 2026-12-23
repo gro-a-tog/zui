@@ -525,7 +525,7 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
         if (position == .absolute and scratch.positionOf(at) != .static) return at;
         if (isTransformContainer(tape, at)) return at;
         // The filter of the root element makes no containing block.
-        if (has_filter and at != 0) if (tape.decorOf(at)) |found| if (tape.decors.items[found].effect.isFilter()) return at;
+        if (has_filter and at != 0) if (tape.decorOf(at)) |found| if (tape.decors.items[found].effect.isFilter() and rareLayoutOf(tape, at).display != .contents) return at;
         if (at == 0) return null;
     }
 }
@@ -536,14 +536,18 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
 /// transform (css-transforms-2 section 5), a perspective,
 /// or `preserve-3d` (css-transforms-2 sections 8 and 9), or by layout or
 /// paint containment (css-contain-2 section 3). None of it applies to an
-/// inline box, which cannot be transformed. A transition or an animation
-/// of its transform, with none declared, makes it no containing block, as
-/// `transform: none` makes none.
+/// inline box, nor to an element that makes no box. A transition or an
+/// animation of its transform, with none declared, makes it no containing
+/// block, as `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
     const declared = tape.declaredTransforms()[found];
     const is_container = declared.individual.isSet() or declared.is_contained or declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
-    return is_container and !(rareLayoutOf(tape, n).display == .@"inline" and isInlineBox(tape, n));
+    return is_container and switch (rareLayoutOf(tape, n).display) {
+        .@"inline" => !isInlineBox(tape, n),
+        .contents => false,
+        else => true,
+    };
 }
 
 /// The nearest positioned element around `n`, or null when none is.

@@ -137,6 +137,32 @@ test "no transform applies to an inline box, and one does to an atomic inline" {
     }
 }
 
+/// A blue box moved 20 to the right, in an element of a paragraph that
+/// would share its 3D space and turn it if it could be transformed.
+const Held = struct {
+    pub const Props = struct { display: style.Display };
+
+    pub fn render(_: *Held, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20) });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        const holder = ui.open(.{ .display = props.display, .transform_style = .preserve_3d, .transform = .rotationX(std.math.pi / 2.0), .perspective = 10 });
+        defer ui.close(holder);
+        ui.close(ui.open(sized(.{ .display = .inline_block, .transform = .translation(.{ .x = 20, .y = 0, .z = -10 }) })));
+    }
+};
+
+test "an inline box and an element that makes no box share no 3D space and no perspective with what they hold" {
+    for ([_]style.Display{ .@"inline", .contents }) |display| {
+        var window = try open(Held, .{ .display = display });
+        defer window.deinit();
+        try testing.expectEqual(white, at(&window, 30, 30));
+        try testing.expectEqual(blue, at(&window, 41, 30));
+        try testing.expectEqual(blue, at(&window, 59, 30));
+    }
+}
+
 /// Boxes of one size at one place in one 3D space, the last on top.
 const Stacked = struct {
     pub const Props = struct { boxes: []const style.Box };

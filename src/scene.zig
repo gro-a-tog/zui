@@ -7384,7 +7384,7 @@ fn placePlanes(tape: *Tape) void {
             declared.role = .none;
             continue;
         }
-        if (isInlineBox(tape, declared.node)) {
+        if (isUntransformable(tape, declared.node)) {
             declared.outer = innermost;
             declared.plane = none;
             declared.role = .none;
@@ -7392,7 +7392,7 @@ fn placePlanes(tape: *Tape) void {
         }
         const parent = parents[declared.node];
         const is_participant = parent != declared.node and if (tape.transformOf(parent)) |found|
-            transforms[found].style == .preserve_3d and !isGrouping(tape, parent)
+            transforms[found].style == .preserve_3d and !isGrouping(tape, parent) and !isUntransformable(tape, parent)
         else
             false;
         // An element whose transition or animation moves its transform has
@@ -7424,10 +7424,15 @@ fn isAfterPlane(transforms: []const Tape.Transform, joined: u32, around: u32) bo
     return false;
 }
 
-/// Whether the element at `node` is an inline box of a paragraph, which no
-/// transform applies to (css-transforms-1 §terminology).
-fn isInlineBox(tape: *const Tape, node: u32) bool {
-    return displayOf(tape, node) == .@"inline" and lineHolderOf(tape, node) == .paragraph;
+/// Whether no transform applies to the element at `node`: an inline box of
+/// a paragraph (css-transforms-1 §terminology), or an element that makes no
+/// box, whose `display` is `contents`.
+fn isUntransformable(tape: *const Tape, node: u32) bool {
+    return switch (displayOf(tape, node)) {
+        .@"inline" => lineHolderOf(tape, node) == .paragraph,
+        .contents => true,
+        else => false,
+    };
 }
 
 fn displayOf(tape: *const Tape, node: u32) style.Display {
@@ -7812,7 +7817,7 @@ fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
     while (true) {
         if (tape.transformOf(at)) |found| {
             const holder = tape.declaredTransforms()[found];
-            if (holder.perspective) |distance| if (!isInlineBox(tape, at)) {
+            if (holder.perspective) |distance| if (!isUntransformable(tape, at)) {
                 result = space.Mat4.perspective(@max(distance, 1)).about(holder.perspective_origin.in(rects[at])).times(result);
             };
         }
