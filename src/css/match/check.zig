@@ -383,68 +383,61 @@ pub const Context = struct {
     }
 
     fn matchesCompound(context: *Context, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
-        return context.matchesParts(false, compound, element, scope);
-    }
-
-    /// The loop over the parts of `compound`. The first part that asks for a
-    /// namespace starts it again in a copy that `has_namespaces`, out of
-    /// line, as few sheets name one.
-    fn matchesParts(context: *Context, comptime has_namespaces: bool, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
         const parts = context.index.sheet.selectors;
         var declared: ?Tape.Declared = null;
         var i = compound.start;
         while (i < compound.end) {
             const prepared = &context.index.prepared[i];
-            if (has_namespaces and prepared.kind == .namespaced) switch (context.matchesNamespace(i, element)) {
-                .no => return false,
-                .yes => {
-                    i = prepared.next;
-                    continue;
-                },
-                .past => {},
-            };
-            switch (if (has_namespaces) prepared.tested() else prepared.kind) {
-                .any => {},
-                .never => return false,
-                .tag => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (@backingInt(declared.?.tag) != prepared.atom) return false;
-                },
-                .id => if (@backingInt(context.idOf(element)) != prepared.atom) return false,
-                .class => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (!hasClass(declared.?.classes, prepared.atom)) return false;
-                },
-                .attribute => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (!context.matchesAttribute(parts[i].attribute, prepared.*, declared.?)) return false;
-                },
-                .state => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (!declared.?.states.contains(prepared.state)) return false;
-                },
-                .not_state => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (declared.?.states.contains(prepared.state)) return false;
-                },
-                .user_state => if (!context.isDeferred(compound, element) and !context.input.has(element, prepared.user_state)) return false,
-                .pseudo => if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false,
-                .nesting => if (!context.matchesNesting(element, scope)) return false,
-                .namespaced => return if (has_namespaces) unreachable else context.matchesInNamespaces(compound, element, scope),
+            tested: {
+                // The kinds that end here share the one call of
+                // `matchesPseudo`, which LLVM then takes into this loop.
+                pseudo: {
+                    switch (prepared.kind) {
+                        .any => {},
+                        .never => return false,
+                        .tag => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (@backingInt(declared.?.tag) != prepared.atom) return false;
+                        },
+                        .id => if (@backingInt(context.idOf(element)) != prepared.atom) return false,
+                        .class => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (!hasClass(declared.?.classes, prepared.atom)) return false;
+                        },
+                        .attribute => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (!context.matchesAttribute(parts[i].attribute, prepared.*, declared.?)) return false;
+                        },
+                        .state => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (!declared.?.states.contains(prepared.state)) return false;
+                        },
+                        .not_state => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (declared.?.states.contains(prepared.state)) return false;
+                        },
+                        .user_state => if (!context.isDeferred(compound, element) and !context.input.has(element, prepared.user_state)) return false,
+                        .nesting => if (!context.matchesNesting(element, scope)) return false,
+                        .pseudo => break :pseudo,
+                        .namespaced => switch (context.matchesNamespaced(compound, i, element)) {
+                            .no => return false,
+                            .yes => {},
+                            .pseudo => break :pseudo,
+                        },
+                    }
+                    break :tested;
+                }
+                if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false;
             }
             i = prepared.next;
         }
         return true;
     }
 
-    noinline fn matchesInNamespaces(context: *Context, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
-        return context.matchesParts(true, compound, element, scope);
-    }
-
-    /// Whether the namespace that part `i` asks for is that of `element`:
-    /// `past` leaves the rest of the part to test, and `yes` says that an
-    /// attribute in some namespace meets it.
-    fn matchesNamespace(context: *Context, i: u32, element: tree.Element) enum { no, yes, past } {
+    /// Whether `element` is in the namespace that part `i` of `compound`
+    /// asks for and meets the rest of the part, where `pseudo` leaves a
+    /// pseudo-class to test. Out of line, as few sheets name a namespace.
+    noinline fn matchesNamespaced(context: *Context, compound: Index.Compound, i: u32, element: tree.Element) enum { no, yes, pseudo } {
         const tests = context.index.namespace_tests;
         const asked = tests[std.sort.binarySearch(namespaces.Test, tests, i, namespaces.Test.order).?];
         const declared = context.declaredOf(element);
@@ -452,10 +445,29 @@ pub const Context = struct {
             const is_in = if (hasClass(declared.classes, @backingInt(namespaces.declared))) hasClass(declared.classes, @backingInt(asked.class)) else asked.is_default;
             if (!is_in) return .no;
         }
-        if (asked.attribute == .none) return .past;
         var prepared = context.index.prepared[i];
-        prepared.atom = @backingInt(asked.attribute);
-        return if (context.matchesAttribute(context.index.sheet.selectors[i].attribute, prepared, declared)) .yes else .past;
+        const is_met = switch (prepared.inner) {
+            .any => true,
+            .never => false,
+            .tag => @backingInt(declared.tag) == prepared.atom,
+            .id => @backingInt(context.idOf(element)) == prepared.atom,
+            .class => hasClass(declared.classes, prepared.atom),
+            .state => declared.states.contains(prepared.state),
+            .not_state => !declared.states.contains(prepared.state),
+            .user_state => context.isDeferred(compound, element) or context.input.has(element, prepared.user_state),
+            .pseudo => return .pseudo,
+            // `[*|name]` is met by the attribute in a namespace too.
+            .attribute => met: {
+                const attribute = context.index.sheet.selectors[i].attribute;
+                if (context.matchesAttribute(attribute, prepared, declared)) break :met true;
+                if (asked.attribute == .none) break :met false;
+                prepared.atom = @backingInt(asked.attribute);
+                break :met context.matchesAttribute(attribute, prepared, declared);
+            },
+            // `Resolver.visitCompound` asks no nesting selector.
+            .nesting, .namespaced => unreachable,
+        };
+        return if (is_met) .yes else .no;
     }
 
     fn matchesAttribute(context: *const Context, attribute: selector.Attribute, prepared: Index.Prepared, declared: Tape.Declared) bool {
@@ -480,7 +492,7 @@ pub const Context = struct {
         };
     }
 
-    inline fn matchesPseudo(context: *Context, pseudo: selector.Pseudo(selector.PseudoClass), i: u32, element: tree.Element, scope: Scope) bool {
+    fn matchesPseudo(context: *Context, pseudo: selector.Pseudo(selector.PseudoClass), i: u32, element: tree.Element, scope: Scope) bool {
         const arguments: Sheet.Range = .{ .start = i + 1, .end = pseudo.end };
         return switch (pseudo.kind) {
             .is, .where => context.matchesList(arguments, element, scope),
