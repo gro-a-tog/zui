@@ -3746,7 +3746,6 @@ test "a row that only what overflows a box fills is as high as that" {
         &.{ .{ 0, 0, 50, 60 }, .{ 50, 0, 50, 60 }, .{ 100, 0, 50, 10 } },
         &.{.{ 100, 10, 100, 20 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ inner, .high(20) }));
-
 }
 
 /// A box that spans two columns between margins, over a box 20 high.
@@ -4078,6 +4077,58 @@ test "the first item of a flex container can go to the next column without it, c
         &.{ .{ 0, 20, 100, 40 }, .{ 100, 0, 100, 10 } },
         &.{.{ 100, 0, 50, 20 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .{ .box = .{ .display = .flex, .direction = .column, .align_main = .end, .align_cross = .start, .height = .{ .fixed = 50 } }, .of = &.{item} } }));
+}
+
+test "a break before an item of a flexbox cuts the margin above it off, css-break-3 §5.2" {
+    const item: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .margin = .{ .top = .{ .fixed = 10 } } }, &.{}, &.{});
+    const with_it: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 } }, &.{ .columns = .{ .break_before = .avoid } }, &.{});
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 30 } },
+        &.{.{ 0, 0, 0, 20 }},
+        &.{.{ 100, 0, 20, 20 }},
+        &.{.{ 100, 20, 20, 10 }},
+    }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .column }, .of = &.{ .high(20), item, with_it } }}));
+}
+
+test "a forced break before the first item of a later line of a column flexbox moves that line alone, css-break-3 §3.1" {
+    const first: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 80 } }, &.{}, &.{});
+    const later: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 }, .margin = .{ .top = .{ .fixed = 10 } } }, &.{ .columns = .{ .break_before = .column } }, &.{});
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 50 } },
+        &.{ .{ 0, 0, 20, 50 }, .{ 100, 0, 20, 30 } },
+        &.{.{ 150, 10, 20, 30 }},
+    }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .column, .wrap = .wrap, .height = .{ .fixed = 100 } }, .of = &.{ first, later } }}));
+}
+
+test "a break before the first item of any line of a column flexbox goes before the flexbox, css-break-3 §3.1" {
+    const first: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 40 } }, &.{}, &.{});
+    const later: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 40 } }, &.{ .columns = .{ .break_before = .column } }, &.{});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 10 }},
+        &.{.{ 100, 0, 100, 40 }},
+        &.{.{ 100, 0, 20, 40 }},
+        &.{.{ 150, 0, 20, 40 }},
+    }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(10), .{ .box = .{ .display = .flex, .direction = .column, .wrap = .wrap, .height = .{ .fixed = 40 } }, .of = &.{ first, later } } }));
+}
+
+test "an item goes to the next column without its row where its border starts under the top of the row, css-break-3 §4.1" {
+    const low: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 }, .margin = .{ .top = .{ .fixed = 20 } } }, &.{ .columns = .{ .break_inside = .avoid } }, &.{});
+    const high: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } }, &.{}, &.{});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 10 }},
+        &.{ .{ 0, 10, 100, 40 }, .{ 100, 0, 100, 30 } },
+        &.{.{ 0, 10, 20, 20 }},
+        &.{.{ 120, 0, 20, 30 }},
+    }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{ .high(10), .{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ high, low } } }));
+}
+
+test "a box out of flow that its flexbox aligns past the end of a column stands in the column that it reaches, css-flexbox-1 §4.1" {
+    const out: Tree = .{ .box = .{ .display = .block, .position = .absolute, .width = .{ .fixed = 10 }, .height = .{ .fixed = 20 } } };
+    const end: Tree = .{ .box = .{ .display = .flex, .direction = .column, .align_main = .end, .height = .{ .fixed = 100 } }, .of = &.{out} };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 50 } },
+        &.{.{ 100, 30, 10, 20 }},
+    }, .block(.{ .height = .{ .fixed = 50 }, .position = .relative }, &two_filled, &.{end}));
 }
 
 test "a table goes to the next column with the caption above it" {
