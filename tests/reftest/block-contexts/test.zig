@@ -1,6 +1,7 @@
 //! Boxes that start a formatting context keep their children's margins
-//! inside, and a box that clips without scrolling starts none (CSS 2.2
-//! sections 8.3.1 and 9.4.1, css-display-3, CSS Overflow 3).
+//! inside: a flow root, a flex container, a scroll container, and a box
+//! whose `clip` stands for `overflow: hidden` (CSS 2.2 sections 8.3.1 and
+//! 9.4.1, css-display-3, css-overflow-3 section 3.1).
 
 const zui = @import("zui");
 

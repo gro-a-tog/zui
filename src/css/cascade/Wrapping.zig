@@ -20,6 +20,9 @@ text_align_last: ?text_wrap.AlignLast = null,
 text_justify: ?text_wrap.Justify = null,
 text_overflow: ?text_wrap.Overflow = null,
 line_clamp: ?text_wrap.Clamp = null,
+/// `-webkit-box-orient`, which no element hands down and the cascade reads
+/// alone, in `Style.settleBox`.
+box_orient: ?classes.BoxOrient = null,
 
 /// Each property at its initial value.
 pub const initial: Wrapping = .of(.initial);

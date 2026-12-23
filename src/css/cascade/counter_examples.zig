@@ -162,6 +162,31 @@ test "`start`, `reversed` and `value` as a sheet writes them: counter-reset and 
     try testing.expectEqualStrings("21. ", shown(&window, .named("x3"), .marker));
 }
 
+test "a reversed counter with no integer starts at what its elements count down, up to the first that sets it (css-lists-3 §4.4.2)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{"reversed"}) }, .children = &.{
+            item("a1", &.{"li"}), item("a2", &.{ "li", "six" }), item("a3", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{"reversed"}) }, .children = &.{
+            item("b1", &.{ "li", "one" }), item("b2", &.{ "li", "three" }),
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\.reversed { counter-reset: reversed(list-item); list-style-type: decimal }
+        \\.li { display: list-item }
+        \\.six { counter-set: list-item 6 }
+        \\.one { counter-increment: list-item -1 }
+        \\.three { counter-increment: list-item -3 }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("7. ", shown(&window, .named("a1"), .marker));
+    try testing.expectEqualStrings("6. ", shown(&window, .named("a2"), .marker));
+    try testing.expectEqualStrings("5. ", shown(&window, .named("a3"), .marker));
+    // The last increment counts twice, so that the last item shows it.
+    try testing.expectEqualStrings("6. ", shown(&window, .named("b1"), .marker));
+    try testing.expectEqualStrings("3. ", shown(&window, .named("b2"), .marker));
+}
+
 test "nested counters: counters() joins every instance in scope, and a counter-set in the middle sets the innermost (css-lists-3 §4.4, css-content-3 §2)" {
     const root: Element = .{ .box = .{ .classes = examples.classes(&.{"outline"}) }, .children = &.{
         .{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{"sec"}) }, .children = &.{

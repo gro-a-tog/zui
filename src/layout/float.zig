@@ -7,7 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
-const block = @import("block.zig");
+const flow = @import("flow.zig");
 const style = @import("../style.zig");
 
 /// The margin box of a placed float.
@@ -21,9 +21,9 @@ pub const Area = struct {
 
     /// Whether it stands beside some of the stretch from `top` down to
     /// `bottom`. A stretch of no height is a line through `top`, and a float
-    /// of no height stands beside nothing.
+    /// of no height or no width stands beside nothing.
     pub fn isBeside(area: Area, top: f32, bottom: f32) bool {
-        return area.bottom > top and area.top < @max(bottom, top + tolerance);
+        return area.right > area.left and area.bottom > top and area.top < @max(bottom, top + tolerance);
     }
 
     /// The area moved by `x` and `y` and scaled by `scale`, as a paragraph
@@ -72,6 +72,17 @@ pub fn room(areas: []const Area, top: f32, bottom: f32, left: f32, right: f32) R
         }
     }
     return result;
+}
+
+/// Whether a float of `areas` beside the stretch from `top` down to `bottom`
+/// ends at `edge`, the edge of a content box on the side it floats to, which
+/// a float of no width does. O(n).
+pub fn isHeld(areas: []const Area, side: style.Float, top: f32, bottom: f32, edge: f32) bool {
+    for (areas) |area| {
+        if (area.side != side or area.bottom <= top or area.top >= @max(bottom, top + tolerance)) continue;
+        if (@abs((if (side == .left) area.right else area.left) - edge) < tolerance) return true;
+    }
+    return false;
 }
 
 /// Where the first of the floats of `areas` beside the stretch from `top`
@@ -125,23 +136,36 @@ pub const Float = struct {
 ///   top of an empty block where the float stands (rules 4 and 6), than the
 ///   top of any float before it (rule 5), or than the bottom of any float a
 ///   `clear` on it names (section 9.5.2).
-/// - It goes as high as it fits (rule 8): where the floats beside its whole
-///   height leave room for its width (rules 2, 3 and 7), or where none
-///   stands beside it, even when it is wider than the containing block.
-/// - It goes as far to its side as that room lets it (rules 1 and 9).
+/// - It goes as high as it fits (rule 8) beside the floats of its whole
+///   height, clear of those of its own side (rule 2) and of the other
+///   (rule 3). Only where one of its own side stands beside it must
+///   it end inside the containing block (rule 7).
+/// - It goes as far to its side as those let it (rules 1 and 9).
 ///
 /// Asserts that it floats to a side.
 pub fn place(areas: []const Area, float: Float, left: f32, right: f32) Area {
     assert(float.side != .none);
     var top = @max(float.top, clearance(areas, float.clear));
     for (areas) |area| top = @max(top, area.top);
-    var band = room(areas, top, top + float.height, left, right);
-    while (band.has_beside and band.width() + tolerance < float.width) {
-        top = below(areas, top, top + float.height).?;
-        band = room(areas, top, top + float.height, left, right);
+    while (true) : (top = below(areas, top, top + float.height).?) {
+        const band = room(areas, top, top + float.height, -std.math.inf(f32), std.math.inf(f32));
+        const x = switch (float.side) {
+            .left => left: {
+                const x = @max(band.left, left);
+                const limit = if (band.left > -std.math.inf(f32)) @min(band.right, right) else band.right;
+                if (x + float.width > limit + tolerance) continue;
+                break :left x;
+            },
+            .right => right: {
+                const x = @min(band.right, right) - float.width;
+                const limit = if (band.right < std.math.inf(f32)) @max(band.left, left) else band.left;
+                if (x < limit - tolerance) continue;
+                break :right x;
+            },
+            .none => unreachable,
+        };
+        return .{ .left = x, .right = x + float.width, .top = top, .bottom = top + float.height, .side = float.side };
     }
-    const x = if (float.side == .left) band.left else band.right - float.width;
-    return .{ .left = x, .right = x + float.width, .top = top, .bottom = top + float.height, .side = float.side };
 }
 
 /// `place` for a float that goes `drop` further down than it says, since the
@@ -154,33 +178,21 @@ pub fn placeLower(areas: []const Area, float: Float, left: f32, right: f32, drop
     return place(areas, lower, left, right);
 }
 
-/// Places the next child of `stack`, whose margins are `margins` and whose
-/// border box is `height` high, with its top border edge at `at`, which is
-/// below where the margins before it would put it, as clearance puts a box
-/// that clears floats (CSS 2.2 section 9.5.2). The clearance stands between
-/// its top margin and the margins before it, which collapse no more, and
-/// the margins after it start from its own bottom margin. The margins of a
-/// child that they collapse through are one margin, which ends at its
-/// border edge and collapses with those after it (section 8.3.1), so what
-/// comes next starts from where that margin starts.
-pub fn placeCleared(stack: *block.Stack, margins: block.Margins, height: f32, at: f32) void {
-    stack.is_leading = false;
-    stack.cursor = if (margins.is_through) at - margins.bottom.collapsed() else at + height;
-    stack.pending = margins.bottom;
-}
-
 /// What layout keeps for the floats of a tape that has any. Each list keeps
 /// its capacity from one layout to the next, so a steady frame allocates
 /// nothing.
 pub const Scratch = struct {
-    /// Whether the tape being laid out has a float in a block container,
-    /// which the passes ask before they look for one.
+    /// Whether the tape being laid out has a float in a block container, or
+    /// a block container that reads from right to left, which the passes
+    /// ask before they look for one.
     is_active: bool = false,
     /// The floats of the block formatting contexts being walked, with x in
     /// the view's coordinates and y from the top of the root's content box.
     /// Those of the walk inside the others come last, from `first`.
     areas: std.ArrayList(Area) = .empty,
     first: usize = 0,
+    /// The floats of those contexts whose containers have no place yet.
+    waiting: std.ArrayList(flow.Waiting) = .empty,
     /// For each element, whether it is the root of a block formatting
     /// context that holds a float, which layout walks once its children
     /// are measured.
@@ -257,6 +269,7 @@ pub const Scratch = struct {
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.areas.deinit(gpa);
+        scratch.waiting.deinit(gpa);
         scratch.roots.deinit(gpa);
         scratch.offsets.deinit(gpa);
         scratch.widths.deinit(gpa);
@@ -668,27 +681,25 @@ test "a block that clears goes below the floats it names, and its margin then co
     try testing.expectEqual(165, rects[0].h);
 }
 
-/// A float 50 high, an empty block that clears it, whose margins collapse
-/// through it into one of 30, and a block after it.
+/// A float 50 high, an empty block with margins that clears it, and a block
+/// after it.
 fn declareEmptyCleared(ui: *Ui) void {
     ui.close(ui.open(box(20, 50, .{ .float = .left })));
-    ui.close(ui.open(.{ .display = .block, .clear = .left, .margin = vertical(0, 30) }));
+    ui.close(ui.open(.{ .display = .block, .clear = .left, .margin = vertical(10, 30) }));
     ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(5, 0) })));
 }
 
-test "an empty block that clears keeps its one margin above its border edge, and the next block's margin collapses with it (CSS 2.2 8.3.1, 9.5.2)" {
+test "an empty block that clears keeps its top margin above its border edge, and the next block's margin collapses with it (CSS 2.2 8.3.1, 9.5.2)" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareEmptyCleared), .{}, .{});
     defer window.deinit();
     try window.frame();
     const rects = rectsOf(&window);
-    // The margin of 30 would put the empty block's border edge at 30,
-    // beside the float, so clearance of 20 puts it at the float's bottom.
-    // The margin lies from 20 to 50, and the next block's margin of 5
-    // collapses into it: a margin counted again below the edge would put
-    // the block at 80.
+    // Its top margin of 10 leaves the empty block beside the float, so
+    // clearance of 40 puts it at the float's bottom. The margins of 10, 30
+    // and 5 collapse into one that starts below the clearance.
     try testing.expectEqual(50, rects[2].y);
-    try testing.expectEqual(Rect{ .y = 50, .w = 100, .h = 10 }, rects[3]);
-    try testing.expectEqual(60, rects[0].h);
+    try testing.expectEqual(Rect{ .y = 70, .w = 100, .h = 10 }, rects[3]);
+    try testing.expectEqual(80, rects[0].h);
 }
 
 /// A block whose bottom margin is 40, around a block 10 high, a float 30
@@ -856,4 +867,151 @@ test "a box that starts a block formatting context stands clear of the floats be
     // 80 does not fit beside the float, so it goes below it.
     try testing.expectEqual(Rect{ .y = 20, .w = 80, .h = 5 }, rects[4]);
     try testing.expectEqual(25, rects[0].h);
+}
+
+/// A block that a float and then a block with a margin begin, and one whose
+/// second block clears the float.
+fn declareWaiting(ui: *Ui) void {
+    {
+        const around = ui.open(.{ .display = .block, .margin = vertical(5, 0) });
+        defer ui.close(around);
+        ui.close(ui.open(box(20, 10, .{ .float = .left })));
+        ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(30, 0) })));
+    }
+    {
+        const around = ui.open(.{ .display = .block });
+        defer ui.close(around);
+        ui.close(ui.open(box(20, 40, .{ .float = .left })));
+        ui.close(ui.open(box(100, 10, .{ .display = .block, .clear = .left, .margin = vertical(200, 0) })));
+    }
+}
+
+test "a float before the first line of its container moves with the margins that collapse there (CSS 2.2 8.3.1, 9.5.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareWaiting), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(30, rects[1].y);
+    try testing.expectEqual(Rect{ .y = 30, .w = 20, .h = 10 }, rects[2]);
+    try testing.expectEqual(Rect{ .y = 30, .w = 100, .h = 10 }, rects[3]);
+    // The margin of 200 would move the float with the block, so the block
+    // has clearance, and stands at the bottom of the float.
+    try testing.expectEqual(Rect{ .y = 40, .w = 20, .h = 40 }, rects[5]);
+    try testing.expectEqual(Rect{ .y = 80, .w = 100, .h = 10 }, rects[6]);
+}
+
+fn declareOverflows(ui: *Ui) void {
+    for ([_]bool{ true, false }) |is_clipped| {
+        const holder = ui.open(.{ .display = .block, .clip = is_clipped });
+        defer ui.close(holder);
+        ui.close(ui.open(box(20, 30, .{ .float = .left })));
+    }
+}
+
+test "a box that hides its overflow holds its floats, and a plain block does not (CSS 2.2 10.6.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareOverflows), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(30, rectsOf(&window)[1].h);
+    try testing.expectEqual(0, rectsOf(&window)[3].h);
+}
+
+/// A block around a float and a flow root with a margin, which fits beside
+/// the float and then does not.
+fn declareMargins(ui: *Ui) void {
+    for ([_]f32{ 60, 90 }) |width| {
+        const around = ui.open(.{ .display = .block });
+        defer ui.close(around);
+        ui.close(ui.open(box(30, 20, .{ .float = .left })));
+        ui.close(ui.open(box(width, 10, .{ .display = .flow_root, .margin = vertical(15, 0) })));
+    }
+}
+
+test "the margin of a box that starts a block formatting context moves the float before it only where the box fits beside it (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareMargins), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .y = 15, .w = 30, .h = 20 }, rects[2]);
+    try testing.expectEqual(Rect{ .x = 30, .y = 15, .w = 60, .h = 10 }, rects[3]);
+    // The first float reaches past its container, down to 35, which leaves
+    // 70 beside it.
+    try testing.expectEqual(Rect{ .x = 30, .y = 25, .w = 30, .h = 20 }, rects[5]);
+    try testing.expectEqual(Rect{ .y = 45, .w = 90, .h = 10 }, rects[6]);
+}
+
+/// Boxes 40 and 60 wide with margins, each beside a float 30 wide.
+fn declareSideMargins(ui: *Ui) void {
+    ui.close(ui.open(box(30, 40, .{ .float = .left })));
+    ui.close(ui.open(box(40, 10, .{ .display = .flow_root, .margin = .{ .left = .{ .fixed = 50 } } })));
+    ui.close(ui.open(box(40, 10, .{ .display = .flow_root, .margin = .{ .left = .{ .fixed = 10 } } })));
+    ui.close(ui.open(box(60, 10, .{ .display = .flow_root, .margin = .{ .right = .{ .fixed = 20 } } })));
+}
+
+test "a float stands in the margin of a box beside it, and the margin past its end keeps no room (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareSideMargins), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .x = 50, .w = 40, .h = 10 }, rects[2]);
+    try testing.expectEqual(Rect{ .x = 30, .y = 10, .w = 40, .h = 10 }, rects[3]);
+    try testing.expectEqual(Rect{ .x = 30, .y = 20, .w = 60, .h = 10 }, rects[4]);
+}
+
+fn declareShrunk(ui: *Ui) void {
+    const holder = ui.open(.{ .display = .block, .float = .left });
+    defer ui.close(holder);
+    ui.close(ui.open(box(20, 10, .{ .float = .left })));
+    ui.close(ui.open(box(10, 10, .{ .float = .right })));
+    ui.close(ui.open(box(30, 10, .{ .display = .flow_root, .margin = .{ .left = .{ .fixed = 25 } } })));
+    ui.close(ui.open(box(15, 10, .{ .float = .left })));
+    ui.close(ui.open(box(40, 10, .{ .display = .block })));
+}
+
+test "a box that shrinks to fit makes room for a new formatting context beside the floats before it (css-sizing-3 5.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareShrunk), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // The box has 25 before it, of which the float takes 20, and 10 after.
+    try testing.expectEqual(65, rectsOf(&window)[1].w);
+}
+
+/// A float in a block narrower than its context, beside a float outside it.
+fn declareOutside(ui: *Ui) void {
+    ui.close(ui.open(box(10, 40, .{ .float = .right })));
+    const narrow = ui.open(.{ .display = .block, .margin = .{ .right = .{ .fixed = 30 } } });
+    defer ui.close(narrow);
+    ui.close(ui.open(box(85, 10, .{ .float = .left })));
+    ui.close(ui.open(box(95, 10, .{ .float = .left })));
+}
+
+test "a float wider than its containing block stands clear of a float on the other side, wherever that is (CSS 2.2 9.5.1 rules 3 and 7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareOutside), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .w = 85, .h = 10 }, rects[3]);
+    try testing.expectEqual(Rect{ .y = 40, .w = 95, .h = 10 }, rects[4]);
+}
+
+/// A block of each class around a float 30 high.
+fn declareContexts(ui: *Ui) void {
+    inline for (.{ "hidden", "clip", "plain" }) |name| {
+        const holder = ui.open(.{ .classes = comptime &.{.named(name)} });
+        defer ui.close(holder);
+        ui.close(ui.open(.{ .classes = comptime &.{.named("float")} }));
+    }
+}
+
+test "from a sheet, hidden overflow starts a block formatting context, and clipped overflow does not (css-overflow-3 §overflow-control)" {
+    const sheet =
+        \\.hidden, .clip, .plain { display: block }
+        \\.hidden { overflow: hidden } .clip { overflow: clip }
+        \\.float { float: left; width: 20px; height: 30px }
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareContexts), .{}, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual([3]f32{ 30, 0, 0 }, .{ rects[1].h, rects[3].h, rects[5].h });
 }

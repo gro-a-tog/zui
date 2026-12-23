@@ -5,6 +5,7 @@
 //! of SVG 2, `touch-action` and `text-size-adjust`.
 
 pub const names = [_][]const u8{
+    "-webkit-box-orient",
     "-webkit-line-clamp",
     "accent-color",
     "align-content",

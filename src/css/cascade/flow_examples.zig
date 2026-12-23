@@ -1,0 +1,348 @@
+//! Block flow and paint order under a style sheet (CSS 2.2 §8 to §10 and
+//! Appendix E), as tests of what a user of zui sees. Each declares elements
+//! in a window on the testing backend, styles it with a sheet read at run
+//! time as `examples.zig` does, and reads back what the window draws.
+
+const std = @import("std");
+const testing = std.testing;
+const Core = @import("../../Window.zig");
+const position = @import("../../layout/position.zig");
+const Ui = @import("../../Ui.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
+const Element = examples.Element;
+
+/// An element named `name` with the class of that name, holding `children`.
+fn box(comptime name: []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(&.{name}) }, .children = children };
+}
+
+/// Whether the window's one view paints by the layers of Appendix E.
+fn isLayered(window: *const TestWindow) bool {
+    return position.isLayered(&window.core.views.items(.tape)[Core.root]);
+}
+
+test "a negative margin of a block takes its view to the layers of CSS 2.2 Appendix E, and one of a flex item does not" {
+    const root = comptime box("root", &.{box("item", &.{})});
+    const sheets = [_]struct { [:0]const u8, bool }{
+        .{ ".root { display: block } .item { display: block; height: 20px; margin-top: 5px }", false },
+        .{ ".root { display: block } .item { display: block; height: 20px; margin-top: -5px }", true },
+        .{ ".root { display: block } .item { display: block; height: 20px; margin-block-end: calc(10% - 40px) }", true },
+        .{ ".root { display: block; --pull: -5px } .item { display: block; height: 20px; margin-bottom: var(--pull) }", true },
+        .{ ".root { display: flex } .item { display: block; height: 20px; margin-top: -5px }", false },
+    };
+    for (sheets) |sheet| {
+        var window = try examples.open(&root, sheet[0]);
+        defer window.deinit();
+        try testing.expectEqual(sheet[1], isLayered(&window));
+    }
+}
+
+test "text taller than its lines takes its view to the layers of CSS 2.2 Appendix E" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a ", .{});
+            const span = ui.open(.{ .display = .@"inline", .classes = examples.classes(&.{"span"}) });
+            defer ui.close(span);
+            ui.write("b", .{});
+        }
+    };
+    const plain = ".root, .lines { display: block; font-size: 10px; line-height: 14px } ";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, bool }{
+        .{ "", false },
+        .{ ".lines { line-height: 6px }", true },
+        .{ ".span { padding: 0 4px }", false },
+        .{ ".span { padding: 4px 0 }", true },
+        .{ ".lines { height: 5px }", true },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        try testing.expectEqual(case[1], isLayered(&window));
+    }
+}
+
+test "an element with many records that paints before those declared before it leaves them room (CSS 2.2 Appendix E)" {
+    const row_count = 100;
+    const line_count = 60;
+    const Page = struct {
+        pub const Props = struct {};
+        const lines: [line_count][2]u8 = @splat("a\n".*);
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            for (0..row_count) |_| ui.close(ui.open(.{ .classes = examples.classes(&.{"row"}) }));
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"under"}) }, .{});
+            defer ui.closeParagraph(p);
+            const span = ui.open(.{ .display = .@"inline", .classes = examples.classes(&.{"span"}) });
+            defer ui.close(span);
+            ui.write(std.mem.sliceAsBytes(&lines), .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet =
+        \\.root { display: block; font-size: 10px; line-height: 14px }
+        \\.row { display: block; height: 1px; background-color: #ff0000 }
+        \\.under { position: relative; z-index: -1; white-space: pre-line }
+        \\.span { background-color: #0000ff }
+    });
+    defer window.deinit();
+    try window.frame();
+    var rows: usize = 0;
+    var parts: usize = 0;
+    const core = &window.core;
+    for (core.scene.segments.items[core.views.items(.segment)[Core.root]].records.items) |record| {
+        if (std.meta.eql(record.color, .rgb(0xff0000))) rows += 1;
+        if (std.meta.eql(record.color, .rgb(0x0000ff))) parts += 1;
+    }
+    try testing.expectEqual([2]usize{ row_count, line_count }, .{ rows, parts });
+}
+
+test "a child inherits an inset of a static parent, on which it does nothing (CSS 2.2 §6.2.1, §9.3.2)" {
+    const root = comptime box("root", &.{ box("parent", &.{box("child", &.{})}), box("share", &.{box("child", &.{})}) });
+    var window = try examples.open(&root,
+        \\.root { display: block; width: 200px; height: 200px }
+        \\.parent { display: block; top: 7px; left: 20px; height: 50px }
+        \\.share { display: block; left: calc(10% + 4px); bottom: 3px; height: 50px }
+        \\.child { display: block; position: relative; height: 10px; top: inherit; left: inherit; bottom: inherit }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const rects = tape.nodes.items(.rect);
+    const parent = examples.find(&window, .named("parent"));
+    const share = examples.find(&window, .named("share"));
+    try testing.expectEqual(.{ 0, 0 }, .{ rects[parent].x, rects[parent].y });
+    try testing.expectEqual(.{ 20, 7 }, .{ rects[parent + 1].x, rects[parent + 1].y });
+    try testing.expectEqual(.{ 0, 50 }, .{ rects[share].x, rects[share].y });
+    try testing.expectEqual(.{ 24, 47 }, .{ rects[share + 1].x, rects[share + 1].y });
+}
+
+test "a limit that is a size of content holds an absolute box that its insets stretch (css-sizing-3 §3.2, css-position-3 §4)" {
+    const names = [_][]const u8{ "most", "least", "narrow", "share" };
+    const root = comptime box("root", &.{ box("most", &.{box("content", &.{})}), box("least", &.{box("content", &.{})}), box("narrow", &.{box("content", &.{})}), box("share", &.{box("content", &.{})}) });
+    var window = try examples.open(&root,
+        \\.root { display: block; position: relative; width: 200px; height: 200px }
+        \\.root > * { display: block; box-sizing: content-box; position: absolute; inset: 0; padding: 3px }
+        \\.most { max-height: fit-content }
+        \\.root > .least { bottom: 180px; min-height: max-content }
+        \\.narrow { max-width: max-content; max-height: min-content }
+        \\.share { max-height: calc(50% + 1px) }
+        \\.content { display: block; width: 40px; height: 60px }
+    );
+    defer window.deinit();
+    const sizes = [_][2]f32{ .{ 200, 66 }, .{ 200, 66 }, .{ 46, 66 }, .{ 200, 107 } };
+    inline for (names, sizes) |name, size| {
+        const rect = examples.rect(&window, .named(name));
+        try testing.expectEqual(size, .{ rect.w, rect.h });
+    }
+}
+
+test "a percent height of a float and of an atomic inline is of the paragraph's height, where that is definite (CSS 2.2 §10.5)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = examples.classes(&.{"outer"}) });
+            defer ui.close(outer);
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+            inline for (.{ "float", "atomic", "least", "most", "words" }) |name| {
+                const node = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{ "part", name }) });
+                defer ui.close(node);
+                if (comptime std.mem.eql(u8, name, "words")) ui.write("aa bb cc dd ee ff gg hh", .{});
+            }
+        }
+    };
+    const plain =
+        \\.outer { display: block; width: 100px; height: 280px }
+        \\.lines { display: block; padding: 10px; font-size: 10px; line-height: 10px }
+        \\.part { box-sizing: content-box; display: inline-block; width: 10px; height: 50%; padding: 1px }
+        \\.float { float: left; height: calc(50% + 3px) }
+        \\.least { height: auto; min-height: 25% }
+        \\.most { height: 1000px; max-height: calc(100% - 7px) }
+        \\.words { width: fit-content }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, ?f32 }{
+        .{ ".lines { height: 220px }", 200 },
+        .{ ".lines { height: 50% }", 120 },
+        .{ ".lines { height: 40% } .part { padding: 1px 2px }", 92 },
+        .{ ".lines { min-height: 220px }", null },
+        .{ ".outer { height: auto; min-height: 300px } .lines { height: 50% }", null },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        const names = [_][]const u8{ "float", "atomic", "least", "most" };
+        const sizes: [names.len]f32 = if (case[1]) |of| .{ of / 2 + 3, of / 2, of / 4, of - 7 } else .{ 0, 0, 0, 1000 };
+        inline for (names, sizes) |name, size| try testing.expectEqual(size + 2, examples.rect(&window, .named(name)).h);
+        if (case[1]) |of| try testing.expectEqual(of / 2 + 2, examples.rect(&window, .named("words")).h);
+    }
+}
+
+test "the static position of a box among lines is before the forced break after it, and at the right where they read from right to left (CSS 2.2 §10.3.7, §10.6.4)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            part(ui, "first");
+            ui.write("\n", .{});
+            part(ui, "empty");
+            ui.write("\naa", .{});
+            part(ui, "after");
+            ui.write("\n", .{});
+            part(ui, "before");
+            ui.write("bb\n", .{});
+            part(ui, "last");
+        }
+
+        fn part(ui: *Ui, comptime name: []const u8) void {
+            const node = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{"part"}) });
+            defer ui.close(node);
+            // Not a leaf, which another function places.
+            ui.close(ui.open(.{}));
+        }
+    };
+    const plain =
+        \\.lines { display: block; width: 100px; padding: 5px; font-size: 10px; line-height: 20px }
+        \\.part { display: inline-block; position: absolute; width: 8px; height: 8px; margin-left: 1px; margin-right: 2px }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    const names = [_][]const u8{ "first", "empty", "after", "before", "last" };
+    for ([_]struct { []const u8, [names.len]f32, [names.len]f32 }{
+        .{ "", .{ 6, 6, 16, 6, 6 }, .{ 5, 25, 45, 65, 85 } },
+        .{ ".part { display: block }", .{ 6, 6, 6, 6, 6 }, .{ 5, 25, 65, 65, 85 } },
+        .{ ".lines { direction: rtl }", .{ 85, 85, 75, 85, 85 }, .{ 5, 25, 45, 65, 85 } },
+        .{ ".lines { direction: rtl } .part { display: block }", .{ 85, 85, 85, 85, 85 }, .{ 5, 25, 65, 65, 85 } },
+        .{ ".lines { text-align: center }", .{ 51, 51, 56, 46, 51 }, .{ 5, 25, 45, 65, 85 } },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        inline for (names, case[1], case[2]) |name, x, y| {
+            errdefer std.log.err("{s}", .{name});
+            const rect = examples.rect(&window, .named(name));
+            try testing.expectEqual(.{ x, y }, .{ rect.x, rect.y });
+        }
+    }
+}
+
+test "an absolute box takes the inline blocks of its lines wherever it stands in its view (CSS 2.2 §9.2.4)" {
+    const Page = struct {
+        pub const Props = struct { before: usize };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            for (0..props.before) |i| ui.close(ui.open(.{ .id = .index(i) }));
+            const p = ui.openParagraph(.{ .id = .named("lines"), .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            part(ui, "first", "part");
+            part(ui, "out", "out");
+            part(ui, "last", "part");
+        }
+
+        fn part(ui: *Ui, comptime name: []const u8, comptime class: []const u8) void {
+            const node = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{class}) });
+            defer ui.close(node);
+            // Not a leaf, which another function places.
+            ui.close(ui.open(.{}));
+        }
+    };
+    const sheet =
+        \\.root { display: block; position: relative; width: 100px; height: 100px }
+        \\.lines { position: absolute; top: 10px; left: 10px; font-size: 10px; line-height: 20px }
+        \\.part, .out { display: inline-block; width: 8px; height: 8px }
+        \\.out { position: absolute; top: 4px; left: 40px }
+        \\
+    ;
+    for (0..8) |before| {
+        errdefer std.log.err("after {d} boxes", .{before});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .before = before }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(16, examples.rect(&window, .named("lines")).w);
+        inline for (.{ "first", "last", "out" }, .{ 10, 18, 50 }) |name, x| {
+            const rect = examples.rect(&window, .named(name));
+            try testing.expectEqual(.{ x, 8, 8 }, .{ rect.x, rect.w, rect.h });
+        }
+    }
+}
+
+test "`margin-trim` cuts the margins that adjoin the edges of a block container, and those that collapse with them (css-box-4 §margin-trim)" {
+    const root = comptime box("root", &.{
+        box("trims", &.{
+            box("float", &.{}),
+            box("first", &.{ box("empty", &.{}), box("content", &.{}) }),
+            box("out", &.{}),
+            box("last", &.{box("content", &.{})}),
+            box("empty", &.{}),
+            box("out", &.{}),
+        }),
+        box("after", &.{}),
+    });
+    const plain =
+        \\.root, .trims, .first, .last, .empty { display: block }
+        \\.root { width: 100px }
+        \\.trims { margin: 3px 0 5px }
+        \\.first { margin-top: 10px }
+        \\.empty { margin: 30px 0 40px }
+        \\.content { display: block; height: 20px; margin: 15px 0 16px }
+        \\.last { margin-bottom: 20px }
+        \\.float { float: left; width: 0; height: 0; margin-top: 7px }
+        \\.out { display: block; position: absolute; width: 5px; height: 5px }
+        \\.after { display: block; height: 10px }
+        \\
+    ;
+    var window = try examples.open(&root, plain);
+    defer window.deinit();
+    const Case = struct { sheet: []const u8, content: f32, trims: [2]f32, after: f32, out: f32 };
+    for ([_]Case{
+        // The margins of 40 at both edges collapse with those outside.
+        .{ .sheet = "", .content = 40, .trims = .{ 40, 56 }, .after = 136, .out = 136 },
+        .{ .sheet = ".trims { margin-trim: block-start }", .content = 3, .trims = .{ 3, 56 }, .after = 99, .out = 99 },
+        .{ .sheet = ".trims { margin-trim: block-end }", .content = 40, .trims = .{ 40, 56 }, .after = 101, .out = 96 },
+        .{ .sheet = ".trims { margin-trim: block }", .content = 3, .trims = .{ 3, 56 }, .after = 64, .out = 59 },
+        // A border or a height that keeps a child's margins in keeps them whole.
+        .{ .sheet = ".trims { margin-trim: block } .first { padding-top: 1px }", .content = 44, .trims = .{ 3, 97 }, .after = 105, .out = 100 },
+        .{ .sheet = ".trims { margin-trim: block } .last { padding-bottom: 1px }", .content = 3, .trims = .{ 3, 73 }, .after = 81, .out = 76 },
+        .{ .sheet = ".trims { margin-trim: block; padding: 2px 0 }", .content = 5, .trims = .{ 3, 60 }, .after = 68, .out = 61 },
+        .{ .sheet = ".trims { margin-trim: block; display: flex; flex-direction: column }", .content = 60, .trims = .{ 3, 234 }, .after = 242, .out = 3 },
+        .{ .sheet = ".trims { margin-trim: none }", .content = 40, .trims = .{ 40, 56 }, .after = 136, .out = 136 },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case.sheet });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case.sheet});
+        const trims = examples.rect(&window, .named("trims"));
+        const rects = window.core.views.items(.tape)[Core.root].nodes.items(.rect);
+        const first = examples.find(&window, .named("first"));
+        errdefer std.log.err("content {d}, trims {d} {d}, after {d}, out {d}", .{ rects[first + 2].y, trims.y, trims.h, examples.rect(&window, .named("after")).y, rects[examples.find(&window, .named("after")) - 1].y });
+        try testing.expectEqual(case.content, rects[first + 2].y);
+        try testing.expectEqual(case.trims, .{ trims.y, trims.h });
+        try testing.expectEqual(case.after, examples.rect(&window, .named("after")).y);
+        try testing.expectEqual(case.out, rects[examples.find(&window, .named("after")) - 1].y);
+    }
+}

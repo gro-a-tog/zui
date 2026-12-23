@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A percent height of an inline-block and of a float is of the height of the
+   paragraph around it, where that is a length or a percent of one (CSS 2.2
+   section 10.5). A box out of flow stands on the line it was declared on,
+   before the forced break that ends it, and at the right in a paragraph that
+   reads from right to left (sections 10.3.7 and 10.6.4). */
+.page { flex-direction: row; gap: 10px; padding: 10px; width: 400px; height: 200px }
+.column { display: block; width: 120px; height: 180px }
+.tall { width: 120px; height: 80px; line-height: 20px; background-color: #f1f5f9 }
+.share { width: 120px; height: 40%; margin-top: 10px; line-height: 20px; background-color: #f1f5f9 }
+.free { width: 120px; line-height: 20px; background-color: #f1f5f9 }
+.half { display: inline-block; width: 12px; height: 50%; vertical-align: top; background-color: #3b82f6 }
+.side { float: right; width: 12px; height: calc(100% - 10px); background-color: #f59e0b }
+.least { display: inline-block; width: 12px; min-height: 25%; vertical-align: top; background-color: #10b981 }
+.broken { width: 120px; line-height: 20px; white-space: pre-line; background-color: #e2e8f0 }
+.turned { direction: rtl; margin-top: 10px }
+.dot { display: inline-block; position: absolute; width: 8px; height: 8px; background-color: #ef4444 }
+.bar { display: block; position: absolute; width: 16px; height: 4px; background-color: #8b5cf6 }
+</style>
+<div class="page">
+<div class="column">
+<p class="tall"><span class="side"></span>Text <span class="half"></span> and <span class="least"></span> more</p>
+<p class="share"><span class="side"></span>Text <span class="half"></span> and <span class="least"></span> more</p>
+</div>
+<div class="column">
+<p class="free"><span class="side"></span>Text <span class="half"></span> and <span class="least"></span> more</p>
+</div>
+<div class="column">
+<p class="broken"><span class="dot"></span>
+<span class="bar"></span>
+Text<span class="dot"></span>
+more<span class="bar"></span>
+<span class="dot"></span>words</p>
+<p class="broken turned"><span class="dot"></span>
+<span class="bar"></span>
+Text<span class="dot"></span>
+more<span class="bar"></span>
+<span class="dot"></span>words</p>
+</div>
+</div>

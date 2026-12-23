@@ -1031,9 +1031,8 @@ const Walk = struct {
     fn isMonolithic(walk: *const Walk, n: u32) bool {
         if (walk.layouts[n].scroll != .none) return true;
         const record = walk.recordOf(n) orelse return walk.hasPicture(n);
-        if (record.contain == .size) return true;
-        if (record.display.isAtomicInline()) return true;
-        return css_columns.isScrollContainer(walk.tape, record) or walk.hasPicture(n);
+        if (record.contain.size == .size or record.context == .scroll_container) return true;
+        return record.display.isAtomicInline() or walk.hasPicture(n);
     }
 
     fn isGrid(walk: *const Walk, n: u32) bool {
@@ -3449,14 +3448,14 @@ pub noinline fn isOn(tape: *const Tape, n: u32, point: Point, scale: f32, spot: 
     if (spot) |shown| if (!isIn(tape, n, shown)) return false;
     const paragraphs = tape.paragraphScratch() orelse return holds(rects[n], point);
     const lines = paragraphs.fragmentsOf(tape, n) orelse return holds(rects[n], point);
-    const box = rects[lines.paragraph];
     const padding = tape.nodes.items(.layout)[lines.paragraph].padding;
+    const origin = position.lineOrigin(tape, lines.paragraph, n);
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
         const piece = pieceAround(tape, lines.paragraph, padding.top + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
         if (spot) |shown| if (piece) |held| if (!shown.holds(columns, placeOf(tape, n).flow, held.column)) continue;
         const by: Point = if (piece) |held| held.by else .{};
-        const corner: Point = .{ .x = box.x + padding.left + by.x, .y = box.y + padding.top + by.y };
+        const corner: Point = .{ .x = origin.x + by.x, .y = origin.y + by.y };
         if (holds(@TypeOf(lines).rectOf(fragment, corner, lines.at, scale), point)) return true;
     }
     return false;
@@ -3693,6 +3692,35 @@ test "a row that only what overflows a box fills is as high as that" {
         &.{ .{ 0, 0, 50, 60 }, .{ 50, 0, 50, 60 }, .{ 100, 0, 50, 10 } },
         &.{.{ 100, 10, 100, 20 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ inner, .high(20) }));
+
+}
+
+/// A box that spans two columns between margins, over a box 20 high.
+const TrimmedSpan = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TrimmedSpan, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 } });
+        defer ui.close(page);
+        const columns = ui.open(.{ .classes = comptime &.{.fromName("trims")}, .display = .block, .lengths = &two });
+        ui.close(ui.open(.{ .display = .block, .margin = .all(10), .height = .{ .fixed = 30 }, .lengths = &spanning }));
+        ui.close(columns);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 } }));
+    }
+};
+
+test "margin-trim cuts the margins of a box that spans the columns at the edges of their container, css-box-4 §margin-trim" {
+    for ([_][]const u8{ "", ".trims { margin-trim: block-start }", ".trims { margin-trim: block-end }", ".trims { margin-trim: block }" }, [_][2]f32{ .{ 10, 50 }, .{ 0, 40 }, .{ 10, 40 }, .{ 0, 30 } }) |sheet, tops| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(TrimmedSpan, .{}, .{ .size = .{ .w = 400, .h = 200 }, .sheet = sheet });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const rects = tape.nodes.items(.rect);
+        try testing.expectEqual(tops, [2]f32{ rects[2].y, rects[3].y });
+        // The records say again what the sheet declares.
+        for (tape.rare_layouts.items) |record| if (record.node == 2) try testing.expectEqual(style.Length{ .fixed = 10 }, record.margin.top);
+    }
 }
 
 test "a box under one that spans the columns stands in the first column though no room is left, css-multicol-1 §6" {

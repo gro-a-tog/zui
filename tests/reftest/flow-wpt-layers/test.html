@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The blocks of each column stand over one another with no position and no
+   float. The background of a later block goes over that of an earlier one
+   and under its text (CSS 2.2 Appendix E, steps 4 and 7). */
+.page { flex-direction: row; gap: 10px; padding: 10px; width: 400px }
+.column { display: block; width: 120px; line-height: 20px; background-color: #f1f5f9 }
+.under { display: block; padding: 4px; background-color: #bfdbfe }
+.over { display: block; padding: 4px; margin: -18px 0 0 40px; background-color: #fde68a }
+.back { display: block; height: 30px; margin-bottom: -14px; background-color: #86efac }
+.low { display: block; line-height: 9px; background-color: #fecaca }
+.next { display: block; line-height: 20px; margin-top: 0; background-color: #ddd6fe }
+.lines { background-color: #e2e8f0 }
+.chip { display: inline-block; width: 40px; height: 26px; margin-bottom: -10px; background-color: #f472b6 }
+.edge { display: block; margin-top: -8px; height: 24px; background-color: #a7f3d0 }
+.row { display: flex; flex-direction: row; margin-top: 10px }
+.item { display: block; width: 44px; height: 30px; margin-right: -14px; background-color: #38bdf8 }
+.second { order: 2; background-color: #fb923c }
+.third { order: 1; background-color: #a3e635 }
+</style>
+<div class="page">
+  <div class="column">
+    <div class="under">Text of the block below</div>
+    <div class="over">The block above</div>
+    <div class="back"></div>
+    <div class="under">Again under it</div>
+  </div>
+  <div class="column">
+    <div class="low">Lines lower than their font run over</div>
+    <div class="next">the block after them.</div>
+    <div class="low">So do these</div>
+    <div class="back"></div>
+  </div>
+  <div class="column">
+    <p class="lines">Text and <span class="chip"></span> a chip</p>
+    <div class="edge"></div>
+    <div class="row">
+      <div class="item"></div>
+      <div class="item second"></div>
+      <div class="item third"></div>
+    </div>
+  </div>
+</div>

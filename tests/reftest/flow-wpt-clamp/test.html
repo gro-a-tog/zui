@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Which lines a clamp counts and which boxes it clamps. WebKitGTK reads
+   -webkit-line-clamp alone, and lays its box out as an old flexbox, so the
+   rule at the end clamps the last text of each box by itself and gives the
+   box around a float the height of its lines. */
+.page { display: flex; flex-direction: row; gap: 14px; padding: 14px; width: 400px; line-height: 18px; white-space: normal }
+.column { display: block; width: 114px; height: 270px }
+.box { width: 114px; margin-bottom: 12px; background-color: #dbeafe }
+.clamp { display: block; line-clamp: 3; overflow: hidden }
+.old { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+.row { display: -webkit-box; -webkit-line-clamp: 1 }
+.plain { display: block; -webkit-line-clamp: 1 }
+.text { display: block }
+.apart { display: flow-root; background-color: #fde68a }
+.scroll { display: block; overflow: hidden; background-color: #bbf7d0 }
+.float { display: block; float: right; width: 24px; height: 200px; background-color: #a78bfa }
+.half { display: block; width: 50px; background-color: #fca5a5 }
+@supports not (line-clamp: 3) {
+  .clamp .last { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+  .around { height: 54px }
+}
+</style>
+<div class="page">
+  <div class="column">
+    <div class="box old"><div class="text">One line.</div><div class="text">These words take more lines than two of them.</div></div>
+    <div class="box clamp"><div class="apart">A box apart keeps all of its lines, four or so in all.</div><div class="text last">Its lines count for nothing in the clamp around it, which keeps three.</div></div>
+  </div>
+  <div class="column">
+    <div class="box clamp around"><div class="float"></div><div class="text">A float makes no clamp taller.</div></div>
+    <div class="box clamp"><div class="scroll">So does a box that hides its overflow, four lines.</div><div class="text last">And its text counts for nothing in the clamp around it, which keeps three.</div></div>
+  </div>
+  <div class="column">
+    <div class="box plain"><div class="text">A block takes no notice of the old name.</div></div>
+    <div class="box row"><div class="half">Nor do two boxes.</div><div class="half">That stand here.</div></div>
+  </div>
+</div>
