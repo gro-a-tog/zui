@@ -24,7 +24,11 @@ pub fn build(b: *std.Build) void {
         // `-Dtest-filter`, which may be given more than once.
         .filters = b.option([]const []const u8, "test-filter", "Skip tests that do not match any filter") orelse &.{},
     });
-    test_step.dependOn(&@import("build/tests.zig").run(b, tests).step);
+    const run_tests = @import("build/tests.zig").run(b, tests);
+    test_step.dependOn(&run_tests.step);
+    // Every other test program of `test` compiles zui again and takes no
+    // filter.
+    b.step("test-zui", "Run the tests of the library alone, which is the program that -Dtest-filter filters").dependOn(&run_tests.step);
 
     // A type's tag must name one type where a build folds functions whose
     // code is the same, which a debug build never does, so the test of

@@ -5,7 +5,7 @@
 //! walks and sibling counts pass over both.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Tape = @import("../Tape.zig");
 const view = @import("../view.zig");
 const Core = @import("../Window.zig");

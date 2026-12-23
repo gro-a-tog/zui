@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""usage: compare.py [--top N] [--patch FILE] <commit-a> <commit-b> <scene>...
+"""usage: compare.py [--top N] [--patch FILE] [--video] <commit-a> <commit-b> <scene>...
 
 Says by function what a change costs a frame of the benchmark between two
 commits. It builds zui-bench of each commit into a directory of its own,
@@ -27,24 +27,45 @@ that decision is a common cause of a cost.
 A function that was inlined on one side and called on the other shows as
 one that appears, with its caller's own count falling by about as much.
 
-Everything goes under .verify/compare/ in the repository: each commit's
-tree, binary and callgrind files under its short hash, and each
-comparison's report under <a>-<b>/<scene>.txt. A binary built once is
-reused. The build caches of the trees are deleted once their binary is
-installed.
+With --video, both sides are the build that plays video.
+
+A binary is built once for every checkout of the repository. The newest KEPT
+stay in the directory zui-bench of the common git directory, each by the
+files and the compiler it was built from. BUILDS builds run at a time over
+all checkouts, once there is memory for one.
+
+Everything else goes under .verify/compare/ in the repository: the callgrind
+files of each binary under counts/ and the binary's name, the log of a build
+under the commit's short hash, and each comparison's report under
+<a>-<b>/<scene>.txt.
 """
 
 import argparse
 import concurrent.futures
+import contextlib
+import fcntl
 import hashlib
 import os
+import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, ".verify", "compare")
+
+# What of a commit the build of the benchmark does not read, by the start of
+# its path. Every hidden file is among it.
+UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/compare.py", "bench/latency.py", "bench/steady.py")
+# How many binaries are kept.
+KEPT = 12
+# How many release builds of the benchmark run at once over all checkouts,
+# and the gigabytes of memory that must be free for one to start: it takes
+# six, and one that began just before may not have taken its own yet.
+BUILDS = 2
+GIGABYTES = 12
 
 # For each kind of scene: the frames of the shorter run and the warm-up of
 # both. The longer run measures twice as many frames. The counts keep a run
@@ -75,18 +96,85 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def build(commit, patch=None):
+def program(sha, compiler, video, mark=""):
+    """Where the binary of the commit `sha` is kept. `mark` tells apart one
+    built with a patch on top."""
+    lines = git("ls-tree", "-r", "--full-tree", sha).split("\n")
+    read = "\n".join(line for line in lines if not line.split("\t", 1)[1].startswith(UNREAD))
+    files = hashlib.sha1(read.encode()).hexdigest()
+    directory = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "zui-bench"
+    return directory / f"{files}.{compiler}{'-video' if video else ''}{mark}"
+
+
+def keep(built, binary):
+    """Keeps a built binary, and drops the oldest past KEPT."""
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    part = binary.with_name(f".{binary.name}.{os.getpid()}")
+    shutil.copy(built, part)
+    part.replace(binary)
+    kept = [file for file in binary.parent.iterdir() if not file.name.startswith(".")]
+    try:
+        for old in sorted(kept, key=lambda file: file.stat().st_mtime)[:-KEPT]:
+            old.unlink()
+    except FileNotFoundError:
+        pass  # Another keeper drops the same ones.
+
+
+def available():
+    """The gigabytes of memory that a program can take."""
+    with open("/proc/meminfo") as file:
+        line = next(line for line in file if line.startswith("MemAvailable:"))
+    return int(line.split()[1]) // 1048576
+
+
+@contextlib.contextmanager
+def place(directory):
+    """Holds one of the BUILDS places, once one is free and memory is too."""
+    told = False
+    while True:
+        for i in range(BUILDS if available() >= GIGABYTES else 0):
+            with open(directory / f".place-{i}", "w") as file:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield
+                return
+        if not told:
+            print(f"compare.py: waiting for {GIGABYTES} GB of memory and one of {BUILDS} places to build in", file=sys.stderr)
+            told = True
+        time.sleep(2)
+
+
+def build(commit, patch=None, video=False):
     """Builds zui-bench of `commit`, with `patch` applied when it names
-    one, once, and returns the name of that side and its binary's path."""
+    one, unless it is kept, and returns the name of that side and its
+    binary's path."""
     sha = git("rev-parse", "--verify", f"{commit}^{{commit}}")
-    short = sha[:12]
+    short = sha[:12] + ("-video" if video else "")
+    mark = ""
     if patch:
         with open(patch, "rb") as file:
-            short += "+" + hashlib.sha256(file.read()).hexdigest()[:8]
+            mark = "+" + hashlib.sha256(file.read()).hexdigest()[:8]
+    short += mark
+    compiler = subprocess.run(["zig", "version"], check=True, capture_output=True, text=True).stdout.strip()
+    binary = program(sha, compiler, video, mark)
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    with open(binary.with_name(f".lock-{binary.name}"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not binary.exists():
+            with place(binary.parent):
+                keep(make(sha, short, patch, video), binary)
+            shutil.rmtree(os.path.join(OUT, short, "out"))
+        # The newest are the ones that stay.
+        os.utime(binary)
+    return short, str(binary)
+
+
+def make(sha, short, patch, video):
+    """Builds zui-bench of the commit `sha` in a tree of its own, and
+    returns its path."""
     home = os.path.join(OUT, short)
-    binary = os.path.join(home, "out", "bin", "zui-bench")
-    if os.path.exists(binary):
-        return short, binary
     tree = os.path.join(home, "tree")
     shutil.rmtree(tree, ignore_errors=True)
     os.makedirs(tree)
@@ -98,15 +186,16 @@ def build(commit, patch=None):
     # repository skips, without a word, each path outside the directory it
     # runs in. With the repository out of its reach it patches the tree.
     outside = dict(os.environ, GIT_CEILING_DIRECTORIES=home)
-    if patch and subprocess.run(["git", "apply", os.path.abspath(patch)], cwd=tree, env=outside).returncode != 0:
+    if patch and subprocess.run(["git", "apply", patch], cwd=tree, env=outside).returncode != 0:
         raise SystemExit(f"compare.py: {patch} does not apply to {sha}")
     print(f"compare.py: building zui-bench of {short}", file=sys.stderr)
     with open(os.path.join(home, "build.log"), "w") as log:
-        built = subprocess.run(["zig", "build", "bench", "--prefix", os.path.join(home, "out")], cwd=tree, stdout=log, stderr=subprocess.STDOUT)
+        command = ["zig", "build", "bench", *(["-Dvideo"] if video else []), "--prefix", os.path.join(home, "out")]
+        built = subprocess.run(command, cwd=tree, stdout=log, stderr=subprocess.STDOUT)
     if built.returncode != 0:
         raise SystemExit(f"compare.py: the build of {short} failed; see {home}/build.log")
-    shutil.rmtree(os.path.join(tree, ".zig-cache"), ignore_errors=True)
-    return short, binary
+    shutil.rmtree(tree)
+    return os.path.join(home, "out", "bin", "zui-bench")
 
 
 def arguments(scene, frames, warmup):
@@ -143,10 +232,13 @@ def frames_of(scene):
 def profile(binary, short, scene, frames, warmup):
     """Runs one scene under callgrind and returns its callgrind file."""
     slug = scene.replace(" ", "-")
-    out = os.path.join(OUT, short, f"{slug}-{frames}.callgrind")
+    # A binary's name says the files and the compiler it was built from.
+    home = os.path.join(OUT, "counts", os.path.basename(binary))
+    os.makedirs(home, exist_ok=True)
+    out = os.path.join(home, f"{slug}-{frames}.callgrind")
     if os.path.exists(out):
         return out
-    log = os.path.join(OUT, short, f"{slug}-{frames}.log")
+    log = os.path.join(home, f"{slug}-{frames}.log")
     with open(log, "w") as file:
         ran = subprocess.run(
             ["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}.part", binary, *arguments(scene, frames, warmup)],
@@ -239,7 +331,8 @@ def report(scene, side_a, side_b, files, frames, top):
 def main():
     parser = argparse.ArgumentParser(usage=__doc__.split("\n\n")[0].removeprefix("usage: "))
     parser.add_argument("--top", type=int, default=25)
-    parser.add_argument("--patch")
+    parser.add_argument("--patch", type=os.path.abspath)
+    parser.add_argument("--video", action="store_true")
     parser.add_argument("commit_a")
     parser.add_argument("commit_b")
     parser.add_argument("scenes", nargs="+")
@@ -249,10 +342,11 @@ def main():
             raise SystemExit(f"compare.py: {tool} is not on PATH")
     for scene in options.scenes:
         arguments(scene, 1, 0)
+    os.chdir(ROOT)
     os.makedirs(OUT, exist_ok=True)
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        built = list(pool.map(build, (options.commit_a, options.commit_b), (None, options.patch)))
+        built = list(pool.map(build, (options.commit_a, options.commit_b), (None, options.patch), (options.video,) * 2))
     (side_a, binary_a), (side_b, binary_b) = built
     if side_a == side_b:
         raise SystemExit("compare.py: both commits are the same")

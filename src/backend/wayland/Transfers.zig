@@ -151,7 +151,7 @@ pub fn service(
     context: anytype,
     comptime arrived: fn (@TypeOf(context), Arrival) void,
 ) void {
-    std.lang.assert(fds.len == transfers.pipes.items.len);
+    std.safety.assert(fds.len == transfers.pipes.items.len);
     // Backwards, so that a swap removal moves a pipe that is done with.
     var i = fds.len;
     while (i > 0) {

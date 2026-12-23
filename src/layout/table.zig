@@ -5,7 +5,7 @@
 //! pixels, and a cell's size is its border box's.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const inherit = @import("../inherit.zig");

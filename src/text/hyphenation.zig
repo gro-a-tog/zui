@@ -4,7 +4,7 @@
 //! and `hyphens: auto` breaks as `manual` does, which css-text-3 §5.4 allows.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const options = @import("hyphenation_options");
 const hyphenz = if (options.enabled) @import("hyphenz") else struct {};
 

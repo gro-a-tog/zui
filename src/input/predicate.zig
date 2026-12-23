@@ -61,7 +61,7 @@ pub fn parse(text: []const u8, buffer: []Op) Result {
     const root = parser.combined() catch return .{ .failure = parser.failure.? };
     parser.skipSpaces();
     if (parser.at != text.len) return .{ .failure = .{ .unexpected = parser.at } };
-    std.lang.assert(root == parser.len - 1);
+    std.safety.assert(root == parser.len - 1);
     return .{ .ops = buffer[0..parser.len] };
 }
 

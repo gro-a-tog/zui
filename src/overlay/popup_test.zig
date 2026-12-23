@@ -121,7 +121,7 @@ const FakePlatform = struct {
     }
 
     pub fn deinit(platform: *FakePlatform) void {
-        std.lang.assert(platform.popups.items.len == 0);
+        std.safety.assert(platform.popups.items.len == 0);
         platform.popups.deinit(platform.gpa);
     }
 
@@ -164,7 +164,7 @@ const FakePlatform = struct {
 };
 
 comptime {
-    std.lang.assert(backend.hasPopups(FakePlatform));
+    std.safety.assert(backend.hasPopups(FakePlatform));
 }
 
 const trigger_color: Color = .rgb(0x808080);

@@ -789,7 +789,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
         inherit.markLayout(core, Core.root);
-        return made.restyleNow(core);
+        return made.restyleWhole(core);
     };
     var next: Rules = undefined;
     try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
@@ -874,7 +874,15 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.seen.reset();
     styles.has_followers = false;
     inherit.markLayout(core, Core.root);
+    try styles.restyleWhole(core);
+}
+
+/// Restyles every view from a sheet that none was styled from, and keeps
+/// what the pointer and the focus were doing, so that an element that loses
+/// a state before the sheet follows them is still found.
+fn restyleWhole(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.restyleNow(core);
+    try styles.seen.keepInput(core.gpa, core, &styles.matched.input);
 }
 
 /// Whether the sheet makes boxes for `::before` and `::after`, which the
@@ -2778,16 +2786,22 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     // generated box's `content`, which gives it its `display`.
     var is_records_restyled = false;
     var has_new_records = false;
+    var has_new_visibility = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
         const next_records = withContain(try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
+            // A hidden element keeps its place, so a paint alone shows it.
+            has_new_visibility = next_records.handed.visibility != current.handed.visibility;
+            var shown = current;
+            shown.handed.visibility = next_records.handed.visibility;
+            has_new_records = !next_records.eql(shown);
+            const has_new_direction = next_records.handed.direction != current.handed.direction;
             try Style.writeRecords(tape, gpa, node, next_records, current);
             // A new direction reaches what is inside the element, views
             // mounted there among them.
-            if (next_records.handed.direction != current.handed.direction) return styles.restyleView(core, row);
-            has_new_records = true;
+            if (has_new_direction) return styles.restyleView(core, row);
         }
     }
 
@@ -2804,7 +2818,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     }
 
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
-    if (has_new_shadows) change = change.max(.paint);
+    if (has_new_shadows or has_new_visibility) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
     if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;

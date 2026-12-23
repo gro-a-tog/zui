@@ -8,6 +8,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Styles = @import("../cascade/Styles.zig");
 const Color = geometry.Color;
 
 /// A bar of three buttons, 40 by 20 and 10 apart from x = 10 and y = 10,
@@ -156,6 +157,23 @@ test "a :focus-within rule restyles the ancestors it names, and runs no body" {
     try window.frame();
     try testing.expectEqual(0, window.core.views.items(.tape)[0].nodes.items(.layout)[0].padding.top);
     try testing.expectEqual(1, runs);
+}
+
+test "an element that loses the focus right after a new sheet loses what :focus-within gave it" {
+    const sheet = ".form:focus-within { padding: 8px }";
+    for ([_]?[]const u8{ null, sheet }) |before| {
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Form, .{ .runs = &runs }, .{ .sheet = before });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .key = .{ .keystroke = .{ .key = .tab }, .pressed = true, .repeat = false } });
+        try window.frame();
+        try Styles.setSheet(&window.core, sheet, null);
+        try testing.expectEqual(8, window.core.views.items(.tape)[0].nodes.items(.layout)[0].padding.top);
+        try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 700, .y = 500 }, .button = .left, .pressed = true } });
+        try window.frame();
+        try testing.expectEqual(0, window.core.views.items(.tape)[0].nodes.items(.layout)[0].padding.top);
+    }
 }
 
 /// A card that mounts its title as a view of its own, so that a rule on the

@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const geometry = @import("geometry.zig");
 const scroll = @import("scroll.zig");
 const style = @import("style.zig");
@@ -885,6 +885,11 @@ pub noinline fn sweep(core: *Core) void {
     for (store.states.keys(), store.states.values()) |key, *state| {
         if (state.went != null) continue;
         if (state.renders != renders[state.view]) {
+            // The render that left the list out keeps the clips of the one
+            // before it.
+            for (core.tapeOf(state.view).last_clips.items) |clip| {
+                if (clip.key == key) state.followScroll(clip.offset.y);
+            }
             store.keepGone(state);
         } else if (state.kept != null) {
             findKept(core, key, state);
@@ -1621,6 +1626,31 @@ test "a measured list that its body leaves out and declares again stands where i
     log.window.invalidate();
     try log.settle();
     try testing.expectEqual(left, try topRow(log, &state, 20));
+}
+
+test "a measured list that its body leaves out after a scroll that ran no body stands where that scroll left it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for ([_]f32{ 0, 4005 }) |far| {
+        var state: Log.Data = try .init(testing.allocator, 1000);
+        defer state.deinit(testing.allocator);
+        const log = try openLog(&harness, &state);
+        try log.scroll(log_target, .{ .y = far });
+        // Two rows on, inside the rows declared.
+        const runs = state.runs;
+        try log.scroll(log_target, .{ .y = 40 });
+        try testing.expectEqual(runs, state.runs);
+        const left = try topRow(log, &state, 20);
+
+        state.is_hidden = true;
+        log.window.invalidate();
+        try log.settle();
+        try testing.expectError(error.TargetNotFound, log.find(log_target));
+        state.is_hidden = false;
+        log.window.invalidate();
+        try log.window.frame();
+        try testing.expectEqual(left, try topRow(log, &state, 20));
+    }
 }
 
 test "a measured list that comes back with fewer rows than the row it showed shows its end" {

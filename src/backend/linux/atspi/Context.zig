@@ -209,7 +209,7 @@ pub fn initWith(gpa: Allocator, io: Io, options: Options) InitError!Context {
 pub fn deinit(context: *Context) void {
     const shared = context.shared;
     const gpa = shared.gpa;
-    std.lang.assert(shared.windows.items.len == 0);
+    std.safety.assert(shared.windows.items.len == 0);
     if (shared.task) |*task| task.cancel(shared.io) catch {};
     shared.windows.deinit(gpa);
     shared.closed.deinit(gpa);

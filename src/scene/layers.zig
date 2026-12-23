@@ -114,7 +114,7 @@ pub const Boxes = struct {
             lost.bottom += boxes.padding_widths.bottom;
             lost.left += boxes.padding_widths.left;
         }
-        std.lang.assert(!which.isBorderArea());
+        std.safety.assert(!which.isBorderArea());
         if (which == .border_box or which == .text) lost = .{};
         if (which == .no_clip) return .{};
         const r = boxes.radii;
