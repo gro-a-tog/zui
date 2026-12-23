@@ -3984,6 +3984,34 @@ const FourLines = struct {
     }
 };
 
+/// A cell 120 wide of three words, each 40 wide, in three columns.
+const TextCell = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TextCell, ui: *Ui, _: Props) !void {
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const cell = ui.openParagraph(.{ .display = .table_cell, .width = .{ .fixed = 120 }, .lengths = &.{ .columns = .{ .column_count = 3, .orphans = 1, .widows = 1 } } }, .{});
+        defer ui.closeParagraph(cell);
+        ui.write("aaaa bbbb cccc", .{ .size = 20, .line_height = 20, .wrap = .words });
+    }
+};
+
+test "a cell that holds only text shares its width out to its columns once, css-multicol-1 §3" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextCell, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const cell = tape.paragraphScratch().?.declared.items[0].node;
+    try testing.expectEqual(.{ 0, 0, 120, 20 }, partsOf(tape.nodes.items(.rect)[cell]));
+    const pieces = tape.columnScratch().?.cut.piecesOf(cell);
+    try testing.expectEqual(3, pieces.len);
+    for (pieces, 0..) |piece, k| {
+        try testing.expectEqual(k, piece.column);
+        try testing.expectEqual(40 * @as(f32, @floatFromInt(k)), piece.by.x);
+    }
+}
+
 test "a break leaves as many lines before it as orphans asks and after it as widows asks, css-break-3 §3.3" {
     const Case = struct { props: FourLines.Props, pieces: []const [3]u32 };
     for ([_]Case{

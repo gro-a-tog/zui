@@ -5055,6 +5055,10 @@ fn ParagraphLeaf(
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             const columns = leaf.scratch.columns orelse return leafSize(leaf.context, @fromBackingInt(at + 1), width);
+            // A cell of text is a box of the copy too, whose columns share
+            // out its width before its paragraph asks.
+            const i = @backingInt(node);
+            if (i != 0 and leaf.nodes[i - 1] == at) return leafSize(leaf.context, @fromBackingInt(at + 1), width);
             const lines = try leafSize(leaf.context, @fromBackingInt(at + 1), columns.lineWidth(leaf.keys[at], width));
             return columns.paragraphSize(leaf.keys[at], width, lines);
         }
@@ -5281,7 +5285,9 @@ fn placeParagraphs(
         const rect = rects[n];
         if (found.is_table_part) rects[n] = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
         var width = @max(rect.w - padding.left - padding.right, 0);
-        if (columns) |cut| width = cut.lineWidth(nodes.items(.key)[n], width).?;
+        if (!found.is_table_part) if (columns) |cut| {
+            width = cut.lineWidth(nodes.items(.key)[n], width).?;
+        };
         const kept = &paragraphs.kept.items[found.paragraph];
         // What is inside rounds from where the paragraph stands on the
         // page, so a paragraph that moved off the device pixel it was
