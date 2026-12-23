@@ -185,3 +185,36 @@ test "a group in a plane keeps its texture while nothing in it changes, and a st
     try testing.expectEqual(0, window.renderer.groups_drawn);
     try testing.expectEqual(1, window.renderer.groups_kept);
 }
+
+test "the drop shadow of an element that a perspective bends falls where the element would at its offset" {
+    const tilted: space.Mat4 = space.Mat4.perspective(60).times(.rotationY(0.6));
+    const offset: geometry.Point = .{ .x = 9, .y = 6 };
+    const box = sized(.{ .filter = &.{.{ .drop_shadow = .{ .offset = offset, .color = green } }}, .transform = tilted });
+    var shadowed = try open(.{ .box = &box, .has_child = false });
+    defer shadowed.deinit();
+    // The same plane without the shadow, and the shadow as a box in it.
+    const plain = sized(.{ .transform = tilted });
+    var element = try open(.{ .box = &plain, .has_child = false });
+    defer element.deinit();
+    const moved_box = sized(.{ .background = green, .transform = tilted.times(.translation(.{ .x = offset.x, .y = offset.y, .z = 0 })) });
+    var shadow = try open(.{ .box = &moved_box, .has_child = false });
+    defer shadow.deinit();
+    var compared: usize = 0;
+    for (1..99) |y| for (1..119) |x| {
+        // An edge mixes in another order in the two.
+        if (!isFlat(&element, x, y) or !isFlat(&shadow, x, y)) continue;
+        const above = at(&element, x, y);
+        const wanted = if (std.meta.eql(above, blue)) blue else at(&shadow, x, y);
+        try testing.expectEqual(wanted, at(&shadowed, x, y));
+        compared += @intFromBool(std.meta.eql(wanted, green));
+    };
+    try testing.expect(compared > 50);
+}
+
+/// Whether the pixel and the eight around it are of one color.
+fn isFlat(window: *const Window, x: usize, y: usize) bool {
+    for (y - 1..y + 2) |row| for (x - 1..x + 2) |column| {
+        if (!std.meta.eql(at(window, column, row), at(window, x, y))) return false;
+    };
+    return true;
+}

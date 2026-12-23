@@ -327,7 +327,17 @@ fn dropShadow(layer: *Layer, cast: style.DropShadow, scale: f32, scratch: []Colo
     const dx: i32 = @round(cast.offset.x * scale);
     const dy: i32 = @round(cast.offset.y * scale);
     const tint = premultiply(cast.color);
-    for (0..layer.height) |row| {
+    if (cast.bend) |bend| {
+        for (0..layer.height) |row| {
+            for (0..layer.width) |column| {
+                const x = @as(f32, @floatFromInt(layer.x + @as(i32, @intCast(column)))) + 0.5;
+                const y = @as(f32, @floatFromInt(layer.y + @as(i32, @intCast(row)))) + 0.5;
+                const from = bend.apply(x / scale, y / scale);
+                const alpha = if (from[2] > 0) alphaAt(layer, .{ from[0] / from[2] * scale, from[1] / from[2] * scale }) else 0;
+                shadow[row * layer.width + column] = tint * @as(Color, @splat(alpha));
+            }
+        }
+    } else for (0..layer.height) |row| {
         for (0..layer.width) |column| {
             const from_x = @as(i32, @intCast(column)) - dx;
             const from_y = @as(i32, @intCast(row)) - dy;
@@ -339,6 +349,21 @@ fn dropShadow(layer: *Layer, cast: style.DropShadow, scale: f32, scratch: []Colo
     var shadow_layer: Layer = .{ .x = layer.x, .y = layer.y, .width = layer.width, .height = layer.height, .pixels = shadow };
     try blur(&shadow_layer, cast.blur * scale, .transparent, scratch[n..], kernel, gpa);
     for (layer.pixels, shadow) |*pixel, below| pixel.* = over(pixel.*, below);
+}
+
+/// The alpha of `layer` at `at`, in device pixels of the window, mixed from
+/// the four pixels whose centers are nearest, with nothing past its edges.
+fn alphaAt(layer: *const Layer, at: Vec2) f32 {
+    const first = @floor(at - @as(Vec2, @splat(0.5)));
+    const part = at - @as(Vec2, @splat(0.5)) - first;
+    const low = Vec2{ @floatFromInt(layer.x), @floatFromInt(layer.y) } - @as(Vec2, @splat(1));
+    const high = low + Vec2{ @floatFromInt(layer.width), @floatFromInt(layer.height) } + @as(Vec2, @splat(1));
+    if (!@reduce(.And, first >= low) or !@reduce(.And, first < high)) return 0;
+    const x: i32 = @trunc(first[0]);
+    const y: i32 = @trunc(first[1]);
+    const top = std.math.lerp(layer.sample(x, y)[3], layer.sample(x + 1, y)[3], part[0]);
+    const bottom = std.math.lerp(layer.sample(x, y + 1)[3], layer.sample(x + 1, y + 1)[3], part[0]);
+    return std.math.lerp(top, bottom, part[1]);
 }
 
 /// A color matrix of filter-effects-1, four rows of five: each row gives

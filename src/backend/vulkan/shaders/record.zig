@@ -959,6 +959,19 @@ fn pass(kind: u32) Vec4 {
         }
         return vec4(value);
     }
+    if (kind == kind_drop and widths[3] >= 0.5) {
+        const first_row: u32 = @intFromFloat(widths[2] + 0.5);
+        const point: Vec3 = .{ here[0], here[1], 1.0 };
+        const from: Vec3 = .{ std.spirv.dot(row(first_row), point), std.spirv.dot(row(first_row + 1), point), std.spirv.dot(row(first_row + 2), point) };
+        if (from[2] <= 0.0) return vec4(0);
+        const spot = Vec2{ from[0] / from[2], from[1] / from[2] } - vec2(0.5);
+        const whole = @floor(spot);
+        const first = whole + vec2(0.5);
+        const part = spot - whole;
+        const top = mix(vec4(sourceAt(first)[3]), vec4(sourceAt(first + Vec2{ 1.0, 0.0 })[3]), part[0]);
+        const bottom = mix(vec4(sourceAt(first + Vec2{ 0.0, 1.0 })[3]), vec4(sourceAt(first + Vec2{ 1.0, 1.0 })[3]), part[0]);
+        return in.fill.* * mix(top, bottom, part[1]);
+    }
     if (kind == kind_drop) {
         const offset: Vec2 = .{ signed16(@intFromFloat(widths[0] + 0.5)), signed16(@intFromFloat(widths[1] + 0.5)) };
         return in.fill.* * vec4(sourceAt(at - offset)[3]);
@@ -992,9 +1005,11 @@ fn pass(kind: u32) Vec4 {
         const result = @as(Vec3, @splat(source[3])) * (@as(Vec3, @splat(1.0 - backdrop[3])) * cs + @as(Vec3, @splat(backdrop[3])) * mixed);
         return .{ result[0], result[1], result[2], source[3] };
     }
-    // A backdrop filter's picture inside the element's rounded border box,
-    // faded by `b[2]` of 65535.
-    return sourceAt(at) * vec4(shapeCoverage(@intFromFloat(widths[1] + 0.5), here) * (1.0 - widths[2] / 65535.0));
+    // A backdrop filter's picture inside the element's rounded border box
+    // and its clip path, faded, as `record.frag` draws it.
+    var covered = shapeCoverage(@intFromFloat(widths[1] + 0.5), here) * (1.0 - widths[2] / 65535.0);
+    if (widths[0] > 0.5) covered *= shapeCoverage(@as(u32, @intFromFloat(widths[0] + 0.5)) - 1, here);
+    return sourceAt(at) * vec4(covered);
 }
 
 /// What `record.vert`'s `blurredShape` works out for a blurred rounded

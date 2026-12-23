@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;
+const space = zui.space;
 const style = zui.style;
 const vk = @import("ffi/vk.zig");
 
@@ -177,10 +178,14 @@ pub const Pass = extern struct {
         color = 18,
         bake = 19,
         composite = 20,
+        /// The picture of a backdrop filter, cut to the shape `b[1]` and to
+        /// the one before `b[0]`, unless that is 0, and faded by `b[2]` of
+        /// 65535.
         backdrop = 21,
         /// The first step of a drop shadow: the source's alpha, moved by
-        /// `b[0]` and `b[1]`, signed device pixels, and multiplied by
-        /// `color`.
+        /// `b[0]` and `b[1]`, signed device pixels, or, when `b[3]` is 1,
+        /// from where the map whose rows start at `b[2]` in the buffer of
+        /// planes takes each pixel, and multiplied by `color`.
         drop = 22,
         /// A layer of a mask folded into the mask that the layers before
         /// it made: the layer's mask value, read from the third layer at
@@ -1085,6 +1090,7 @@ fn hashFilters(hasher: *std.hash.Wyhash, filters: []const style.Filter) void {
                 hasher.update(std.mem.asBytes(&cast.offset));
                 hasher.update(std.mem.asBytes(&cast.blur));
                 hasher.update(std.mem.asBytes(&cast.color));
+                if (cast.bend) |bend| hasher.update(std.mem.asBytes(bend));
             },
             .color_matrix => |matrix| hasher.update(std.mem.asBytes(matrix)),
             .url => |id| hasher.update(id),
@@ -1108,12 +1114,13 @@ fn texels(rect: scene.PixelRect, down: u32) [4]u16 {
 
 /// Appends the passes of `filters` that read `source`, a rectangle of layer
 /// `from`, and draw at `home`, from one of the first two layers to the
-/// other, and returns the layer and the rectangle that hold the result. A
+/// other, and returns the layer and the rectangle that hold the result.
+/// `shift` is how far the source is from where it stands in the window. A
 /// blur reads nothing past the source, or with `mirrors` its mirror image. A
 /// drop shadow takes a second home from `shelves`, and draws nothing when
 /// none fits or when it reads the third layer, as the first filter of a
 /// backdrop does.
-fn appendFilters(gpa: Allocator, out: *Plan, filters: []const style.Filter, elements: []const style.paint.FilterElement, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, mirrors: bool, shapes_base: u32, shelves: *Shelves) Allocator.Error!struct { Layer, scene.PixelRect } {
+fn appendFilters(gpa: Allocator, out: *Plan, filters: []const style.Filter, elements: []const style.paint.FilterElement, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shift: [2]f32, mirrors: bool, shapes_base: u32, shelves: *Shelves) Allocator.Error!struct { Layer, scene.PixelRect } {
     var at = from;
     var reads = source;
     // A list that names an element the window lacks draws no filter,
@@ -1122,12 +1129,12 @@ fn appendFilters(gpa: Allocator, out: *Plan, filters: []const style.Filter, elem
     for (filters) |filter| {
         if (filter == .url) {
             const element = style.paint.FilterElement.find(elements, filter.url).?;
-            at, reads = try appendFilters(gpa, out, element.primitives, &.{}, scale, reads, at, home, mirrors, shapes_base, shelves);
+            at, reads = try appendFilters(gpa, out, element.primitives, &.{}, scale, reads, at, home, shift, mirrors, shapes_base, shelves);
             continue;
         }
         if (filter == .drop_shadow) {
             if (at == .third) continue;
-            at, reads = try appendDropShadow(gpa, out, filter.drop_shadow, scale, reads, at, home, shelves) orelse continue;
+            at, reads = try appendDropShadow(gpa, out, filter.drop_shadow, scale, reads, at, home, shift, shapes_base, shelves) orelse continue;
             continue;
         }
         const functions: [2]?Pass.Kind = switch (filter) {
@@ -1185,14 +1192,25 @@ fn blurSteps(deviation: f32, scale: f32) u16 {
 /// `from`, as filter-effects-1 draws it: the source's alpha, moved, colored
 /// and blurred at a second home, then the shadow and the source over it at
 /// `home` in the other layer. Returns that layer and `home`, or null when no
-/// second home fits.
-fn appendDropShadow(gpa: Allocator, out: *Plan, cast: style.DropShadow, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shelves: *Shelves) Allocator.Error!?struct { Layer, scene.PixelRect } {
+/// second home fits. `shift` is as `appendFilters` takes it.
+fn appendDropShadow(gpa: Allocator, out: *Plan, cast: style.DropShadow, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shift: [2]f32, shapes_base: u32, shelves: *Shelves) Allocator.Error!?struct { Layer, scene.PixelRect } {
     const second, const is_own = shelves.place(home);
     if (!is_own) return null;
     const to = other(from);
     const dx: i16 = @intFromFloat(std.math.clamp(@round(cast.offset.x * scale), -32768, 32767));
     const dy: i16 = @intFromFloat(std.math.clamp(@round(cast.offset.y * scale), -32768, 32767));
-    try appendPass(gpa, out, .{ .rect = logical(second, scale), .a = texels(source, 0), .b = .{ @bitCast(dx), @bitCast(dy), 0, 0 }, .color = cast.color, .kind = .drop }, .{ .what = .pass, .from = from, .to = .third, .rect = second });
+    var bent: [2]u16 = .{ 0, 0 };
+    if (cast.bend) |bend| {
+        bent = .{ @intCast(shapes_base + out.shapes.items.len), 1 };
+        // From a pixel of the second home to the window's logical pixels,
+        // through the bend, and to a texel of the source.
+        const to_x = shift[0] - @as(f32, @floatFromInt(source.x)) + @as(f32, @floatFromInt(second.x));
+        const to_y = shift[1] - @as(f32, @floatFromInt(source.y)) + @as(f32, @floatFromInt(second.y));
+        const before: space.Homography = .{ .h = .{ .{ 1 / scale, 0, -to_x / scale }, .{ 0, 1 / scale, -to_y / scale }, .{ 0, 0, 1 } } };
+        const after: space.Homography = .{ .h = .{ .{ scale, 0, shift[0] }, .{ 0, scale, shift[1] }, .{ 0, 0, 1 } } };
+        for (after.times(bend.*).times(before).h) |row| try out.shapes.append(gpa, .{ row[0], row[1], row[2], 0 });
+    }
+    try appendPass(gpa, out, .{ .rect = logical(second, scale), .a = texels(source, 0), .b = .{ @bitCast(dx), @bitCast(dy), bent[0], bent[1] }, .color = cast.color, .kind = .drop }, .{ .what = .pass, .from = from, .to = .third, .rect = second });
     if (cast.blur > 0) {
         const steps = blurSteps(cast.blur, scale);
         try appendPass(gpa, out, .{ .rect = logical(second, scale), .a = texels(second, 0), .b = .{ steps, 0, 0, 0 }, .kind = .blur_across }, .{ .what = .pass, .from = .third, .to = to, .rect = second });
@@ -1299,7 +1317,7 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = behind });
     const first_filter: u32 = @intCast(out.steps.items.len);
     const first_shape = out.shapes.items.len;
-    var result, const holds = try appendFilters(gpa, out, group.backdrop_filter, drawn.filters, drawn.scale, behind, .third, home, true, shapes_base, shelves);
+    var result, const holds = try appendFilters(gpa, out, group.backdrop_filter, drawn.filters, drawn.scale, behind, .third, home, shiftOf(around), true, shapes_base, shelves);
     draw.holds_backdrop = group.holdsBackdrop();
     const to: ?Layer = if (draw.holds_backdrop) draw.records else into;
     if (to) |layer| if (result == layer) {
@@ -1316,6 +1334,7 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
         return appendRun(gpa, out, .{ .item = item, .first = draw.end_backdrop, .end = draw.end_backdrop + 1, .owner = @intCast(out.draws.items.len), .part = .backdrop });
     }
     pass.b[1] = try appendShape(gpa, out, group.backdrop_path, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
+    if (group.clip_path) |clip| pass.b[0] = 1 + try appendShape(gpa, out, clip, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
     const target = if (around) |outer| shifted(rect, outer) else rect;
     pass.rect = logical(target, drawn.scale);
     var step: Step = .{ .what = .pass, .from = result, .to = to, .keeps = true, .rect = target };
@@ -1425,7 +1444,7 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
     var draw = out.draws.items[index];
     const home = draw.home;
     draw.first_step = @intCast(out.steps.items.len);
-    var at, _ = try appendFilters(gpa, out, group.filter, drawn.filters, scale, home, draw.records, home, false, shapes_base, shelves);
+    var at, _ = try appendFilters(gpa, out, group.filter, drawn.filters, scale, home, draw.records, home, shiftOf(draw), false, shapes_base, shelves);
     if (group.clip_path != null or draw.has_mask) {
         const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
         const shift: [2]f32 = .{ @as(f32, @floatFromInt(home.x)) - @as(f32, @floatFromInt(draw.rect.x)), @as(f32, @floatFromInt(home.y)) - @as(f32, @floatFromInt(draw.rect.y)) };

@@ -1456,9 +1456,10 @@ pub const Group = struct {
     /// Whether the picture of its backdrop filter goes into its texture,
     /// under what its records draw, since another effect of the group draws
     /// the two as one. Any other picture draws over what is behind it before
-    /// the texture does, which comes to the same.
+    /// the texture does, cut by the clip path as the texture is, so that a
+    /// change of the records alone filters nothing again.
     pub fn holdsBackdrop(group: *const Group) bool {
-        return group.backdrop_filter.len != 0 and (group.filter.len != 0 or group.isBounded() or group.blend != .normal);
+        return group.backdrop_filter.len != 0 and (group.filter.len != 0 or group.has_mask or group.blend != .normal);
     }
 };
 

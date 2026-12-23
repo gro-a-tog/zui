@@ -302,6 +302,15 @@ pub const Homography = struct {
         } };
     }
 
+    /// The map that does what `rhs` does and then what `lhs` does.
+    pub fn times(lhs: Homography, rhs: Homography) Homography {
+        var product: Homography = undefined;
+        for (&product.h, lhs.h) |*row, l| {
+            for (row, 0..) |*entry, column| entry.* = l[0] * rhs.h[0][column] + l[1] * rhs.h[1][column] + l[2] * rhs.h[2][column];
+        }
+        return product;
+    }
+
     /// Where a point lands, as three coordinates whose third divides the
     /// first two.
     pub fn apply(map: Homography, x: f32, y: f32) [3]f32 {

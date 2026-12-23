@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
+const space = @import("../space.zig");
 const images = @import("../image.zig");
 const Color = geometry.Color;
 
@@ -699,6 +700,11 @@ pub const DropShadow = struct {
     /// The standard deviation of the Gaussian, in logical pixels.
     blur: f32 = 0,
     color: Color = .rgb(0x000000),
+    /// For the shadow of an element that a perspective bends, which each
+    /// place in the window moves by its own offset, takes a place of the
+    /// shadow to the one that casts it, in logical pixels of the window, in
+    /// place of `offset`. The scene sets it.
+    bend: ?*const space.Homography = null,
 };
 
 /// The matrix of SVG's `feColorMatrix type="matrix"`, filter-effects-1

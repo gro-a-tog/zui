@@ -403,6 +403,21 @@ const Map = struct {
         return placed;
     }
 
+    /// Whether it moves every place of the plane alike, with no perspective.
+    fn isAffine(map: Map) bool {
+        return map.points.h[2][0] == 0 and map.points.h[2][1] == 0;
+    }
+
+    /// Takes a place in the window, in logical pixels, to the one whose
+    /// point of the plane is `offset` before the point it shows.
+    fn moved(map: Map, offset: Point) space.Homography {
+        const s = map.scale;
+        const h = map.points.h;
+        const points: space.Homography = .{ .h = .{ .{ h[0][0] / s, h[0][1] / s, h[0][2] / s }, .{ h[1][0] / s, h[1][1] / s, h[1][2] / s }, h[2] } };
+        const back: space.Homography = .{ .h = .{ .{ 1, 0, -offset.x }, .{ 0, 1, -offset.y }, .{ 0, 0, 1 } } };
+        return points.times(back).times(points.inverse());
+    }
+
     /// A rectangle that holds what the map makes of `rect`.
     fn bounds(map: Map, rect: Rect) Rect {
         if (map.shift()) |by| return .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
@@ -520,6 +535,7 @@ const Lengths = struct {
     y: Point,
     /// The square root of how much larger the map makes an area.
     across: f32,
+    map: Map,
 
     fn at(map: Map, box: Rect) Lengths {
         const h = map.points.h;
@@ -527,7 +543,7 @@ const Lengths = struct {
         const w = 1 / (p[2] * map.scale);
         const x: Point = .{ .x = (h[0][0] - p[0] / p[2] * h[2][0]) * w, .y = (h[1][0] - p[1] / p[2] * h[2][0]) * w };
         const y: Point = .{ .x = (h[0][1] - p[0] / p[2] * h[2][1]) * w, .y = (h[1][1] - p[1] / p[2] * h[2][1]) * w };
-        return .{ .x = x, .y = y, .across = @sqrt(@abs(x.x * y.y - x.y * y.x)) };
+        return .{ .x = x, .y = y, .across = @sqrt(@abs(x.x * y.y - x.y * y.x)), .map = map };
     }
 
     /// `filters` with their lengths changed, and with the primitives of each
@@ -539,20 +555,25 @@ const Lengths = struct {
         var changed: std.ArrayList(Filter) = .empty;
         for (given) |filter| switch (filter) {
             .url => |id| for (style.paint.FilterElement.find(elements, id).?.primitives) |primitive| {
-                if (primitive != .url) try changed.append(arena, lengths.filterOf(primitive));
+                if (primitive != .url) try changed.append(arena, try lengths.filterOf(arena, primitive));
             },
-            else => try changed.append(arena, lengths.filterOf(filter)),
+            else => try changed.append(arena, try lengths.filterOf(arena, filter)),
         };
         return changed.items;
     }
 
-    fn filterOf(lengths: Lengths, given: Filter) Filter {
+    fn filterOf(lengths: Lengths, arena: Allocator, given: Filter) Allocator.Error!Filter {
         return switch (given) {
             .blur => |deviation| .{ .blur = deviation * lengths.across },
             .drop_shadow => |cast| .{ .drop_shadow = .{
                 .offset = .{ .x = cast.offset.x * lengths.x.x + cast.offset.y * lengths.y.x, .y = cast.offset.x * lengths.x.y + cast.offset.y * lengths.y.y },
                 .blur = cast.blur * lengths.across,
                 .color = cast.color,
+                .bend = if (lengths.map.isAffine()) null else bend: {
+                    const made = try arena.create(space.Homography);
+                    made.* = lengths.map.moved(cast.offset);
+                    break :bend made;
+                },
             } },
             else => given,
         };

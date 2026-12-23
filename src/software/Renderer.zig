@@ -659,7 +659,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = group.radii });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
     const cut: Box = .init(placement.clip, .{}, scale);
-    if (group.backdrop_path == null) if (effects.RowFilter.of(group.backdrop_filter)) |row_filter| {
+    if (group.backdrop_path == null and group.clip_path == null) if (effects.RowFilter.of(group.backdrop_filter)) |row_filter| {
         return renderer.drawBackdropRows(row_filter, area, .{ .min = box.min, .max = box.max }, quad, cut, scale, alpha, target);
     };
     const count = @as(usize, area.w) * area.h;
@@ -668,10 +668,14 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     var layer: effects.Layer = .{ .x = @intCast(area.x), .y = @intCast(area.y), .width = area.w, .height = area.h, .pixels = behind };
     for (0..area.h) |row| renderer.readRow(area, row, 0, behind[row * area.w ..][0..area.w]);
     try effects.filter(&layer, group.backdrop_filter, filters, .mirror, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
-    var it = renderer.pixelsInside(.{ .min = box.min, .max = box.max }, cut);
+    // A path covers part of a pixel whose center its bounds leave out.
+    const margin: f32 = if (group.backdrop_path != null) 0.5 else 0;
+    var it = renderer.pixelsInside((Box{ .min = box.min, .max = box.max }).grown(margin), cut);
     while (it.next()) |pixel| {
         const inside = if (group.backdrop_path) |shape| effects.clipCoverage(shape, .{ .min = box.min, .max = box.max }, scale, pixel.center) else quad.coverageAt(pixel.center)[0];
-        renderer.storeBackdrop(target, pixel, layer.sample(@intCast(pixel.x), @intCast(pixel.y)), inside * alpha);
+        // A clip path cuts the texture that a target is after its filters.
+        const clipped = if (target == null and group.clip_path != null) effects.clipCoverage(group.clip_path.?, .{ .min = box.min, .max = box.max }, scale, pixel.center) else 1;
+        renderer.storeBackdrop(target, pixel, layer.sample(@intCast(pixel.x), @intCast(pixel.y)), inside * clipped * alpha);
     }
 }
 

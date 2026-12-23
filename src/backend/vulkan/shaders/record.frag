@@ -838,13 +838,33 @@ void main() {
         } else if (record_kind == kind_drop) {
             // A drop shadow's first step: the source's alpha under the
             // pixel the shadow moves to this one, by `b.xy`, signed device
-            // pixels, in the pass's color.
-            vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
-            pixel = fill * sourceAt(at - offset).a;
+            // pixels, or, when `b.w` is set, where the three rows from
+            // `b.z` on in `planes` take this pixel, in the pass's color.
+            if (widths.w < 0.5) {
+                vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
+                pixel = fill * sourceAt(at - offset).a;
+            } else {
+                uint row = uint(widths.z + 0.5);
+                vec3 here = vec3(gl_FragCoord.xy, 1.0);
+                vec3 from = vec3(dot(planes[row].xyz, here), dot(planes[row + 1u].xyz, here), dot(planes[row + 2u].xyz, here));
+                if (from.z <= 0.0) {
+                    pixel = vec4(0.0);
+                } else {
+                    vec2 spot = from.xy / from.z - 0.5;
+                    vec2 first = floor(spot) + 0.5;
+                    vec2 part = spot - floor(spot);
+                    float top = mix(sourceAt(first).a, sourceAt(first + vec2(1.0, 0.0)).a, part.x);
+                    float bottom = mix(sourceAt(first + vec2(0.0, 1.0)).a, sourceAt(first + vec2(1.0, 1.0)).a, part.x);
+                    pixel = fill * mix(top, bottom, part.y);
+                }
+            }
         } else {
             // A backdrop filter's picture inside the element's rounded
-            // border box, faded by `b.z` of 65535.
-            pixel = sourceAt(at) * (shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy) * (1.0 - widths.z / 65535.0));
+            // border box, and inside its clip path, the shape before `b.x`,
+            // unless that is 0, faded by `b.z` of 65535.
+            float covered = shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy) * (1.0 - widths.z / 65535.0);
+            if (widths.x > 0.5) covered *= shapeCoverage(uint(widths.x + 0.5) - 1u, gl_FragCoord.xy);
+            pixel = sourceAt(at) * covered;
         }
         // A group's composite and its backdrop's picture are cut by the
         // curves around the group, which the renderer moved to where the

@@ -322,6 +322,65 @@ test "masks of several layers and a border image match the software renderer's p
     }
 }
 
+const wide = [_]style.Filter{ .{ .blur = 30 }, .{ .saturate = 1.25 } };
+const inverted = [_]style.Filter{.{ .invert = 1 }};
+const tilt: zui.space.Mat4 = zui.space.Mat4.perspective(120).times(.rotationY(0.6));
+
+/// Backdrop filters beside each other effect of the same element, and each
+/// effect on an element that a transform turns, one of them inside another.
+const Taken = struct {
+    pub const Props = struct {};
+
+    fn box(ui: *Ui, look: style.Box) void {
+        ui.close(ui.open(Effects.sized(look)));
+    }
+
+    pub fn render(_: *Taken, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff), .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        defer ui.close(root);
+        {
+            const row = ui.open(.{ .direction = .row, .gap = 16 });
+            defer ui.close(row);
+            box(ui, .{ .backdrop_filter = &wide, .radius = .all(10), .opacity = 0.5 });
+            box(ui, .{ .backdrop_filter = &frost, .background = .rgba(0xffffff4d), .filter = &inverted });
+            box(ui, .{ .backdrop_filter = &frost, .images = &.{ .mask = &.{fade} } });
+            box(ui, .{ .backdrop_filter = &frost, .clip_path = &circle });
+            box(ui, .{ .backdrop_filter = &inverted, .background = .rgba(0xf59e0b80), .blend = .multiply });
+        }
+        const row = ui.open(.{ .direction = .row, .gap = 16 });
+        defer ui.close(row);
+        box(ui, .{ .background = amber, .filter = &sharp_shadow, .transform = tilt });
+        box(ui, .{ .background = amber, .images = &.{ .mask = &.{fade} }, .transform = .rotationZ(0.4) });
+        box(ui, .{ .backdrop_filter = &frost, .radius = .all(12), .transform = tilt });
+        box(ui, .{ .background = amber, .clip_path = &triangle, .transform = .rotationZ(0.4) });
+        const turned = ui.open(Effects.sized(.{ .background = ink, .filter = &blur, .transform = .rotationZ(-0.3) }));
+        defer ui.close(turned);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = amber, .blend = .difference, .transform = .translation(.{ .x = 30, .y = 10, .z = 0 }) }));
+    }
+};
+
+test "backdrop filters beside other effects, and the effects of elements that a transform turns, match the software renderer's pictures" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Taken, .{}, .{ .size = .{ .w = 460, .h = 200 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "taken-scale-{d}", .{scale}), 11, &report.writer);
+        failed = failed or difference.over != 0;
+    }
+    const cwd = std.Io.Dir.cwd();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/taken-vs-software.txt", .{build_options.images_dir});
+    try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
 /// Whether the blob and the swatch of `Moving` have gone to their places.
 var is_moved = false;
 
