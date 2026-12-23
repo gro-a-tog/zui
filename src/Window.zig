@@ -833,7 +833,7 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (!try styles.requery(core)) break;
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
-    if (styles.rules.sets.contains(.line_clamp)) try core.settleClamps(system);
+    if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
 }
 
 /// Lays out again each view in which a block's `line-clamp` left a text

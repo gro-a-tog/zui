@@ -133,9 +133,9 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         // own.
         .hyphenation = inherited.hyphenation,
         .text_box = spacing.textBoxOver(inherited.text_box),
-        // `Styles.spacingOf` puts the group's over it.
+        // `Styles.spacingOf` puts the group's over these.
         .emphasis = inherited.emphasis,
-        .overflow_strings = if (spacing.text_wrap) |group| group.text_overflow_strings else null,
+        .overflow_strings = inherited.overflow_strings,
     };
 }
 

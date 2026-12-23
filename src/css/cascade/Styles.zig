@@ -3120,6 +3120,7 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
         made.variant.language = own.variant.language;
     }
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
+    if (group.text_wrap) |own| made.overflow_strings = try own.stringsOver(arena, made.overflow_strings);
     made.text_box = group.scope(made.text_box, element.node);
     if (group.emphasis) |own| {
         const emphasis = own.over(if (made.emphasis) |inherited| inherited.* else .{});

@@ -56,8 +56,8 @@ pub const TextSpacing = struct {
     /// to which of its font's metrics.
     text_box: TextBox = .{},
     /// The strings that `text-overflow` shows, where the wrapping's
-    /// `overflow` is `strings`, and otherwise ignored. A value from the
-    /// window's table points into the table, good until its next `intern`.
+    /// `overflow` is `strings`, and that of `block-ellipsis`. A value from
+    /// the window's table points into the table, good until its next `intern`.
     overflow_strings: ?*const text_overflow.Sides = null,
     /// The emphasis marks of the text, or null for CSS's initial values of
     /// `text-emphasis` and its kin. A value from the window's table points into
@@ -76,6 +76,13 @@ pub const TextSpacing = struct {
             .ellipsis_left, .ellipsis_right => unreachable,
             .strings => spacing.overflow_strings.?.atEnd(is_right_to_left).mark(),
         };
+    }
+
+    /// The string that ends the last line of a clamp in place of an ellipsis,
+    /// or null for none.
+    pub fn blockString(spacing: *const TextSpacing) ?*const text_overflow.Side {
+        const strings = spacing.overflow_strings orelse return null;
+        return if (strings.block.kind == .string) &strings.block else null;
     }
 
     /// The wrapping with its `overflow` as a line's end edge takes it, as
@@ -314,7 +321,7 @@ pub const Table = struct {
     /// The id of `value`, which the table keeps when it is new.
     pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
         var key: Key = .of(value);
-        if (value.wrapping.overflow == .strings) {
+        if (value.wrapping.overflow == .strings or value.blockString() != null) {
             const strings = (try table.strings.getOrPut(gpa, value.overflow_strings.?.*)).index + 1;
             // Past as many pairs as an id counts, a text shows an ellipsis.
             if (std.math.cast(u16, strings)) |index| key.strings = index else key.wrapping = @bitCast(asEllipsis(value.wrapping));
@@ -339,7 +346,7 @@ pub const Table = struct {
 
     fn asEllipsis(wrapping: Wrapping) Wrapping {
         var result = wrapping;
-        result.overflow = .ellipsis;
+        if (result.overflow == .strings) result.overflow = .ellipsis;
         return result;
     }
 };

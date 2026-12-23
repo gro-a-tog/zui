@@ -226,6 +226,16 @@ pub const Clamp = bitpack struct(u23) {
     pub const max_lines = std.math.maxInt(u16);
 };
 
+/// css-overflow-4's `continue`: what a block does with the content past its
+/// clamp point (§5.3).
+pub const Continue = enum(u8) {
+    normal,
+    /// It hides that content, as `discard` does here too.
+    collapse,
+    /// `collapse` for a vertical `-webkit-box` alone (§5.1.1).
+    legacy,
+};
+
 /// Every property with its value, as the texts inside an element take
 /// them.
 pub const Wrapping = bitpack struct(u64) {

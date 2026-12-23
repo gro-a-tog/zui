@@ -967,7 +967,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .text_overflow => rules.sets.contains(.text_overflow),
         .white_space_trim => rules.sets.contains(.white_space_trim),
-        .line_clamp => rules.sets.contains(.line_clamp),
+        .line_clamp => rules.sets.contains(.line_clamp) or rules.sets.contains(.block_ellipsis) or rules.sets.contains(.continues),
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
@@ -1165,11 +1165,11 @@ fn measuresFonts(rules: *const Rules) bool {
     return false;
 }
 
-/// Whether a value of `rules` is a `display` of `-webkit-box` or a clamp
-/// that asks for one. One that waits for the element counts where the sheet
+/// Whether a value of `rules` is a `display` of `-webkit-box`, a `continue` or a
+/// clamp that asks for one. One that waits for the element counts where the sheet
 /// sets `-webkit-box-orient`.
 fn hasLegacyBox(rules: *const Rules) bool {
-    if (rules.sets.contains(.box_orient)) return true;
+    if (rules.sets.contains(.box_orient) or rules.sets.contains(.continues)) return true;
     if (!rules.sets.contains(.display) and !rules.sets.contains(.line_clamp)) return false;
     for (rules.values) |value| switch (value) {
         .display => |display| if (display == .webkit_box or display == .webkit_inline_box) return true,

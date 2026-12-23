@@ -5,9 +5,12 @@
 //! marked with its element, so the texts inside count rows against one clamp.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const text_wrap = @import("../../text/wrapping.zig");
 const Trim = @import("../../text/white_space_trim.zig").Trim;
+const Side = text_wrap.text_overflow.Side;
+const Sides = text_wrap.text_overflow.Sides;
 const Wrapping = @This();
 
 white_space_collapse: ?text_wrap.Collapse = null,
@@ -24,6 +27,10 @@ text_overflow: ?text_wrap.Overflow = null,
 /// otherwise ignored.
 text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
 line_clamp: ?text_wrap.Clamp = null,
+/// css-overflow-4's `block-ellipsis` (§4.2), with `clip` for `no-ellipsis`, and
+/// `continue` (§5.3), which `Style.settleBox` puts into `line_clamp`.
+block_ellipsis: ?*const text_wrap.text_overflow.Side = null,
+continues: ?text_wrap.Continue = null,
 /// Null is `none`: it acts on the element's own box and no text takes it.
 white_space_trim: ?Trim = null,
 /// `-webkit-box-orient`, which no element hands down and the cascade reads
@@ -65,9 +72,49 @@ pub fn over(group: Wrapping, inherited: text_wrap.Wrapping) text_wrap.Wrapping {
         .align_last = group.text_align_last orelse inherited.align_last,
         .justify = group.text_justify orelse inherited.justify,
         .overflow = group.text_overflow orelse .unset,
-        .clamp = group.line_clamp orelse inherited.clamp,
+        .clamp = group.clampOver(inherited.clamp),
         .clamp_owner = if (group.line_clamp != null) 0 else inherited.clamp_owner,
     };
+}
+
+/// Puts `continue` into the clamp of an element that sets it.
+pub fn settleClamp(group: *Wrapping) void {
+    const continues = group.continues orelse return;
+    if (continues == .normal) {
+        group.line_clamp = .none;
+        return;
+    }
+    var clamp = group.line_clamp orelse text_wrap.Clamp.none;
+    // `max-lines` starts as `auto`.
+    if (clamp.lines == 0) clamp.is_auto = true;
+    clamp.is_container = true;
+    clamp.is_legacy = continues == .legacy;
+    group.line_clamp = clamp;
+}
+
+/// The clamp its texts take over `inherited`, whose ellipsis inherits
+/// (css-overflow-4 §4.2).
+fn clampOver(group: *const Wrapping, inherited: text_wrap.Clamp) text_wrap.Clamp {
+    var clamp = group.line_clamp orelse inherited;
+    if (group.block_ellipsis) |side| {
+        clamp.has_ellipsis = side.isShown();
+    } else if (group.continues != null) {
+        clamp.has_ellipsis = inherited.has_ellipsis;
+    }
+    return clamp;
+}
+
+/// The strings its texts take over those of `inherited`, written into `arena`
+/// where the two combine: its own `text-overflow`, which does not inherit, and
+/// its `block-ellipsis`, which does.
+pub fn stringsOver(group: *const Wrapping, arena: Allocator, inherited: ?*const Sides) Allocator.Error!?*const Sides {
+    const outer: Side = if (inherited) |sides| sides.block else .clip;
+    const own = if (group.block_ellipsis) |side| (if (side.kind == .string) side.* else Side.clip) else outer;
+    if (own.kind == .clip) return group.text_overflow_strings;
+    const made = try arena.create(Sides);
+    made.* = if (group.text_overflow_strings) |sides| sides.* else .{};
+    made.block = own;
+    return made;
 }
 
 /// What an element of group `group`, or of none, hands its texts of `made`,

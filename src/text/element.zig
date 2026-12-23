@@ -682,10 +682,9 @@ noinline fn findStyled(
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
             const ends_clamp = value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis;
             // One mark ends the rows of a text, and a clamp's is its ellipsis.
-            if (value.overflow_strings) |strings| {
-                const side = strings.atEnd(system.lines.at(run.line).isRightToLeft());
-                if (ends_clamp or side.kind != .string) try system.shapeEllipsis(gpa, run.line) else try system.shapeOverflow(gpa, run.line, side);
-            } else if (run.overflow != .visible or ends_clamp) try system.shapeEllipsis(gpa, run.line);
+            const strings = value.overflow_strings orelse &text_wrap.text_overflow.Sides{};
+            const side = if (ends_clamp) &strings.block else if (value.wrapping.overflow == .strings) strings.atEnd(system.lines.at(run.line).isRightToLeft()) else &text_wrap.text_overflow.Side.clip;
+            if (side.kind == .string) try system.shapeOverflow(gpa, run.line, side) else if (run.overflow != .visible or ends_clamp) try system.shapeEllipsis(gpa, run.line);
             if (value.emphasis != null) if (emphasis.ofSpacing(value)) |marks| try emphasis.growRows(system, gpa, run.line, marks);
             if (value.wrapping.hyphens.showsHyphen() and (system.lines.at(run.line).breaking.has_patterns or std.mem.find(u8, bytes, wrap.soft_hyphen) != null)) {
                 try system.shapeHyphen(gpa, run.line, value.hyphenation.character);
@@ -1952,8 +1951,8 @@ const Words = struct {
 };
 
 /// Shapes the marks paragraph `p`'s lines may end in, where its anchor's
-/// wrapping shows them: the ellipsis of `line-clamp`, the ellipsis or the
-/// string of `text-overflow`, and the hyphen, or the anchor's
+/// wrapping shows them: the ellipsis or the string of `line-clamp` and of
+/// `text-overflow`, and the hyphen, or the anchor's
 /// `hyphenate-character`, in the anchor's font and size. Out of line, as few
 /// paragraphs show any.
 noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
@@ -1968,7 +1967,8 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     const direction: bidi.Direction = .ofLevel(kept.shaped.base_level);
     marks.size = system.keySize(px);
     const overflow = value.overflowAtEnd(direction == .right_to_left);
-    if (overflow == .ellipsis or wrapping.clamp.has_ellipsis) {
+    const block_string = if (wrapping.clamp.has_ellipsis) value.blockString() else null;
+    if (overflow == .ellipsis or (wrapping.clamp.has_ellipsis and block_string == null)) {
         marks.ellipsis = try marks.append(paragraphs.gpa, try markGlyphs(system, gpa, anchor.font, px, "\u{2026}", "..."));
     }
     marks.overflow = switch (overflow) {
@@ -1976,6 +1976,7 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
         .ellipsis => marks.ellipsis,
         .string => |string| try marks.append(paragraphs.gpa, try system.shapeString(gpa, string, anchor.font, px, direction)),
     };
+    if (block_string) |string| marks.ellipsis = try marks.append(paragraphs.gpa, try system.shapeString(gpa, string.mark().string, anchor.font, px, direction));
     if (overflow == .string and autospace.isOn(tape)) {
         marks.overflow_room = try .of(system, gpa, overflow.string, value.autospaceIn(), value.autospace_size, anchor.font, px);
     }
@@ -2523,17 +2524,86 @@ noinline fn appendMark(
     const content_view = kept.shaped.content();
     const at = kept.corner.offset();
     const x = at.x + line.offset + if (content_view.isRightToLeft(line.first)) 0 else line.stretchedWidth(content_view) - mark.width;
-    const y = line.top + line.baseline + at.y;
-    var left = kept.marks.glyphs.items[mark.first..mark.end];
+    const pen: geometry.Point = .{ .x = x, .y = line.top + line.baseline + at.y };
+    const glyphs = kept.marks.glyphs.items[mark.first..mark.end];
+    const is_right_to_left = content_view.isRightToLeft(line.first);
+    const shown = (if (line.mark == .ellipsis) shownWidth(kept, line, mark.width, glyphs, is_right_to_left) else null) orelse
+        return appendMarkGlyphs(system, gpa, kept.marks.size, glyphs, pen, scale, target, made);
+    // The clusters of a string in two directions that the cut keeps need not
+    // follow one another.
+    var first: usize = 0;
+    while (first < glyphs.len) {
+        const cluster: Cluster = .of(glyphs, first, mark.width, is_right_to_left);
+        defer first = cluster.end;
+        if (cluster.far > shown) continue;
+        if (!try appendMarkGlyphs(system, gpa, kept.marks.size, glyphs[first..cluster.end], pen, scale, target, made)) return false;
+    }
+    const over = kept.marks.overflow orelse return true;
+    const over_glyphs = kept.marks.glyphs.items[over.first..over.end];
+    const over_x = if (is_right_to_left) mark.width - shown - over.width else shown;
+    return appendMarkGlyphs(system, gpa, kept.marks.size, over_glyphs, .{ .x = pen.x + over_x, .y = pen.y }, scale, target, made);
+}
+
+/// Appends the records of `glyphs`, each at its place from `at`, and returns
+/// whether every one has its bitmap.
+fn appendMarkGlyphs(
+    system: anytype,
+    gpa: Allocator,
+    size: u32,
+    glyphs: []const text.ShapedGlyph,
+    at: geometry.Point,
+    scale: f32,
+    target: *scene.Scene,
+    made: *std.ArrayList(scene.Record),
+) @TypeOf(system.*).Error!bool {
+    var left = glyphs;
     while (left.len != 0) {
         var pens: [16]geometry.Point = undefined;
         var firsts: [16]u32 = undefined;
-        const glyphs = left[0..@min(left.len, pens.len)];
-        for (glyphs, pens[0..glyphs.len]) |glyph, *pen| pen.* = .{ .x = x + glyph.x, .y = y };
-        if (!try system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, target, made)) return false;
-        left = left[glyphs.len..];
+        const some = left[0..@min(left.len, pens.len)];
+        for (some, pens[0..some.len]) |glyph, *pen| pen.* = .{ .x = at.x + glyph.x, .y = at.y };
+        if (!try system.appendGlyphRecords(gpa, size, some, pens[0..some.len], firsts[0..some.len], scale, target, made)) return false;
+        left = left[some.len..];
     }
     return true;
+}
+
+/// A cluster of a string: where its glyphs end, and how far it reaches from the
+/// edge the string starts at.
+const Cluster = struct {
+    end: usize,
+    far: f32,
+
+    /// The one that starts at `first` in `glyphs`, a string `width` wide.
+    fn of(glyphs: []const text.ShapedGlyph, first: usize, width: f32, is_right_to_left: bool) Cluster {
+        var result: Cluster = .{ .end = first, .far = 0 };
+        while (result.end < glyphs.len and glyphs[result.end].cluster == glyphs[first].cluster) : (result.end += 1) {
+            const glyph = glyphs[result.end];
+            result.far = @max(result.far, if (is_right_to_left) width - glyph.x else glyph.x + glyph.advance);
+        }
+        return result;
+    }
+};
+
+/// How much of the string of `block-ellipsis` that ends `line`, `glyphs` of
+/// `width` in all, `text-overflow` leaves where the string is wider than the
+/// line, or null where it fits. It keeps whole clusters, and at least the first
+/// (css-overflow-4 §4.1, §4.2). Out of line, as few lines end in a string.
+noinline fn shownWidth(kept: *const inline_layout.Kept, line: inline_layout.Line, width: f32, glyphs: []const text.ShapedGlyph, is_right_to_left: bool) ?f32 {
+    if (kept.lines.wrapping.overflow != .ellipsis or std.math.isInf(kept.limit)) return null;
+    const limit = if (is_right_to_left) line.offset + line.width else kept.limit - line.offset;
+    if (width <= limit + wrap.tolerance) return null;
+    const room = limit - kept.marks.widthOf(.overflow);
+    var shown: f32 = 0;
+    var nearest = std.math.inf(f32);
+    var first: usize = 0;
+    while (first < glyphs.len) {
+        const cluster: Cluster = .of(glyphs, first, width, is_right_to_left);
+        nearest = @min(nearest, cluster.far);
+        if (cluster.far <= room + wrap.tolerance) shown = @max(shown, cluster.far);
+        first = cluster.end;
+    }
+    return if (shown == 0) nearest else shown;
 }
 
 /// Appends to `out` the records of the marks that end lines of paragraph `p`
