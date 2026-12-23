@@ -4263,6 +4263,12 @@ test "what spans the columns starts the next row where it does not fit, and may 
     }, .{ .box = .{ .display = .block }, .of = &.{ .block(.{}, &filled, &.{ spanningHigh(22), .high(16) }), .high(10) } });
 }
 
+test "content goes to the row after what spans the columns down into a gap" {
+    const lengths = tiered(10, 5, .auto);
+    try expectCut(&.{ &.{.{ 0, 0, 200, 27 }}, &.{.{ 0, 30, 100, 6 }} }, .block(.{}, &lengths, &.{ spanningHigh(27), .high(6) }));
+    try expectCut(&.{ &.{.{ 0, 0, 200, 47 }}, &.{.{ 0, 47, 100, 6 }} }, .block(.{}, &lengths, &.{ spanningHigh(47), .high(6) }));
+}
+
 test "two boxes that span the columns share a row, and none follows the last" {
     const lengths = tiered(20, 10, .balance);
     try expectCut(&.{
@@ -4302,6 +4308,16 @@ test "a row that the column around has no room for goes to the next, and one hig
         &.{ .{ 0, 0, 50, 100 }, .{ 50, 0, 50, 100 }, .{ 100, 0, 50, 50 } },
         &.{.{ 100, 50, 100, 10 }},
     }, .block(.{ .height = .{ .fixed = 100 } }, &around, &.{ .block(.{}, &high, &.{.high(250)}), .high(10) }));
+}
+
+test "a row that goes on in the next column around counts none of the edges between the two" {
+    const lengths = tiered(100, 10, .auto);
+    const cloned: style.Lengths = .{ .columns = .{ .box_decoration_break = .clone } };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 100 }, .{ 200, 0, 100, 100 }, .{ 300, 0, 100, 40 } },
+        &.{ .{ 0, 10, 100, 80 }, .{ 100, 10, 100, 80 }, .{ 200, 10, 100, 80 }, .{ 300, 10, 100, 20 } },
+        &.{ .{ 0, 10, 50, 80 }, .{ 50, 10, 50, 80 }, .{ 100, 10, 50, 20 }, .{ 150, 10, 50, 20 }, .{ 200, 10, 50, 60 } },
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{ .padding = .{ .top = 10, .bottom = 10 } }, &cloned, &.{.block(.{}, &lengths, &.{.high(260)})})}));
 }
 
 test "column-wrap: wrap takes the height of the container, or that of the columns up to a forced break, css-multicol-2 §3.4" {
