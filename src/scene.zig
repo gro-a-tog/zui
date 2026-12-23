@@ -4079,9 +4079,9 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
-    // A clip path paints nothing outside the border box, nor does a mask
-    // unless a layer of it paints past it.
-    if (effect.clip_path != null) bounds = intersect(bounds, rect);
+    // A clip path paints nothing outside its shape, nor does a mask outside
+    // the border box unless a layer of it paints past it.
+    if (effect.clip_path) |shape| bounds = intersect(bounds, clipReach(shape, rect));
     if (mask) |images| bounds = intersect(bounds, maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds));
     try records.ensureTotalCapacity(gpa, records.items.len + 2 + nodes.len - n + tape.decors.items.len);
     if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, n, images, bounds);
@@ -4122,6 +4122,48 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
         _ = try border_image.append(gpa, records, pictures, boxes, border);
     }
     try records.ensureTotalCapacity(gpa, records.items.len + room);
+}
+
+/// A box around the shape a clip path cuts an element to, whose border box
+/// is `rect` and which the shape may reach past.
+fn clipReach(shape: *const style.ClipPath, rect: Rect) Rect {
+    switch (shape.*) {
+        .inset => |inset| {
+            const x = inset.left.resolve(rect.w);
+            const y = inset.top.resolve(rect.h);
+            return .{
+                .x = rect.x + x,
+                .y = rect.y + y,
+                .w = @max(rect.w - inset.right.resolve(rect.w) - x, 0),
+                .h = @max(rect.h - inset.bottom.resolve(rect.h) - y, 0),
+            };
+        },
+        .circle => |circle| return aroundCenter(rect, circle.center, circle.radius, circle.radius, @sqrt((rect.w * rect.w + rect.h * rect.h) / 2), null),
+        .ellipse => |ellipse| return aroundCenter(rect, ellipse.center, ellipse.x, ellipse.y, rect.w, rect.h),
+        .polygon => |points| {
+            var low: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
+            var high: Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
+            for (points) |point| {
+                const x = rect.x + point.x.resolve(rect.w);
+                const y = rect.y + point.y.resolve(rect.h);
+                low = .{ .x = @min(low.x, x), .y = @min(low.y, y) };
+                high = .{ .x = @max(high.x, x), .y = @max(high.y, y) };
+            }
+            if (points.len == 0) return .{ .x = rect.x, .y = rect.y };
+            return .{ .x = low.x, .y = low.y, .w = high.x - low.x, .h = high.y - low.y };
+        },
+    }
+}
+
+/// A box around a circle or an ellipse of `rect` about `center`, a share of
+/// whose radii is of `width` and `height`, or of `width` alone for both. A
+/// side's keyword reaches no further than the farthest side of any axis.
+fn aroundCenter(rect: Rect, center: style.paint.Position, x: style.paint.ShapeRadius, y: style.paint.ShapeRadius, width: f32, height: ?f32) Rect {
+    const at: Point = .{ .x = center.x.resolve(rect.w), .y = center.y.resolve(rect.h) };
+    const farthest = @max(@max(@abs(at.x), @abs(rect.w - at.x)), @max(@abs(at.y), @abs(rect.h - at.y)));
+    const across = @max(if (x == .length) x.length.resolve(width) else farthest, 0);
+    const down = @max(if (y == .length) y.length.resolve(height orelse width) else farthest, 0);
+    return .{ .x = rect.x + at.x - across, .y = rect.y + at.y - down, .w = 2 * across, .h = 2 * down };
 }
 
 /// Where a mask paints, of an element whose border box is `rect` and whose

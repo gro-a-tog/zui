@@ -218,6 +218,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
     .{ .property = "caption-side", .target = .box, .fields = &.{"caption_side"} },
     .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
+    .{ .property = "clip", .target = .box, .fields = &.{} },
     .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },

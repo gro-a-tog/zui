@@ -233,6 +233,8 @@ pub const MoreLayers = struct {
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
+    /// `clip`, or null for `auto`.
+    clip: ?*const style.ClipPath = null,
 };
 
 /// The background and mask layers, as their longhands give them, the
@@ -593,6 +595,7 @@ pub const Property = enum(u8) {
     object_fit,
     object_position,
     image_rendering,
+    clip,
     blend,
     float,
     clear,
@@ -1397,7 +1400,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),
-        .clip_path = l.clip_path,
+        .clip_path = l.clip_path orelse if (p.clip) |shape| s.clipIfAbsolute(shape) else null,
         .filter = l.filter,
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
@@ -1483,6 +1486,15 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
     if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = own orelse return 0;
     return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
+}
+
+/// `shape`, which `clip` gives, where the element is absolutely positioned,
+/// and none elsewhere (css-masking-1 §clip-property).
+fn clipIfAbsolute(s: *const Style, shape: *const style.ClipPath) ?*const style.ClipPath {
+    return switch (s.rare(.placement).position) {
+        .absolute, .fixed => shape,
+        else => null,
+    };
 }
 
 /// This style with `solid` for the style of each side that is `none` and has

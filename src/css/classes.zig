@@ -543,6 +543,10 @@ pub const Longhands = struct {
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
+    /// `clip`, null within for `auto`, which applies to an absolutely
+    /// positioned element. No field of the box holds it, so only the
+    /// cascade composes it.
+    clip: ??*const style.ClipPath = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
     /// properties of an underline that CSS inherits. No field of the box
     /// holds a decoration, which `Ui.decorateText` declares, so the
@@ -707,7 +711,7 @@ pub const Longhands = struct {
     pub const of_mask_border = [_]Name{ .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode };
 
     /// The longhands of a picture's look, which no class composes.
-    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering };
+    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering, .clip };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -3275,6 +3279,8 @@ const Builder = struct {
                 setLonghand(entry, .image_rendering, values.maybeKeyword(style.paint.Rendering, &.{
                     .{ "auto", .auto }, .{ "smooth", .smooth }, .{ "high-quality", .smooth }, .{ "pixelated", .pixelated }, .{ "crisp-edges", .crisp_edges },
                 }) orelse return false, at);
+            } else if (eql(u8, property, "clip")) {
+                setLonghand(entry, .clip, values.clip() orelse return false, at);
             } else return null;
         }
         return values.isEnd();
@@ -3629,6 +3635,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "object-fit", &[_]Longhands.Name{.object_fit} },
     .{ "object-position", &[_]Longhands.Name{.object_position} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
+    .{ "clip", &[_]Longhands.Name{.clip} },
     .{ "text-decoration", &[_]Longhands.Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness } },
     .{ "text-decoration-line", &[_]Longhands.Name{.text_decoration_line} },
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
@@ -5828,6 +5835,32 @@ const Values = struct {
             .modes = b.keep(style.paint.MaskMode, modes[0..len]) orelse return null,
             .composites = b.keep(style.paint.Composite, composites[0..len]) orelse return null,
         };
+    }
+
+    /// A value of `clip`, kept as the inset of the border box it leaves:
+    /// `auto`, or `rect()` of four lengths or `auto`s, all with commas
+    /// between them or none, the first and the third from the top edge and
+    /// the others from the left one (css-masking-1 §clip-property).
+    fn clip(v: *Values) ??*const style.ClipPath {
+        if (v.isKeyword("auto")) return @as(?*const style.ClipPath, null);
+        const token = v.next() orelse return null;
+        if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "rect(")) return null;
+        var edges: [4]?f32 = undefined;
+        var has_commas = false;
+        for (&edges, 0..) |*edge, i| {
+            if (i != 0) {
+                const has_comma = v.isComma();
+                if (i == 1) has_commas = has_comma else if (has_comma != has_commas) return null;
+            }
+            edge.* = if (v.isKeyword("auto")) null else v.signedLength() orelse return null;
+        }
+        if (!v.isClose()) return null;
+        return v.builder.keepOne(style.ClipPath, .{ .inset = .{
+            .top = .pixels(edges[0] orelse 0),
+            .right = if (edges[1]) |right| .{ .px = -right, .percent = 1 } else .{},
+            .bottom = if (edges[2]) |bottom| .{ .px = -bottom, .percent = 1 } else .{},
+            .left = .pixels(edges[3] orelse 0),
+        } }) orelse null;
     }
 
     /// A value of `clip-path`, kept: `none`, or one basic shape of
