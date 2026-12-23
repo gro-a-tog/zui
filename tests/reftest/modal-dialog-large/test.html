@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+.row { height: 40px; }
+.wide { width: 468px; }
+.short { width: 200px; }
+@layer zui {
+  div { display: block; box-sizing: border-box; flex-shrink: 0; }
+  dialog { border: none; padding: 0; background: transparent; color: inherit; max-width: 100%; max-height: 100%; outline: none; box-sizing: border-box; }
+  dialog:modal { display: flex; flex-direction: column; align-items: flex-start; }
+  ::backdrop { background: transparent; }
+}
+</style>
+<style id="sheet">
+/* The user agent's look of a modal dialog bounds it by the window and
+   scrolls what does not fit (HTML section 15.3.4). Its border and its
+   padding are 0 here, as zui's are, so the limits take off nothing. */
+dialog:modal { width: 500px; padding: 16px; gap: 8px; background-color: #ffffff; border: 2px solid #1d4ed8; scrollbar-width: none }
+dialog::backdrop { background-color: rgba(15, 23, 42, 0.5) }
+</style>
+<dialog>
+  <div class="row wide" style="background: #93c5fd"></div>
+  <div class="row short" style="background: #86efac"></div>
+  <div class="row wide" style="background: #93c5fd"></div>
+  <div class="row short" style="background: #86efac"></div>
+  <div class="row wide" style="background: #93c5fd"></div>
+  <div class="row short" style="background: #86efac"></div>
+  <div class="row wide" style="background: #93c5fd"></div>
+  <div class="row short" style="background: #86efac"></div>
+</dialog>
+<script>
+document.querySelector("dialog").showModal();
+</script>

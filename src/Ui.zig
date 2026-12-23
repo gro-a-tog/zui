@@ -2298,8 +2298,9 @@ pub fn fileChosen(ui: *const Ui, id: Tape.Id) ?desktop.Answer {
 /// Opens a modal dialog over the window with the fields of `box`, as HTML's
 /// `showModal()`, and returns its element, which the body closes with
 /// `close`, and whether this event asks to close it. It stays open while a
-/// body declares it. A sheet styles it by `dialog`, `:modal` and `::backdrop`,
-/// and src/modal.zig says how it holds the focus.
+/// body declares it. One larger than the window takes the window's size and
+/// scrolls, unless `box` or a sheet bounds it. A sheet styles it by `dialog`,
+/// `:modal` and `::backdrop`, and src/modal.zig says how it holds the focus.
 pub fn openModal(ui: *Ui, box: style.Box, options: modals.Options) modals.Result {
     return modals.declare(ui, box, options);
 }

@@ -895,12 +895,13 @@ pub fn topMargin(margin: style.Margin) style.Margin {
 }
 
 /// `along` for such an element: where it declares no size, its size is
-/// `fit-content`, as the user agent's look of a modal dialog has it, which
-/// is its content's, no larger than the room inside its insets and its
-/// margins (CSS 2.2 §10.3.7's shrink-to-fit). `placeOut` keeps it no
-/// narrower than its content's least width.
-fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32) Along {
+/// `fit-content`, as the user agent's look of a modal dialog has it: its
+/// content's height, and across, its content's width, no larger than the
+/// room inside its insets and its margins (CSS 2.2 §10.3.7's shrink-to-fit).
+/// `placeOut` keeps it no narrower than its content's least width.
+fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32, is_across: bool) Along {
     if (!std.meta.eql(sizing, style.Sizing.auto)) return along(sizing, basis, leading, trailing, lead, margins);
+    if (!is_across) return .{ .sizing = .auto, .space = basis };
     return .{ .sizing = .{ .fit = .{ .max = @max(basis - lead - (trailing orelse 0) - margins, 0) } }, .space = basis };
 }
 
@@ -963,8 +964,8 @@ fn placeOut(
     const lead_down = top orelse if (bottom == null) start.y else 0;
     const margins_across = (margin_left orelse 0) + (margin_right orelse 0);
     const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
-    const across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across) else along(root.width, cb.w, left, right, lead_across, margins_across);
-    const down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
+    const across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across);
+    const down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
