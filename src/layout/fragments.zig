@@ -56,10 +56,12 @@ pub const Column = struct {
     at: Point = .{},
 
     /// Down to where box `n` goes in it before it goes on in the next one:
-    /// the boxes around what goes past its room follow that, and no other.
+    /// what goes past its room, the boxes around that and those inside it go
+    /// to the end of that, and every other box to the end of the room.
     fn heightFor(column: *const Column, n: u32, ends: []const u32) f32 {
-        const is_around = column.past == none or (n <= column.past and column.past < ends[n]);
-        return if (is_around) column.height else column.room;
+        const past = column.past;
+        if (past == none or (n <= past and past < ends[n]) or (past < n and n < ends[past])) return column.height;
+        return column.room;
     }
 };
 
@@ -3287,6 +3289,12 @@ test "a table goes to the next column with the caption above it" {
         &.{.{ 100, 20, 100, 30 }},
         &.{.{ 100, 20, 100, 30 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(45), .{ .box = .{ .display = .table, .width = .{ .fixed = 100 } }, .of = &.{ caption, row } } }));
+}
+
+test "a cell with no table around it goes on in the next column" {
+    const content: Tree = .{ .box = .{ .display = .block, .width = .{ .fixed = 50 }, .height = .{ .fixed = 90 } } };
+    const parts = &.{ .{ 0, 0, 50, 60 }, .{ 100, 0, 50, 30 } };
+    try expectCut(&.{ parts, parts }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.{ .box = .{ .display = .table_cell }, .of = &.{content} }}));
 }
 
 test "the cells of a row that a break goes through start at its top" {

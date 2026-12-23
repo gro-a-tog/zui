@@ -3857,7 +3857,7 @@ fn Pass(
                 .horizontal => {
                     const left = rect.x + insets.left;
                     var width = @max(rect.w - insets.left - insets.right, 0);
-                    if (table.is_anonymous) width = @max(@min(width, table.max), table.min);
+                    if (table.is_anonymous) width = @max(@min(pass.roomInside(n, left, width), table.max), table.min);
                     table.sizeColumns(width);
                     for (table.captions.items) |caption| {
                         const used = block.widths(rect.w, try pass.declaredAcross(caption.node, rect.w));
