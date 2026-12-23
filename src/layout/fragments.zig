@@ -3662,6 +3662,20 @@ test "columns inside a column that fill their own height go on beside them, css-
     }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{inner}));
 }
 
+test "the row under a spanning box starts in the next column around where this one leaves it too little, css-multicol-1 §6.1" {
+    const span: Tree = .block(.{ .height = .{ .fixed = 20 } }, &spanning, &.{});
+    const inner: Tree = .block(.{}, &two_filled, &.{ .high(40), span, .{ .box = .{ .display = .block }, .of = &.{ .kept(50), .kept(50) } } });
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 60 }},
+        &.{ .{ 0, 60, 100, 50 }, .{ 100, 0, 100, 100 } },
+        &.{ .{ 0, 60, 50, 20 }, .{ 50, 60, 50, 20 } },
+        &.{.{ 0, 80, 100, 20 }},
+        &.{.{ 100, 0, 50, 100 }},
+        &.{.{ 100, 0, 50, 50 }},
+        &.{.{ 100, 50, 50, 50 }},
+    }, .block(.{ .height = .{ .fixed = 110 } }, &two_filled, &.{ .high(60), inner }));
+}
+
 test "what goes past a box with a height of its own goes on in the next column, and what follows the box does not" {
     const short: Tree = .{ .box = .{ .display = .block, .height = .{ .fixed = 20 } }, .of = &.{.high(100)} };
     try expectCut(&.{ &.{.{ 0, 0, 100, 20 }}, &.{ .{ 0, 0, 100, 80 }, .{ 100, 0, 100, 20 } }, &.{.{ 0, 20, 100, 10 }} }, .block(.{ .height = .{ .fixed = 80 } }, &two_filled, &.{ short, .high(10) }));
