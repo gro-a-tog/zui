@@ -225,12 +225,10 @@ pub const Walk = struct {
         return if (frame.content) |start| @max(walk.edge - start, 0) else 0;
     }
 
-    /// Ends the innermost box, whose border box is `height` high and whose
-    /// bottom margin is `margin`, and returns where its top border edge is
-    /// from the top of the content box around it. `is_fitted` says that its
-    /// height is `auto` and no minimum makes it taller than what it holds, so
-    /// that the margins at its end collapse with its own. A box with no height that nothing gave a
-    /// place lets the margins through.
+    /// Ends the innermost box, `height` high with the bottom margin `margin`,
+    /// and returns where its top border edge is from the top of the content box
+    /// around it. `is_fitted` says that its content alone gives its height, so
+    /// that the margins at its end collapse with its own.
     pub fn end(walk: *Walk, height: f32, is_fitted: bool, margin: f32) f32 {
         const frame = walk.frame;
         const outer = frame.outer.?;

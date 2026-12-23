@@ -2197,12 +2197,8 @@ fn Pass(
 
         /// Places box `c` of block container `n`, whose content box starts at
         /// `left` and is `width` wide, clear of the floats of `walk`, as CSS
-        /// 2.2 section 9.5 has it of a table, of a replaced element and of a
-        /// box that starts a formatting context of its own.
-        ///
-        /// Where the boxes around it have no place, its top margin moves them
-        /// and the floats that wait. Where it then finds no room beside those
-        /// floats, it goes below them, and its margin moves them no more.
+        /// 2.2 §9.5 asks of a box that starts a formatting context. Below
+        /// floats that waited for its margin, the margin moves them no more.
         fn besideFloats(pass: Self, n: usize, c: usize, walk: *css_flow.Walk, clearance: css_flow.Clearance, left: f32, width: f32, floats: *css_float.Scratch) Error!void {
             const columns = pass.columns;
             const gpa = pass.scratch.gpa;

@@ -3071,12 +3071,9 @@ noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Gro
     return made;
 }
 
-/// `own`, the spacing that element `node` of `tape` hands down over that of
-/// the group `outer`, or null for the latter, without the clamp of a box
-/// around it where the element starts a formatting context, whose lines are
-/// counted apart, and without its own where it lays out no lines
-/// (css-overflow-4 §max-lines). Out of line, as only a sheet that clamps
-/// asks.
+/// `own`, the spacing element `node` hands down over the group `outer`, or
+/// null for the group's, without a clamp from outside its formatting context
+/// or on a box with no lines (css-overflow-4 §max-lines).
 noinline fn withoutClamp(styles: *Styles, core: *const Core, tape: *const Tape, node: u32, outer: inherit.Group, own: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
     const spacing = if (own) |found| found.* else core.groups.spacingOf(core.groups.get(outer).spacing);
     if (!spacing.wrapping.isClamped()) return own;

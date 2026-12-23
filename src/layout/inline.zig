@@ -2912,12 +2912,10 @@ pub const Scratch = struct {
         y: f32,
     };
 
-    /// Where the box out of flow that `standing` stands for would be in flow:
-    /// its static position (CSS 2.2 §10.3.7 and §10.6.4). An inline-level box
-    /// stands where the pen stood at the top of its line, and a block-level one
-    /// at the start of a line of its own. Null where the lines say nothing of
-    /// it, as for one a clamp cut. `is_reversed` says that the paragraph reads
-    /// from right to left, where a line starts at its right.
+    /// The static position of the box out of flow that `standing` stands for
+    /// (CSS 2.2 §10.3.7 and §10.6.4): the pen's place on its line, or the start
+    /// of a line of its own for a block. Null where the lines do not have it, as
+    /// for one a clamp cut.
     pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool, is_reversed: bool) ?Static {
         const kept = &scratch.kept.items[standing.paragraph];
         const lines = &kept.lines;

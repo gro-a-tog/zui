@@ -2375,13 +2375,10 @@ const Planner = struct {
         scratch.children.shrinkRetainingCapacity(mark);
     }
 
-    /// `flow` in the order of CSS 2.2 Appendix E: inside a block container or
-    /// a table, the backgrounds of its blocks in flow and of the parts of its
-    /// tables (step 4), then its floats, each as though it made a stacking
-    /// context (step 5), then the content of its lines (step 7). Flex and grid
-    /// items and atomic inlines paint whole, as css-flexbox-1 §5.4 paints a flex
-    /// item, and a box that clips paints whole in step 4, with its floats at the
-    /// end of its run.
+    /// `flow` in the order of CSS 2.2 Appendix E: the backgrounds of blocks in
+    /// flow (step 4), then floats (step 5), then the content of lines (step 7).
+    /// Flex and grid items (css-flexbox-1 §5.4), atomic inlines and boxes that
+    /// clip paint whole.
     fn flowInLayers(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const scratch = planner.scratch;
