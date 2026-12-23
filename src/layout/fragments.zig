@@ -542,7 +542,7 @@ const Walk = struct {
             const wraps = c.declared.column_height != null and c.declared.column_wrap != .nowrap and c.rows.items.len < max_columns;
             if (walk.state.outer) |outer| if (!outer.is_whole) {
                 const around = &walk.scratch.all()[outer.flow].columns.items[row.outer];
-                if (!wraps or below >= around.start + around.room - outer.underAt(row.outer) - tolerance) {
+                if (if (wraps) below >= around.start + around.room - outer.underAt(row.outer) - tolerance else walk.heightLeft(c) > tolerance) {
                     try walk.nextRow(outer);
                     return @intCast(c.columns.items.len - 1);
                 }
@@ -598,8 +598,7 @@ const Walk = struct {
             outer.* = walk.state;
             walk.state = inner;
         }
-        var limit = walk.ownLimit(c) - walk.state.spent;
-        for (c.rows.items) |row| limit -= row.height;
+        var limit = walk.heightLeft(c);
         if (walk.state.outer) |outer| if (!outer.is_whole) {
             const around = &walk.scratch.all()[outer.flow].columns.items[k];
             limit = @min(limit, around.start + around.height - outer.underAt(k) - at);
@@ -631,6 +630,15 @@ const Walk = struct {
         walk.state.lowest = start;
         walk.state.best = null;
         walk.state.is_violating = false;
+    }
+
+    /// What the rows of container `c` leave of the most height that its columns
+    /// may have. Nothing is left of a height that ends in the last row, and
+    /// more columns than fit then stand beside it, css-multicol-1 §8.2.
+    fn heightLeft(walk: *const Walk, c: *const Container) f32 {
+        var left = walk.ownLimit(c) - walk.state.spent;
+        for (c.rows.items) |row| left -= row.height;
+        return left;
     }
 
     /// The most that the declared height of container `c` and its limit
@@ -3549,6 +3557,14 @@ test "columns inside a column go on in the next one, css-multicol-1 §8.2" {
         &.{ .{ 0, 20, 100, 40 }, .{ 100, 20, 100, 20 } },
         &.{ .{ 0, 20, 50, 40 }, .{ 50, 20, 50, 40 }, .{ 100, 20, 50, 20 }, .{ 150, 20, 50, 20 } },
     }, .block(.{ .height = .{ .fixed = 60 }, .padding = .{ .top = 20 }, .box_sizing = .border_box }, &two_filled, &.{inner}));
+}
+
+test "columns inside a column that fill their own height go on beside them, css-multicol-1 §8.2" {
+    const inner: Tree = .block(.{ .height = .{ .fixed = 30 } }, &two_filled, &.{.high(120)});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 30 }},
+        &.{ .{ 0, 0, 50, 30 }, .{ 50, 0, 50, 30 }, .{ 100, 0, 50, 30 }, .{ 150, 0, 50, 30 } },
+    }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{inner}));
 }
 
 test "what goes past a box with a height of its own goes on in the next column, and what follows the box does not" {
