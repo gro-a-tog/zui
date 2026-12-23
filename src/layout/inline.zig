@@ -3122,11 +3122,18 @@ fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
 /// layout sizes on its own with the paragraphs it holds, as it sizes a
 /// float.
 pub fn isAtomic(tape: *const Tape, n: u32) bool {
-    if (tape.nodes.items(.kind)[n] != .box) return false;
-    const rare_layouts = tape.rare_layouts.items;
+    return isAtomicInPart(tape, n) and !isOutOfFlow(tape, n);
+}
+
+/// `isAtomic` for the part of a tape that layout gathered, whose record of a
+/// box out of flow says that it makes no box. The positions a part reaches
+/// are the whole tape's, where `n` is another element.
+pub fn isAtomicInPart(part: *const Tape, n: u32) bool {
+    if (part.nodes.items(.kind)[n] != .box) return false;
+    const rare_layouts = part.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     const record = rare_layouts[found];
-    return record.display.isAtomicInline() and record.float == .none and !isOutOfFlow(tape, n);
+    return record.display.isAtomicInline() and record.float == .none;
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`
