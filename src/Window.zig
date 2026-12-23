@@ -22,6 +22,7 @@ const text_selection = @import("selection.zig");
 const autoscroll = @import("autoscroll.zig");
 const view_transition = @import("view_transition.zig");
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const hud = @import("hud/root.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
@@ -2296,6 +2297,7 @@ pub fn Window(comptime Backend: type) type {
                 },
                 .pointer_button => |button| {
                     core.keyboard.is_pointer_hidden = false;
+                    if (hit.isBlind(core)) try window.layOut();
                     if (button.pressed) {
                         // A press stops a flick that coasts.
                         if (scroll.isMoving(core)) scroll.pressed(core);
@@ -2310,8 +2312,11 @@ pub fn Window(comptime Backend: type) type {
                 // A scroll goes straight to the pointer: a test here of what
                 // a scroll may tell cost the scroll scenes 45 instructions a
                 // frame. A motion it interrupts finds out at the next frame.
-                .scroll => |scrolled| try Pointer.scroll(core, scrolled.position, scrolled.delta),
-                .scroll_from => |scrolled| try scroll.hear(core, scrolled),
+                .scroll => |scrolled| Pointer.scroll(core, scrolled.position, scrolled.delta) catch |err| try window.scrollAgain(scrolled.position, scrolled.delta, err),
+                .scroll_from => |scrolled| {
+                    if (hit.isBlind(core)) try window.layOut();
+                    try scroll.hear(core, scrolled);
+                },
                 .key => |key| if (key.pressed) {
                     try Keyboard.keyDown(core, key.keystroke, key.repeat);
                     try tooltip.follow(core, event);
@@ -2330,9 +2335,33 @@ pub fn Window(comptime Backend: type) type {
                 .displays => |on| windowing.setWindowDisplays(core, on),
                 .drag_over => |over| try Pointer.dragOver(core, over.position, over.offer),
                 .drag_leave => try Pointer.dragLeave(core),
-                .drop => |dropped| try Pointer.drop(core, dropped),
+                .drop => |dropped| {
+                    if (hit.isBlind(core)) try window.layOut();
+                    try Pointer.drop(core, dropped);
+                },
                 .frame_ready, .close_requested, .presented => {},
             }
+        }
+
+        /// Lays the window out before the frame, for an event that needs to
+        /// know what is under it after an earlier one asked for a layout.
+        /// The next frame draws what changed.
+        noinline fn layOut(window: *@This()) !void {
+            _ = try window.core.update(&window.text);
+            window.core.is_stale = true;
+        }
+
+        /// The scroll by `delta` at `at` that `Pointer.scroll` refused with
+        /// `err`, once more in a window that is laid out.
+        noinline fn scrollAgain(window: *@This(), at: geometry.Point, delta: geometry.Point, err: (Allocator.Error || error{NotLaidOut})) !void {
+            if (err != error.NotLaidOut) return err;
+            try window.layOut();
+            Pointer.scroll(&window.core, at, delta) catch |again| switch (again) {
+                // The layout moved another element under the pointer, whose
+                // hover asks for one more.
+                error.NotLaidOut => {},
+                else => |e| return e,
+            };
         }
 
         /// Hands the frame overlay what it reads of `event`: the time of an

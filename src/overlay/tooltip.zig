@@ -7,7 +7,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const hit = @import("../hit.zig");
 const input = @import("../input.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -121,10 +120,7 @@ pub fn open(ui: *Ui, trigger: Ui.Node, options: Options) ?Ui.Node {
     };
     switch (ui.mode) {
         .event => {
-            // The pointer may have left the element while the list of the
-            // elements under it said nothing (`isLost`), so the tooltip
-            // shows only over its element.
-            if (ui.isDue(showId(key))) tip.phase = if (core.pointer.isOver(key) or isLost(core)) .shown else .idle;
+            if (ui.isDue(showId(key))) tip.phase = .shown;
             if (ui.isDue(hideId(key))) tip.phase = .idle;
         },
         // A timer lasts while each render declares it, and keeps the
@@ -212,7 +208,6 @@ noinline fn followAll(core: *Core, event: ?input.Event) Allocator.Error!void {
         .key => |key| is_escape = key.pressed and key.keystroke.key == .escape,
         else => {},
     };
-    const is_lost = isLost(core);
     const tips = core.overlays.tooltips.tips.values();
     for (core.overlays.tooltips.tips.keys(), tips) |key, *tip| {
         const is_on_trigger = core.pointer.isOver(key);
@@ -222,9 +217,6 @@ noinline fn followAll(core: *Core, event: ?input.Event) Allocator.Error!void {
             try change(core, key, tip, if (is_on_trigger) .held_off else .idle);
             continue;
         }
-        // The frame that lays the view out finds the elements again and
-        // follows them.
-        if (is_lost) continue;
         const is_on = is_on_trigger or is_on_box;
         const next: Phase = switch (tip.phase) {
             // A key press, a release or a frame under a still pointer is
@@ -236,15 +228,6 @@ noinline fn followAll(core: *Core, event: ?input.Event) Allocator.Error!void {
         };
         try change(core, key, tip, next);
     }
-}
-
-/// Whether the elements under the pointer, as `Pointer.refresh` last found
-/// them, say nothing of where it is: it is in the window, no element is
-/// under it, and the root waits for its layout (`hit.isBlind`), as after a
-/// press whose look while pressed lays its element out again.
-fn isLost(core: *const Core) bool {
-    const pointer = &core.pointer;
-    return pointer.position != null and pointer.hovered.items.len == 0 and hit.isBlind(core);
 }
 
 /// Moves the tooltip of `key` to `next`, with the timers each phase runs,
@@ -443,8 +426,6 @@ test "a tooltip that shows and hides again allocates nothing" {
 }
 
 test "a click on an element whose look while pressed or hovered lays it out again holds its tooltip off" {
-    // A look while pressed that lays the button out again makes the release
-    // hit test before any frame has laid it out, so it finds nothing there.
     const sheets = [_][:0]const u8{ ".tool:active { padding: 2px; }", ".tool:hover { padding: 2px; }" };
     for (sheets) |sheet| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
@@ -468,8 +449,8 @@ test "a tooltip whose element the pointer left before any frame laid it out agai
     defer harness.deinit();
     var state: Bar.State = .{};
     const bar = try harness.openWindow(Bar, .{ .state = &state }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = ".tool:hover { padding: 2px; }" });
-    // The hover lays `save` out again, so the second move finds nothing
-    // under the pointer, which the frame after it finds again.
+    // The hover asks for a layout, so the second move finds nothing, and
+    // the frame finds what is under the pointer.
     try bar.act(&.{
         .{ .pointer_move = .{ .x = 30, .y = 10 } },
         .{ .pointer_move = .{ .x = 150, .y = 90 } },

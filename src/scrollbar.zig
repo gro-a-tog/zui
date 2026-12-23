@@ -469,6 +469,7 @@ pub fn move(core: *Core, to: ?Point) Allocator.Error!void {
     }
     try Pointer.move(core, to);
     const over = if (to) |point| overAt(core, point) else null;
+    if (over == null and to != null and hit.isBlind(core)) return;
     unhover(core, if (over) |found| core.views.items(.tape)[found.view].clips.items[found.clip].key else null);
     const found = over orelse return;
     const entry = core.views.items(.tape)[found.view].clips.items[found.clip];
@@ -599,7 +600,7 @@ const Listed = struct {
         const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 100 } });
         defer ui.close(list);
         ui.styleScrollbar(props.state.look);
-        for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = .rgb(0x336699) }));
+        for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = .rgb(0x336699), .classes = comptime &.{.named("row")} }));
         if (props.state.pinned) |y| ui.scrollTo(list, .{ .y = y });
     }
 };
@@ -724,6 +725,22 @@ test "the pointer near the edge widens the bar and shows its track, and a press 
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 30, .w = 4, .h = 40 } }});
     try harness.advance(.fromMilliseconds(1300));
     try expectBars(driver, &.{});
+}
+
+test "a bar stays wide while the pointer moves along it over rows whose hover asks for a layout" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Listed.State = .{};
+    const driver = try harness.openWindow(Listed, .{ .state = &state }, .{ .size = .{ .w = 120, .h = 120 }, .sheet = ".row:hover { padding-left: 1px }" });
+    // The first move onto a row asks for the layout, and the next finds the bar.
+    for ([_]f32{ 10, 12, 50, 80 }, 0..) |y, turn| {
+        try driver.moveTo(.{ .x = 116, .y = y });
+        if (turn == 0) continue;
+        try expectBars(driver, &.{
+            .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 96 } },
+            .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 40 } },
+        });
+    }
 }
 
 test "a drag of the thumb scrolls its container, keeps the bar while it holds, and runs no body and lays out nothing" {
