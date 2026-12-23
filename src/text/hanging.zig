@@ -9,7 +9,6 @@ const utf8 = @import("../edit/utf8.zig");
 const inline_layout = @import("../layout/inline.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
-const wrap = @import("wrap.zig");
 
 /// Which marks of a text hang: CSS's `hanging-punctuation`.
 pub const Hanging = bitpack struct(u8) {

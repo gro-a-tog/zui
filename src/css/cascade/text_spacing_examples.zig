@@ -123,7 +123,7 @@ test "hanging-punctuation takes each keyword once and one of the two ends, and i
     var buffer: [128]u8 = undefined;
     for (cases) |case| {
         const value, const expected = case;
-        var window = try examples.open(&root, try std.fmt.bufPrint(&buffer, ".outer {{ hanging-punctuation: last }} .inner {{ hanging-punctuation: {s} }}", .{value}));
+        var window = try examples.open(&root, try std.mem.print(&buffer, ".outer {{ hanging-punctuation: last }} .inner {{ hanging-punctuation: {s} }}", .{value}));
         defer window.deinit();
         try testing.expectEqual(expected, spacing(&window, .named("inner")).hanging);
     }
