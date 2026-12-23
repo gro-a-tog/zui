@@ -94,16 +94,16 @@ test "a transform turns about an origin of a share of the box and a length" {
 
 test "a perspective is seen from an origin of a length" {
     // Twice as far from the viewer as the plane it is seen through, so half
-    // as large, about (22, 20).
-    const lengths: style.Lengths = .{ .perspective_origin = .{ .x = 2 } };
+    // as large, about (30, 20).
+    const lengths: style.Lengths = .{ .perspective_origin = .{ .x = 10 } };
     const outer: style.Box = .{ .width = .fill, .height = .fill, .perspective = 100, .perspective_origin = .{ .x = 0, .y = 0 }, .lengths = &lengths };
     const inner: style.Box = sized(.{ .transform = .translation(.{ .x = 0, .y = 0, .z = -100 }) });
     var window = try open(Nested, .{ .outer = &outer, .inner = &inner });
     defer window.deinit();
-    try testing.expectEqual(blue, at(&window, 22, 22));
-    try testing.expectEqual(blue, at(&window, 29, 28));
-    try testing.expectEqual(white, at(&window, 32, 22));
-    try testing.expectEqual(white, at(&window, 22, 31));
+    try testing.expectEqual(blue, at(&window, 26, 22));
+    try testing.expectEqual(blue, at(&window, 34, 28));
+    try testing.expectEqual(white, at(&window, 24, 22));
+    try testing.expectEqual(white, at(&window, 26, 31));
 }
 
 /// A line of letters 10 wide, all but the first and the last in a box that
