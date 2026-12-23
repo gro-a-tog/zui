@@ -4108,6 +4108,16 @@ test "text-box-trim cuts the lines at both ends of every column of the container
     }
 }
 
+test "a clamp has no effect on a container of columns, css-overflow-4 §line-clamp" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(FourLines, .{ .columns = &.{.named("clamped")} }, .{ .size = .{ .w = 300, .h = 200 }, .sheet = ".clamped { line-clamp: 2 }" });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const pieces = tape.columnScratch().?.cut.piecesOf(tape.paragraphScratch().?.declared.items[0].node);
+    try testing.expectEqual(2, pieces.len);
+    try testing.expectEqual(4, pieces[1].end);
+}
+
 test "a box beside a float that goes over to the next column takes the room that it leaves, CSS 2.2 §9.5" {
     const avoiding: style.Lengths = .{ .columns = .{ .break_inside = .avoid } };
     const float: Tree = .{ .box = .{ .display = .block, .float = .left, .margin = .{ .top = .{ .fixed = 10 } }, .width = .{ .fixed = 40 }, .height = .{ .fixed = 50 }, .lengths = &avoiding } };

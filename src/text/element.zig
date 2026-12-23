@@ -764,6 +764,8 @@ pub const Clamped = struct {
     max_rows: u32 = wrap.Cut.unlimited,
     has_ellipsis: bool = false,
     goes_on: bool = false,
+    /// Whether the block is a container of columns, which no clamp cuts.
+    is_lifted: bool = false,
     /// The edges that the `text-box-trim` of an element around a
     /// paragraph cuts its lines to, which no other text has.
     trim: inline_layout.Trim = .{},
@@ -810,6 +812,9 @@ fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32,
             before += try rowsOf(system, gpa, tape, at, scale, frame, may_shape);
         }
         const t = target orelse continue;
+        // A clamp has no effect on a container of columns (css-overflow-4
+        // §line-clamp).
+        if (tape.columnScratch()) |columns| if (columns.containerAt(owner) != null) return .{ .is_lifted = true };
         const clamp = wrapping.clamp;
         const is_own = parents[t] == owner;
         const own_rows: ?u32 = if (run.max_lines == Tape.paragraph_lines or run.declared.is_clamped) null else run.max_lines;
@@ -867,7 +872,7 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
         const kept = &paragraphs.kept.items[p];
         if (may_shape and kept.limit != width * scale) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
-            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
+            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .is_lifted = !kept.lines.wrapping.isClamped(), .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
     }
@@ -1910,6 +1915,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.lines.trim = clamped.trim;
     if (anchor_spacing != .none) {
         setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
+        if (clamped.is_lifted) kept.lines.wrapping.clamp = .none;
     } else if (kept.shaped.tailored.emergency) {
         // A run inside may still ask for breaks inside a word.
         kept.lines.indent = .{};
