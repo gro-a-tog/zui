@@ -55,6 +55,9 @@ sets_sizes: bool = false,
 /// offsets.
 custom_frames: []const CustomFrame = &.{},
 custom_runs: []const Sheet.Range = &.{},
+/// Whether the sheet has keyframes and an important declaration of a
+/// property they may move, which holds against them.
+has_fixed: bool = false,
 
 /// A longhand of `transition` or `animation`.
 pub const Longhand = enum(u4) {
@@ -130,25 +133,28 @@ pub const StartingWinners = [animatable_count]u32;
 /// What one element's motions are built from.
 pub const Key = struct {
     winners: Winners,
-    /// Read only where `has_starting` says, as few elements have a starting
-    /// style.
+    /// Read, as `fixed` is, only where `has_more` says, as few elements have
+    /// a starting style or an important declaration beside an animation.
     starting: StartingWinners,
-    has_starting: bool = false,
+    /// The properties that an important declaration holds against the
+    /// element's animations.
+    fixed: style.Animatable.Set = .empty,
+    has_more: bool = false,
 
-    /// Hashes and compares the winners, and the starting winners of a key that
-    /// has them, each in one call of `std.hash.Wyhash.hash`.
+    /// Hashes and compares the winners, and the rest of a key that has more,
+    /// each in one call of `std.hash.Wyhash.hash`.
     pub const Context = struct {
         pub fn hash(_: Context, key: Key) u64 {
             const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
-            return if (key.has_starting) std.hash.Wyhash.hash(winners, std.mem.asBytes(&key.starting)) else winners;
+            return if (key.has_more) std.hash.Wyhash.hash(winners ^ key.fixed.bits.mask, std.mem.asBytes(&key.starting)) else winners;
         }
 
         /// Compares the winners as one vector of their known length, with no
         /// length check and no loop.
         pub fn eql(_: Context, a: Key, b: Key) bool {
             const Lanes = @Vector(longhand_count, u32);
-            if (a.has_starting != b.has_starting or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
-            return !a.has_starting or std.mem.eql(u32, &a.starting, &b.starting);
+            if (a.has_more != b.has_more or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
+            return !a.has_more or (std.mem.eql(u32, &a.starting, &b.starting) and a.fixed.eql(b.fixed));
         }
     };
 };
@@ -285,6 +291,9 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .sets_sizes = builder.sets_sizes,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
+        .has_fixed = keyframes.len != 0 and for (rules.applications) |application| {
+            if (application.is_important and animatableOf(application.property) != null) break true;
+        } else false,
     };
 }
 
@@ -339,7 +348,14 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         winners[@backingInt(Longhand.transform)] = none;
     } else if (motions.startings.len != 0) {
         key.starting = @splat(none);
-        key.has_starting = motions.startingWinners(rules, entries, subject, &key.starting);
+        key.has_more = motions.startingWinners(rules, entries, subject, &key.starting);
+    }
+    if (motions.has_fixed and winners[@backingInt(Longhand.animation_name)] != none) {
+        key.fixed = fixedBy(rules, entries);
+        if (key.fixed.count() != 0) {
+            if (!key.has_more) key.starting = @splat(none);
+            key.has_more = true;
+        }
     }
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
@@ -347,6 +363,22 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         found.value_ptr.* = try motions.build(key);
     }
     return found.value_ptr.*;
+}
+
+/// The properties whose every part an important declaration of `entries`
+/// sets, which wins over an animation (css-cascade-5 §cascade-sort).
+noinline fn fixedBy(rules: *const Rules, entries: []const u32) style.Animatable.Set {
+    var important: std.EnumSet(Style.Property) = .empty;
+    for (entries) |entry| {
+        for (rules.applicationsOf(entry)) |application| if (application.is_important) important.insert(application.property);
+    }
+    var fixed: style.Animatable.Set = .empty;
+    var moving: style.Animatable.Set = .empty;
+    for (std.enums.values(Style.Property)) |property| {
+        const animatable = animatableOf(property) orelse continue;
+        (if (important.contains(property)) &fixed else &moving).insert(animatable);
+    }
+    return fixed.differenceWith(moving);
 }
 
 /// Finds, for each property, the declaration inside `@starting-style`
@@ -443,7 +475,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
     const winners = key.winners;
     var built: Built = .{};
     var starting: ?*animation.Starting = null;
-    if (key.has_starting) for (key.starting, 0..) |winner, at| {
+    if (key.has_more) for (key.starting, 0..) |winner, at| {
         if (winner == none) continue;
         const kept = starting orelse made: {
             const made = try arena.create(animation.Starting);
@@ -520,7 +552,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
                 .play_state = states[i % states.len].play_state,
             });
             item.* = .{
-                .keyframes = try timedKeyframes(arena, &motions.keyframes[index], duration),
+                .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, &motions.keyframes[index], duration), key.fixed),
                 .duration = duration,
                 .easing = timed(easings[i % easings.len].easing, duration),
                 .delay = delays[i % delays.len].time,
@@ -686,6 +718,22 @@ fn timedKeyframes(arena: Allocator, keyframes: *const style.Keyframes, duration:
     const frames = try arena.dupe(style.Keyframe, keyframes.frames);
     for (frames) |*frame| {
         if (frame.easing) |easing| frame.easing = timed(easing, duration);
+    }
+    const copy = try arena.create(style.Keyframes);
+    copy.* = .{ .name = keyframes.name, .frames = frames };
+    return copy;
+}
+
+/// `keyframes`, or a copy in `arena` that moves no property of `fixed`.
+fn heldKeyframes(arena: Allocator, keyframes: *const style.Keyframes, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
+    const held = fixed.intersectWith(keyframes.properties());
+    if (held.count() == 0) return keyframes;
+    const frames = try arena.dupe(style.Keyframe, keyframes.frames);
+    for (frames) |*frame| {
+        var names = held.iterator();
+        while (names.next()) |property| switch (property) {
+            inline else => |tag| @field(frame, @tagName(tag)) = null,
+        };
     }
     const copy = try arena.create(style.Keyframes);
     copy.* = .{ .name = keyframes.name, .frames = frames };
@@ -2083,6 +2131,26 @@ test "a linear() easing reads its points, on either side of their number, and ma
     try testing.expectEqual(Point{ .input = 0.75, .output = 0.5 }, b[2]);
     try testing.expectApproxEqAbs(@as(f32, 0.9), b[3].input, 1e-6);
     try testing.expectEqual(@as(f32, 1), b[4].input);
+}
+
+test "an important declaration holds its property against an animation (css-cascade-5 §cascade-sort)" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@keyframes x { from { opacity: 0; margin: 1px; width: 1px; } }
+        \\.a { animation: x 1s; opacity: 1 !important; margin-top: 2px !important; width: 3px; }
+        \\.b { width: 4px !important; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    var of_rule: [4]u32 = undefined;
+    for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
+    // Only one side of the margin is held, and the animation moves four.
+    const a = (try motions.resolve(testing.allocator, &rules, &.{of_rule[2]}, null)).animation.?.keyframes;
+    try testing.expectEqualStrings("x", a.name);
+    try testing.expect(a.properties().eql(.initMany(&.{ .margin, .width })));
+    const b = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[2], of_rule[3] }, null)).animation.?.keyframes;
+    try testing.expect(b.properties().eql(.initMany(&.{.margin})));
+    try testing.expect(motions.keyframes[0].properties().contains(.opacity));
 }
 
 test "keyframes inside a @supports that holds are read, and those inside a false one are not" {
