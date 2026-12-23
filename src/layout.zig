@@ -116,15 +116,23 @@ pub fn leafCorner(context: anytype, node: Tape.Node) *LineCache.Corner {
 }
 
 /// Whether passes tell a context of type `Context` how wide each text is
-/// before its edges move to device pixels, by its method `keepWidth`.
+/// before its edges move to device pixels, by its method `keepWidth`: one
+/// that declares `keeps_widths` as true.
 fn keepsWidths(comptime Context: type) bool {
-    return std.meta.hasMethod(Context, "keepWidth");
+    return switch (@typeInfo(Context)) {
+        .@"struct" => @hasDecl(Context, "keeps_widths") and Context.keeps_widths,
+        else => false,
+    };
 }
 
 /// Whether passes tell a context of type `Context` where each element stands
-/// across before its edges move to device pixels, by its method `keepRect`.
+/// across before its edges move to device pixels, by its method `keepRect`:
+/// one that declares `keeps_rects` as true.
 fn keepsRects(comptime Context: type) bool {
-    return std.meta.hasMethod(Context, "keepRect");
+    return switch (@typeInfo(Context)) {
+        .@"struct" => @hasDecl(Context, "keeps_rects") and Context.keeps_rects,
+        else => false,
+    };
 }
 
 /// Asks `context` for its column of corners, where it keeps one and `tape`
@@ -5928,6 +5936,9 @@ fn ParagraphLeaf(
             return leafSizeAround(Error, leaf.context, @fromBackingInt(at), width, around);
         }
 
+        pub const keeps_widths = true;
+        pub const keeps_rects = keepsRects(Context);
+
         /// Notes how wide a paragraph `rect` across makes its content box,
         /// before and after its edges move to device pixels.
         pub fn keepWidth(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
@@ -5941,9 +5952,7 @@ fn ParagraphLeaf(
             kept.box_width = @max(@floor((rect.x + rect.w) * scale + 0.5) - @floor(rect.x * scale + 0.5) - extra, 0);
         }
 
-        pub const keepRect = if (keepsRects(Context)) keepRectOf else {};
-
-        fn keepRectOf(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
             leaf.context.keepRect(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, scale);
         }
 
@@ -6371,15 +6380,14 @@ fn BoxLeaf(
             return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width, around);
         }
 
-        pub const keepWidth = if (keepsWidths(Context)) keepWidthOf else {};
+        pub const keeps_widths = keepsWidths(Context);
+        pub const keeps_rects = keepsRects(Context);
 
-        fn keepWidthOf(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
+        fn keepWidth(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
             leaf.context.keepWidth(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, padding, scale);
         }
 
-        pub const keepRect = if (keepsRects(Context)) keepRectOf else {};
-
-        fn keepRectOf(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
             leaf.context.keepRect(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, scale);
         }
 

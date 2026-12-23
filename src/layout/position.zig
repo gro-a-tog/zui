@@ -909,6 +909,8 @@ fn Part(
             return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
         }
 
+        pub const keeps_rects = true;
+
         /// Notes where an element with a record stands across, for the
         /// boxes out of flow whose containing block it makes.
         pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
