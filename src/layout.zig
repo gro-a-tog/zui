@@ -5547,7 +5547,7 @@ fn placeParagraphs(
             const shift = context.shiftOf(kept.shift);
             if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
         }
-        if (!kept.is_shaped or kept.limit != kept.takeWidth(width, scale) or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
+        if (!kept.is_shaped or kept.limit != paragraphs.takeWidth(found.paragraph, width, scale) or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
         const x = rect.x + padding.left;
         const y = rect.y + padding.top;
         const inside = rects[n + 1 .. ends[n]];
