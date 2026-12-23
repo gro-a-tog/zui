@@ -13,6 +13,7 @@ const Page = @import("Page.zig");
 
 test {
     _ = @import("Document.zig");
+    _ = @import("encoding.zig");
     _ = @import("entities.zig");
     _ = @import("fuzzy.zig");
     _ = @import("html.zig");

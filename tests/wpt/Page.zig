@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const zui = @import("zui");
+const encoding = @import("encoding.zig");
 const Document = @import("Document.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
 const Page = @This();
@@ -289,7 +290,36 @@ const Loader = struct {
             error.Canceled => return error.Canceled,
             else => return loader.block(.resource, path),
         };
-        try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", bytes, depth);
+        const served = try loader.servedAs(path);
+        if (!isCssType(served.type)) return;
+        const found = encoding.sniff(bytes, served.charset, .utf_8);
+        try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", try encoding.decode(loader.arena, bytes, found), depth);
+    }
+
+    /// The media type and the `charset` that a server of the tests gives the
+    /// file at `path`: those of the `Content-Type` in the file beside it
+    /// whose name ends in `.headers`, or the type its extension says.
+    fn servedAs(loader: *Loader, path: []const u8) InitError!struct { type: []const u8, charset: ?[]const u8 = null } {
+        const by_name = if (std.mem.endsWith(u8, path, ".txt")) "text/plain" else "text/css";
+        const headers = try std.mem.concat(loader.arena, u8, &.{ path, ".headers" });
+        const text = loader.root.readFileAlloc(loader.io, headers, loader.arena, .limited(1 << 16)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            else => return .{ .type = by_name },
+        };
+        var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (lines.next()) |line| {
+            const name, const value = std.mem.cutScalar(u8, line, ':') orelse continue;
+            if (!std.ascii.eqlIgnoreCase(name, "content-type")) continue;
+            var parts = std.mem.splitScalar(u8, value, ';');
+            const kind = std.mem.trim(u8, parts.first(), " \t");
+            while (parts.next()) |part| {
+                const key, const label = std.mem.cutScalar(u8, part, '=') orelse continue;
+                if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, key, " \t"), "charset")) return .{ .type = kind, .charset = std.mem.trim(u8, label, " \t\"") };
+            }
+            return .{ .type = kind };
+        }
+        return .{ .type = by_name };
     }
 
     /// Appends `text`, a sheet whose urls are relative to `dir`, with each
