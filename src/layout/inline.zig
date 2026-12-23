@@ -3362,6 +3362,9 @@ pub const Scratch = struct {
     /// each text of the paragraph being built keeps then.
     is_trimming: bool = false,
     cuts: std.ArrayList(text.white_space_trim.Cut) = .empty,
+    /// Whether a paragraph ever cut its lines at another width than layout
+    /// asked it for, as `Kept.flow_width` has it.
+    has_flow_widths: bool = false,
     /// What a sheet gives the first lines and the first letters of the
     /// paragraphs, by paragraph in declaration order, which the cascade
     /// writes after each restyle of the tape's view and layout and paint
@@ -3626,6 +3629,7 @@ pub const Scratch = struct {
             if (asked == exact) return held.snapped;
         }
         held.* = .{ .exact = exact, .snapped = asked };
+        if (exact != asked) scratch.has_flow_widths = true;
         kept.limit = std.math.nan(f32);
         return asked;
     }

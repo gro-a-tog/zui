@@ -390,18 +390,19 @@ def main():
             return
         # Load every face the page declares, whether or not its text uses
         # it, then wait two frames, so the snapshot shows text in Inter and
-        # not in a fallback. WebKit hears of a changed color scheme while a
-        # page loads, and makes the faces of its sheets anew, unloaded, so
-        # they are asked for again until the check finds them.
+        # not in a fallback. GTK's color scheme may reach the page only after
+        # that, and WebKit then forgets the faces it loaded, so load them
+        # again until the page has both.
+        is_dark = pages[state["index"]][4]
         view.call_async_javascript_function(
-            "for (let tries = 0; tries < 10; tries++) {"
+            "for (let round = 0; round < 100; round++) {"
             "  await Promise.all([...document.fonts].map(face => face.load()));"
             "  await document.fonts.ready;"
             "  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));"
-            "  if (document.fonts.check('16px Inter')) return true;"
+            "  if (matchMedia('(prefers-color-scheme: dark)').matches == isDark && document.fonts.check('16px Inter')) return true;"
             "}"
             "return false;",
-            -1, None, None, None, None, on_fonts_ready, None)
+            -1, GLib.Variant("a{sv}", {"isDark": GLib.Variant("i", is_dark)}), None, None, None, on_fonts_ready, None)
 
     def on_fonts_ready(_view, result, _data):
         path = pages[state["index"]][0]
@@ -411,7 +412,7 @@ def main():
             has_inter = False
             print(f"reference.py: {path}: {err.message}", file=sys.stderr)
         if not has_inter:
-            failures.append(f"{path}: Inter did not load")
+            failures.append(f"{path}: Inter or the color scheme did not load")
         if not state["steps"]:
             view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.INCLUDE_SELECTION_HIGHLIGHTING, None, on_snapshot, None)
             return
