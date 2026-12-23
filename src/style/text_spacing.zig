@@ -12,6 +12,7 @@ const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
 const text_overflow = @import("../text/wrapping.zig").text_overflow;
 pub const Emphasis = @import("../text/emphasis.zig").Emphasis;
+pub const Autospace = @import("../text/autospace.zig").Autospace;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -28,6 +29,12 @@ pub const TextSpacing = struct {
     /// The room added to each word separator, in logical pixels and as a
     /// share of the font size: CSS's `word-spacing` (css-text-4 §8.1).
     word_spacing: Distance = .{},
+    /// Where the text opens room between an ideograph and a letter or a
+    /// numeral, and that room as a share of the advance of an ideograph:
+    /// CSS's `text-autospace`, whose initial value opens it, and its
+    /// `text-autospace-size`.
+    autospace: Autospace = .none,
+    autospace_size: f32 = 0.125,
     /// How far the first line of a paragraph starts in from its start edge,
     /// as `Indent` says.
     text_indent: Indent = .{},
@@ -95,6 +102,14 @@ pub const TextSpacing = struct {
         result.letter_spacing = letter.px;
         result.letter_share = letter.percent;
         return result;
+    }
+
+    /// Where a text in the variant's language opens room, since only French
+    /// opens any around punctuation (css-text-4 §8.4).
+    pub fn autospaceIn(spacing: *const TextSpacing) Autospace {
+        var autospace = spacing.autospace;
+        autospace.punctuation = autospace.punctuation and std.mem.eql(u8, &spacing.variant.language.code, "fr\x00");
+        return autospace;
     }
 
     /// Whether it moves a glyph from where shaping put it: whether its
@@ -272,6 +287,10 @@ pub const Table = struct {
     strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
     /// The emphasis marks of the values that have some, each kept once.
     emphases: std.array_hash_map.Auto(Emphasis, void) = .empty,
+    /// Whether a value it met opens room between characters, and whether one
+    /// opens any around punctuation.
+    has_autospace: bool = false,
+    has_autospaced_punctuation: bool = false,
 
     pub const empty: Table = .{};
 
@@ -306,6 +325,10 @@ pub const Table = struct {
             key.emphasis = std.math.cast(u16, index) orelse 0;
         }
         if (std.meta.eql(key, Key.of(.none))) return .none;
+        if (value.autospace != Autospace.none) {
+            table.has_autospace = true;
+            if (value.autospaceIn().punctuation) table.has_autospaced_punctuation = true;
+        }
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});
@@ -321,8 +344,8 @@ pub const Table = struct {
     }
 };
 
-/// A value as the table keys it: integers with no padding, so that equal
-/// values hash alike and a length compares by its bits.
+/// A value as the table keys it: integers, so that a length hashes and
+/// compares by its bits.
 const Key = extern struct {
     wrapping: u64,
     hyphenation: Hyphenation,
@@ -341,6 +364,8 @@ const Key = extern struct {
     /// One bit each for a trimmed start and a trimmed end, then two bits
     /// of the over edge and one of the under edge.
     text_box: u8,
+    autospace: u8,
+    autospace_size: u32,
     start_owner: u16,
     end_owner: u16,
     /// The index of the strings of `text-overflow` in the table, plus one,
@@ -371,6 +396,8 @@ const Key = extern struct {
                 (@as(u8, @intFromBool(transform.full_size_kana)) << 4) | (@as(u8, @intFromBool(transform.math_auto)) << 5),
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4),
+            .autospace = @bitCast(spacing.autospace),
+            .autospace_size = bits(spacing.autospace_size),
             // An edge that none trims has no owner, so that two values
             // that differ only there are one.
             .start_owner = if (box.trims_start) box.start_owner else 0,
@@ -397,6 +424,8 @@ const Key = extern struct {
                 .math_auto = key.flags & 32 != 0,
                 .language = @fromBackingInt(key.language),
             },
+            .autospace = @bitCast(key.autospace),
+            .autospace_size = @bitCast(key.autospace_size),
             .variant = key.variant,
             .wrapping = @bitCast(key.wrapping),
             .hyphenation = key.hyphenation,

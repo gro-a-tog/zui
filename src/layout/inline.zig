@@ -16,6 +16,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const autospace = @import("../text/autospace.zig");
 const wrap = @import("../text/wrap.zig");
 const text_wrap = @import("../text/wrapping.zig");
 const white_space = @import("../text/white_space.zig");
@@ -668,6 +669,9 @@ pub const Lines = struct {
     isolate_glyphs: std.ArrayList(?u32) = .empty,
     row_ranks: std.ArrayList(u32) = .empty,
     row_gaps: std.ArrayList([2]f32) = .empty,
+    /// The room that `text-autospace` opens between the glyphs, in the order
+    /// of the text, which `text/element.zig` finds as it builds the content.
+    gaps: std.ArrayList(autospace.Gap) = .empty,
     /// The margin box of each float the paragraph declares among its runs,
     /// in device pixels, in the order of their units, which layout sets
     /// before it asks for the paragraph's size, and where `layOut` placed
@@ -751,6 +755,7 @@ pub const Lines = struct {
         lines.row_order.deinit(gpa);
         lines.row_ranks.deinit(gpa);
         lines.row_gaps.deinit(gpa);
+        lines.gaps.deinit(gpa);
         lines.float_sizes.deinit(gpa);
         lines.own.deinit(gpa);
         lines.areas.deinit(gpa);
@@ -1595,6 +1600,7 @@ pub const Lines = struct {
             if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
             if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
         }
+        if (lines.gaps.items.len != 0) autospace.openRow(lines.gaps.items, line.first, line.end, levels, gaps);
         // The white space that hangs at the end of a line that reads right to
         // left goes past its left, and the line's mark stands at its left.
         var pen = line.offset;

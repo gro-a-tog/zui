@@ -68,6 +68,66 @@ test "word and letter spacing go on in pixels and as a share of the font size" {
     try testing.expectEqual(3 * (8 + 1 + 4), textRect(&letters).w);
 }
 
+/// The room of `text-autospace` in the tests, half of an ideograph's 8.
+const autospaced: style.TextSpacing = .{ .autospace = .normal, .autospace_size = 0.5 };
+
+test "an ideograph takes room beside a letter or a digit, which a line that ends there leaves out (css-text-4 §8.4)" {
+    var row = try open(Spaced(200, "国a1国", autospaced, false));
+    defer row.deinit();
+    try testing.expectEqual(4 * 8 + 2 * 4, textRect(&row).w);
+    // A space between them is room enough, unless the room replaces it.
+    var apart = try open(Spaced(200, "国 a", autospaced, false));
+    defer apart.deinit();
+    try testing.expectEqual(3 * 8, textRect(&apart).w);
+    const replacing: style.TextSpacing = .{ .autospace = .{ .alpha = true, .replaces = true }, .autospace_size = 0.5 };
+    var replaced = try open(Spaced(200, "国 a1国", replacing, false));
+    defer replaced.deinit();
+    try testing.expectEqual(4 * 8 + 4, textRect(&replaced).w);
+
+    var fits = try open(Spaced(28, "国国a", autospaced, true));
+    defer fits.deinit();
+    try testing.expectEqual(16, textRect(&fits).h);
+    var wrapped = try open(Spaced(27, "国国a", autospaced, true));
+    defer wrapped.deinit();
+    const corners = try glyphCorners(&wrapped);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{ .{ 0, 0 }, .{ 8, 0 }, .{ 0, 16 } }, corners);
+}
+
+test "the room beside an ideograph crosses the edge of an inline box, and stays beside it in a line of two directions (css-text-4 §8.4.2)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .{ .fixed = 100 }, .direction = .column });
+            defer ui.close(root);
+            {
+                const p = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(p);
+                ui.styleText(.{ .size = 16, .spacing = &autospaced });
+                ui.write("国", .{});
+                const box = ui.open(.{});
+                ui.styleText(.{ .size = 16, .spacing = &.{ .autospace = .none } });
+                ui.write("a国", .{});
+                ui.close(box);
+                ui.write("1", .{});
+            }
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.styleText(.{ .size = 16, .spacing = &autospaced });
+            ui.write("אב国", .{});
+        }
+    };
+    var window = try open(Page);
+    defer window.deinit();
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{
+        .{ 0, 0 },  .{ 12, 0 }, .{ 20, 0 },  .{ 32, 0 },
+        .{ 8, 16 }, .{ 0, 16 }, .{ 20, 16 },
+    }, corners);
+}
+
 test "a tab advances to the next stop of its tab size" {
     // Stops four spaces of 8 apart: the tab after "a" goes on to 32.
     var window = try open(Spaced(200, "a\tb", .{ .tab_size = .{ .amount = 4 } }, false));

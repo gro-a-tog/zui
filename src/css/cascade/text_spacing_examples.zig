@@ -79,6 +79,33 @@ test "a letter spacing keeps its percentage, which each text takes of its own fo
     try testing.expectEqual(style.TextSpacing{ .letter_spacing = 1, .letter_share = 0.05 }, spacing(&window, .named("large")));
 }
 
+test "text-autospace takes its boundaries in any order, insert or replace alone mean normal, and each inherits (css-text-4 §8.4)" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) }, .text = "b" },
+        .{ .box = .{ .id = .named("c"), .classes = classes(&.{"c"}) }, .text = "c" },
+        .{ .box = .{ .id = .named("d"), .classes = classes(&.{"d"}) }, .text = "d" },
+    } };
+    var window = try examples.open(&root,
+        \\.outer { text-autospace: replace; text-autospace-size: 0.25 }
+        \\.a { text-autospace: insert ideograph-numeric punctuation }
+        \\.b { text-autospace: no-autospace }
+        \\.c { text-autospace: ideograph-alpha ideograph-alpha; text-autospace-size: -1 }
+        \\.d { text-autospace: normal }
+    );
+    defer window.deinit();
+    const Autospace = @import("../../text.zig").autospace.Autospace;
+    const outer: Autospace = .{ .alpha = true, .numeric = true, .replaces = true };
+    try testing.expectEqual(outer, spacing(&window, .named("outer")).autospace);
+    try testing.expectEqual(Autospace{ .numeric = true, .punctuation = true }, spacing(&window, .named("a")).autospace);
+    try testing.expectEqual(0.25, spacing(&window, .named("a")).autospace_size);
+    try testing.expectEqual(Autospace.none, spacing(&window, .named("b")).autospace);
+    // Neither value of `.c` reads, so it inherits both.
+    try testing.expectEqual(outer, spacing(&window, .named("c")).autospace);
+    try testing.expectEqual(0.25, spacing(&window, .named("c")).autospace_size);
+    try testing.expectEqual(Autospace.normal, spacing(&window, .named("d")).autospace);
+}
+
 test "an indent takes its keywords in either order, and a tab size a length" {
     const root: Element = .{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) }, .text = "a" };
     var window = try examples.open(&root, ".p { text-indent: each-line 5% hanging; tab-size: 20px }");

@@ -43,6 +43,11 @@ pub const Device = struct {
     /// The strings of `text-overflow`, of which a row shows the one at its
     /// end, or null where it shows none.
     overflow: ?*const wrapping.text_overflow.Sides = null,
+    /// Where a text of its own opens room between its characters, and that
+    /// room as a share of the advance of an ideograph. An item of a paragraph
+    /// opens none, since the room reaches across items.
+    autospace: text.autospace.Autospace = .none,
+    autospace_size: f32 = 0,
     /// The emphasis marks that make the rows taller, or null for none.
     emphasis: ?*const style.Emphasis = null,
 
@@ -87,6 +92,10 @@ pub const Device = struct {
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
         if (!device.hyphenation.isNone()) hasher.update(std.mem.asBytes(&device.hyphenation));
+        if (device.autospace != text.autospace.Autospace.none) {
+            hasher.update(std.mem.asBytes(&device.autospace));
+            hasher.update(std.mem.asBytes(&device.autospace_size));
+        }
         if (device.overflow) |sides| hasher.update(std.mem.asBytes(sides));
         if (device.emphasis) |emphasis| {
             hasher.update(std.mem.asBytes(&emphasis.mark));

@@ -41,6 +41,7 @@ html {
   line-height: normal;
   white-space: normal;
   hyphens: manual;
+  text-autospace: normal;
 }
 
 /* 15.3.3 Flow content */
@@ -73,6 +74,7 @@ dialog {
 cite, dfn, em, i, var { font-style: italic; }
 b, strong { font-weight: bolder; }
 code, kbd, samp, tt { font-family: monospace; }
+code, kbd, listing, plaintext, pre, samp, tt, xmp { text-autospace: no-autospace; }
 big { font-size: larger; }
 small { font-size: smaller; }
 sub { vertical-align: sub; }

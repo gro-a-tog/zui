@@ -983,6 +983,7 @@ pub const EmitOptions = struct {
 pub const System = @import("text/system.zig").System;
 pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
+pub const autospace = @import("text/autospace.zig");
 pub const bidi = @import("text/bidi.zig");
 pub const emphasis = @import("text/emphasis.zig");
 pub const line_break = @import("text/line_break.zig");

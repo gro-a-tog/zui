@@ -570,6 +570,9 @@ pub const Longhands = struct {
     /// cascade composes them, as it composes a decoration.
     letter_spacing: ?style.Distance = null,
     word_spacing: ?style.Distance = null,
+    /// css-text-4's `text-autospace` (§8.4) and `text-autospace-size` (§8.5).
+    text_autospace: ?text.autospace.Autospace = null,
+    text_autospace_size: ?f32 = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -686,7 +689,7 @@ pub const Longhands = struct {
         .text_wrap_style,     .overflow_wrap,           .word_break,              .line_break,            .hyphens,
         .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
         .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
-        .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,
+        .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2525,6 +2528,12 @@ const Builder = struct {
             setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
         } else if (eql(u8, property, "word-spacing")) {
             setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
+        } else if (eql(u8, property, "text-autospace")) {
+            setLonghand(entry, .text_autospace, values.textAutospace() orelse return false, at);
+        } else if (eql(u8, property, "text-autospace-size")) {
+            const size = values.number() orelse return false;
+            if (size < 0) return false;
+            setLonghand(entry, .text_autospace_size, size, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -3790,6 +3799,8 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
 const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
     .{ "letter-spacing", &[_]Longhands.Name{.letter_spacing} },
     .{ "word-spacing", &[_]Longhands.Name{.word_spacing} },
+    .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
+    .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
@@ -5104,6 +5115,35 @@ const Values = struct {
         const numeric = v.numericOf(.length_percentage, null) orelse return null;
         if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
         return .pixels(@floatCast(numeric.value));
+    }
+
+    /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
+    /// takes for `normal`, or `no-autospace`, each alone, or the places that
+    /// take room with `insert` or `replace`, each at most once in any order.
+    fn textAutospace(v: *Values) ?text.autospace.Autospace {
+        if (v.isKeyword("no-autospace")) return if (v.isEnd()) .none else null;
+        if (v.isKeyword("normal") or v.isKeyword("auto")) return if (v.isEnd()) .normal else null;
+        const Keyword = enum { alpha, numeric, punctuation, insert, replace };
+        const keywords: []const struct { []const u8, Keyword } = &.{
+            .{ "ideograph-alpha", .alpha },   .{ "ideograph-numeric", .numeric },
+            .{ "punctuation", .punctuation }, .{ "insert", .insert },
+            .{ "replace", .replace },
+        };
+        var read: std.EnumSet(Keyword) = .empty;
+        while (!v.isEnd()) {
+            const found = v.maybeKeyword(Keyword, keywords) orelse return null;
+            if (read.contains(found)) return null;
+            read.insert(found);
+        }
+        if (read.contains(.insert) and read.contains(.replace)) return null;
+        const has_place = read.contains(.alpha) or read.contains(.numeric) or read.contains(.punctuation);
+        var autospace: text.autospace.Autospace = if (has_place) .{
+            .alpha = read.contains(.alpha),
+            .numeric = read.contains(.numeric),
+            .punctuation = read.contains(.punctuation),
+        } else .normal;
+        autospace.replaces = read.contains(.replace);
+        return autospace;
     }
 
     /// A `text-indent`: a length or a percentage, with `hanging` and

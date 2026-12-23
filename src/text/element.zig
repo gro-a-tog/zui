@@ -22,6 +22,7 @@ const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
 const LineCache = @import("LineCache.zig");
+const autospace = @import("autospace.zig");
 const emphasis = @import("emphasis.zig");
 const spacing = @import("spacing.zig");
 const text_system = @import("system.zig");
@@ -673,6 +674,8 @@ noinline fn findStyled(
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
             var device: spacing.Device = .of(value, run.size, scale);
             device.breaks.is_nowrap = is_nowrap;
+            device.autospace = value.autospaceIn();
+            device.autospace_size = value.autospace_size;
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
             const ends_clamp = value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis;
@@ -1549,6 +1552,8 @@ fn buildParagraph(
     if (tape.spacings != null) {
         if (builder.ends_at_break) shaped.is_phantom = phantom.isPhantom(shaped);
         try shapeMarks(system, gpa, tape, paragraphs, p, scale);
+        kept.lines.gaps.clearRetainingCapacity();
+        if (autospace.isOn(tape)) try autospace.openParagraph(system, gpa, tape, paragraphs, p, firsts, scale);
         if (emphasis.isOn(tape)) try emphasis.makeRoom(system, gpa, tape, paragraphs, p, firsts, scale);
         if (std.mem.findScalar(u8, shaped.text.items, '\t') != null) try gatherTabs(system, gpa, tape, paragraphs, p, scale);
     }
@@ -1582,7 +1587,7 @@ noinline fn gatherTabs(system: anytype, gpa: Allocator, tape: *const Tape, parag
 }
 
 /// The advance of `bytes`, one character, in `font` at `px` device pixels.
-fn advanceOf(system: anytype, gpa: Allocator, bytes: []const u8, font: text.Font, px: f32) @TypeOf(system.*).Error!f32 {
+pub fn advanceOf(system: anytype, gpa: Allocator, bytes: []const u8, font: text.Font, px: f32) @TypeOf(system.*).Error!f32 {
     var sum: f32 = 0;
     for (system.lines.at(try system.item(gpa, bytes, font, px, &.{}, 0, &.{})).glyphs) |glyph| sum += glyph.advance;
     return sum;

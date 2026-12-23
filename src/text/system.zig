@@ -20,6 +20,7 @@ const spacing = @import("spacing.zig");
 const wrap = @import("wrap.zig");
 const Character = @import("hyphenation.zig").Character;
 const Side = @import("text_overflow.zig").Side;
+const autospace = @import("autospace.zig");
 const emphasis = @import("emphasis.zig");
 
 pub fn System(comptime Stack: type) type {
@@ -233,6 +234,10 @@ pub fn System(comptime Stack: type) type {
             const face = try system.matchVariant(gpa, font, &device.variant);
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const space: spacing.Space = if (spacing.needsSpace(bytes)) try system.spaceOf(gpa, face, shaped_px) else .{};
+            const rooms = if (device.autospace != autospace.Autospace.none)
+                try autospace.roomsOf(system, gpa, bytes, device.autospace, device.autospace_size, font, px)
+            else
+                null;
             system.opportunities.clearRetainingCapacity();
             const has_after_solidus = try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
             const language = device.hyphenation.language;
@@ -240,6 +245,7 @@ pub fn System(comptime Stack: type) type {
                 try line_break.hyphenate(gpa, bytes, 0, @intCast(bytes.len), language, device.hyphenation.limits, &system.opportunities, 0);
             const fallbacks_before = system.fallbacks();
             try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
+            if (rooms) |found| try autospace.openLine(gpa, bytes, device.autospace, found, system.glyphs.items, system.breaks.items);
             var breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style };
             if (has_patterns) breaking = breaking.withPatterns();
             if (has_after_solidus) breaking = breaking.withAfterSolidus();
