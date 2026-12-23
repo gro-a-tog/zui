@@ -390,12 +390,17 @@ def main():
             return
         # Load every face the page declares, whether or not its text uses
         # it, then wait two frames, so the snapshot shows text in Inter and
-        # not in a fallback.
+        # not in a fallback. WebKit hears of a changed color scheme while a
+        # page loads, and makes the faces of its sheets anew, unloaded, so
+        # they are asked for again until the check finds them.
         view.call_async_javascript_function(
-            "await Promise.all([...document.fonts].map(face => face.load()));"
-            "await document.fonts.ready;"
-            "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));"
-            "return document.fonts.check('16px Inter');",
+            "for (let tries = 0; tries < 10; tries++) {"
+            "  await Promise.all([...document.fonts].map(face => face.load()));"
+            "  await document.fonts.ready;"
+            "  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));"
+            "  if (document.fonts.check('16px Inter')) return true;"
+            "}"
+            "return false;",
             -1, None, None, None, None, on_fonts_ready, None)
 
     def on_fonts_ready(_view, result, _data):
