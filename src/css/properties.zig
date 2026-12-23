@@ -221,6 +221,13 @@ pub const mapped = [_]Mapping{
     .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
+    // No field of the box holds these: `contain`, which alone has them
+    // read, is the cascade's.
+    .{ .property = "contain-intrinsic-block-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-height", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-inline-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-width", .target = .box, .fields = &.{} },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
     .{ .property = "direction", .target = .line, .fields = &.{"direction"} },
     .{ .property = "display", .target = .box, .fields = &.{ "display", "grid", "subgrid" } },

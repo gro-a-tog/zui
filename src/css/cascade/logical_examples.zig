@@ -12,6 +12,7 @@ const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const Style = @import("Style.zig");
+const Tape = @import("../../Tape.zig");
 const Element = examples.Element;
 const classes = examples.classes;
 const computed = examples.computed;
@@ -22,7 +23,7 @@ fn px(value: f32) style.Length {
 }
 
 /// The value of `property`, which a rare group of the style may hold.
-fn valueOf(window: *const TestWindow, id: @import("../../Tape.zig").Id, property: Style.Property) Style.Value {
+fn valueOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Style.Value {
     return computed(window, id).get(property);
 }
 
@@ -191,4 +192,27 @@ test "a sheet with no flow-relative property tracks no direction" {
     var window = try open(&root, ".plain { margin-left: 4px }");
     defer window.deinit();
     try testing.expect(!window.core.styles.?.rules.has_flow_relative);
+}
+
+test "contain-intrinsic-size gives a contained box the size of its content, by the axes of its logical names (css-sizing-4 §5)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("both"), .classes = classes(&.{"both"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("logical"), .classes = classes(&.{"logical"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("none"), .classes = classes(&.{ "both", "none" }) }, .text = "a" },
+        .{ .box = .{ .id = .named("plain"), .classes = classes(&.{"plain"}) } },
+    } };
+    var window = try open(&root,
+        \\.both { contain: size; contain-intrinsic-size: auto 50px 30px }
+        \\.logical { font-size: 10px; contain: size; contain-intrinsic-inline-size: 2em; contain-intrinsic-block-size: calc(3em + 1px) }
+        \\.none { contain-intrinsic-width: none; contain-intrinsic-height: -4px }
+        \\.plain { contain-intrinsic-size: 50px }
+    );
+    defer window.deinit();
+    const sizes = [_]struct { Tape.Id, f32, f32 }{
+        .{ .named("both"), 50, 30 }, .{ .named("logical"), 20, 31 }, .{ .named("none"), 0, 30 }, .{ .named("plain"), 0, 0 },
+    };
+    for (sizes) |size| {
+        const rect = examples.rect(&window, size[0]);
+        try testing.expectEqual(geometry.Size{ .w = size[1], .h = size[2] }, geometry.Size{ .w = rect.w, .h = rect.h });
+    }
 }

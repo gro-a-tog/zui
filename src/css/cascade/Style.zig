@@ -335,13 +335,16 @@ pub const Placement = struct {
 /// `style.Box` of the same names say. A cell takes `vertical_align` for
 /// where its content sits. `caption_side` and `empty_cells` are null where
 /// the element takes what the element around it hands down, as CSS
-/// inherits them.
+/// inherits them. As rare, and so here too, is the size that a box whose
+/// size is contained takes for its content, or null for none.
 pub const Table = struct {
     table_layout: style.TableLayout = .auto,
     border_collapse: style.BorderCollapse = .separate,
     border_spacing: style.BorderSpacing = .{},
     caption_side: ?style.CaptionSide = null,
     empty_cells: ?style.EmptyCells = null,
+    contain_intrinsic_width: ?f32 = null,
+    contain_intrinsic_height: ?f32 = null,
 };
 
 /// What a scroll container asks of its scrollbars: css-scrollbars-1's
@@ -602,6 +605,8 @@ pub const Property = enum(u8) {
     border_spacing,
     caption_side,
     empty_cells,
+    contain_intrinsic_width,
+    contain_intrinsic_height,
     text_direction,
     unicode_bidi,
     text_decoration_line,
@@ -1828,9 +1833,11 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         // Layout puts the shares of the padding into the column, which the
         // body declared without them.
         result.padding = inside(result.padding, flexbox.padding_added);
+        const contained: geometry.Size = if (records.lengths) |found| found.contained else .{};
         if (records.lengths) |found| {
             var lengths = found.*;
             lengths.inset = .{};
+            lengths.contained = .{};
             try result.setLengths(arena, lengths);
         } else result.lengths = null;
         try result.setRare(arena, .table, .{
@@ -1839,6 +1846,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .border_spacing = flexbox.border_spacing,
             .caption_side = flexbox.caption_side,
             .empty_cells = flexbox.empty_cells,
+            .contain_intrinsic_width = if (contained.w == 0) null else contained.w,
+            .contain_intrinsic_height = if (contained.h == 0) null else contained.h,
         });
         if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
         if (flexbox.gap_percent != 0) {
@@ -2403,9 +2412,11 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// fields, with the insets of `placement`, or null for none.
 fn recordLengths(s: *const Style, placement: *const Placement) ?style.Lengths {
     const inset = placement.offsets();
-    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{})) return null;
+    const contained: geometry.Size = if (s.table) |table| .{ .w = table.contain_intrinsic_width orelse 0, .h = table.contain_intrinsic_height orelse 0 } else .{};
+    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and std.meta.eql(contained, geometry.Size{})) return null;
     var result: style.Lengths = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
+    result.contained = contained;
     return result;
 }
 

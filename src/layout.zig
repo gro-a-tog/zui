@@ -629,15 +629,20 @@ const Columns = struct {
         return record.role == .subgrid;
     }
 
-    /// Whether element `i`, which declared a rare layout record, is sized as if
-    /// it had no content along `axis`, as size containment has it
-    /// (css-contain-3 §containment-size).
-    fn isContained(columns: Columns, comptime axis: Axis, i: usize) bool {
-        return switch (columns.rareLayoutOf(i).contain) {
+    /// What element `i`, which declared a rare layout record, counts for its
+    /// content along `axis` where its size there is contained: its explicit
+    /// intrinsic size, or 0 (css-contain-3 §containment-size, css-sizing-4
+    /// §5). Null where its content counts.
+    noinline fn containedContent(columns: Columns, axis: Axis, i: usize) ?f32 {
+        const flexbox = columns.rareLayoutOf(i);
+        const is_contained = switch (flexbox.contain) {
             .none => false,
             .inline_size => axis == .horizontal,
             .size => true,
         };
+        if (!is_contained) return null;
+        const contained = columns.lengthsOf(flexbox).contained;
+        return if (axis == .horizontal) contained.w else contained.h;
     }
 
     /// What rare layout record `flexbox` holds past its fields, or an empty
@@ -1218,7 +1223,7 @@ fn Pass(
                 // A grid still places its items, and a leaf still sizes
                 // itself, inside an element whose size is contained. Only a
                 // tape with such an element looks for one.
-                const content = if (has_flexbox and pass.has_contain and columns.isContained(axis, i)) 0 else measured;
+                const content = if (has_flexbox and pass.has_contain) columns.containedContent(axis, i) orelse measured else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent: f32 = switch (axis.sizing(layout)) {
@@ -1558,10 +1563,12 @@ fn Pass(
             // bottom margin of its last child goes no further than its
             // bottom edge (css-sizing-4 §5.1, "Margin collapsing").
             const has_ratio = flexbox.aspect_ratio > 0;
+            // A contained height is no size of the children either.
+            const contained = columns.containedContent(.vertical, n);
             return .{
                 .top = layout.padding.top == 0,
-                .bottom = layout.padding.bottom == 0 and (layout.height == .fit or layout.height == .grow or layout.height.isIntrinsic()),
-                .through = layout.padding.top == 0 and layout.padding.bottom == 0 and is_auto and !has_minimum and !has_ratio,
+                .bottom = layout.padding.bottom == 0 and contained == null and (layout.height == .fit or layout.height == .grow or layout.height.isIntrinsic()),
+                .through = layout.padding.top == 0 and layout.padding.bottom == 0 and is_auto and !has_minimum and !has_ratio and (contained orelse 0) == 0,
                 .has_ratio = has_ratio,
             };
         }
@@ -2380,7 +2387,7 @@ fn Pass(
             const columns = pass.columns;
             const layout = &columns.layout[c];
             const has_flexbox = columns.flexbox[c] != Tape.RareLayout.none;
-            const inside = if (has_flexbox and columns.isContained(.vertical, c)) 0 else content;
+            const inside = if (has_flexbox) columns.containedContent(.vertical, c) orelse content else content;
             const padding = layout.padding.top + layout.padding.bottom;
             const padded = inside + padding;
             const extent: f32 = switch (layout.height) {
@@ -3194,8 +3201,8 @@ fn Pass(
                     .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
                 },
             };
-            if (columns.flexbox[c] != Tape.RareLayout.none and columns.isContained(axis, c)) return padding;
-            return inside + padding;
+            const content = if (columns.flexbox[c] != Tape.RareLayout.none) columns.containedContent(axis, c) orelse inside else inside;
+            return content + padding;
         }
 
         /// Whether text `i`, whose width is no size of content, still has
@@ -3252,7 +3259,7 @@ fn Pass(
                         .grow, .fixed, .percent => 0,
                     },
                 };
-                const padded = if (flexible and columns.isContained(.horizontal, i)) padding else inside + padding;
+                const padded = (if (flexible) columns.containedContent(.horizontal, i) orelse inside else inside) + padding;
                 if (i == c) return padded;
                 const extra = boxExtra(flexbox, padding);
                 const own = switch (layout.width) {
@@ -3441,14 +3448,15 @@ fn Pass(
         }
 
         /// What the content box of element `n` is along `axis` before its
-        /// parent has a say: its fixed size less its padding, or null.
+        /// parent has a say: its fixed size less its padding, what its
+        /// content counts for where its size is contained, or null.
         fn gridInner(pass: Self, comptime axis: Axis, n: usize) ?f32 {
             const layout = &pass.columns.layout[n];
             const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
             const extra = boxExtra(pass.columns.rareLayoutOf(n), padding);
             return switch (axis.sizing(layout)) {
                 .fixed => |length| @max(length + extra - padding, 0),
-                .fit, .grow, .percent, .min_content, .max_content, .fit_content => null,
+                .fit, .grow, .percent, .min_content, .max_content, .fit_content => pass.columns.containedContent(axis, n),
             };
         }
 
@@ -7294,6 +7302,29 @@ test "an element with size containment is sized as if it had no content, css-con
         .{ .x = 15, .y = 5, .w = 100, .h = 40 },
         .{ .x = 20, .y = 0, .w = 110, .h = 50 },
         .{ .x = 25, .y = 5, .w = 100, .h = 40 },
+    }, tape);
+}
+
+test "a contained box takes its explicit intrinsic size for its content (css-sizing-4 §5)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 200 }, .direction = .row });
+    for ([_]Tape.RareLayout.Contain{ .size, .inline_size, .none }) |contain| {
+        const box = try append(&tape, .box, root, .{ .padding = .all(5) });
+        try tape.appendRareLayout(std.testing.allocator, .{ .node = @backingInt(box), .contain = contain }, &.{ .contained = .{ .w = 30, .h = 20 } });
+        _ = try append(&tape, .box, box, fixed(100, 40));
+    }
+
+    _ = try runAsFlexbox(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 200 },
+        .{ .x = 0, .y = 0, .w = 40, .h = 30 },
+        .{ .x = 5, .y = 5, .w = 100, .h = 40 },
+        .{ .x = 40, .y = 0, .w = 40, .h = 50 },
+        .{ .x = 45, .y = 5, .w = 100, .h = 40 },
+        .{ .x = 80, .y = 0, .w = 110, .h = 50 },
+        .{ .x = 85, .y = 5, .w = 100, .h = 40 },
     }, tape);
 }
 

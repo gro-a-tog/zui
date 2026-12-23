@@ -543,6 +543,9 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
+    /// What the content of a box counts for along an axis whose size is
+    /// contained, its explicit intrinsic inner size (css-sizing-4 §5).
+    contained: geometry.Size = .{},
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call

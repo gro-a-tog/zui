@@ -227,6 +227,7 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .text_decoration_style => .solid,
         .text_decoration_color => @as(?Color, null),
         .text_decoration_thickness => .auto,
+        .contain_intrinsic_width, .contain_intrinsic_height => @as(?f32, null),
         else => null,
     };
 }
@@ -642,6 +643,11 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
+    /// `contain-intrinsic-width` and `contain-intrinsic-height`, each null
+    /// in it for `none`, which layout reads where `contain` leaves the
+    /// content out.
+    contain_intrinsic_width: ??f32 = null,
+    contain_intrinsic_height: ??f32 = null,
     /// How a scroll container scrolls and where it rests: `scroll-behavior`,
     /// `overscroll-behavior` by axis, and css-scroll-snap-1's
     /// `scroll-snap-type`, `scroll-snap-align`, `scroll-snap-stop`,
@@ -684,7 +690,7 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height };
     /// The longhands of scrolling, which the cascade gives the window and
     /// no class composes.
     pub const of_scrolling = [_]Name{
@@ -2858,6 +2864,14 @@ const Builder = struct {
                 box.aspect_ratio = ratio.ratio;
                 entry.lengths.is_ratio_auto = ratio.is_auto and ratio.ratio != 0;
             },
+            .@"contain-intrinsic-width" => setLonghand(entry, .contain_intrinsic_width, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-height" => setLonghand(entry, .contain_intrinsic_height, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-size" => {
+                const width = values.containIntrinsic() orelse return false;
+                const height = if (values.isEnd()) width else values.containIntrinsic() orelse return false;
+                setLonghand(entry, .contain_intrinsic_width, width, at);
+                setLonghand(entry, .contain_intrinsic_height, height, at);
+            },
             .@"box-sizing" => box.box_sizing = values.keyword(style.BoxSizing, &.{ .{ "border-box", .border_box }, .{ "content-box", .content_box } }) orelse return false,
             .@"grid-template-columns" => setLonghand(entry, .grid_template_columns, values.tracks(.{ .subgrid = true }) orelse return false, at),
             .@"grid-template-rows" => setLonghand(entry, .grid_template_rows, values.tracks(.{ .subgrid = true }) orelse return false, at),
@@ -3414,6 +3428,9 @@ const Layout = enum {
     @"max-width",
     @"max-height",
     @"aspect-ratio",
+    @"contain-intrinsic-width",
+    @"contain-intrinsic-height",
+    @"contain-intrinsic-size",
     @"box-sizing",
     @"grid-template-columns",
     @"grid-template-rows",
@@ -3520,6 +3537,9 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .@"max-width" => &.{.max_width},
         .@"min-height" => &.{.min_height},
         .@"max-height" => &.{.max_height},
+        .@"contain-intrinsic-width" => &.{.contain_intrinsic_width},
+        .@"contain-intrinsic-height" => &.{.contain_intrinsic_height},
+        .@"contain-intrinsic-size" => &.{ .contain_intrinsic_width, .contain_intrinsic_height },
         .@"grid-template-columns" => &.{.grid_template_columns},
         .@"grid-template-rows" => &.{.grid_template_rows},
         .@"grid-template-areas" => &.{.grid_template_areas},
@@ -6591,6 +6611,16 @@ const Values = struct {
             has_ratio = true;
         }
         return if (parts == 0) null else .{ .ratio = ratio, .is_auto = is_auto };
+    }
+
+    /// A value of `contain-intrinsic-width`: a length, or null in it for
+    /// `none`, after an `auto` that adds the size remembered from when the
+    /// content was not skipped (css-sizing-4 §5), which zui never skips.
+    fn containIntrinsic(v: *Values) ??f32 {
+        _ = v.isKeyword("auto");
+        if (v.isKeyword("none")) return @as(?f32, null);
+        const extent = v.length() orelse return null;
+        return if (extent < 0) null else extent;
     }
 
     fn overflow(v: *Values) ?Overflow {
