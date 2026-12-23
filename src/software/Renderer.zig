@@ -3672,6 +3672,64 @@ test "partial frames draw the picture a whole redraw draws, at scale 1 and 2" {
     }
 }
 
+/// Three rows, each a view, whose tool a sheet shows while the pointer is on
+/// the row.
+const HoverRows = struct {
+    pub const Props = struct {};
+
+    const source =
+        \\.row { background-color: #202830 }
+        \\.row:hover { background-color: #405060 }
+        \\.row .tool { opacity: 0 }
+        \\.row:hover .tool { opacity: 1 }
+    ;
+
+    pub fn render(_: *HoverRows, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        for (0..3) |i| _ = ui.mount(HoverRow, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 } });
+    }
+
+    const HoverRow = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *HoverRow, ui: *Ui, _: HoverRow.Props) !void {
+            const row = ui.open(.{ .id = .named("row"), .direction = .row, .width = .fill, .height = .fill, .clickable = true, .classes = comptime &.{.named("row")} });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = .rgb(0xffffff), .classes = comptime &.{.named("tool")} }));
+        }
+    };
+};
+
+test "a partial frame takes the hover off a row that the pointer left for the third in two moves" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HoverRows, .{}, .{ .has_damage = true, .size = .{ .w = 80, .h = 60 } });
+    defer window.deinit();
+    try window.setSheet(HoverRows.source, null);
+    const core = &window.core;
+    var partial: Renderer = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+    defer partial.deinit();
+    var whole: Renderer = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+    defer whole.deinit();
+    const moves = [_][]const Point{
+        &.{},
+        &.{.{ .x = 40, .y = 10 }},
+        &.{ .{ .x = 40, .y = 30 }, .{ .x = 40, .y = 50 } },
+    };
+    for (moves) |batch| {
+        for (batch) |at| try window.dispatch(.{ .pointer_move = at });
+        while (window.needsFrame()) {
+            if (!try core.update(&window.text)) continue;
+            try partial.draw(&core.scene);
+            whole.is_kept = false;
+            try whole.draw(&core.scene);
+            core.scene.uploads.clearRetainingCapacity();
+            core.scene.upload_bytes.clearRetainingCapacity();
+            core.scene.damage.clear();
+            try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
+        }
+    }
+}
+
 test "a scene with no damage draws nothing" {
     var cells: [4]u8 = @splat(0x40);
     var clicks: u32 = 0;

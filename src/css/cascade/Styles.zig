@@ -789,7 +789,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
         inherit.markLayout(core, Core.root);
-        return made.restyleNow(core);
+        return made.restyleWhole(core);
     };
     var next: Rules = undefined;
     try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
@@ -874,7 +874,15 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.seen.reset();
     styles.has_followers = false;
     inherit.markLayout(core, Core.root);
+    try styles.restyleWhole(core);
+}
+
+/// Restyles every view from a sheet that none was styled from, and keeps
+/// what the pointer and the focus were doing, so that an element that loses
+/// a state before the sheet follows them is still found.
+fn restyleWhole(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.restyleNow(core);
+    try styles.seen.keepInput(core.gpa, core, &styles.matched.input);
 }
 
 /// Whether the sheet makes boxes for `::before` and `::after`, which the
