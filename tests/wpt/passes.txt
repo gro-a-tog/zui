@@ -4436,6 +4436,7 @@ css/css-break/flexbox/flex-container-fragmentation-002.html
 css/css-break/flexbox/flex-container-fragmentation-003.html
 css/css-break/flexbox/flex-container-fragmentation-004.html
 css/css-break/flexbox/flex-container-fragmentation-005.html
+css/css-break/flexbox/flex-container-fragmentation-006.html
 css/css-break/flexbox/flex-container-fragmentation-008.html
 css/css-break/flexbox/flex-container-fragmentation-009.html
 css/css-break/flexbox/flex-item-content-overflow-002a.html
@@ -4692,6 +4693,7 @@ css/css-break/float-000.html
 css/css-break/float-001.html
 css/css-break/float-002.html
 css/css-break/float-003.html
+css/css-break/float-004.html
 css/css-break/float-009.html
 css/css-break/float-010.html
 css/css-break/float-013.html
@@ -4799,6 +4801,7 @@ css/css-break/grid/grid-lanes/grid-lanes-container-fragmentation-002.html
 css/css-break/grid/grid-lanes/grid-lanes-container-fragmentation-003.html
 css/css-break/grid/grid-lanes/grid-lanes-container-fragmentation-004.html
 css/css-break/grid/grid-lanes/grid-lanes-container-fragmentation-005.html
+css/css-break/grid/grid-lanes/grid-lanes-container-fragmentation-006.html
 css/css-break/grid/grid-lanes/overflow-clip-001.html
 css/css-break/grid/grid-lanes/overflow-clip-002.html
 css/css-break/grid/grid-lanes/row-grid-lanes-oof-fragmentation-003.html
@@ -4828,6 +4831,12 @@ css/css-break/grid/subgrid/subgrid-item-fragmentation-003.html
 css/css-break/grid/subgrid/subgrid-item-fragmentation-004.html
 css/css-break/grid/subgrid/subgrid-item-fragmentation-005.html
 css/css-break/ink-overflow-002.html
+css/css-break/inline-skipping-fragmentainer-002.html
+css/css-break/inline-with-float-001.html
+css/css-break/inline-with-float-002.html
+css/css-break/inline-with-float-004.html
+css/css-break/line-pushed-by-float-000.html
+css/css-break/line-pushed-by-float-001.html
 css/css-break/margin-after-overflowed-block.html
 css/css-break/margin-at-break-001.html
 css/css-break/margin-at-break-002.html
@@ -5042,8 +5051,11 @@ css/css-break/tall-content-inside-constrained-block-004.tentative.html
 css/css-break/tall-content-inside-constrained-block-005.tentative.html
 css/css-break/tall-content-inside-constrained-block-006.tentative.html
 css/css-break/tall-content-inside-constrained-block-007.tentative.html
+css/css-break/tall-float-pushed-to-next-fragmentainer-000.html
+css/css-break/tall-float-pushed-to-next-fragmentainer-001.html
 css/css-break/tall-float-pushed-to-next-fragmentainer-002.html
 css/css-break/tall-float-pushed-to-next-fragmentainer-003.html
+css/css-break/tall-float-pushed-to-next-fragmentainer-004.html
 css/css-break/tall-line-in-short-fragmentainer-000.html
 css/css-break/tall-line-in-short-fragmentainer-001.html
 css/css-break/tall-line-in-short-fragmentainer-002.html
@@ -5078,6 +5090,7 @@ css/css-break/widows-orphans-016.html
 css/css-break/widows-orphans-017.html
 css/css-break/widows-orphans-018.html
 css/css-break/widows-orphans-019.html
+css/css-break/widows-orphans-020.html
 css/css-break/will-change-filter.html
 css/css-cascade/all-prop-002.html
 css/css-cascade/all-prop-inherit-color.html
@@ -7527,6 +7540,7 @@ css/css-multicol/multicol-fill-balance-004.html
 css/css-multicol/multicol-fill-balance-005.html
 css/css-multicol/multicol-fill-balance-006.html
 css/css-multicol/multicol-fill-balance-026.html
+css/css-multicol/multicol-fill-balance-029.html
 css/css-multicol/multicol-fill-balance-031.html
 css/css-multicol/multicol-fill-balance-032.html
 css/css-multicol/multicol-fill-balance-033.html
