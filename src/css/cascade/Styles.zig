@@ -279,6 +279,14 @@ pub const View = struct {
         view.declared.deinit(gpa);
     }
 
+    /// The `text-align` of the element around element `node` of `tape`, the
+    /// view's tape, as far as `aligns` follows any.
+    fn alignAround(view: *const View, tape: *const Tape, node: u32) inline_layout.TextAlign {
+        if (view.aligns.items.len <= node) return .start;
+        const parent = tape.nodes.items(.parent)[node];
+        return if (parent == node) view.handed_align else view.aligns.items[parent];
+    }
+
     /// Makes the list of this restyle that of the restyle before, and
     /// empties it. Empties both when the view's body ran, since its tape
     /// holds what it declared.
@@ -1948,7 +1956,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 });
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, outer_align, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -2714,7 +2722,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
     const tracks_align = view.aligns.items.len > node;
-    const outer_align: inline_layout.TextAlign = if (!tracks_align) .start else if (parent == node) view.handed_align else view.aligns.items[parent];
+    const outer_align = view.alignAround(tape, node);
 
     const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
     const entries = opened.entries;
@@ -3781,8 +3789,7 @@ fn customBelow(styles: *const Styles, subject: *const Rules.Subject, entries: []
 /// declared `declared`, and keeps what it declared when the two differ.
 /// `is_fresh` says that `declared` was read from the tape in this restyle,
 /// so that the tape holds it still. `shared` holds the element's declared
-/// style and its color, and `outer_align` is its parent's `text-align`.
-/// Returns whether the columns or the decor changed.
+/// style and its color. Returns whether the columns or the decor changed.
 fn put(
     comptime extended: bool,
     gpa: Allocator,
@@ -3796,7 +3803,6 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.RareLayout.Contain,
-    outer_align: inline_layout.TextAlign,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
     const declared_style = &shared.declared;
@@ -3806,7 +3812,7 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(extended, gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
+    const next_decor = try computed.nextDecor(extended and computed.hasRadii(rules), gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
@@ -3823,7 +3829,7 @@ fn put(
         if (reused.flexbox) |*record| record.node = node;
         break :reused reused;
     } else next: {
-        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current, outer_align);
+        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current, view.alignAround(tape, node));
         if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
     };
@@ -3877,7 +3883,7 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(true, gpa, rules, tape, declared_style, node, declared.decor, current_color);
+    const next_decor = try computed.nextDecor(computed.hasRadii(rules), gpa, rules, tape, declared_style, node, declared.decor, current_color);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);

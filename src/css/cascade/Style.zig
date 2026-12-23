@@ -1472,10 +1472,10 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// decor: that one when the two paint the same, and otherwise one that
 /// keeps its picture and its path. A sheet's layers are kept in `rules`
 /// while the sheet stands. A decoration the sheet gives goes into `tape`'s
-/// decorations, with `current_color` beside one in `currentcolor`. Without
-/// `extended`, no radius is a number of `Rules.internRadius`.
-pub fn nextDecor(computed: *const Style, comptime extended: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
-    const has_radii = extended and rules.corner_radii.items.len != 0 and hasRadii(computed.radius);
+/// decorations, with `current_color` beside one in `currentcolor`.
+/// `has_radii` is what `hasRadii` says of this style, whose radius then no
+/// body declared.
+pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
     if (!has_radii and declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
@@ -1537,8 +1537,11 @@ pub fn nextDecor(computed: *const Style, comptime extended: bool, gpa: Allocator
     return decor;
 }
 
-/// Whether a corner of `radius` is a number of `Rules.internRadius`.
-fn hasRadii(radius: geometry.Corners) bool {
+/// Whether a corner of this style's radius is a number of
+/// `Rules.internRadius`.
+pub inline fn hasRadii(s: *const Style, rules: *const Rules) bool {
+    if (rules.corner_radii.items.len == 0) return false;
+    const radius = s.radius;
     return radius.top_left < 0 or radius.top_right < 0 or radius.bottom_right < 0 or radius.bottom_left < 0;
 }
 
