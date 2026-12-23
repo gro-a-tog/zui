@@ -7793,12 +7793,9 @@ css/css-grid/grid-lanes/abspos/row-grid-lanes-intrinsic-sizing-oof.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
 css/css-grid/grid-lanes/alignment/column-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-content-001.tentative.html
-css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-002.tentative.html
 css/css-grid/grid-lanes/alignment/grid-lanes-content-distribution-001.html
-css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
 css/css-grid/grid-lanes/alignment/row-fill-reverse-justify-content-003.tentative.html
-css/css-grid/grid-lanes/alignment/row-justify-items-016.tentative.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-items-001.tentative.html
 css/css-grid/grid-lanes/column-empty-grid-lanes-container-001.html
 css/css-grid/grid-lanes/column-empty-grid-lanes-container-002.html

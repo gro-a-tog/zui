@@ -183,3 +183,8 @@ css/css-text-decor/text-decoration-inset-orthogonal-block-001.html
 # Wait for a clamp that cuts the floats inside it at the bottom of its content box (css-overflow-4 §5): zui draws the whole of a float that reaches below the last line, which the reference leaves out or cuts there.
 css/css-overflow/line-clamp/line-clamp-with-floats-007.html
 css/css-overflow/line-clamp/line-clamp-with-floats-009.html
+
+# Wait for `display: grid-lanes` (css-grid-3), which zui draws as blocks. The test aligns its items by `flow-start` or `flow-end`, which only grid lanes know, and the reference by `end` or `flex-end`, which move a block too (css-align-3 §6.1). Each passed while zui aligned no block by either.
+css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-001.tentative.html
+css/css-grid/grid-lanes/alignment/row-justify-items-016.tentative.html
+css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
