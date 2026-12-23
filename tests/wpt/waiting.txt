@@ -3,12 +3,6 @@
 # Waits for the anonymous block around an inline box that holds only white space to count as the first block-level child, which has no line, so that `text-box-trim` cuts none (css-inline-3 §5.3).
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-003.html
 
-# Waits for the shadow of an inline box broken across lines to be drawn as for the unbroken box and sliced (css-break-3 §5.4).
-css/css-backgrounds/box-shadow/inset-shadow-large-spread-fragmented-inline.html
-
-# Waits for the mask of an inline box broken across lines to be sliced the same way (css-break-3 §5.4).
-css/css-masking/mask-image/mask-image-inline-sliced-1.html
-
 # Waits for `-webkit-text-fill-color` of the Compatibility Standard.
 css/css-backgrounds/background-gradient-interpolation-002.html
 
