@@ -117,9 +117,6 @@ css/css-text/line-breaking/line-breaking-atomic-017.html
 
 # The owner parked nine tests on 2026-12-15, when lane unicode-range began to load fonts in WOFF and WOFF2: until then no rule loaded these tests' WOFF fonts, so each drew its test and its reference alike in a fallback font, which hid the fault. Those below still wait. Lane font-language made `font-language-override-01` pass, and `system-ui-ja` and `system-ui-zh` once it read `lang`.
 
-# Waits for shaping across the boundary of an inline box: three Mongolian letters in three spans must join.
-css/css-text/shaping/shaping-024.html
-
 # Waits for justification between characters to turn off optional ligatures, as letter spacing does.
 css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 
