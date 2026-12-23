@@ -6876,7 +6876,7 @@ const PlaneRuns = struct {
         runs.start = stop;
     }
 
-    fn next(runs: *PlaneRuns, record: usize) ?Run {
+    inline fn next(runs: *PlaneRuns, record: usize) ?Run {
         const start = runs.start;
         const none = Tape.Transform.none;
         const unbounded = std.math.maxInt(usize);
