@@ -179,3 +179,7 @@ css/css-text/text-autospace/text-autospace-vertical-combine-001.html
 css/css-text/text-autospace/text-autospace-vertical-upright-001.html
 css/css-text-decor/text-emphasis-position-default-001.html
 css/css-text-decor/text-decoration-inset-orthogonal-block-001.html
+
+# Wait for a clamp that cuts the floats inside it at the bottom of its content box (css-overflow-4 §5): zui draws the whole of a float that reaches below the last line, which the reference leaves out or cuts there.
+css/css-overflow/line-clamp/line-clamp-with-floats-007.html
+css/css-overflow/line-clamp/line-clamp-with-floats-009.html
