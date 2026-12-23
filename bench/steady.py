@@ -10,7 +10,7 @@ instructions any run counted and how far apart they are:
       the environment of this script, with one more variable whose value
       is that many bytes long;
   capture
-      inside capture.sh of the verify-zui skill, which gives the program a
+      inside capture.sh of tools/compositor, which gives the program a
       display and a session bus of its own;
   elsewhere
       through a link of a longer name to the binary, from another working
@@ -33,7 +33,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CAPTURE = os.path.join(ROOT, ".claude", "skills", "verify-zui", "scripts", "capture.sh")
+CAPTURE = os.path.join(ROOT, "tools", "compositor", "capture.sh")
 PADS = (0, 100, 1000, 20000)
 
 # A row of the check's table: the scene's name, its baseline, its count now
@@ -92,8 +92,8 @@ def main():
 
     ways = list(runs)
     names = list(runs[ways[0]])
-    # Relative to the checkout, so that a table kept under .audit/probes/
-    # names no directory of one machine.
+    # Relative to the checkout, so that a table names no directory of one
+    # machine.
     lines = [f"binary: {os.path.relpath(binary, ROOT)}", ""]
     lines.append(f"{'scene':<28} {'fewest':>10} {'most':>10} {'spread':>8}  " + " ".join(f"{way:>10}" for way in ways))
     widest = 0.0

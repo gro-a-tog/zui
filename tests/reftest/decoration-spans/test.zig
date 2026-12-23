@@ -4,7 +4,7 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "zui finds where a glyph's ink crosses an underline from the coverage of its bitmap, where WebKit intersects its outline, so the gap after the slanted descender of one y ends a fraction of a pixel later and drops the last pixel of the line, as .audit/probes/text-decoration/README.md says.";
+pub const known_difference = "zui finds where a glyph's ink crosses an underline from the coverage of its bitmap, where WebKit intersects its outline, so the gap after the slanted descender of one y ends a fraction of a pixel later and drops the last pixel of the line.";
 
 pub fn declare(ui: *zui.Ui) void {
     const column = ui.open(.{ .padding = .all(10), .gap = 10 });

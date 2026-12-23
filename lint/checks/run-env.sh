@@ -5,12 +5,12 @@
 # step with std.Build.Step.Run's own methods. Such a run takes its whole
 # environment from the one that Zig caches when the build is first
 # configured, not from the command that runs it. On 2026-12-01 a
-# `zig build --help` on the owner's desktop configured a worktree, and the
-# keyboard tests, which set XKB_LOG_LEVEL, then ran with the desktop's
-# Wayland display, X display and session bus, though capture.sh of the
-# verify-zui skill had given them dead ones. setVariable and removeVariable
-# of build/tests.zig give such a run a display and a session bus that
-# nothing serves first.
+# `zig build --help` on a desktop configured a worktree, and the keyboard
+# tests, which set XKB_LOG_LEVEL, then ran with the desktop's Wayland
+# display, X display and session bus, though capture.sh of tools/compositor
+# had given them dead ones. setVariable and removeVariable of
+# build/tests.zig give such a run a display and a session bus that nothing
+# serves first.
 #
 # With no file named, it reads build.zig and every file under build/ but
 # build/tests.zig. Run from the repository root.

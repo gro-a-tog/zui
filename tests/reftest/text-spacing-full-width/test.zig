@@ -7,7 +7,7 @@ const zui = @import("zui");
 /// the machine's fonts.
 pub const system_fonts = true;
 
-pub const known_difference = "WebKitGTK 2.54 draws text-transform: full-width as none, so its digits keep their own width (.audit/probes/text-spacing/README.md)";
+pub const known_difference = "WebKitGTK 2.54 draws text-transform: full-width as none, so its digits keep their own width";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {

@@ -21,10 +21,9 @@
 #   phone.mp4  clip.mp4 with the display matrix of a phone held upright,
 #              which says to turn each picture a quarter turn clockwise
 #   hd.mp4     ten seconds of 1920 by 1080 H.264 at 30 pictures a second
-#              with no sound, for the measurements of the probe
+#              with no sound, for measurements
 #   hd10.mkv   the same pictures as HEVC of 10 bits, which the GPU encodes
-#              as it encodes hevc.mkv, for the measurements of
-#              .audit/probes/video-compat/
+#              as it encodes hevc.mkv, for measurements
 set -eu
 cd "$(dirname "$0")"
 

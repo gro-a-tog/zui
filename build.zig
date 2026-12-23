@@ -62,7 +62,6 @@ pub fn build(b: *std.Build) void {
     @import("build/bench.zig").add(b, zui, test_step);
     @import("build/icons.zig").add(b, zui, test_step);
     @import("build/image.zig").add(b, zui, test_step);
-    @import("build/match.zig").add(b, zui, test_step);
     @import("build/reftest.zig").add(b, zui, test_step);
     @import("build/shaders.zig").add(b, zui, test_step);
     @import("build/text.zig").add(b, zui, test_step);
@@ -103,7 +102,7 @@ fn stripPrograms(b: *std.Build, strip: ?bool) void {
 /// each module's graph, which std caches, so it runs after every module has
 /// its imports.
 fn addPrograms(b: *std.Build, optimize: std.lang.Optimize) void {
-    const programs = b.step("programs", "Compile every program that a step installs, as land.sh does at each landing, without making a binary");
+    const programs = b.step("programs", "Compile every program that a step installs, without making a binary");
     const arena = b.graph.arena;
 
     // Every step a top-level step needs, and the steps that make a generated

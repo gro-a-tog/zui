@@ -41,7 +41,7 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
 fn optionsModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
     if (b.package.modules.get("trace_options")) |made| return made;
     const tracy = b.option(bool, "tracy", "Link Tracy's profiler client into zui, for the viewer of Tracy 0.13.1 (see src/trace.zig)") orelse false;
-    const marks = b.option(bool, "trace-marks", "Make each mark of zui.trace write a line such as `zui-stage <name> <ns>` to stderr, for the probes under .audit/probes/") orelse false;
+    const marks = b.option(bool, "trace-marks", "Make each mark of zui.trace write a line such as `zui-stage <name> <ns>` to stderr, for a probe that times the stages of a frame") orelse false;
     const options = b.addOptions();
     options.addOption(bool, "tracy", tracy);
     options.addOption(bool, "marks", marks);

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Makes the files of compat/, the set that zui's player is played against
-# mpv with (.audit/probes/video-compat/run.py), with the system's ffmpeg
-# (written against ffmpeg 8.1) and aomenc, since this ffmpeg has no
-# software encoder for AV1. The files are committed, so nothing runs this
-# but a person who wants other files. The GPU encodes the HEVC through
-# Vulkan, as make.sh says, and another GPU writes other bytes.
+# Makes the files of compat/, the set that zui's player is compared with
+# mpv on, with the system's ffmpeg (written against ffmpeg 8.1) and
+# aomenc, since this ffmpeg has no software encoder for AV1. The files are
+# committed, so nothing runs this but a person who wants other files. The
+# GPU encodes the HEVC through Vulkan, as make.sh says, and another GPU
+# writes other bytes.
 #
 # Each file is two seconds, 160 by 120 at 25 pictures a second unless its
 # name says otherwise. The left half of a picture says which one it is, as

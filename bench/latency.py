@@ -4,8 +4,9 @@
 Times how long a click takes to reach the screen in zui's window of the
 click scene and in gpui's, bench/zui/click.zig and bench/gpui/src/click.rs:
 the small grid, styled, in which each click of the left button changes one
-cell. A round opens each side in an isolated compositor of the verify-zui
-skill, which starts no window on the desktop, and clicks it N times.
+cell. A round opens each side in an isolated compositor of
+tools/compositor, which starts no window on the desktop, and clicks it N
+times.
 
 For each click it holds the button down, takes a picture of the output as
 the reference, asks the compositor for the next frame that changes the
@@ -40,7 +41,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPTS = os.path.join(ROOT, ".claude", "skills", "verify-zui", "scripts")
+SCRIPTS = os.path.join(ROOT, "tools", "compositor")
 COMPOSITOR = os.path.join(SCRIPTS, "compositor.sh")
 ZUI = os.path.join(ROOT, "zig-out", "bin", "bench-window-click")
 GPUI = os.path.join(ROOT, "bench", "gpui", "target", "release", "gpui-bench")
@@ -52,8 +53,8 @@ POINT = (640, 360)
 
 
 def load_inject():
-    """inject.py of the verify-zui skill, as a module. It writes no
-    compiled copy into the skill's directory."""
+    """inject.py of tools/compositor, as a module. It writes no compiled
+    copy beside it."""
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location("inject", os.path.join(SCRIPTS, "inject.py"))
     module = importlib.util.module_from_spec(spec)

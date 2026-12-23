@@ -2,9 +2,9 @@
 
 ## Problem
 
-zui is to be a Zig counterpart of gpui: a GPU user interface library that an app can use in a retained style and in an immediate style, that is idiomatic Zig, and that builds a frame as fast as gpui or faster. Zig has no closures, no traits and no borrow checker, so gpui's shape does not carry over as it is. The owner's conventions add constraints the design must honor: explicit context and allocators as in std, no hand-built runtime interface without approval, raw pointer casts only in an FFI directory, and no dependency without approval.
+zui is to be a Zig counterpart of [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui), the user interface library of the Zed editor. It is to be a GPU user interface library that an app can use in a retained style and in an immediate style, that is idiomatic Zig, and that builds a frame as fast as gpui or faster. Zig has no closures, no traits and no borrow checker, so gpui's shape does not carry over as it is. The project's conventions add constraints the design must honor: explicit context and allocators as in std, no hand-built runtime interface without the maintainer's approval, raw pointer casts only in an FFI directory, and no dependency without the maintainer's approval.
 
-`docs/research/` holds how gpui and dvui work. This document says what zui takes from each, the shape that follows, and why.
+[dvui](https://github.com/david-vanderson/dvui) is an immediate-mode user interface library in Zig. This document says what zui takes from each, the shape that follows, and why.
 
 ## What zui takes from gpui and from dvui
 
@@ -35,13 +35,17 @@ const Counter = struct {
     }
 };
 
+const Native = @import("native");
+
 pub fn main(init: std.process.Init) !void {
-    var app: zui.App(zui.backend.Native) = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.counter" });
+    var app: zui.App(Native) = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.counter" });
     defer app.deinit();
     _ = try app.openWindow(Counter, .{}, .{ .title = "Counter" });
     try app.run();
 }
 ```
+
+`Native` is the native backend, which a program imports as the module `native`. `examples/counter.zig` is this program made to run.
 
 A component is a function over `*Ui`. Hover and pressed looks are data, so they cost no app code.
 
@@ -65,15 +69,15 @@ for (todos.items.items) |todo| {
 A test drives the real pipeline with no window.
 
 ```zig
-var harness: zui.testing.Harness = try .init(gpa, std.testing.io, .{});
+var harness: zui.testing.Harness = .init(gpa, std.testing.io, .{});
 defer harness.deinit();
-var w = try harness.openWindow(TodoApp, .{ .todos = &todos, .gpa = gpa }, .{});
+const w = try harness.openWindow(TodoApp, .{ .todos = &todos, .gpa = gpa }, .{});
 try w.click(.{ .id = .named("delete"), .in = .index(milk) });
 try w.expectNoText("Buy milk");
 try std.testing.expectEqual(0, w.lastFrame().allocations);
 ```
 
-The ten call sites the design was written against, from a counter to a 100,000-row table, are in `.audit/arena-core/candidate-1/usage.zig`.
+The design was written against ten call sites, from a counter to a 100,000-row table. `examples/todo.zig` runs the second of them, and its test is the tenth.
 
 ## Shape
 
@@ -91,11 +95,11 @@ The immediate style is the same model with one view: mount nothing, and call `wi
 
 **Seams.** `zui.App(Backend)` is generic over a struct with `Platform`, `Renderer` and `Text`, checked at compile time. `Ui` and app code never name a backend type. `zui.testing.Backend` runs the real pipeline over a fake platform, a renderer that keeps the scene, and a text stack with fixed advances.
 
-**Two modules.** The `zui` module is the core, in pure Zig, and links nothing. The native backend, which is Wayland, Vulkan and the text libraries on Linux, is a second module that imports the core. A test or a custom backend uses the core alone and needs no system library.
+**Two modules.** The `zui` module is the core, in pure Zig, and links nothing. The native backend, which is Wayland, Vulkan and the text libraries on Linux, is a second module, `native`, that imports the core. A test or a custom backend uses the core alone and needs no system library.
 
 **Errors.** Declarations return no error. The first allocation failure is kept in the `Ui`, later declarations do nothing, and the frame fails with `error.OutOfMemory`. `defer ui.close(node)` cannot `try`, and a warm render reuses capacity, so only a growing render can fail.
 
-**Erasure.** Rendering is typed end to end, because it always happens at a `mount` call that names the view type. Only destroying a view that its parent stopped mounting needs an erased call: one function pointer per view type, which recovers the typed instance with `@fieldParentPtr` as std's `Io.Writer` implementations do. No `anyopaque` and no pointer cast.
+**Erasure.** Rendering is typed end to end, because it always happens at a `mount` call that names the view type. Only destroying a view that its parent stopped mounting needs erased calls: two function pointers per view type, one that retires the view and one that frees it. Each recovers the typed instance with `@fieldParentPtr` as std's `Io.Writer` implementations do. No `anyopaque` and no pointer cast.
 
 ### What one frame costs
 
@@ -110,7 +114,7 @@ The immediate style is the same model with one view: mount nothing, and call `wi
 | Compose | One placement per visible segment | Visible segments |
 | Upload | Records of changed segments | Changed records |
 
-A prototype on the development machine measured build, layout and paint of 10,101 styled boxes at about 29 ns per box with this tape, in one run (`.audit/prototypes/element-storage.zig`). That is a ballpark, not a result. The benchmark in `bench/` is where the claim against gpui is tested.
+A prototype measured build, layout and paint of 10,101 styled boxes at about 29 ns per box with this tape, in one run. That is a ballpark, not a result. The benchmark in `bench/` is where the claim against gpui is tested.
 
 ## Synthesis decision
 
@@ -129,34 +133,34 @@ Changes made to the base:
 5. **The native backend is a module of its own.** The base put a `Native` backend inside the core, which would make every user of the core link Wayland and Vulkan.
 6. **Break opportunities come from the core.** The base asked each text stack for them.
 
-No independent judge scored the candidates. The decision rests on their agreement and on a read of each against `.audit/arena-core/RUBRIC.md`.
+No independent judge scored the candidates. The decision rests on their agreement and on a read of each against the rubric that came with the brief.
 
 ## Tradeoffs accepted
 
 - We accept that app code in `render` runs twice for an event, once in each mode, in exchange for handlers written inline with no closures and no listener storage. A body must change state only inside an input query.
 - We accept that a view which reads app data through a pointer must receive a revision in its props, in exchange for views that are skipped without observers or counted handles. The debug check exists to catch a forgotten one.
 - We accept a 48-byte record for a glyph that needs 24, in exchange for a scene with no sorting and one draw per segment.
-- We accepted a layout engine of rows and columns that left out CSS grid and flex wrap, in exchange for linear passes over flat columns. The owner reversed that on 2026-12-01, as "CSS" below says.
+- We accepted a layout engine of rows and columns that left out CSS grid and flex wrap, in exchange for linear passes over flat columns. zui reversed that on 2026-12-01, as "CSS" below says.
 - We accept that `zui.App(Backend)` makes the window and text types generic, in exchange for direct calls into the backend and two backends in one test binary.
 
 ## CSS
 
-On 2026-12-01 the owner decided that zui supports CSS: not a subset, all of it that applies to a user interface with no HTML, so that zui can build interfaces as rich as a web page's at a native program's speed. The goal is to be faster than an Electron or a Tauri app doing the same work, and the benchmark measures it against both.
+On 2026-12-01 zui took on CSS. It supports all of CSS that applies to a user interface with no HTML, not a subset, so that zui can build interfaces as rich as a web page's at a native program's speed. The goal is to be faster than an Electron or a Tauri app doing the same work, and the benchmark measures it against both.
 
 What that means for the shape:
 
 - **Styles come three ways, and meet in one place.** Fields an element sets in Zig, classes merged at compile time, and stylesheets in CSS syntax. All three resolve to the computed style of an element.
 - **Selectors match zui's element tree.** An element has a kind, an id, classes, states and its place among its siblings, which is what CSS's selectors read. The cascade, specificity, `!important`, inheritance, custom properties and `calc()` follow the specifications.
-- **Layout covers CSS's formatting models:** block and inline flow, flexbox with wrapping, grid, positioning, and the rest the specifications define. Each mode lays out in as few passes as it can, and the rows and columns of today become what flexbox does without wrapping.
+- **Layout covers CSS's formatting models:** block and inline flow, flexbox with wrapping, grid, positioning, and the rest the specifications define. Each mode lays out in as few passes as it can. The rows and columns of the first layout engine became the part of flexbox that a box with no flexbox field uses, as `src/layout.zig` says.
 - **Paint covers CSS's visual properties:** backgrounds with images and gradients, every border style, shadows, transforms, opacity, filters and clipping, in stacking contexts that keep paint order without sorting where they can.
 
 How it stays fast, and what each point rests on:
 
 - **Work follows what changed, now for styles too.** A change of class, state or structure restyles only the elements whose selectors it can affect, as a browser's invalidation sets do, and an unchanged view keeps its styles, tape, layout and records.
 - **A stylesheet known at compile time is compiled.** Its rules are indexed by class, id and kind in the binary, and a rule that matches by class alone costs a lookup.
-- **No document, no script engine, no second process.** The app is native code that declares its elements, and the scene is retained on the GPU. zui links no browser engine and no JavaScript runtime. WebKitGTK appears in two places on the development machine only: the reference tests (`zig build reftest`) render the same HTML and CSS with it as the answer key for what correct CSS looks like, and the web benchmark runs it as the engine Tauri uses. A project that depends on zui never builds or loads it, which `lint/checks/package.sh` shows by building such a project from the package alone.
+- **No document, no script engine, no second process.** The app is native code that declares its elements, and the scene is retained on the GPU. zui links no browser engine and no JavaScript runtime. WebKitGTK appears in two places, and both serve only the development of zui. The reference tests (`zig build reftest`) render the same HTML and CSS with it as the answer key for what correct CSS looks like, and the web benchmark runs it as the engine Tauri uses. A project that depends on zui never builds or loads it, which `lint/checks/package.sh` shows by building such a project from the package alone.
 
-`docs/research/css-engine.md` will hold the design of the style engine and the layout modes, and the roadmap holds the order they are built in.
+`docs/roadmap.md` holds the order in which the style engine and the layout modes are built.
 
 ## Alternatives considered
 
@@ -168,18 +172,20 @@ How it stays fast, and what each point rests on:
 
 - Is a revision beside each pointer prop a burden authors will accept, or do they need a helper that hashes what the pointer reaches?
 - The `Box` an element is declared with holds every layout, paint and interaction field. Does building it cost enough per element to show in the `rebuild` benchmark? If so, which fields move behind a pointer?
-- Which text stack, and which line breaker? HarfBuzz, FreeType and Fontconfig work through translated headers on this machine. Each is a dependency that needs the owner's approval.
-- Vector paths beyond icons, images larger than an atlas page, gradients of more than two stops, accessibility, drag and drop between programs, and a second platform are not designed here. Nothing in the shape rules them out. Shadows, two-stop gradients and opacity are records of the scene, and icons draw as glyphs from TinyVG.
+- Which text stack, and which line breaker? Both are settled now. The native backend's text stack is Fontconfig, FreeType and HarfBuzz, through headers that `build/text.zig` translates. The core finds line breaks itself, by Unicode's line breaking algorithm, in `src/text/line_break.zig`.
+- Vector paths beyond icons, images larger than an atlas page, gradients of more than two stops, accessibility, drag and drop between programs, and a second platform are not designed here. Nothing in the shape rules them out. Shadows, two-stop gradients and opacity are records of the scene, and icons draw as glyphs from TinyVG. Of those six, all but a second platform have been built since: vector paths in `src/path.zig`, tiled images in `src/image/Store.zig`, gradients of any number of stops in `src/style/paint.zig`, accessibility in `src/accessibility.zig`, and drag and drop in `src/backend/wayland/Drags.zig`.
 - The installed Zig moved from `0.18.0-dev.1300` to `dev.1375` while this was written. The sketches compile on the newer one. Later moves will break things.
 
 ## Deviations in the core as built
 
-- **The root's body is a second erased call.** A frame starts at the root, and `frame()` takes no type, so a window keeps one function pointer that runs its root view. It recovers the typed root with `@fieldParentPtr`, as destroying a view does. Every other body still runs typed, at its `mount`.
-- **The core does not count allocations.** Counting needs an allocator that wraps the app's, which is a runtime interface with `anyopaque`. The test that guards a warm frame wraps the allocator in `std.testing.FailingAllocator` and compares its counts across the frame. `FrameStats` has no `allocations`.
+- **The root's body is one more erased call.** A frame starts at the root, and `frame()` takes no type, so a window keeps one function pointer that runs its root view. It recovers the typed root with `@fieldParentPtr`, as destroying a view does. Every other body still runs typed, at its `mount`.
+- **The core does not count allocations.** Counting needs an allocator that wraps the app's, which is a runtime interface with `anyopaque`. The testing harness counts instead. It hands its windows the allocator of a `std.testing.FailingAllocator` that never fails, and `lastFrame().allocations` is that count across one action, as the test under "Usage" reads it. The core's `FrameStats` has no `allocations`.
 - **A view is laid out in the content box of its slot.** The slot's padding and background belong to the parent. A view whose first element grows takes the slot's final height in a second layout, because a slot's height is known only after its parent's layout ends.
 - **`Ui.open` is inline.** A `Box` handed over in memory made `open` wait on the stores of its caller. Inline, the large `rebuild` frame took about 298 µs where it had taken about 390 µs, as the medians of three interleaved runs on a loaded machine.
 - **The linter does not judge the name of a struct with no fields.** `declaration_naming` took a stateless view and `Props = struct {}` for namespaces and asked for snake_case. That check is off, so a view with no state keeps its TitleCase name with no comment. `lint/README.md` has the count that decided it.
 
-## Next implementation step
+## First implementation step
 
 Build the core without a window: the tape, `Ui`, views and `mount`, layout, paint into the scene, and the testing backend, then the grid scenes of `bench/scenes.md` against the gpui baseline.
+
+This step was done on 2026-11-30. `bench/results/2026-11-30.md` records the first run of the benchmark's scenes in zui and in gpui. `docs/roadmap.md` holds the steps since.

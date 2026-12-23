@@ -139,7 +139,7 @@ Each word is two to nine letters from `a` to `z`. A generator seeded with
 the frame's number picks them: the state starts at `seed * 2654435761 + 1`
 modulo 2^32, each step is `state * 1103515245 + 12345` modulo 2^31, a word
 takes a step for its length, `2 + state mod 8`, and a step for each letter,
-`'a' + state mod 26`. These are the words of `.audit/probes/layout-inline`.
+`'a' + state mod 26`.
 
 | Variant | What changes between frames | What it shows |
 |---|---|---|
@@ -158,9 +158,7 @@ half the font size wide, and shaping costs next to nothing. gpui's side
 shapes Liberation Sans with its own text system. So in `cold`, gpui's
 sample holds shaping that zui's leaves out, and the two are no race. In
 `warm` and `unchanged` neither side shapes, zui because its paragraph keeps
-its shapes, gpui because its line layout cache answers. The race in `cold`,
-with Inter on both sides and Chromium and WebKitGTK beside them, is
-`.audit/probes/layout-inline/times.sh`.
+its shapes, gpui because its line layout cache answers.
 
 zui prints its glyph records as the rectangles of its finished scene. gpui
 prints its glyph sprites when it is built with `scene-census`, and no count
@@ -186,7 +184,7 @@ declare that they fill the width. Each row is a view, as in `one-cell`.
 `bench/zui/sheet.zig` holds the sheet. It puts its rules in two layers,
 an `!important` one, `:nth-child()` on the cells and on the rows, a
 descendant combinator from a row to its cells across views, and
-`.cell:hover`, as the sheets of `.audit/probes/css-cascade/` do.
+`.cell:hover`.
 
 | Variant | What changes between frames | What it shows |
 |---|---|---|
@@ -260,7 +258,7 @@ the frame. The sample calls that step itself, `image.Store.step`, and not
 `runFrameTimers` have nothing to do in this window, and a second caller of
 it in the benchmark's program keeps the compiler from inlining it into the
 gradients scene, whose count then rises by 2.28%
-(`bench/compare.py 71cf614 7fbeb50 "gradients radius"` names
+(`bench/compare.py 5008969 55a03f1 "gradients radius"` names
 `LiveReaders.write`, `CustomMotions.stepLive`, `runFrameTimers` and
 `Styles.movingElement`, each no longer inlined into `gradients.measure`). No body runs, nothing is laid out and nothing is painted, and
 the run fails if a sample did any of them. The frame's draw goes to the
@@ -284,9 +282,7 @@ frame, zui from each picture's playback and gpui from its view.
 `run.sh` runs both with 300 frames after 30, and `zig build bench-check`
 counts zui's. Three more arguments, `<pictures> <side> <frames of each>`,
 give the window other pictures, and each line prints `peak_rss_kb`, the
-most memory the process held, which is how
-`.audit/probes/animated-images/memory.sh` sets one sticker and one avatar
-on zui beside the same on gpui.
+most memory the process held.
 
 ## The seek scene
 
@@ -349,8 +345,7 @@ from the scene's quads when it is built with `scene-stats`.
 `zig-out/bin/zui-bench seek <variant> <depth> <frames> <warmup>` and
 `bench/gpui/target/release/gpui-bench seek glide <depth> <frames> <warmup>`
 run it, `run.sh` runs both with 300 frames after 30, and
-`zig build bench-check` counts zui's. `.audit/probes/seek-cost/` holds what
-it found.
+`zig build bench-check` counts zui's.
 
 ## The blocks scene
 
@@ -364,11 +359,9 @@ width they lay out in changes, with no change to the app's state.
 
 A block stands 30 below the one before it, since the margins between two
 blocks collapse into the larger, 10. A half block of an odd width puts its
-edges on whole pixels, so at 801 it is 401 wide and starts at 200. The
-page is the one `.audit/probes/layout-block/cost.zig` lays out, and
-`.audit/probes/block-cost-history/` traces what a layout of it cost from
-2026-12-01 on: no scene laid out block flow until this one, and the cost
-rose by 57% with no check to see it.
+edges on whole pixels, so at 801 it is 401 wide and starts at 200. No
+scene laid out block flow until this one, and from 2026-12-01 the cost of
+a layout of this page rose by 57% with no check to see it.
 
 zui's side is `bench/zui/blocks.zig`. The container is the view's root, in
 a window whose width the sample sets to the frame's before it draws the
@@ -382,8 +375,7 @@ gpui's headless window keeps the size it opened with, so its side,
 each frame sets the next width and notifies the view, which renders the
 thousand blocks again, as gpui renders a window's views again when it
 resizes. Each element is a `div` that `Styled::block` makes a block, so
-Taffy lays them out with collapsing margins, as
-`.audit/probes/layout-block/taffy/` drives Taffy alone. gpui's sample holds
+Taffy lays them out with collapsing margins. gpui's sample holds
 the render of the view, Taffy's layout and the paint. One more frame after
 the measured ones, in the last one's width, keeps where the blocks went
 with `on_children_prepainted`, so that the measured frames carry no

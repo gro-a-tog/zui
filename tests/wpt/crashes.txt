@@ -1,4 +1,4 @@
-# The CSS reference tests of web-platform-tests that crashed zui at b18cfae, each with the place it crashed at then. `zig build wpt -Dwpt-quick` runs them beside the recorded passes, and `zig build wpt` fails when any test crashes zui.
+# The CSS reference tests of web-platform-tests that crashed zui at 68c40b9, each with the place it crashed at then. `zig build wpt -Dwpt-quick` runs them beside the recorded passes, and `zig build wpt` fails when any test crashes zui.
 css/CSS2/backgrounds/background-position-076.xht  # src/css/classes.zig:852
 css/CSS2/backgrounds/background-position-077.xht  # src/css/classes.zig:852
 css/CSS2/backgrounds/background-position-078.xht  # src/css/classes.zig:852

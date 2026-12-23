@@ -1,10 +1,10 @@
 #!/bin/sh
 # usage: reference.sh <out-dir> <font-dir> <tests-dir>
 #
-# Runs reference.py on every <tests-dir>/*/test.html as the only client of an isolated headless compositor,
-# the one the verify-zui skill uses, and waits for it to save a PNG of each
-# page. Nothing appears on the desktop, and the owner's session is never
-# used. Exits 1 when a page could not be rendered as asked.
+# Runs reference.py on every <tests-dir>/*/test.html as the only client of
+# an isolated headless compositor, that of tools/compositor, and waits for
+# it to save a PNG of each page. Nothing appears on the desktop, and the
+# user's session is never used. Exits 1 when a page could not be rendered as asked.
 set -eu
 
 if [ $# -ne 3 ]; then
@@ -12,7 +12,7 @@ if [ $# -ne 3 ]; then
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-compositor=$here/../../.claude/skills/verify-zui/scripts/compositor.sh
+compositor=$here/../../tools/compositor/compositor.sh
 out=$1
 mkdir -p "$out"
 # The build keeps this directory between runs, so a page removed or renamed
@@ -25,7 +25,7 @@ trap '"$compositor" stop "$state" >/dev/null 2>&1 || true; rm -rf "$state"' EXIT
 # cage exits when its only client does. WebKit renders every page in about
 # 30 seconds alone. Beside the builds of a landing, or with
 # ZUI_REFTEST_LAG set, it takes longer: beside 64 spinning loops on 2026-12-16
-# it took more than 60 seconds (.audit/probes/reftest-clock/README.md).
+# it took more than 60 seconds.
 pid=$(cat "$state/cage.pid")
 tries=0
 while kill -0 "$pid" 2>/dev/null; do

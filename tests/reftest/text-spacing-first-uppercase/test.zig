@@ -4,7 +4,7 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "WebKitGTK 2.54 spaces a first line but leaves its case, though css-pseudo-4 §2.3.2 lets a first line take text-transform, so its first line is lowercase and holds more words (.audit/probes/text-spacing/README.md)";
+pub const known_difference = "WebKitGTK 2.54 spaces a first line but leaves its case, though css-pseudo-4 §2.3.2 lets a first line take text-transform, so its first line is lowercase and holds more words";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {

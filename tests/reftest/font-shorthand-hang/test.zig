@@ -5,7 +5,7 @@
 const zui = @import("zui");
 
 pub const known_difference = "WebKitGTK 2.54 counts the hanging spaces of the first paragraph, which end an inline box, when it justifies the line, so its \"cc\" stops short of the right edge; " ++
-    "the second paragraph is alike on both sides, and WebKitGTK 2.55 passes css-text/white-space/white-space-pre-wrap-justify-005 of web-platform-tests, which asserts what zui draws (.audit/probes/font-shorthand/lost-passes.md)";
+    "the second paragraph is alike on both sides, and WebKitGTK 2.55 passes css-text/white-space/white-space-pre-wrap-justify-005 of web-platform-tests, which asserts what zui draws";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {

@@ -4,7 +4,7 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "WebKitGTK in the harness draws no backdrop-filter: its picture shows the stripes behind both boxes as sharp as around them (.audit/probes/paint-css/README.md)";
+pub const known_difference = "WebKitGTK in the harness draws no backdrop-filter: its picture shows the stripes behind both boxes as sharp as around them";
 
 pub fn declare(ui: *zui.Ui) void {
     const page = ui.open(.{ .width = .{ .fixed = 400 }, .height = .{ .fixed = 300 }, .backgrounds = &stripes });

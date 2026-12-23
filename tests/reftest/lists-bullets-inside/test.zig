@@ -4,7 +4,7 @@
 const zui = @import("zui");
 
 pub const known_difference = "each bullet stands where WebKit's does and takes the ascent of its font as its width, as WebKit gives a bullet inside its item, so the text after it starts where WebKit's does; " ++
-    "WebKit's rasterizer covers less of a curve's edge, so a few pixels at the edges of the rings differ, as on lists-bullets (.audit/probes/css-lists/README.md)";
+    "WebKit's rasterizer covers less of a curve's edge, so a few pixels at the edges of the rings differ, as on lists-bullets";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {

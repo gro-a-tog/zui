@@ -5,7 +5,7 @@
 const zui = @import("zui");
 
 pub const known_difference = "every bullet stands where WebKit's does, its centre about 0.05 of a pixel from it, and a square takes the same ink; " ++
-    "WebKit's rasterizer covers less of a curve's edge, 13% less ink on a ring and 6% less on a disc than the shape's area, so a few pixels at the edges of the rings differ (.audit/probes/css-lists/README.md)";
+    "WebKit's rasterizer covers less of a curve's edge, 13% less ink on a ring and 6% less on a disc than the shape's area, so a few pixels at the edges of the rings differ";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {
