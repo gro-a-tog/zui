@@ -7,7 +7,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
-const tokenizer = @import("../tokenizer.zig");
 const Index = @import("Index.zig");
 const Tape = @import("../../Tape.zig");
 

@@ -841,7 +841,7 @@ test "the head reads past a rule CSS drops, and ends at the first it keeps" {
             namespaces += 1;
             try testing.expectEqualStrings("@n\\61mespace url(x);", loc.slice(source));
         },
-        .body => |loc| try testing.expect(std.mem.startsWith(u8, loc.slice(source), "a { color: red }")),
+        .body => |loc| try testing.expectStringStartsWith(loc.slice(source), "a { color: red }"),
         .text => {},
         .charset => return error.TestUnexpectedResult,
     };
