@@ -3118,6 +3118,47 @@ fn paintOwn(
     n: u32,
     alpha: f32,
 ) @TypeOf(system.*).Error!?Rect {
+    // Most elements with a step of their own are boxes with a look alone.
+    const is_plain = tape.nodes.items(.kind)[n] == .box and alpha == 1 and tape.targetOf(n) == null and tape.decorOf(n) == null and
+        tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
+    if (!is_plain) return paintAnyOwn(has_runs, scene, gpa, system, frame, tape, segment, segments, n, alpha);
+    const look = &tape.nodes.items(.paint)[n];
+    const rect = tape.nodes.items(.rect)[n];
+    if (!showsLook(look)) return null;
+    segment.records.appendAssumeCapacity(lookQuad(look, rect));
+    return rect;
+}
+
+/// Whether an element of `look` shows its background or a border.
+inline fn showsLook(look: *const Tape.Paint) bool {
+    return look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
+}
+
+/// The quad of an element of `look` whose border box is `rect`.
+inline fn lookQuad(look: *const Tape.Paint, rect: Rect) Record {
+    return .quad(.{
+        .rect = rect,
+        .background = look.background,
+        .border_color = look.border_color,
+        .border_widths = look.border_widths,
+        .corner_radii = look.radius,
+    });
+}
+
+/// `paintOwn` for an element that may be more than a box with a look. Out of
+/// line, so that `paintOwn` saves no register for it.
+noinline fn paintAnyOwn(
+    comptime has_runs: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    segments: []const u32,
+    n: u32,
+    alpha: f32,
+) @TypeOf(system.*).Error!?Rect {
     const nodes = tape.nodes.slice();
     const first = segment.records.items.len;
     const target: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
@@ -3142,16 +3183,10 @@ fn paintOwn(
     } else if (inlineBoxOf(tape, n)) |p| {
         drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
     } else {
-        const look = nodes.items(.paint)[n];
+        const look = &nodes.items(.paint)[n];
         const rect = nodes.items(.rect)[n];
-        if (has_look or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
-            segment.records.appendAssumeCapacity(.quad(.{
-                .rect = rect,
-                .background = look.background,
-                .border_color = look.border_color,
-                .border_widths = look.border_widths,
-                .corner_radii = look.radius,
-            }));
+        if (has_look or showsLook(look)) {
+            segment.records.appendAssumeCapacity(lookQuad(look, rect));
             drawn = rect;
         }
         switch (nodes.items(.kind)[n]) {

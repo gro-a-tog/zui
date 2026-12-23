@@ -1335,7 +1335,8 @@ pub const Keyframes = struct {
     pub fn properties(keyframes: *const Keyframes) Animatable.Set {
         var set: Animatable.Set = .empty;
         for (keyframes.frames) |*frame| {
-            for (std.enums.values(Animatable)) |property| {
+            // Each frame of a running animation asks this.
+            inline for (comptime std.enums.values(Animatable)) |property| {
                 if (frame.sets(property)) set.insert(property);
             }
         }
