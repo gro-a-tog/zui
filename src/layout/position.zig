@@ -1664,7 +1664,10 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
     // box (CSS 2.2 §9.2.1.1).
     var at = n;
     while (at != 0 and rareLayoutOf(tape, at).display == .@"inline") at = boxParent(tape, at);
-    if (rareLayoutOf(tape, at).display.isTablePart()) return if (layouts[at].height == .fixed) layouts[at].height.fixed else null;
+    // Their content may make a table and its parts higher than they declare.
+    const own = rareLayoutOf(tape, at).display;
+    if (own.isTable() and layouts[at].height == .fixed) return layouts[at].height.fixed;
+    if (own.isTablePart()) return if (layouts[at].height == .fixed) layouts[at].height.fixed else null;
     const height = inside(tape.nodes.items(.rect)[at], layouts[at].padding).h;
     while (at != 0) : (at = boxParent(tape, at)) {
         const is_out = scratch.positionOf(at).isOutOfFlow();

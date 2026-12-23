@@ -8003,6 +8003,7 @@ css/css-position/position-relative-008.html
 css/css-position/position-relative-009.html
 css/css-position/position-relative-010.html
 css/css-position/position-relative-011.html
+css/css-position/position-relative-012.html
 css/css-position/position-relative-013.html
 css/css-position/position-relative-empty-inline.html
 css/css-position/position-relative-root-percentage-top.html

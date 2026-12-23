@@ -3567,6 +3567,19 @@ test "a table out of flow takes no more room than its containing block has, wher
     try expectRect(driver, .named("table"), .{ .w = 100, .h = 20 });
 }
 
+test "a percent inset of a group of rows is of the height that its table declares (CSS 2.2 §9.3.2, §10.5)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const rows: []const Node = comptime &.{.{
+        .box = .{ .display = .table_row_group, .position = .relative, .inset = &.{ .top = .{ .percent = 1 } } },
+        .inside = &.{.{ .box = .{ .display = .table_row }, .inside = &.{.{ .box = .{ .display = .table_cell }, .inside = &.{blockOf("content", 20, 50)} }} }},
+    }};
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = .{ .display = .table, .height = .{ .fixed = 10 } }, .inside = rows },
+    }), .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try expectRect(driver, .named("content"), .{ .y = 10, .w = 20, .h = 50 });
+}
+
 test "a percent width of a table counts as auto in a box that shrinks to fit it (css-sizing-3 §5.2.1), and a fixed layout fills the room" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
