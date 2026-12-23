@@ -228,11 +228,12 @@ test "`-webkit-line-clamp` clamps a vertical `-webkit-box` alone, which is then 
     ;
     var window = try examples.open(&root, plain);
     defer window.deinit();
-    const Case = struct { sheet: []const u8, height: f32, after: geometry.Point };
+    // `after` has no place where the clamp hides it.
+    const Case = struct { sheet: []const u8, height: f32, after: ?geometry.Point };
     for ([_]Case{
-        .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2", .height = 37, .after = .{ .x = 0, .y = 32 } },
-        .{ .sheet = "display: -webkit-inline-box; -webkit-box-orient: block-axis; line-clamp: 3", .height = 53, .after = .{ .x = 0, .y = 48 } },
-        .{ .sheet = "display: block; line-clamp: 2", .height = 37, .after = .{ .x = 0, .y = 32 } },
+        .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2", .height = 32, .after = null },
+        .{ .sheet = "display: -webkit-inline-box; -webkit-box-orient: block-axis; line-clamp: 3", .height = 48, .after = null },
+        .{ .sheet = "display: block; line-clamp: 2", .height = 32, .after = null },
         // It asks for the box, and this is another.
         .{ .sheet = "display: block; -webkit-line-clamp: 2", .height = 69, .after = .{ .x = 0, .y = 64 } },
         .{ .sheet = "display: block; line-clamp: 2 -webkit-legacy", .height = 69, .after = .{ .x = 0, .y = 64 } },
@@ -248,7 +249,8 @@ test "`-webkit-line-clamp` clamps a vertical `-webkit-box` alone, which is then 
         try testing.expectEqual(case.height, examples.rect(&window, .named("clamp")).h);
         const stands = examples.rect(&window, .named("after"));
         const around = examples.rect(&window, .named("clamp"));
-        try testing.expectEqual(case.after, geometry.Point{ .x = stands.x - around.x, .y = stands.y - around.y });
+        const at: ?geometry.Point = if (stands.h == 0) null else .{ .x = stands.x - around.x, .y = stands.y - around.y };
+        try testing.expectEqual(case.after, at);
     }
 }
 

@@ -12,6 +12,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Strut = @import("block.zig").Strut;
 const inline_layout = @import("inline.zig");
+const clamp = @import("clamp.zig");
 const LineCache = @import("../text/LineCache.zig");
 const layout = @import("../layout.zig");
 const anchor = @import("../overlay/anchor.zig");
@@ -369,7 +370,7 @@ fn inside(rect: Rect, edges: geometry.Edges) Rect {
 }
 
 /// What the rare layout record of element `n` declares, or the defaults.
-fn rareLayoutOf(tape: *const Tape, n: u32) Tape.RareLayout {
+pub fn rareLayoutOf(tape: *const Tape, n: u32) Tape.RareLayout {
     const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return .{ .node = n };
     return tape.rare_layouts.items[found];
 }
@@ -427,7 +428,7 @@ fn isGrid(tape: *const Tape, n: u32) bool {
 
 /// Whether element `n` lays out its children as blocks: a `block` or a
 /// `flow_root` with no grid template.
-fn isBlockContainer(tape: *const Tape, n: u32) bool {
+pub fn isBlockContainer(tape: *const Tape, n: u32) bool {
     return rareLayoutOf(tape, n).display.isBlockContainer() and !isGrid(tape, n);
 }
 
@@ -1720,7 +1721,7 @@ pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
-    /// For `own`, `open` and `top`, the element, as an index into `nodes`. For
+    /// For `own`, `open`, `floor` and `top`, the element, as an index into `nodes`. For
     /// `copy`, the clip, as an index into `clips`. For `sticky`, the sticky
     /// element, as an index into `Scratch.stickies`. For `plane_open` and
     /// `plane_close`, the element's 3D record, as an index into the tape's
@@ -1741,6 +1742,8 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
+        /// Open a run that cuts float `index` where `clamp.floorOf` says.
+        floor,
         /// Close the innermost run open.
         close,
         /// Open the run of an anchored element, which src/scene.zig
@@ -2056,7 +2059,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_order = has_order, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_order = has_order, .has_clamp = tape.layout_scratch.?.clamp != null, .root_members = root_members };
     try planner.context(0, 1);
     // What the view hands to the view around it, each in a segment of its
     // own, in declaration order, which the view around it orders. A
@@ -2205,6 +2208,8 @@ const Planner = struct {
     is_layered: bool,
     /// Whether some element of the tape declares an `order`.
     has_order: bool,
+    /// Whether a block of the tape has a `line-clamp`.
+    has_clamp: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
     /// Where the stacked elements of the root's stacking context start in
@@ -2286,6 +2291,10 @@ const Planner = struct {
             try planner.step(.sticky, stacked.sticky);
             opened += 1;
         }
+        if (planner.has_clamp) if (planner.floatAround(stacked.node, around)) |found| {
+            try planner.step(.floor, found);
+            opened += 1;
+        };
         if (stacked.is_context) {
             try planner.context(stacked.node, alpha);
         } else {
@@ -2296,6 +2305,19 @@ const Planner = struct {
             if (clips) try planner.step(.close, 0);
         }
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// The float that stacked element `n` is or that holds it inside stacking
+    /// context `around`, where a `line-clamp` cuts that float, or null.
+    fn floatAround(planner: *const Planner, n: u32, around: u32) ?u32 {
+        const tape = planner.tape;
+        const parents = tape.nodes.items(.parent);
+        var at = n;
+        while (at != around and at != 0) : (at = parents[at]) {
+            if (rareLayoutOf(tape, at).float != .none and clamp.floorOf(tape, at) != null) return at;
+            if (inline_layout.isOutOfFlow(tape, at)) return null;
+        }
+        return null;
     }
 
     /// Places what a mounted view hands, the proxy `stacked`, among the
@@ -2401,7 +2423,7 @@ const Planner = struct {
             // no block around it whose step 4 set its floats aside.
             try planner.paragraphFloats(n);
             var f = mark;
-            while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
+            while (f < scratch.floats.items.len) : (f += 1) try planner.float(scratch.floats.items[f], alpha);
             scratch.floats.shrinkRetainingCapacity(mark);
             return planner.inlineContent(n, alpha);
         }
@@ -2410,7 +2432,7 @@ const Planner = struct {
         // The floats this walk set aside, each of which may set aside more
         // and paint them before it returns.
         var f = mark;
-        while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
+        while (f < scratch.floats.items.len) : (f += 1) try planner.float(scratch.floats.items[f], alpha);
         scratch.floats.shrinkRetainingCapacity(mark);
         try planner.blockForeground(n, alpha);
     }
@@ -2431,6 +2453,14 @@ const Planner = struct {
         if (clips) try planner.step(.open, c);
         try planner.flowInLayers(c, alpha);
         if (clips) try planner.step(.close, 0);
+    }
+
+    /// `whole` for float `c`, which a `line-clamp` around it may cut.
+    fn float(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
+        const has_floor = planner.has_clamp and clamp.floorOf(planner.tape, c) != null;
+        if (has_floor) try planner.step(.floor, c);
+        try planner.whole(c, alpha);
+        if (has_floor) try planner.step(.close, 0);
     }
 
     /// Paints each child of `n`, which lays them out as items, whole, in

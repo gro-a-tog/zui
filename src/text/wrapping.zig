@@ -173,8 +173,8 @@ pub const Overflow = enum(u3) {
     }
 };
 
-/// css-overflow-4's `line-clamp`: the most lines a block shows, and
-/// whether the last one shown ends in an ellipsis.
+/// css-overflow-4's `line-clamp`: the most lines a block shows, whether its
+/// height limits them, and whether the last one shown ends in an ellipsis.
 pub const Clamp = bitpack struct(u23) {
     /// The most lines, when `is_set` and above 0. Zero with `is_set` is
     /// `none`.
@@ -193,14 +193,33 @@ pub const Clamp = bitpack struct(u23) {
     /// `-webkit-line-clamp` asks for. The cascade takes the mark off a clamp
     /// that applies (css-overflow-4 §webkit-line-clamp).
     is_legacy: bool = false,
-    _: u3 = 0,
+    /// Whether the block shows no more than its height holds, as the `auto` of
+    /// `max-lines` asks.
+    is_auto: bool = false,
+    /// Whether the block hides all that follows the last line shown, as
+    /// `line-clamp` makes it a line-clamp container (css-overflow-4 §5.3.1),
+    /// which `max-lines` alone does not.
+    is_container: bool = false,
+    _: u1 = 0,
 
     pub const unset: Clamp = .{};
     pub const none: Clamp = .{ .is_set = true };
 
-    /// A clamp of `count` lines, to at most `max_lines`.
+    /// A clamp of `count` lines, to at most `max_lines`: that of `line-clamp`,
+    /// or where it has no ellipsis, that of `max-lines`.
     pub fn of(count: u32, has_ellipsis: bool) Clamp {
-        return .{ .lines = @intCast(@min(count, max_lines)), .is_set = true, .has_ellipsis = has_ellipsis };
+        return .{ .lines = @intCast(@min(count, max_lines)), .is_set = true, .has_ellipsis = has_ellipsis, .is_container = has_ellipsis };
+    }
+
+    /// Whether it cuts the lines of its block.
+    pub fn isCutting(clamp: Clamp) bool {
+        return clamp.is_set and (clamp.lines != 0 or clamp.is_auto);
+    }
+
+    /// The most lines it leaves its block before layout knows how many the
+    /// block's height holds.
+    pub fn most(clamp: Clamp) u32 {
+        return if (clamp.lines == 0) std.math.maxInt(u32) else clamp.lines;
     }
 
     /// The most lines a clamp holds.
@@ -320,10 +339,10 @@ pub const Wrapping = bitpack struct(u64) {
             wrapping.clamp.is_set or wrapping.rules().emergency != .none;
     }
 
-    /// Whether `clamp` holds a number of lines, which the texts inside the
-    /// element that set it count against.
+    /// Whether `clamp` cuts the lines of the texts inside the element that set
+    /// it, which count against it together.
     pub fn isClamped(wrapping: Wrapping) bool {
-        return wrapping.clamp.is_set and wrapping.clamp.lines != 0;
+        return wrapping.clamp.isCutting();
     }
 
     /// `clamp_owner` for the element at `node`.

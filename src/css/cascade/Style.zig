@@ -449,7 +449,7 @@ pub noinline fn settleBox(s: *Style, arena: Allocator) Allocator.Error!void {
     const orient = group.box_orient orelse .horizontal;
     group.box_orient = null;
     var applies = false;
-    if (group.line_clamp) |*clamp| if (clamp.lines != 0) {
+    if (group.line_clamp) |*clamp| if (clamp.isCutting()) {
         applies = if (is_box) orient == .vertical else !clamp.is_legacy;
         clamp.is_legacy = false;
         if (!applies) group.line_clamp = null;
@@ -461,12 +461,12 @@ pub noinline fn settleBox(s: *Style, arena: Allocator) Allocator.Error!void {
     try s.setRare(arena, .text_wrap, group);
 }
 
-/// Whether its `line-clamp` gives it a clamp, which starts a formatting
-/// context (css-overflow-4 §4.1).
-fn isClamped(s: *const Style) bool {
-    if (!s.hasRare(.text_wrap)) return false;
-    const clamp = s.rare(.text_wrap).line_clamp orelse return false;
-    return clamp.lines != 0 and clamp.has_ellipsis;
+/// The clamp that its `line-clamp` gives it, which starts a formatting context
+/// (css-overflow-4 §5.3), or none.
+fn clampOf(s: *const Style) text_wrap.Clamp {
+    if (!s.hasRare(.text_wrap)) return .unset;
+    const clamp = s.rare(.text_wrap).line_clamp orelse return .unset;
+    return if (clamp.is_container) clamp else .unset;
 }
 
 /// Whether this style holds the rare group `name`, which it leaves out
@@ -2608,8 +2608,8 @@ pub fn nextRecords(
         .float = s.float,
         .clear = s.clear,
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
-        .is_clamped = s.isClamped(),
-        .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .own else .around,
+        .clamp = s.clampOf(),
+        .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.clampOf().isCutting()) .own else .around,
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,

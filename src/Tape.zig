@@ -18,6 +18,7 @@ const float = @import("layout/float.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
+const css_clamp = @import("layout/clamp.zig");
 const Paths = @import("path/Declared.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
 const TextShadows = @import("scene/text_shadow.zig").Declared;
@@ -277,12 +278,15 @@ pub const RareLayout = struct {
     /// Whether its padding has a share of its containing block's width in
     /// its lengths, which layout asks of every record.
     has_padding_share: bool = false,
-    /// Whether a clamp counts its lines, so that its floats make it no taller
-    /// (css-overflow-4 §line-clamp-containers).
-    is_clamped: bool = false,
+    /// The `line-clamp` that cuts its content, so that its floats make it no
+    /// taller (css-overflow-4 §5.3.1), or none.
+    clamp: style.text_wrap.Clamp = .unset,
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
+    /// Written by layout: whether the element is a paragraph with a float
+    /// among its runs.
+    holds_float: bool = false,
     /// Written by layout: what the shares of its padding added to the padding in
     /// its `Layout`, which layout and the cascade take away to read what the body
     /// declared. It lives in the record since a copy of a tape shares its
@@ -1850,6 +1854,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
+    /// null for a tape that never had one.
+    clamp: ?*css_clamp.Scratch = null,
     /// Whether what holds the tape's view reads from right to left, which the
     /// view's elements do until one declares a direction.
     is_right_to_left: bool = false,
@@ -1869,6 +1876,9 @@ pub const LayoutScratch = struct {
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
     has_height_share: bool = false,
+    /// Written by layout: whether a record of the tape being laid out
+    /// `holds_float`.
+    has_own_floats: bool = false,
     /// Whether a rare layout record is of a picture whose
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
     /// looks only on a tape that has one.
@@ -1950,6 +1960,10 @@ pub const LayoutScratch = struct {
         if (scratch.tables) |tables| {
             tables.deinit();
             gpa.destroy(tables);
+        }
+        if (scratch.clamp) |clamp| {
+            clamp.deinit(gpa);
+            gpa.destroy(clamp);
         }
         scratch.* = undefined;
     }

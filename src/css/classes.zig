@@ -2687,15 +2687,13 @@ const Builder = struct {
                 .{ "inter-character", .inter_character }, .{ "distribute", .inter_character },
             }) orelse return false, at);
         } else if (eql(u8, property, "line-clamp")) {
-            var clamp = values.lineClamp(true) orelse return false;
-            if (!values.isEnd()) {
-                if (clamp.lines == 0 or !values.isKeyword("-webkit-legacy")) return false;
-                clamp.is_legacy = true;
-            }
-            setLonghand(entry, .line_clamp, clamp, at);
+            setLonghand(entry, .line_clamp, values.lineClamp() orelse return false, at);
         } else if (eql(u8, property, "-webkit-line-clamp")) {
-            var clamp = values.lineClamp(true) orelse return false;
-            clamp.is_legacy = clamp.lines != 0;
+            var clamp = values.maxLines() orelse return false;
+            const applies = clamp.lines != 0;
+            clamp.has_ellipsis = applies;
+            clamp.is_container = applies;
+            clamp.is_legacy = applies;
             setLonghand(entry, .line_clamp, clamp, at);
         } else if (eql(u8, property, "-webkit-box-orient")) {
             setLonghand(entry, .box_orient, values.keyword(BoxOrient, &.{
@@ -2703,7 +2701,7 @@ const Builder = struct {
                 .{ "vertical", .vertical },     .{ "block-axis", .vertical },
             }) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
-            setLonghand(entry, .line_clamp, values.lineClamp(false) orelse return false, at);
+            setLonghand(entry, .line_clamp, values.maxLines() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -5338,14 +5336,43 @@ const Values = struct {
         return read;
     }
 
-    /// A value of `line-clamp`, `-webkit-line-clamp` or `max-lines`:
-    /// `none`, or a number of lines of at least one, which ends in an
-    /// ellipsis where `has_ellipsis`.
-    fn lineClamp(v: *Values, has_ellipsis: bool) ?text_wrap.Clamp {
+    /// A value of `-webkit-line-clamp` or `max-lines`: `none`, or a number of
+    /// lines of at least one.
+    fn maxLines(v: *Values) ?text_wrap.Clamp {
         if (v.isKeyword("none")) return .none;
         const count = v.integer() orelse return null;
         if (count < 1) return null;
-        return .of(@intCast(count), has_ellipsis);
+        return .of(@intCast(count), false);
+    }
+
+    /// A `line-clamp`: `none`, or a number of lines, `auto` and an ellipsis,
+    /// each at most once and in any order, and `-webkit-legacy` after them
+    /// (css-overflow-4 §5.1). One with no number is `auto`.
+    fn lineClamp(v: *Values) ?text_wrap.Clamp {
+        if (v.isKeyword("none")) return .none;
+        var read: text_wrap.Clamp = .{ .is_set = true, .has_ellipsis = true, .is_container = true };
+        var has_ellipsis = false;
+        while (!v.isEnd()) {
+            if (!read.is_auto and v.isKeyword("auto")) {
+                read.is_auto = true;
+            } else if (!has_ellipsis and v.isKeyword("ellipsis")) {
+                has_ellipsis = true;
+            } else if (!has_ellipsis and v.isKeyword("no-ellipsis")) {
+                has_ellipsis = true;
+                read.has_ellipsis = false;
+            } else if (read.lines == 0 and v.peek().?.tag != .ident) {
+                const count = v.integer() orelse return null;
+                if (count < 1) return null;
+                read.lines = @intCast(@min(count, text_wrap.Clamp.max_lines));
+            } else break;
+        }
+        if (!read.is_auto and !has_ellipsis and read.lines == 0) return null;
+        if (read.lines == 0) read.is_auto = true;
+        if (!v.isEnd()) {
+            if (!v.isKeyword("-webkit-legacy")) return null;
+            read.is_legacy = true;
+        }
+        return read;
     }
 
     fn tabSize(v: *Values) ?style.text_spacing.TabSize {

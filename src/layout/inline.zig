@@ -699,6 +699,9 @@ pub const Lines = struct {
     /// Whether the walk of a block formatting context with a float set
     /// `around` in the layout running now.
     is_asked: bool = false,
+    /// The height of the line boxes of a paragraph that places floats of its
+    /// own, which `size` holds too unless a walk `is_asked`.
+    flow_height: f32 = 0,
     /// Room for one line in visual order: its glyphs' levels, pens and
     /// advances, the glyphs from left to right, the place of each in that
     /// order, and the room on the left and on the right of each.
@@ -727,6 +730,8 @@ pub const Lines = struct {
     /// layout with floats left, which only a paragraph with floats reads.
     float_sizes: std.ArrayList(PartSize) = .empty,
     own: std.ArrayList(float.Area) = .empty,
+    /// How many of `own` come before the place where a clamp cut the lines.
+    shown_floats: u32 = 0,
     /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
     areas: std.ArrayList(float.Area) = .empty,
     /// How far the paragraph's lines start in from its start edge, in
@@ -906,7 +911,8 @@ pub const Lines = struct {
             line.baseline -= leading;
             line.height = 0;
         }
-        lines.size.h = if (lines.is_asked) 0 else @max(0, float.lowest(lines.own.items));
+        lines.flow_height = 0;
+        lines.settleHeight();
     }
 
     /// Holds the rectangles that a far indent moved to `farthest`, past the
@@ -951,6 +957,8 @@ pub const Lines = struct {
         const start = if (lines.trim.over) |over| items[0].top + items[0].baseline - over else 0;
         const end = if (lines.trim.under) |under| last.height - last.baseline - under else 0;
         lines.size.h -= start + end;
+        lines.flow_height -= start + end;
+        defer if (lines.float_sizes.items.len != 0) lines.settleHeight();
         if (start == 0) return;
         for (items) |*line| line.top -= start;
         for (lines.positions.items) |*position| position.y -= start;
@@ -1054,7 +1062,7 @@ pub const Lines = struct {
     /// The most lines that `line-clamp` and `max_lines` leave the
     /// paragraph.
     fn mostLines(lines: *const Lines) u32 {
-        const own: u32 = if (lines.wrapping.isClamped()) lines.wrapping.clamp.lines else std.math.maxInt(u32);
+        const own: u32 = if (lines.wrapping.isClamped()) lines.wrapping.clamp.most() else std.math.maxInt(u32);
         return @min(own, lines.max_lines);
     }
 
@@ -1442,12 +1450,29 @@ pub const Lines = struct {
             last.height = 0;
             top = last.top;
         }
-        const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
+        lines.flow_height = top;
+        lines.shown_floats = @intCast(floats.placed);
         while (floats.peek()) |unit| {
             lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
             floats.advance();
         }
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = total };
+        lines.size.w = @ceil(widest - wrap.tolerance);
+        lines.settleHeight();
+    }
+
+    /// Sets whether the walk of a block formatting context asked for the
+    /// paragraph's height.
+    pub fn setAsked(lines: *Lines, is_asked: bool) void {
+        lines.is_asked = is_asked;
+        if (lines.float_sizes.items.len != 0) lines.settleHeight();
+    }
+
+    /// Sets the height of a paragraph that places floats of its own. It grows
+    /// to hold them where it starts a formatting context (CSS 2.2 §10.6.7),
+    /// but for a line-clamp container (css-overflow-4 §5.3.1).
+    noinline fn settleHeight(lines: *Lines) void {
+        const is_flow = lines.is_asked or lines.wrapping.clamp.is_container;
+        lines.size.h = if (is_flow) lines.flow_height else @max(lines.flow_height, float.lowest(lines.own.items));
     }
 
     /// The indent of the line that comes next, as `text-indent` gives the
@@ -3205,6 +3230,8 @@ pub const Kept = struct {
     /// Whether layout met a float of the paragraph as it sized floats in
     /// the layout running now.
     is_float_met: bool = false,
+    /// Whether layout met a float among them.
+    has_own_float: bool = false,
     /// The width of the paragraph's content box, in logical pixels, that
     /// its floats and atomic inlines were last sized in, which a width that
     /// shrinks to fit and a percent are of, or infinity before layout knew
@@ -3584,14 +3611,17 @@ pub const Scratch = struct {
 
     /// Adds to `hidden`, the elements that paint passes over, each atomic
     /// inline that the clamp of a block or its `text-overflow` left on no line
-    /// (css-overflow-4 §4.1, §5). A paragraph with no atomic inline costs one
-    /// test.
+    /// (css-overflow-4 §4.1, §5), and each float after the place the clamp cut.
     pub fn hideCutAtomics(scratch: *const Scratch, tape: *const Tape, gpa: Allocator, hidden: *std.ArrayList(u32)) Allocator.Error!void {
         const ends = tape.nodes.items(.end);
         for (scratch.declared.items, 0..) |declared, p| {
             const kept = &scratch.kept.items[p];
-            if (kept.atomics.items.len == 0) continue;
             const lines = &kept.lines;
+            const floats = kept.floats.items;
+            if (floats.len != 0 and kept.is_shaped and lines.natural_count > lines.lines.items.len) {
+                for (floats[@min(lines.shown_floats, floats.len)..]) |offset| try hide(hidden, gpa, ends, declared.node + offset);
+            }
+            if (kept.atomics.items.len == 0) continue;
             if (!kept.is_shaped or (lines.natural_count <= lines.lines.items.len and kept.marks.overflow == null)) continue;
             const units = kept.shaped.units.items;
             for (kept.atomics.items) |offset| {

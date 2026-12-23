@@ -851,12 +851,13 @@ fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32,
         const is_own = parents[t] == owner;
         const own_rows: ?u32 = if (run.max_lines == Tape.paragraph_lines or run.declared.is_clamped) null else run.max_lines;
         if (is_own and own_rows != null and !clamp.is_important) return null;
-        const budget = clamp.lines -| before;
+        const point = if (tape.layout_scratch.?.clamp) |points| points.pointOf(owner) else null;
+        const budget = (if (point) |found| found.lines else clamp.most()) -| before;
         const most = if (is_own) budget else @min(own_rows orelse wrap.Cut.unlimited, budget);
         return .{
             .max_rows = most,
             .has_ellipsis = clamp.has_ellipsis,
-            .goes_on = has_after and most <= try rowsOf(system, gpa, tape, t, scale, frame, may_shape),
+            .goes_on = (if (point) |found| found.is_after_line and budget != 0 else has_after) and most <= try rowsOf(system, gpa, tape, t, scale, frame, may_shape),
         };
     }
     return null;
@@ -893,7 +894,7 @@ fn isClampedBy(tape: *const Tape, run: Tape.Text, owner: u17) bool {
 /// layout gave it, by its own fields and with no clamp of a block around
 /// it: the lines of the paragraph it anchors, or the rows of a text. A
 /// text that layout gave no width shows none.
-fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, frame: u32, comptime may_shape: bool) @TypeOf(system.*).Error!u32 {
+pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, frame: u32, comptime may_shape: bool) @TypeOf(system.*).Error!u32 {
     const width = tape.nodes.items(.rect)[n].w;
     if (width <= 0) return 0;
     const index = tape.nodes.items(.payload)[n];

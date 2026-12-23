@@ -321,6 +321,7 @@ fn forgetLast(tape: *Tape) void {
     scratch.is_ordered = false;
     scratch.has_block = false;
     if (scratch.floats) |floats| floats.forgetTexts();
+    if (scratch.clamp) |clamp| clamp.start();
 }
 
 /// `run` for a tape with a flexbox or a grid. An element whose `display`
@@ -2114,7 +2115,7 @@ fn Pass(
             }
             try pass.walkBlocks(root, &walk, floats);
             const flow = @max(walk.edge + walk.margins.collapsed(), 0);
-            if (pass.columns.rareLayoutOf(root).is_clamped) return flow;
+            if (pass.columns.rareLayoutOf(root).clamp.is_set) return flow;
             return @max(flow, css_float.lowest(floats.current()));
         }
 
@@ -4493,6 +4494,8 @@ fn runParagraphs(
     defer copy.layout_scratch = null;
     const floats = tape.layout_scratch.?.floats;
     if (floats != null) markUnasked(paragraphs);
+    const has_own_floats = has_parts and markOwnFloats(paragraphs);
+    tape.layout_scratch.?.has_own_floats = has_own_floats;
     var size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // A paragraph keeps the floats it was laid out around until the walk of
     // its block formatting context asks again, and one that no walk asked
@@ -4501,7 +4504,10 @@ fn runParagraphs(
     if (floats != null and dropUnasked(paragraphs)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // A float or an atomic inline sized in another width than its
     // paragraph's is sized again in that width, and the copy laid out again.
-    if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) {
+        tape.layout_scratch.?.has_own_floats = has_own_floats;
+        size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    }
     // Paint reads which elements are hidden by their place in the tape.
     if (copy.rare_layouts.items.len != 0) {
         for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
@@ -4560,7 +4566,11 @@ fn sizeFloats(
     var current: ?*inline_layout.Kept = null;
     var met: usize = 0;
     var met_atomics: usize = 0;
-    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].is_float_met = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        kept.is_float_met = false;
+        kept.has_own_float = false;
+    }
     var f: usize = 0;
     while (f < tape.rare_layouts.items.len) : (f += 1) {
         const record = tape.rare_layouts.items[f];
@@ -4633,6 +4643,7 @@ fn sizeFloats(
                 kept.is_shaped = false;
             }
         }
+        if (is_float) kept.has_own_float = true;
         const offset = n - at;
         // A float or an atomic inline its content does not hold where it
         // stands, or one whose size changed, has the paragraph built again.
@@ -5342,7 +5353,7 @@ fn aroundFloats(paragraphs: *inline_layout.Scratch, floats: *css_float.Scratch, 
     floats.is_heard = true;
     floats.heard = paragraphs.found.items[index].paragraph;
     const lines = &paragraphs.kept.items[paragraphs.found.items[index].paragraph].lines;
-    lines.is_asked = true;
+    lines.setAsked(true);
     const asked = floats.asked.items;
     if (lines.around.items.len == asked.len) {
         for (lines.around.items, asked) |had, wants| {
@@ -5363,7 +5374,21 @@ fn setAround(paragraphs: *inline_layout.Scratch, index: usize, areas: []const cs
 /// Notes that no walk has asked any paragraph of the tape for its floats
 /// yet.
 fn markUnasked(paragraphs: *inline_layout.Scratch) void {
-    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].lines.is_asked = false;
+    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].lines.setAsked(false);
+}
+
+/// Marks the record on the copy of each paragraph that declares a float among
+/// its runs, and returns whether there is any.
+noinline fn markOwnFloats(paragraphs: *inline_layout.Scratch) bool {
+    const records = paragraphs.copy.rare_layouts.items;
+    var is_marked = false;
+    for (paragraphs.found.items) |found| {
+        if (!paragraphs.kept.items[found.paragraph].has_own_float) continue;
+        const index = std.sort.binarySearch(Tape.RareLayout, records, paragraphs.before.items[found.node], orderRareLayout) orelse continue;
+        records[index].holds_float = true;
+        is_marked = true;
+    }
+    return is_marked;
 }
 
 /// Takes its floats from each paragraph that has some and that no walk
@@ -5462,7 +5487,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
         while (c < columns.end[n]) : (c = columns.end[c]) entries.items[c].is_in_flow = true;
     }
     const is_reversed = tape.hasRightToLeft();
-    if (has_float or is_reversed) {
+    if (has_float or is_reversed or scratch.has_own_floats) {
         try prepareFloats(scratch, rare_layouts, columns, parents);
         if (is_reversed) markReversed(scratch, tape, columns);
         return;
@@ -5472,9 +5497,10 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
 
 /// Takes each float out of the flow of the block container it is in, and
 /// marks the root of the block formatting context it floats in, which the
-/// pass going up walks once it has measured what is inside. A float whose
-/// parent lays out as a flex or a grid container is an item there, and
-/// does not float, as css-flexbox-1 section 3 has it.
+/// pass going up walks once it has measured what is inside, and that of each
+/// paragraph with a float among its runs. A float whose parent lays out as a
+/// flex or a grid container is an item there, and does not float, as
+/// css-flexbox-1 section 3 has it.
 noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32) Allocator.Error!void {
     const gpa = scratch.gpa;
     const floats = scratch.floats orelse made: {
@@ -5500,7 +5526,11 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
     }
     for (rare_layouts) |flexbox| {
         const n = flexbox.node;
-        if (flexbox.float == .none or n == 0 or !columns.isBlock(parents[n])) continue;
+        if (n == 0 or !columns.isBlock(parents[n])) continue;
+        if (flexbox.float == .none) {
+            if (!flexbox.holds_float or !entries[n].is_in_flow or !flexbox.isInContext(columns.layout[n].scroll)) continue;
+            floats.is_active = true;
+        }
         var root = parents[n];
         while (root != 0 and entries[root].is_in_flow and columns.rareLayoutOf(root).isInContext(columns.layout[root].scroll)) {
             root = parents[root];

@@ -186,10 +186,48 @@ test "an inline box on a line that holds nothing stands at the top of the line, 
     try testing.expectEqual(0, rectOf(&window, 4).y);
 }
 
-test "a flow root holds the float of a paragraph whose lines hold nothing (CSS 2.2 §10.6.7)" {
-    var window = try open(&.{ .{ .open = "f" }, .close }, ".p { display: flow-root } .f { float: left; width: 30px; height: 40px }");
+test "a paragraph holds its own float only where it starts a formatting context (CSS 2.2 §10.6.3, §10.6.7)" {
+    const sheet = ".f { float: left; width: 30px; height: 40px }";
+    inline for (.{ .{ "", 16 }, .{ ".p { white-space: normal }", 0 } }) |case| {
+        var window = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0] ++ ".p { overflow: hidden }");
+        defer window.deinit();
+        try testing.expectEqual(40, rectOf(&window, 1).h);
+        // The root starts one too, and the float reaches past the block after.
+        var plain = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0]);
+        defer plain.deinit();
+        for (0..2) |_| {
+            try testing.expectEqual(case[1], rectOf(&plain, 1).h);
+            try testing.expectEqual(40, rectOf(&plain, 0).h);
+            try plain.frame();
+        }
+    }
+}
+
+test "the lines of the block after a paragraph go around the float that hangs out of it (CSS 2.2 §9.5)" {
+    const Following = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .block });
+            defer ui.close(root);
+            {
+                const first = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(first);
+                ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 24 } }));
+                ui.write("a", .{});
+            }
+            const second = ui.openParagraph(.{ .display = .block, .width = .{ .fixed = 80 } }, .{});
+            defer ui.closeParagraph(second);
+            ui.write("bbbb cccc", .{});
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Following, .{}, .{});
     defer window.deinit();
-    try testing.expectEqual(40, rectOf(&window, 1).h);
+    try window.frame();
+    const lines = &window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[1].lines;
+    try testing.expectEqual(2, lines.lines.items.len);
+    try testing.expectEqual(30, lines.positions.items[0].x);
+    try testing.expectEqual(0, lines.positions.items[5].x);
 }
 
 test "an atomic inline out of flow takes no room on the line, and stands where the pen was (CSS 2.2 §9.7)" {
@@ -639,7 +677,8 @@ test "a line that holds a float alone after a forced break has no height (CSS 2.
     var window = try open(&.{ .{ .text = "a\n" }, .{ .open = "f" }, .close }, ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }");
     defer window.deinit();
     try testing.expectEqual(16, rectOf(&window, 4).y);
-    try testing.expectEqual(20, rectOf(&window, 1).h);
+    try testing.expectEqual(16, rectOf(&window, 1).h);
+    try testing.expectEqual(26, rectOf(&window, 0).h);
 }
 
 test "the lines after a paragraph that loses its float take the room it had" {

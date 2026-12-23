@@ -29,6 +29,7 @@ const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
+const css_clamp = @import("layout/clamp.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
@@ -838,8 +839,23 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// Lays out again each view in which a block's `line-clamp` left a text
 /// another height than layout gave it, which happens where layout sized
 /// the text before it placed the texts before it, whose rows the clamp
-/// counts first. The second layout finds them where the first left them.
-fn settleClamps(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+/// counts first. The second layout finds them where the first left them. Then
+/// lays out again each view whose clamps hide boxes, without those.
+noinline fn settleClamps(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    try core.settleRows(system);
+    var is_settled = true;
+    defer for (core.views.items(.tape)) |*tape| css_clamp.restore(tape);
+    for (core.views.items(.tape), 0..) |*tape, row| {
+        if (!try css_clamp.settle(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
+        inherit.markLayout(core, @intCast(row));
+        is_settled = false;
+    }
+    if (is_settled) return;
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.settleRows(system);
+}
+
+fn settleRows(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     var is_settled = true;
     for (core.views.items(.tape), 0..) |*tape, row| {
         if (try text_element.isClampSettled(system, core.gpa, tape, core.scene.scale, core.frame)) continue;

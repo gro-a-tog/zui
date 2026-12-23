@@ -1,0 +1,470 @@
+//! The clamp points of css-overflow-4 §5.3: where the content that a block
+//! with a `line-clamp` shows ends. `settle` finds the point of each such block
+//! of a tape from the layout of all its content, and takes the boxes that
+//! follow the point out of the layout after it, which `restore` puts back.
+
+const std = @import("std");
+const assert = std.safety.assert;
+const Allocator = std.mem.Allocator;
+const Tape = @import("../Tape.zig");
+const style = @import("../style.zig");
+const text_element = @import("../text/element.zig");
+const Strut = @import("block.zig").Strut;
+const inline_layout = @import("inline.zig");
+const position = @import("position.zig");
+
+/// Where the content that a block shows ends (css-overflow-4 §5.3.1).
+pub const Point = struct {
+    /// The block.
+    owner: u32,
+    /// How many lines of its formatting context come before the point.
+    lines: u32,
+    /// The first element after the point.
+    first: u32,
+    /// Whether a line comes right before it, which then ends in the block's
+    /// ellipsis (css-overflow-4 §4.2).
+    is_after_line: bool,
+};
+
+/// What a tape keeps between `settle` and the layout after it.
+pub const Scratch = struct {
+    /// The points of the last `settle`, in declaration order of their blocks.
+    points: std.ArrayList(Point) = .empty,
+    /// The records the tape declared, while its own hold what `settle` hides.
+    records: std.ArrayList(Tape.RareLayout) = .empty,
+    /// The elements that make no box in the next layout, in declaration order.
+    changes: std.ArrayList(Change) = .empty,
+    /// The widths of the blocks whose content gives them theirs.
+    widths: std.ArrayList(Width) = .empty,
+    /// Whether the next layout is of the content before the points alone.
+    is_applied: bool = false,
+    /// Whether the tape was laid out since the last `settle`.
+    is_fresh: bool = true,
+
+    const Change = struct { node: u32, display: style.Display };
+    const Width = struct { node: u32, declared: style.Sizing };
+
+    pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
+        scratch.points.deinit(gpa);
+        scratch.records.deinit(gpa);
+        scratch.changes.deinit(gpa);
+        scratch.widths.deinit(gpa);
+        scratch.* = undefined;
+    }
+
+    /// Forgets the points, as a layout of the whole tape starts with all of
+    /// its content.
+    pub fn start(scratch: *Scratch) void {
+        if (scratch.is_applied) return;
+        scratch.points.clearRetainingCapacity();
+        scratch.is_fresh = true;
+    }
+
+    /// The point of block `owner`, or null where it shows all of its content.
+    pub fn pointOf(scratch: *const Scratch, owner: u32) ?*const Point {
+        const found = std.sort.binarySearch(Point, scratch.points.items, owner, orderPoint) orelse return null;
+        return &scratch.points.items[found];
+    }
+
+    fn orderPoint(owner: u32, point: Point) std.math.Order {
+        return std.math.order(owner, point.owner);
+    }
+};
+
+/// Finds the clamp point of each block of `tape`, which was laid out at
+/// `scale` with all of its content, and returns whether it has to be laid out
+/// again without what follows them, as it then is until `restore`.
+pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
+    const layout_scratch = tape.layout_scratch orelse return false;
+    var has_block = false;
+    for (tape.rare_layouts.items) |record| has_block = has_block or record.clamp.is_set;
+    if (!has_block) return false;
+    const scratch = layout_scratch.clamp orelse made: {
+        const made = try layout_scratch.gpa.create(Scratch);
+        made.* = .{};
+        layout_scratch.clamp = made;
+        break :made made;
+    };
+    if (!scratch.is_fresh) return false;
+    scratch.is_fresh = false;
+    scratch.changes.clearRetainingCapacity();
+    assert(scratch.points.items.len == 0);
+    const owned = layout_scratch.gpa;
+    const ends = tape.nodes.items(.end);
+    var is_changed = false;
+    for (tape.rare_layouts.items) |record| {
+        if (!record.clamp.is_set or !position.isBlockContainer(tape, record.node)) continue;
+        var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, record.clamp, scale, frame);
+        const point = try walk.find() orelse continue;
+        try scratch.points.append(owned, point);
+        is_changed = is_changed or record.clamp.is_auto;
+        // A block inside what another one hides is hidden with it.
+        if (scratch.changes.items.len != 0 and record.node < ends[scratch.changes.last().?.node]) continue;
+        try hideAfter(scratch, owned, tape, point);
+    }
+    if (scratch.changes.items.len == 0 and !is_changed) return false;
+    try apply(scratch, owned, tape);
+    return true;
+}
+
+/// The edge below which float `n` of `tape` does not show, in the view's
+/// coordinates: the bottom of the content box of the block with a `line-clamp`
+/// that it floats in (css-overflow-4 §5.3.1). Null for a float in no such one.
+pub fn floorOf(tape: *const Tape, n: u32) ?f32 {
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    var around = parents[n];
+    while (around != 0 and !position.hasOwnLines(tape, around)) around = parents[around];
+    if (!position.rareLayoutOf(tape, around).clamp.is_container or !position.isBlockContainer(tape, around)) return null;
+    const rect = nodes.items(.rect)[around];
+    return rect.y + rect.h - nodes.items(.layout)[around].padding.bottom;
+}
+
+/// Puts back what `settle` took out of the layout of `tape`.
+pub fn restore(tape: *Tape) void {
+    const scratch = (tape.layout_scratch orelse return).clamp orelse return;
+    if (!scratch.is_applied) return;
+    scratch.is_applied = false;
+    std.mem.swap(std.ArrayList(Tape.RareLayout), &tape.rare_layouts, &scratch.records);
+    // The layout noted in its records what it added to the padding.
+    var at: usize = 0;
+    for (tape.rare_layouts.items) |*record| {
+        while (scratch.records.items[at].node < record.node) at += 1;
+        record.padding_added = scratch.records.items[at].padding_added;
+    }
+    const layouts = tape.nodes.items(.layout);
+    for (scratch.widths.items) |width| layouts[width.node].width = width.declared;
+    scratch.widths.clearRetainingCapacity();
+}
+
+/// Swaps the records of `tape` for ones that give each element of `changes`
+/// the `display` it names there.
+fn apply(scratch: *Scratch, gpa: Allocator, tape: *Tape) Allocator.Error!void {
+    const declared = tape.rare_layouts.items;
+    scratch.records.clearRetainingCapacity();
+    try scratch.records.ensureTotalCapacity(gpa, declared.len + scratch.changes.items.len);
+    var at: usize = 0;
+    for (scratch.changes.items) |change| {
+        while (at < declared.len and declared[at].node < change.node) : (at += 1) scratch.records.appendAssumeCapacity(declared[at]);
+        var record: Tape.RareLayout = .{ .node = change.node };
+        if (at < declared.len and declared[at].node == change.node) {
+            record = declared[at];
+            at += 1;
+        }
+        record.display = change.display;
+        scratch.records.appendAssumeCapacity(record);
+    }
+    scratch.records.appendSliceAssumeCapacity(declared[at..]);
+    std.mem.swap(std.ArrayList(Tape.RareLayout), &tape.rare_layouts, &scratch.records);
+    // What is hidden still counts in the width that the content gives
+    // (css-overflow-4 §5.3).
+    const nodes = tape.nodes.slice();
+    const layouts = nodes.items(.layout);
+    for (scratch.points.items) |point| {
+        const layout = &layouts[point.owner];
+        switch (layout.width) {
+            .fit, .min_content, .max_content, .fit_content => {},
+            .grow, .fixed, .percent => continue,
+        }
+        try scratch.widths.append(gpa, .{ .node = point.owner, .declared = layout.width });
+        const extra = if (position.rareLayoutOf(tape, point.owner).box_sizing == .content_box) layout.padding.left + layout.padding.right else 0;
+        layout.width = .{ .fixed = nodes.items(.rect)[point.owner].w - extra };
+    }
+    scratch.is_applied = true;
+}
+
+/// Notes the boxes of `tape` that follow `point` in its block: each one in
+/// flow, each float, and what is inside them but the boxes out of flow whose
+/// containing block is none of them.
+fn hideAfter(scratch: *Scratch, gpa: Allocator, tape: *const Tape, point: Point) Allocator.Error!void {
+    const ends = tape.nodes.items(.end);
+    var n = point.first;
+    while (n < ends[point.owner]) : (n = ends[n]) {
+        if (inline_layout.isOutOfFlow(tape, n)) continue;
+        try hide(scratch, gpa, tape, n, n);
+    }
+}
+
+/// Hides element `n` of `tape`, which is `top`, the outermost box hidden, or
+/// inside it.
+fn hide(scratch: *Scratch, gpa: Allocator, tape: *const Tape, n: u32, top: u32) Allocator.Error!void {
+    const ends = tape.nodes.items(.end);
+    if (!holdsShown(tape, n, top)) return scratch.changes.append(gpa, .{ .node = n, .display = .none });
+    try scratch.changes.append(gpa, .{ .node = n, .display = .contents });
+    var c = n + 1;
+    while (c < ends[n]) : (c = ends[c]) {
+        if (inline_layout.isOutOfFlow(tape, c) and isShown(tape, c, top)) continue;
+        try hide(scratch, gpa, tape, c, top);
+    }
+}
+
+/// Whether a box out of flow inside element `n` stays, though `top` around it
+/// is hidden.
+fn holdsShown(tape: *const Tape, n: u32, top: u32) bool {
+    const end = tape.nodes.items(.end)[n];
+    for (tape.declaredPositions()) |record| {
+        if (record.node > n and record.node < end and inline_layout.isOutOfFlow(tape, record.node) and isShown(tape, record.node, top)) return true;
+    }
+    return false;
+}
+
+fn isShown(tape: *const Tape, n: u32, top: u32) bool {
+    const scratch = tape.positionScratch().?;
+    const around = position.containerAround(scratch, tape, n, scratch.positionOf(n)) orelse return true;
+    return around < top;
+}
+
+/// The walk over the content of one block, laid out whole, that meets each
+/// clamp opportunity in turn (css-overflow-4 §5.3.1): the block's start, each
+/// place between two lines and each place between two blocks in flow.
+fn Walk(comptime System: type) type {
+    return struct {
+        system: System,
+        gpa: Allocator,
+        tape: *Tape,
+        nodes: std.MultiArrayList(Tape.Element).Slice,
+        owner: u32,
+        scale: f32,
+        frame: u32,
+        /// The most lines before the point.
+        most: u32,
+        /// The bottom of the block's content box, which an `auto` point keeps
+        /// the content above.
+        limit: f32,
+        lines: u32 = 0,
+        is_after_line: bool = false,
+        /// The last opportunity met, before which the content fits.
+        last: Point,
+        /// The point, once it is found.
+        found: ?Point = null,
+
+        const Self = @This();
+        const Error = std.meta.Child(System).Error;
+
+        fn init(system: System, gpa: Allocator, tape: *Tape, owner: u32, clamp: style.text_wrap.Clamp, scale: f32, frame: u32) Self {
+            const nodes = tape.nodes.slice();
+            const rect = nodes.items(.rect)[owner];
+            return .{
+                .system = system,
+                .gpa = gpa,
+                .tape = tape,
+                .nodes = nodes,
+                .owner = owner,
+                .scale = scale,
+                .frame = frame,
+                .most = clamp.most(),
+                .limit = if (clamp.is_auto) rect.y + rect.h - nodes.items(.layout)[owner].padding.bottom else std.math.inf(f32),
+                .last = .{ .owner = owner, .lines = 0, .first = owner + 1, .is_after_line = false },
+            };
+        }
+
+        /// The point of the block, or null where it shows all of its content.
+        fn find(w: *Self) Error!?Point {
+            var flow: Flow = .{ .y = w.nodes.items(.rect)[w.owner].y + w.nodes.items(.layout)[w.owner].padding.top, .is_empty = false };
+            try w.visitContent(w.owner, &flow);
+            if (w.found == null and !w.fits(w.owner, flow)) w.found = w.last;
+            return w.found;
+        }
+
+        /// Walks the content of block `n`, which starts at `flow`, and leaves in
+        /// `flow` where it ends.
+        fn visitContent(w: *Self, n: u32, flow: *Flow) Error!void {
+            if (w.tape.paragraphScratch()) |paragraphs| if (paragraphs.paragraphOfNode(n)) |p| {
+                const lines = &paragraphs.kept.items[p].lines;
+                const top = flow.y;
+                for (lines.lines.items, 1..) |line, count| {
+                    if (line.height == 0) continue;
+                    w.addLine(flow, top + (line.top + line.height) / w.scale);
+                    if (count < lines.natural_count) w.offer(n, flow.*, w.nodes.items(.end)[n]);
+                    if (w.found != null) return;
+                }
+                return;
+            };
+            var has_before = false;
+            try w.visitChildren(n, n, flow, &has_before);
+        }
+
+        /// Walks the children of `n`, which is `block` or an element inside it
+        /// that makes no box, and notes in `has_before` whether a box in flow of
+        /// `block` came before.
+        fn visitChildren(w: *Self, n: u32, block: u32, flow: *Flow, has_before: *bool) Error!void {
+            const ends = w.nodes.items(.end);
+            var c = n + 1;
+            var before = c;
+            while (c < ends[n]) : (c = ends[c]) {
+                const record = position.rareLayoutOf(w.tape, c);
+                if (record.display == .contents) {
+                    try w.visitChildren(c, block, flow, has_before);
+                    before = ends[c];
+                    continue;
+                }
+                if (record.display == .none or record.float != .none or inline_layout.isOutOfFlow(w.tape, c)) continue;
+                // A box out of flow between two blocks follows the opportunity.
+                if (has_before.*) w.offer(block, flow.*, before);
+                if (w.found != null) return;
+                try w.visitBox(c, record, flow);
+                if (w.found != null) return;
+                has_before.* = true;
+                before = ends[c];
+            }
+        }
+
+        /// Walks block `n`, in flow after `flow`.
+        fn visitBox(w: *Self, n: u32, record: Tape.RareLayout, flow: *Flow) Error!void {
+            const rect = w.nodes.items(.rect)[n];
+            if (w.nodes.items(.kind)[n] == .text) {
+                const rows = try text_element.rowsOf(w.system, w.gpa, w.tape, n, w.scale, w.frame, true);
+                for (1..rows + 1) |count| {
+                    w.addLine(flow, rect.y + rect.h * @as(f32, @floatFromInt(count)) / @as(f32, @floatFromInt(rows)));
+                    if (count < rows) w.offer(w.nodes.items(.parent)[n], flow.*, w.nodes.items(.end)[n]);
+                    if (w.found != null) return;
+                }
+                return;
+            }
+            const width = w.widthAround(n);
+            const top = marginOf(w.tape, record, .top, width);
+            const padding = w.nodes.items(.layout)[n].padding;
+            const is_inside = !position.hasOwnLines(w.tape, n) and position.isBlockContainer(w.tape, n);
+            const joins = is_inside and padding.top == 0;
+            var inner: Flow = .{ .y = rect.y + padding.top, .is_empty = false };
+            if (joins) {
+                inner = .{ .y = flow.y, .strut = flow.strut };
+                inner.strut.add(top);
+            }
+            if (is_inside) {
+                const start = inner;
+                // The lines of a paragraph stand below the margins before it.
+                if (w.isParagraph(n)) inner = .{ .y = rect.y + padding.top, .is_empty = false };
+                w.is_after_line = w.is_after_line and joins;
+                try w.visitContent(n, &inner);
+                if (w.found != null) return;
+                if (w.isParagraph(n) and !w.is_after_line) inner = start;
+            }
+            if (inner.is_empty and rect.h == 0) {
+                flow.strut = inner.strut;
+                flow.strut.add(marginOf(w.tape, record, .bottom, width));
+                w.is_after_line = false;
+                return;
+            }
+            if (!is_inside or inner.is_empty) w.is_after_line = false;
+            flow.* = w.close(n, record, inner);
+        }
+
+        fn addLine(w: *Self, flow: *Flow, bottom: f32) void {
+            w.lines += 1;
+            w.is_after_line = true;
+            flow.* = .{ .y = bottom, .is_empty = false };
+        }
+
+        /// Notes the opportunity after `flow` in block `n`, before element
+        /// `first`.
+        fn offer(w: *Self, n: u32, flow: Flow, first: u32) void {
+            if (!w.fits(n, flow)) {
+                w.found = w.last;
+                return;
+            }
+            w.last = .{ .owner = w.owner, .lines = w.lines, .first = first, .is_after_line = w.is_after_line };
+            if (w.lines >= w.most) w.found = w.last;
+        }
+
+        /// Whether the content fits in the block when it ends after `flow` in
+        /// block `n`, in the blocks around it that end with it.
+        fn fits(w: *const Self, n: u32, flow: Flow) bool {
+            if (w.limit == std.math.inf(f32)) return true;
+            var end = flow;
+            var at = n;
+            while (at != w.owner) : (at = w.nodes.items(.parent)[at]) {
+                const record = position.rareLayoutOf(w.tape, at);
+                if (record.display != .contents) end = w.close(at, record, end);
+            }
+            return end.y + end.strut.collapsed() <= w.limit + tolerance;
+        }
+
+        /// Where the flow around block `n` goes on when its content ends at
+        /// `inner` (CSS 2.2 §8.3.1 and §10.6.3).
+        fn close(w: *const Self, n: u32, record: Tape.RareLayout, inner: Flow) Flow {
+            const rect = w.nodes.items(.rect)[n];
+            const layout = &w.nodes.items(.layout)[n];
+            const margin: Strut = .of(marginOf(w.tape, record, .bottom, w.widthAround(n)));
+            if (w.isDefinite(n)) return .{ .y = rect.y + rect.h, .strut = margin, .is_empty = false };
+            const is_inside = !position.hasOwnLines(w.tape, n) and position.isBlockContainer(w.tape, n);
+            if (!is_inside) return .{ .y = rect.y + rect.h, .strut = margin, .is_empty = false };
+            const joins = layout.padding.bottom == 0;
+            const natural = @max(inner.y + (if (joins) 0 else inner.strut.collapsed() + layout.padding.bottom) - rect.y, 0);
+            const height = w.held(n, record, natural);
+            var strut = if (joins and height == natural) inner.strut else Strut.empty;
+            strut.join(margin);
+            return .{ .y = rect.y + height, .strut = strut, .is_empty = false };
+        }
+
+        /// `height` between the least and the most height of element `n`.
+        fn held(w: *const Self, n: u32, record: Tape.RareLayout, height: f32) f32 {
+            const layout = &w.nodes.items(.layout)[n];
+            const extra = if (record.box_sizing == .content_box) layout.padding.top + layout.padding.bottom else 0;
+            const fit: @FieldType(style.Sizing, "fit") = switch (layout.height) {
+                .fit => |fit| fit,
+                else => .{},
+            };
+            const most = if (w.lengthOf(n, record.max_height)) |length| length + extra else fit.max;
+            const least = if (w.lengthOf(n, record.min_height)) |length| length + extra else fit.min;
+            return @max(@min(height, most), least);
+        }
+
+        /// The limit `length` of the height of element `n`, or null where it is
+        /// none, as a share of a height that content gives is.
+        fn lengthOf(w: *const Self, n: u32, length: style.Length) ?f32 {
+            return switch (length) {
+                .fixed => |value| value,
+                .percent => |fraction| {
+                    const around = w.nodes.items(.parent)[n];
+                    if (!w.isDefinite(around)) return null;
+                    const padding = w.nodes.items(.layout)[around].padding;
+                    return fraction * (w.nodes.items(.rect)[around].h - padding.top - padding.bottom);
+                },
+                .auto, .min_content, .max_content, .fit_content => null,
+            };
+        }
+
+        /// Whether the height of block `n` is another than its content gives it.
+        fn isDefinite(w: *const Self, n: u32) bool {
+            return switch (w.nodes.items(.layout)[n].height) {
+                .fixed => true,
+                .percent => n == 0 or w.isDefinite(w.nodes.items(.parent)[n]),
+                else => false,
+            };
+        }
+
+        fn widthAround(w: *const Self, n: u32) f32 {
+            const around = w.nodes.items(.parent)[n];
+            const padding = w.nodes.items(.layout)[around].padding;
+            return w.nodes.items(.rect)[around].w - padding.left - padding.right;
+        }
+
+        fn isParagraph(w: *const Self, n: u32) bool {
+            const paragraphs = w.tape.paragraphScratch() orelse return false;
+            return paragraphs.paragraphOfNode(n) != null;
+        }
+    };
+}
+
+/// A place in block flow: the bottom of the last border edge or line above it,
+/// and the margins that adjoin it.
+const Flow = struct {
+    y: f32,
+    strut: Strut = .empty,
+    /// Whether nothing of the block that the flow is in stands above it.
+    is_empty: bool = true,
+};
+
+/// What rounding to device pixels may add to the height of content that fits,
+/// in logical pixels.
+const tolerance = 1.0 / 64.0;
+
+/// The margin of `record` above or below, in a containing block `width` wide.
+fn marginOf(tape: *const Tape, record: Tape.RareLayout, comptime side: enum { top, bottom }, width: f32) f32 {
+    return switch (@field(record.margin, @tagName(side))) {
+        .fixed => |value| value,
+        .percent => |fraction| fraction * width + if (tape.lengthsOf(&record)) |lengths| @field(lengths.margin, @tagName(side)) else 0,
+        .auto, .min_content, .max_content, .fit_content => 0,
+    };
+}

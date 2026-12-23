@@ -16,6 +16,7 @@ const border_image = @import("scene/border_image.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
+const css_clamp = @import("layout/clamp.zig");
 const css_table = @import("layout/table.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
@@ -2321,7 +2322,7 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top);
+        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .floor or step.kind == .top);
         tops += @intFromBool(step.kind == .top);
     }
     const nodes = tape.nodes.slice();
@@ -2412,6 +2413,12 @@ fn paintStacked(
                 // With no scroll container around it, it moves inside its
                 // parent's content box.
                 break :drawn sticky.bounds;
+            },
+            .floor => drawn: {
+                scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
+                openRun(out, .{}, aboveFloor(tape, step.index));
+                out.stacking.sources.appendAssumeCapacity(position.none);
+                break :drawn null;
             },
             .top => drawn: {
                 const run: u32 = @intCast(out.clips.items.len);
@@ -2749,7 +2756,7 @@ const StackedGroup = struct {
         const node = tape.decors.items[group.decor].node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own => step.index,
+            .own, .floor => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
@@ -2766,6 +2773,13 @@ const StackedGroup = struct {
         return element < node or element >= end;
     }
 };
+
+/// What `line-clamp` leaves of float `n` of `tape`: all above its floor. No
+/// edge is so far that adding one to it loses a fraction of a pixel.
+fn aboveFloor(tape: *const Tape, n: u32) Rect {
+    const far = 1 << 17;
+    return .{ .x = -far, .y = css_clamp.floorOf(tape, n).? - far, .w = 2 * far, .h = far };
+}
 
 /// Opens a run of `segment` that moves what it holds by `origin` and cuts
 /// it by `rect`, at the records and children painted so far.
@@ -2831,6 +2845,7 @@ fn paintHeldStep(
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, sticky.offset(port, scroll, scene.scale), everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
+        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, aboveFloor(tape, step.index), position.none, false),
         .close => {
             const closed = &spatial.runs.items[scratch.pending.pop().? & ~held_mark];
             closed.end = @intCast(held.records.items.len);
@@ -6459,11 +6474,13 @@ noinline fn paintSpatial(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    // A tape that positions an element, or that a view mounted in it hands
-    // something, walks the steps of `position.plan`, and the rest walk in
+    // A tape that positions or floats an element, or that a view mounted in
+    // it hands something, walks the steps of `position.plan`, and the rest walk in
     // declaration order, where a scroll moves this segment's runs by their
     // indices again.
-    const is_stacked = tape.declaredPositions().len != 0 or hasLifts(scene, tape);
+    const is_layered = position.isLayered(tape);
+    if (is_layered) _ = try readyPositions(tape);
+    const is_stacked = is_layered or tape.declaredPositions().len != 0 or hasLifts(scene, tape);
     if (!is_stacked) {
         forgetStacking(&scene.segments.items[index]);
         dropHands(scene, index);
