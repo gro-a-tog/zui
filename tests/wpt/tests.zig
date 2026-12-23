@@ -63,7 +63,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "indented-ref.html", .bytes = "<!DOCTYPE html><body><div style='padding-left: 50px'>a<div>b</div></div><div>c</div><div>d</div>" },
     .{ .name = "each-line.html", .bytes = "<!DOCTYPE html><link rel=match href=each-line-ref.html><body><div style='text-indent: 50px each-line'>a<div style='text-indent: 0'>b</div>c</div>" },
     .{ .name = "each-line-ref.html", .bytes = "<!DOCTYPE html><body><div style='padding-left: 50px'>a</div><div>b</div><div style='padding-left: 50px'>c</div>" },
-    .{ .name = "clear.html", .bytes = "<!DOCTYPE html><link rel=match href=clear-ref.html><style>body > b { float: left; width: 50px; height: 50px; background: green }</style><body><b></b><br clear=all><b></b>x<br clear=left><p style='margin: 0'>y</p>" },
+    .{ .name = "clear.html", .bytes = "<!DOCTYPE html><link rel=match href=clear-ref.html><style>body > b { float: left; width: 50px; height: 50px; background: green }</style><body><b></b><br clear=all><b></b>x<br clear=left>y" },
     .{ .name = "clear-ref.html", .bytes = "<!DOCTYPE html><style>div { height: 50px; margin-left: 50px } p { margin: 0 } b { position: absolute; left: 8px; top: 8px; width: 50px; height: 100px; background: green }</style><body><b></b><div></div><div>x</div><p>y</p>" },
     .{ .name = "space.html", .bytes = "<!DOCTYPE html><link rel=match href=space-ref.html><style>div { font: 50px/50px serif; width: 50px; white-space: pre; background: green }</style><body><div> </div>" },
     .{ .name = "space-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },

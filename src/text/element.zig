@@ -2317,6 +2317,7 @@ noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32)
         sizes.appendAssumeCapacity(.{ .w = extent.w * scale, .h = extent.h * scale });
     }
     if (has_letter and letter.letter_float >= kept.floats.items.len) sizes.appendAssumeCapacity(letter.letter_extent);
+    if (sizes.items.len == 0) kept.lines.own.clearRetainingCapacity();
 }
 
 /// Puts each element of each float among a paragraph's runs where the

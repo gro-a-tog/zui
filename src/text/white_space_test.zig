@@ -533,6 +533,39 @@ test "a line that holds a float alone after a forced break has no height (CSS 2.
     try testing.expectEqual(20, rectOf(&window, 1).h);
 }
 
+test "the lines after a paragraph that loses its float take the room it had" {
+    const Toggled = struct {
+        pub const Props = struct { has_float: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+            defer ui.close(root);
+            // A float that is a child of the block has the walk of its
+            // formatting context ask each paragraph for its floats.
+            ui.close(ui.open(.{ .float = .right, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } }));
+            {
+                const p = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(p);
+                if (props.has_float.*) ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 40 } }));
+                ui.write("a", .{});
+            }
+            const p = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("b", .{});
+        }
+    };
+    var has_float = true;
+    var window: Window = try .init(testing.allocator, testing.io, Toggled, .{ .has_float = &has_float }, .{});
+    defer window.deinit();
+    for ([_]f32{ 30, 0 }) |offset| {
+        try window.frame();
+        const kept = window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[1];
+        try testing.expectEqual(offset, kept.lines.lines.items[0].offset);
+        has_float = false;
+        window.invalidate();
+    }
+}
+
 test "a float in a paragraph leaves the height of its line alone (CSS 2.2 §9.5)" {
     // The line reaches from 6 above the baseline to 2 above it.
     var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "aaa" } }, ".p { line-height: 4px } .f { float: left; width: 8px; height: 2px }");
