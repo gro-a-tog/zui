@@ -2109,8 +2109,8 @@ test "one line cut two ways at one width gives each cut its own rows" {
     const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null, .{});
     try system.shapeEllipsis(gpa, ref);
     const ellipsis: wrap.Cut = .{ .wrap = false, .ellipsis = .end };
-    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
+    try std.testing.expectEqual(geometry.Size{ .w = 48, .h = 16 }, system.measure(ref, 48, ellipsis));
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, 48, .{}));
-    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
+    try std.testing.expectEqual(geometry.Size{ .w = 48, .h = 16 }, system.measure(ref, 48, ellipsis));
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 16 }, system.measure(ref, 48, .{ .max_rows = 1 }));
 }

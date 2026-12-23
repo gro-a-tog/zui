@@ -1065,12 +1065,15 @@ test truncate {
         .{ .first = 0, .end = 9, .x = 0, .width = 80, .ellipsis = .end },
     }, try testTruncate(gpa, "aaaa bbbb cccc", 80, ellipsis, &buffer));
 
-    // The blank before the ellipsis is left out, whether it fits or not.
-    for ([_]f32{ 40, 44, 48 }) |limit| {
+    // The blank before the ellipsis stays where it fits.
+    for ([_]f32{ 40, 44 }) |limit| {
         try std.testing.expectEqualSlices(Row, &.{
             .{ .first = 0, .end = 4, .x = 0, .width = 40, .ellipsis = .end },
         }, try testTruncate(gpa, "aaaa bbbb cccc", limit, ellipsis, &buffer));
     }
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 5, .x = 0, .width = 48, .ellipsis = .end },
+    }, try testTruncate(gpa, "aaaa bbbb cccc", 48, ellipsis, &buffer));
 
     // With no room for a glyph the ellipsis stands alone.
     try std.testing.expectEqualSlices(Row, &.{
