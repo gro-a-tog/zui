@@ -963,6 +963,13 @@ fn finishMath(p: *Parser, root: Index, accepts: Accepts, table: *Table) ?Value {
         if (inRange(value, accepts) and !std.math.isNan(value.value) and !std.math.isInf(value.value)) {
             return .{ .numeric = .init(if (value.value == 0) 0 else value.value, value.unit) };
         }
+        // Of any basis NaN is zero and an infinity is the largest length,
+        // which a percentage this large is of any that a layout has
+        // (§calc-ieee).
+        if (value.unit == .percent and !std.math.isFinite(value.value)) {
+            const largest = std.math.clamp(if (std.math.isNan(value.value)) 0 else value.value, -1e9, 1e9);
+            return .{ .numeric = .init(std.math.clamp(largest, accepts.min, accepts.max), value.unit) };
+        }
     }
     return .{ .calc = store(&p.pool, simple, accepts, table) };
 }
@@ -2389,6 +2396,10 @@ test "signed zeros and infinities stay inside a calculation (§calc-ieee)" {
     try expectNumeric(-std.math.floatMax(f32), .number, "calc(1 / (-5 * 0))", .number);
     try expectNumeric(std.math.floatMax(f32), .number, "calc(1 / 0)", .number);
     try expectNumeric(0, .number, "calc(0 / 0)", .number);
+    // Of any basis, a percentage of NaN is zero.
+    try expectNumeric(0, .percent, "calc(infinity * 0%)", .length_percentage);
+    try expectNumeric(1e9, .percent, "calc(infinity * 1%)", .length_percentage);
+    try expectNumeric(0, .percent, "calc(infinity * -1%)", Accepts.length_percentage.nonNegative());
 }
 
 test "min(), max() and clamp() follow §comp-func" {

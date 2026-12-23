@@ -201,7 +201,7 @@ test "a sheet that its end cuts off inside a url or a string" {
     try testing.expect(std.mem.find(u8, page.sheet, "url(\"green.png\")") != null);
 }
 
-test "a sheet comes from a data url, and a style attribute drops a declaration with a stray brace (css-style-attr §syntax)" {
+test "a sheet comes from a data url, and a style attribute drops a declaration with a stray brace (css-style-attr §syntax) and those revert-layer rolls back (css-cascade-5 §revert-layer)" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -212,12 +212,13 @@ test "a sheet comes from a data url, and a style attribute drops a declaration w
         \\<link rel="stylesheet" href="data:text/css;base64,ZGl2e2NvbG9yOmxpbWV9">
         \\<link rel="stylesheet" href="data:text/plain,b%7B%7D">
         \\<p style="color: red }; width: 1px; {height: 2px} height: 3px; content: '}'">Text</p>
+        \\<p style="top: 1px !important; top: 2px; left: 3px; TOP : revert-layer; right: 4px">Text</p>
     ;
     const document = try html.parse(gpa, source);
     var page: Page = try .init(gpa, testing.io, tmp.dir, "test.html", document);
     defer page.deinit();
     try testing.expect(page.blocker == null);
-    for ([_][]const u8{ "p{color:green}", "div{color:lime}", ") {  width: 1px; content: '}'}" }) |part| {
+    for ([_][]const u8{ "p{color:green}", "div{color:lime}", ") {  width: 1px; content: '}'}", ") { top: 1px !important; left: 3px; right: 4px}" }) |part| {
         errdefer std.debug.print("{s}\n", .{page.sheet});
         try testing.expect(std.mem.find(u8, page.sheet, part) != null);
     }

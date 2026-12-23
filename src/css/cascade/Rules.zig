@@ -2251,7 +2251,8 @@ const Builder = struct {
         if (containerOf(b.sheet, d)) |found| return found;
         if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
             // `all` takes only the CSS-wide keywords, and resets every
-            // property but custom ones (css-cascade-5 §all-shorthand).
+            // property but `direction`, `unicode-bidi` and custom ones
+            // (css-cascade-5 §all-shorthand).
             const value = b.sheet.tokens[d.value.start..d.value.end];
             if (value.len == 1 and value[0].tag == .ident) {
                 if (Style.Value.keyword(value[0].loc.slice(b.sheet.source))) |keyword| return .{ .all = keyword };
@@ -2426,7 +2427,10 @@ const Builder = struct {
                     }
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reasons[class] orelse .value });
                 },
-                .all => |keyword| for (std.enums.values(Style.Property)) |property| try b.add(property, declaration.important, order, keyword),
+                .all => |keyword| for (std.enums.values(Style.Property)) |property| switch (property) {
+                    .text_direction, .unicode_bidi => {},
+                    else => try b.add(property, declaration.important, order, keyword),
+                },
                 .contextual => {
                     const name = properties.mapping(declaration.property).?.property;
                     const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];

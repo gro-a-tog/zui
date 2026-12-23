@@ -240,10 +240,13 @@ const Loader = struct {
 
     /// `declarations`, the text of a `style` attribute, without each
     /// declaration that opens with a block or holds a `}` that closes
-    /// nothing, as browsers read one (css-style-attr §syntax).
+    /// nothing, as browsers read one (css-style-attr §syntax). What
+    /// `revert-layer` rolls back are the other declarations of its property
+    /// here, since a `style` attribute is a layer of its own (css-cascade-5
+    /// §revert-layer).
     fn declarationsOf(loader: *Loader, declarations: []const u8) Allocator.Error![]const u8 {
         const source = try loader.arena.dupeSentinel(u8, declarations, 0);
-        var kept: std.ArrayList(u8) = .empty;
+        var kept: std.ArrayList([]const u8) = .empty;
         var open: std.ArrayList(u8) = .empty;
         var tokens: zui.css.tokenizer.Tokenizer = .init(source);
         var start: usize = 0;
@@ -254,11 +257,11 @@ const Loader = struct {
             const top: u8 = if (open.items.len == 0) 0 else open.items[open.items.len - 1];
             switch (token.tag) {
                 .eof => {
-                    if (!is_invalid) try kept.appendSlice(loader.arena, source[start..]);
-                    return kept.items;
+                    if (!is_invalid) try loader.keepDeclaration(&kept, source[start..]);
+                    return std.mem.join(loader.arena, ";", kept.items);
                 },
                 .semicolon => if (top == 0) {
-                    if (!is_invalid) try kept.appendSlice(loader.arena, source[start..token.loc.end]);
+                    if (!is_invalid) try loader.keepDeclaration(&kept, source[start..token.loc.start]);
                     start = token.loc.end;
                     is_empty = true;
                     is_invalid = false;
@@ -280,6 +283,27 @@ const Loader = struct {
             }
             is_empty = false;
         }
+    }
+
+    /// Adds `text`, a declaration, to `kept`, or takes the declarations it
+    /// rolls back out of it.
+    fn keepDeclaration(loader: *Loader, kept: *std.ArrayList([]const u8), text: []const u8) Allocator.Error!void {
+        const name, const value = nameAndValue(text);
+        const is_important = std.ascii.eqlIgnoreCase(value, "revert-layer !important");
+        if (!is_important and !std.ascii.eqlIgnoreCase(value, "revert-layer")) return kept.append(loader.arena, text);
+        var len: usize = 0;
+        for (kept.items) |earlier| {
+            const its_name, const its_value = nameAndValue(earlier);
+            if (std.ascii.eqlIgnoreCase(its_name, name) and std.ascii.endsWithIgnoreCase(its_value, "!important") == is_important) continue;
+            kept.items[len] = earlier;
+            len += 1;
+        }
+        kept.shrinkRetainingCapacity(len);
+    }
+
+    fn nameAndValue(declaration: []const u8) struct { []const u8, []const u8 } {
+        const name, const value = std.mem.cutScalar(u8, declaration, ':') orelse .{ declaration, "" };
+        return .{ std.mem.trim(u8, name, &std.ascii.whitespace), std.mem.trim(u8, value, &std.ascii.whitespace) };
     }
 
     fn loadElement(loader: *Loader, node: Document.Index) InitError!void {

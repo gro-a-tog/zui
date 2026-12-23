@@ -461,12 +461,14 @@ test "a shorthand sets each of its longhands, and gives those it does not name t
     try testing.expectEqual(Color.rgb(0x0000ff), reset.border_color);
 }
 
-test "all resets every property but custom ones, and blocks inheritance (css-cascade-5 example 11)" {
+test "all resets every property but direction, unicode-bidi and custom ones, and blocks inheritance (css-cascade-5 example 11)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
         .{ .box = .{ .id = .named("widget"), .classes = classes(&.{ "row", "widget" }), .padding = .all(4) }, .text = "widget" },
         .{ .box = .{ .id = .named("kept"), .classes = classes(&.{"row"}) }, .text = "kept" },
+        .{ .box = .{ .id = .named("turned"), .classes = classes(&.{"turned"}) } },
     } };
     var window = try open(&root,
+        \\.turned { direction: rtl; unicode-bidi: isolate; padding: 3px; all: initial }
         \\.page { color: #ff0000; font-size: 20px; --tone: #00ff00 }
         \\.row { flex-direction: row-reverse; padding: 3px; background-color: #123456; gap: 2px }
         \\.widget { all: initial; border-color: var(--tone); border-width: 1px }
@@ -485,6 +487,10 @@ test "all resets every property but custom ones, and blocks inheritance (css-cas
     try testing.expectEqual(Color.rgb(0x000000), textColor(&window, .named("widget")));
     try testing.expectEqual(16, inherited(&window, .named("widget")).size);
     try testing.expectEqual(Color.rgb(0xff0000), textColor(&window, .named("kept")));
+    const turned = computed(&window, .named("turned"));
+    try testing.expectEqual(Edges.all(0), turned.padding);
+    try testing.expectEqual(.right_to_left, turned.text_direction.?);
+    try testing.expectEqual(.isolate, turned.unicode_bidi);
 }
 
 test "an important declaration in the author origin wins over every normal one, whatever the selector (css-cascade-5 example 19)" {
