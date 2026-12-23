@@ -614,6 +614,7 @@ pub const Longhands = struct {
     text_justify: ?text_wrap.Justify = null,
     text_overflow: ?text_wrap.Overflow = null,
     line_clamp: ?text_wrap.Clamp = null,
+    white_space_trim: ?text.white_space_trim.Trim = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
     /// No field of the box holds them, so the cascade composes them into
@@ -675,7 +676,7 @@ pub const Longhands = struct {
         .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
         .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
         .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,     .font_language_override,
+        .text_box_edge,     .font_language_override,  .white_space_trim,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2502,9 +2503,12 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "white-space")) {
-            const collapse: text_wrap.Collapse, const mode: text_wrap.Mode = values.whiteSpace() orelse return false;
+            const collapse: text_wrap.Collapse, const mode: text_wrap.Mode, const trim: text.white_space_trim.Trim = values.whiteSpace() orelse return false;
             setLonghand(entry, .white_space_collapse, collapse, at);
             setLonghand(entry, .text_wrap_mode, mode, at);
+            setLonghand(entry, .white_space_trim, trim, at);
+        } else if (eql(u8, property, "white-space-trim")) {
+            setLonghand(entry, .white_space_trim, values.whiteSpaceTrim() orelse return false, at);
         } else if (eql(u8, property, "white-space-collapse")) {
             setLonghand(entry, .white_space_collapse, values.keyword(text_wrap.Collapse, &collapse_names) orelse return false, at);
         } else if (eql(u8, property, "text-wrap-mode")) {
@@ -3735,7 +3739,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-box", &[_]Longhands.Name{ .text_box_trim, .text_box_edge } },
     .{ "text-box-trim", &[_]Longhands.Name{.text_box_trim} },
     .{ "text-box-edge", &[_]Longhands.Name{.text_box_edge} },
-    .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode } },
+    .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode, .white_space_trim } },
+    .{ "white-space-trim", &[_]Longhands.Name{.white_space_trim} },
     .{ "white-space-collapse", &[_]Longhands.Name{.white_space_collapse} },
     .{ "text-wrap", &[_]Longhands.Name{ .text_wrap_mode, .text_wrap_style } },
     .{ "text-wrap-mode", &[_]Longhands.Name{.text_wrap_mode} },
@@ -4982,19 +4987,19 @@ const Values = struct {
     }
 
     /// A value of `white-space`: one of its five keywords as css-text-4 §4.2
-    /// maps them, or `<white-space-collapse> || <text-wrap-mode>`, each at its
-    /// initial value where it is left out. zui trims nothing, so a value that
-    /// names `white-space-trim` does not read.
-    fn whiteSpace(v: *Values) ?struct { text_wrap.Collapse, text_wrap.Mode } {
+    /// maps them, or `<white-space-collapse> || <text-wrap-mode> ||
+    /// <white-space-trim>`, each at its initial value where it is left out.
+    fn whiteSpace(v: *Values) ?struct { text_wrap.Collapse, text_wrap.Mode, text.white_space_trim.Trim } {
         const Pair = struct { text_wrap.Collapse, text_wrap.Mode };
         if (v.maybeKeyword(Pair, &.{
             .{ "normal", .{ .collapse, .wrap } },
             .{ "pre", .{ .preserve, .nowrap } },
             .{ "pre-wrap", .{ .preserve, .wrap } },
             .{ "pre-line", .{ .preserve_breaks, .wrap } },
-        })) |pair| return pair;
+        })) |pair| return .{ pair[0], pair[1], .none };
         var collapse: ?text_wrap.Collapse = null;
         var mode: ?text_wrap.Mode = null;
+        var trim: text.white_space_trim.Trim = .none;
         while (!v.isEnd()) {
             if (collapse == null) if (v.maybeKeyword(text_wrap.Collapse, &Builder.collapse_names)) |found| {
                 collapse = found;
@@ -5004,10 +5009,35 @@ const Values = struct {
                 mode = found;
                 continue;
             };
-            return null;
+            if (trim != text.white_space_trim.Trim.none) return null;
+            trim = v.trims();
+            if (trim == text.white_space_trim.Trim.none) return null;
         }
-        if (collapse == null and mode == null) return null;
-        return .{ collapse orelse .collapse, mode orelse .wrap };
+        if (collapse == null and mode == null and trim == text.white_space_trim.Trim.none) return null;
+        return .{ collapse orelse .collapse, mode orelse .wrap, trim };
+    }
+
+    /// A value of `white-space-trim`: `none`, or its other keywords, each at
+    /// most once and in any order (css-text-4 §4.2).
+    fn whiteSpaceTrim(v: *Values) ?text.white_space_trim.Trim {
+        if (v.isKeyword("none")) return .none;
+        const read = v.trims();
+        return if (read == text.white_space_trim.Trim.none or !v.isEnd()) null else read;
+    }
+
+    /// The keywords of `white-space-trim` that come next, or none of them.
+    fn trims(v: *Values) text.white_space_trim.Trim {
+        var read: text.white_space_trim.Trim = .none;
+        while (!v.isEnd()) {
+            if (!read.before and v.isKeyword("discard-before")) {
+                read.before = true;
+            } else if (!read.after and v.isKeyword("discard-after")) {
+                read.after = true;
+            } else if (!read.inner and v.isKeyword("discard-inner")) {
+                read.inner = true;
+            } else break;
+        }
+        return read;
     }
 
     /// A value of `line-clamp`, `-webkit-line-clamp` or `max-lines`:

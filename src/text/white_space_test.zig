@@ -247,3 +247,39 @@ test "a line breaks after a space that a joiner follows" {
     defer window.deinit();
     try testing.expectEqual(2, keptOf(&window).lines.lines.items.len);
 }
+
+test "white-space-trim takes the collapsible white space around a box, across the edges of other boxes and up to an atomic inline (css-text-4 §4.2)" {
+    const sheet = ".p { white-space: normal } .b { white-space-trim: discard-before } .a { white-space-trim: discard-after }";
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .open = "b" }, .{ .text = " b" }, .close, .{ .text = " c" } }, sheet, "a b c");
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .open = "i" }, .close, .{ .text = " " }, .{ .open = "b" }, .{ .text = "b" }, .close }, sheet, "ab");
+    try expectTrimmed(&.{ .{ .open = "a" }, .{ .text = "a " }, .close, .{ .text = " " }, .{ .open = "i" }, .{ .text = " b" }, .close }, sheet, "a b");
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .atomic = "i" }, .{ .open = "b" }, .{ .text = "b" }, .close }, sheet, "a \u{fffc}b");
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .atomic = "b" }, .{ .text = " b" } }, sheet, "a\u{fffc} b");
+    // White space that is kept is not collapsible, and the text around the
+    // box says so, not the box.
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .open = "b" }, .{ .text = "b" }, .close }, ".p { white-space: pre } .b { white-space-trim: discard-before }", "a b");
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .open = "b" }, .{ .text = "b" }, .close }, ".b { white-space: pre; white-space-trim: discard-before } .p { white-space: normal }", "ab");
+}
+
+test "white-space-trim: discard-inner takes the white space at the ends of an inline box, kept or not" {
+    const sheet = ".p { white-space: pre } .i { white-space-trim: discard-inner }";
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .open = "i" }, .{ .text = " \n b c\t" }, .close, .{ .text = " d" } }, sheet, "a b c d");
+    try expectTrimmed(&.{ .{ .text = "a " }, .{ .open = "i" }, .{ .text = " " }, .close, .{ .text = "b" } }, sheet, "a b");
+    try expectTrimmed(&.{ .{ .open = "i" }, .{ .open = "i" }, .{ .text = " " }, .close, .{ .text = " a " }, .close }, sheet, "a");
+}
+
+test "white-space-trim: discard-inner on a block takes its first and last segment breaks and the white space outside them" {
+    const sheet = ".p { white-space: pre; white-space-trim: discard-inner }";
+    try expectTrimmed(&.{.{ .text = "\n \n  a\n\n b \n \n" }}, sheet, "  a\n\n b ");
+    try expectTrimmed(&.{.{ .text = "  a  " }}, sheet, "  a  ");
+    try expectTrimmed(&.{ .{ .open = "i" }, .{ .text = " \n" }, .close, .{ .text = " a" }, .{ .open = "i" }, .{ .text = " " }, .close, .{ .text = "\n" } }, sheet, " a ");
+    // `white-space` resets it, and takes its keywords.
+    try expectTrimmed(&.{.{ .text = "\na\n" }}, ".p { white-space-trim: discard-inner; white-space: pre }", "\na\n");
+    try expectTrimmed(&.{.{ .text = "\na\n" }}, ".p { white-space: preserve nowrap discard-inner }", "a");
+}
+
+fn expectTrimmed(comptime items: []const Item, comptime sheet: []const u8, shown: []const u8) !void {
+    var window = try open(items, sheet);
+    defer window.deinit();
+    try testing.expectEqualStrings(shown, keptOf(&window).shaped.text.items);
+}

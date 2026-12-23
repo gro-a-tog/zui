@@ -987,6 +987,7 @@ pub const bidi = @import("text/bidi.zig");
 pub const line_break = @import("text/line_break.zig");
 pub const spacing = @import("text/spacing.zig");
 pub const transform = @import("text/transform.zig");
+pub const white_space_trim = @import("text/white_space_trim.zig");
 pub const wrap = @import("text/wrap.zig");
 
 test Family {

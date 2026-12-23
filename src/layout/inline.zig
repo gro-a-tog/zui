@@ -2924,6 +2924,10 @@ pub const Scratch = struct {
     /// The elements inside paragraphs that declared a vertical alignment,
     /// in declaration order.
     alignments: std.ArrayList(Tape.InlineAlign) = .empty,
+    /// Whether one of `alignments` ever had a `white-space-trim`, and what
+    /// each text of the paragraph being built keeps then.
+    is_trimming: bool = false,
+    cuts: std.ArrayList(text.white_space_trim.Cut) = .empty,
     /// What a sheet gives the first lines and the first letters of the
     /// paragraphs, by paragraph in declaration order, which the cascade
     /// writes after each restyle of the tape's view and layout and paint
@@ -3026,6 +3030,7 @@ pub const Scratch = struct {
         const gpa = scratch.gpa;
         scratch.declared.deinit(gpa);
         scratch.alignments.deinit(gpa);
+        scratch.cuts.deinit(gpa);
         scratch.firsts.deinit(gpa);
         for (scratch.kept.items) |*kept| kept.deinit(gpa);
         scratch.kept.deinit(gpa);
@@ -3187,13 +3192,19 @@ pub const Scratch = struct {
         return scratch.alignments.items[found].unicode_bidi;
     }
 
+    /// The `white-space-trim` of element `node`.
+    pub fn trimOf(scratch: *const Scratch, node: u32) text.white_space_trim.Trim {
+        const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .none;
+        return scratch.alignments.items[found].white_space_trim;
+    }
+
     /// What element `node` declared of its place on its line, its vertical
-    /// alignment and its embedding, as one number for a paragraph's inputs,
-    /// 0 when it declared neither.
+    /// alignment, its embedding and its trim, as one number for a
+    /// paragraph's inputs, 0 when it declared none.
     pub fn placeOf(scratch: *const Scratch, node: u32) u32 {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return 0;
         const record = scratch.alignments.items[found];
-        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16);
+        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 24);
     }
 
     /// The paragraph whose lines hold element `n` of `tape`, which is inside
@@ -3340,6 +3351,13 @@ pub fn levelOf(tape: *const Tape, n: u32) enum {
     const record = rare_layouts[found];
     if (record.display == .contents) return .none;
     return if (record.display.isAtomicInline() and record.float == .none and !isOutOfFlow(tape, n)) .atomic else .box;
+}
+
+/// Whether atomic inline `n` of `tape` is a block container.
+pub fn isInlineBlock(tape: *const Tape, n: u32) bool {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    return rare_layouts[found].display == .inline_block;
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`

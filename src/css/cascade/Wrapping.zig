@@ -7,6 +7,7 @@
 const std = @import("std");
 const classes = @import("../classes.zig");
 const text_wrap = @import("../../text/wrapping.zig");
+const Trim = @import("../../text/white_space_trim.zig").Trim;
 const Wrapping = @This();
 
 white_space_collapse: ?text_wrap.Collapse = null,
@@ -20,6 +21,8 @@ text_align_last: ?text_wrap.AlignLast = null,
 text_justify: ?text_wrap.Justify = null,
 text_overflow: ?text_wrap.Overflow = null,
 line_clamp: ?text_wrap.Clamp = null,
+/// Null is `none`: it acts on the element's own box and no text takes it.
+white_space_trim: ?Trim = null,
 
 /// Each property at its initial value.
 pub const initial: Wrapping = .of(.initial);

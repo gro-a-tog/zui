@@ -27,6 +27,7 @@ const text_system = @import("system.zig");
 const transform = @import("transform.zig");
 const typographic = @import("typographic.zig");
 const white_space = @import("white_space.zig");
+const white_space_trim = @import("white_space_trim.zig");
 const wrap = @import("wrap.zig");
 const text_wrap = @import("wrapping.zig");
 
@@ -1095,6 +1096,7 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             if (kinds[n] == .text) sinkValue(sink, @as(u8, @bitCast(tape.texts.items[payloads[n]].bidi)));
         }
     }
+    if (paragraphs.is_trimming) sinkValue(sink, paragraphs.placeOf(declared.node));
     sinkValue(sink, scale);
     sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     for (declared.node + 1..ends[declared.node]) |n| {
@@ -1322,6 +1324,9 @@ fn buildParagraph(
     var floated_end: u32 = 0;
     const firsts: ?inline_layout.Firsts = if (paragraphs.firsts.items.len != 0) paragraphs.firstsOf(first) else null;
     const is_transforming = firsts != null and typographic.isTransforming(firsts.?);
+    const is_trimming = paragraphs.is_trimming;
+    if (is_trimming) try white_space_trim.gather(own_gpa, tape, declared, paragraphs, &paragraphs.cuts);
+    const is_rare = is_transforming or is_trimming;
     // The anchor is the first element inside, and is no run.
     for (first + 2..ends[first]) |c| {
         const n: u32 = @intCast(c);
@@ -1345,10 +1350,13 @@ fn buildParagraph(
                     .text_start = offset,
                     .text_end = offset + run.len,
                 });
-                if (is_transforming) {
-                    try typographic.appendRun(own_gpa, tape, declared, firsts.?, n, shaped, typographic.lineEnd(kept, firsts.?));
+                if (is_rare) {
+                    if (is_transforming)
+                        try typographic.appendRun(own_gpa, tape, declared, firsts.?, n, shaped, typographic.lineEnd(kept, firsts.?))
+                    else
+                        try appendShown(own_gpa, tape, run, white_space_trim.keptOf(paragraphs.cuts.items, n, tape.textBytes(run)), shaped);
                 } else if (run.spacing != .none) {
-                    try appendShown(own_gpa, tape, run, shaped);
+                    try appendShown(own_gpa, tape, run, tape.textBytes(run), shaped);
                 } else {
                     try shaped.text.appendSlice(own_gpa, tape.textBytes(run));
                 }
@@ -1601,11 +1609,11 @@ noinline fn shapeSpaced(
     return system.spacedItem(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels, device);
 }
 
-/// Appends to the text of `shaped` what `run` shows with its transform, and
-/// ends its last unit, `run`'s, where that text ends. Out of line, as few
-/// runs set a spacing.
-noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shaped: *inline_layout.Shaped) Allocator.Error!void {
-    const value = tape.spacings.?.get(run.spacing);
+/// Appends to the text of `shaped` what `run` shows of `bytes`, its text or
+/// what a trim leaves of it, with its transform, and ends its last unit,
+/// `run`'s, where that text ends. Out of line, as few runs set a spacing.
+noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes: []const u8, shaped: *inline_layout.Shaped) Allocator.Error!void {
+    const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
     const unit = &shaped.units.items[shaped.units.items.len - 1];
     if (value.wrapping.changesText()) {
         // A collapsible space after the paragraph's start or after another
@@ -1618,16 +1626,16 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
         const follows_space = std.mem.endsWith(u8, before, " ");
         var state: white_space.State = .{ .is_after_space = before.len == 0 or follows_space or before[before.len - 1] == '\n' };
         if (value.text_transform.isNone()) {
-            try white_space.append(gpa, &shaped.text, tape.textBytes(run), value.wrapping.collapse, &state);
+            try white_space.append(gpa, &shaped.text, bytes, value.wrapping.collapse, &state);
         } else {
             var collapsed: std.ArrayList(u8) = .empty;
             defer collapsed.deinit(gpa);
-            try white_space.append(gpa, &collapsed, tape.textBytes(run), value.wrapping.collapse, &state);
+            try white_space.append(gpa, &collapsed, bytes, value.wrapping.collapse, &state);
             try transform.appendAfter(gpa, &shaped.text, before.len, collapsed.items, value.text_transform);
         }
         unit.has_lost_space = state.has_lost_space and follows_space;
     } else {
-        try transform.appendAfter(gpa, &shaped.text, flowingEnd(shaped), tape.textBytes(run), value.text_transform);
+        try transform.appendAfter(gpa, &shaped.text, flowingEnd(shaped), bytes, value.text_transform);
     }
     unit.text_end = @intCast(shaped.text.items.len);
 }
