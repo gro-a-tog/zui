@@ -681,6 +681,7 @@ css/CSS2/css21-errata/s-11-1-1b-006.html
 css/CSS2/css21-errata/s-11-1-1b-007.html
 css/CSS2/css21-errata/s-11-1-1b-008.html
 css/CSS2/css21-errata/s-11-1-1b-009.html
+css/CSS2/csswg-issues/submitted/css2.1/abspos-non-replaced-width-margin-000.xht
 css/CSS2/floats-clear/adjoining-float-before-clearance.html
 css/CSS2/floats-clear/adjoining-float-nested-forced-clearance-002.html
 css/CSS2/floats-clear/adjoining-float-nested-forced-clearance-003.html
@@ -4573,6 +4574,9 @@ css/css-borders/border-image-width-006.xht
 css/css-borders/border-image-width-007.xht
 css/css-borders/border-image-width-008.html
 css/css-borders/border-image-width-should-extend-to-padding.html
+css/css-borders/border-left-width-medium.html
+css/css-borders/border-left-width-thick.html
+css/css-borders/border-left-width-thin.html
 css/css-borders/border-radius-001.xht
 css/css-borders/border-radius-002.xht
 css/css-borders/border-radius-003.xht
@@ -4587,6 +4591,9 @@ css/css-borders/border-radius-clipping-002.html
 css/css-borders/border-radius-currentcolor.html
 css/css-borders/border-radius-horizontal-value-is-zero.html
 css/css-borders/border-radius-shorthand-002.html
+css/css-borders/border-right-width-medium.html
+css/css-borders/border-right-width-thick.html
+css/css-borders/border-right-width-thin.html
 css/css-borders/border-shape/border-shape-circle-extent-keywords.html
 css/css-borders/border-shape/border-shape-double-shape-default.html
 css/css-borders/border-shape/border-shape-ellipse-corner-keywords.tentative.html
@@ -4641,6 +4648,7 @@ css/css-box/margin-trim/block-container-block-002.html
 css/css-box/margin-trim/block-container-block-end-001.html
 css/css-box/margin-trim/block-container-block-end-002.html
 css/css-box/margin-trim/block-container-block-end-collapsed-margins.html
+css/css-box/margin-trim/block-container-block-end-self-collapsing-and-border.html
 css/css-box/margin-trim/block-container-block-end-self-collapsing-block-start-margin-nested.html
 css/css-box/margin-trim/block-container-block-end-self-collapsing-block-start-margin.html
 css/css-box/margin-trim/block-container-block-end-self-collapsing-item-has-larger-block-end.html
@@ -9660,8 +9668,10 @@ css/css-values/calc-offsets-absolute-bottom-1.html
 css/css-values/calc-offsets-absolute-left-1.html
 css/css-values/calc-offsets-absolute-right-1.html
 css/css-values/calc-offsets-absolute-top-1.html
+css/css-values/calc-offsets-relative-bottom-1.html
 css/css-values/calc-offsets-relative-left-1.html
 css/css-values/calc-offsets-relative-right-1.html
+css/css-values/calc-offsets-relative-top-1.html
 css/css-values/calc-padding-block-1.html
 css/css-values/calc-parenthesis-stack.html
 css/css-values/calc-positive-fraction-001.html
