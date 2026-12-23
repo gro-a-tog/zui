@@ -4541,6 +4541,8 @@ css/css-break/flexbox/multi-line-row-flex-fragmentation-048.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-049.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-050.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-051.html
+css/css-break/flexbox/multi-line-row-flex-fragmentation-053.html
+css/css-break/flexbox/multi-line-row-flex-fragmentation-054.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-055.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-056.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-057.html
@@ -4663,6 +4665,7 @@ css/css-break/flexbox/single-line-row-flex-fragmentation-025.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-026.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-027.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-028.html
+css/css-break/flexbox/single-line-row-flex-fragmentation-029.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-030.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-032.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-033.html
@@ -4673,6 +4676,7 @@ css/css-break/flexbox/single-line-row-flex-fragmentation-037.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-038.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-039.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-040.html
+css/css-break/flexbox/single-line-row-flex-fragmentation-041.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-043.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-047.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-048.html
@@ -4728,6 +4732,10 @@ css/css-break/grid/grid-item-fragmentation-016.html
 css/css-break/grid/grid-item-fragmentation-017.html
 css/css-break/grid/grid-item-fragmentation-018.html
 css/css-break/grid/grid-item-fragmentation-019.html
+css/css-break/grid/grid-item-fragmentation-021.html
+css/css-break/grid/grid-item-fragmentation-022.html
+css/css-break/grid/grid-item-fragmentation-023.html
+css/css-break/grid/grid-item-fragmentation-025.html
 css/css-break/grid/grid-item-fragmentation-026.html
 css/css-break/grid/grid-item-fragmentation-027.tentative.html
 css/css-break/grid/grid-item-fragmentation-028.html
@@ -4740,6 +4748,7 @@ css/css-break/grid/grid-item-fragmentation-034.html
 css/css-break/grid/grid-item-fragmentation-037.html
 css/css-break/grid/grid-item-fragmentation-038.html
 css/css-break/grid/grid-item-fragmentation-039.html
+css/css-break/grid/grid-item-fragmentation-040.html
 css/css-break/grid/grid-item-fragmentation-041.html
 css/css-break/grid/grid-item-fragmentation-042.html
 css/css-break/grid/grid-item-fragmentation-043.html
@@ -4796,6 +4805,8 @@ css/css-break/grid/monolithic-overflow-001.tentative.html
 css/css-break/grid/monolithic-overflow-002.tentative.html
 css/css-break/grid/monolithic-overflow-003.tentative.html
 css/css-break/grid/monolithic-overflow-004.tentative.html
+css/css-break/grid/monolithic-overflow-005.html
+css/css-break/grid/monolithic-overflow-006.html
 css/css-break/grid/monolithic-overflow-007.html
 css/css-break/grid/monolithic-overflow-008.html
 css/css-break/grid/monolithic-overflow-009.html
@@ -5001,6 +5012,7 @@ css/css-break/table/table-border-008.html
 css/css-break/table/table-caption-with-block.html
 css/css-break/table/table-cell-border-001.html
 css/css-break/table/table-cell-border-002.html
+css/css-break/table/table-cell-expansion-001.html
 css/css-break/table/table-cell-expansion-003.html
 css/css-break/table/table-cell-expansion-004.html
 css/css-break/table/table-cell-expansion-005.html
@@ -7606,6 +7618,7 @@ css/css-multicol/multicol-span-all-children-height-002.html
 css/css-multicol/multicol-span-all-children-height-004a.html
 css/css-multicol/multicol-span-all-children-height-005.html
 css/css-multicol/multicol-span-all-children-height-006.html
+css/css-multicol/multicol-span-all-children-height-007.html
 css/css-multicol/multicol-span-all-children-height-008.html
 css/css-multicol/multicol-span-all-children-height-009.html
 css/css-multicol/multicol-span-all-children-height-010.html
@@ -7616,6 +7629,8 @@ css/css-multicol/multicol-span-all-list-item-001.html
 css/css-multicol/multicol-span-all-list-item-002.html
 css/css-multicol/multicol-span-all-margin-003.html
 css/css-multicol/multicol-span-all-rule-001.html
+css/css-multicol/multicol-span-float-002.html
+css/css-multicol/multicol-span-float-003.html
 css/css-multicol/multicol-width-001.xht
 css/css-multicol/multicol-width-004.html
 css/css-multicol/multicol-width-ch-001.html
