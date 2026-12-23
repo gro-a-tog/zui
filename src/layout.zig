@@ -3673,9 +3673,9 @@ fn Pass(
                         try pass.blockArrange(axis, n, start, inner);
                     } else if (flexible and columns.isFlexbox(n)) {
                         if (layout.direction == axis.direction()) {
-                            try pass.flexMain(axis, n, start, inner);
+                            try pass.whole.flexMain(axis, n, start, inner);
                         } else {
-                            try pass.flexCross(axis, n, start, inner);
+                            try pass.whole.flexCross(axis, n, start, inner);
                         }
                     } else if (layout.direction == axis.direction()) {
                         // Inlined, the loops keep the columns in registers.
@@ -3886,7 +3886,7 @@ fn Pass(
         /// and their alignment along the direction (9.5). In a container
         /// that wraps, each child's line goes into its position across
         /// until the pass across reads it.
-        fn flexMain(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
+        fn flexMain(noalias pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(n);
             const basis = pass.marginBasis(axis, n, inner);
@@ -3938,12 +3938,15 @@ fn Pass(
                     if (is_multi and count > 0 and added > inner + 1e-3) break;
                     used = added;
                     count += 1;
-                    after = probe;
-                    if (is_multi) (comptime axis.other()).position(&columns.rect[c]).* = index;
+                    if (is_multi) {
+                        after = probe;
+                        (comptime axis.other()).position(&columns.rect[c]).* = index;
+                    }
                 }
                 if (count == 0) break;
                 if (has_maxima) pass.whole.resolveCapped(axis, line, count, gap, inner, basis) else pass.resolve(axis, false, line, count, gap, inner, basis);
                 pass.place(axis, n, line, count, start, inner, basis);
+                if (!is_multi) break;
                 line = after;
             }
             if (is_multi and axis == .vertical) try pass.alignColumns(n);
@@ -5071,6 +5074,7 @@ fn Pass(
 
             // Steps 2 and 3: freeze what does not flex this way.
             var initial = space;
+            var is_flexible = false;
             items = first;
             for (0..count) |_| {
                 const c = items.next().?;
@@ -5084,9 +5088,11 @@ fn Pass(
                     initial -= target;
                 } else {
                     initial -= base;
+                    is_flexible = true;
                 }
                 initial -= pass.margins(axis, c, basis);
             }
+            if (!is_flexible) return;
 
             // Step 4: share the free space until nothing is flexible.
             while (true) {
