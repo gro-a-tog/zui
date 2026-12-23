@@ -516,3 +516,23 @@ test "a line breaks around a float as it breaks with the float left out (css-tex
     defer word.deinit();
     try expectLines(&word, &.{ "aaa" ++ float, "bb" });
 }
+
+test "a paragraph that a clamp leaves no line has a first line that changes its font (css-overflow-4 §5)" {
+    const Clamped = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
+            defer ui.close(outer);
+            inline for (.{ "p", "last" }) |class| {
+                const p = ui.openParagraph(.{ .classes = comptime &.{.fromName(class)}, .display = .block }, .{});
+                defer ui.closeParagraph(p);
+                ui.write("aa", .{});
+            }
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Clamped, .{}, .{ .sheet = ".outer { line-clamp: 1; font-size: 16px } .last::first-line { font-size: 32px }" });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(16, rectOf(&window, 1).h);
+}

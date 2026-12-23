@@ -844,7 +844,8 @@ pub const Lines = struct {
         } else {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
-        if (lines.first_boxes.items.len != 0) lines.fitFirst(content.boxes);
+        // A line clamp can leave a paragraph no line.
+        if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) {
