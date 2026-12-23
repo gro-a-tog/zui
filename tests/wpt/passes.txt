@@ -2463,6 +2463,7 @@ css/CSS2/normal-flow/negative-margin-001.html
 css/CSS2/normal-flow/negative-margin-shrinking-container-size-001.html
 css/CSS2/normal-flow/negative-margin-shrinking-container-size-002.html
 css/CSS2/normal-flow/root-box-001.xht
+css/CSS2/normal-flow/table-in-inline-001.xht
 css/CSS2/normal-flow/width-001.xht
 css/CSS2/normal-flow/width-002.xht
 css/CSS2/normal-flow/width-004.xht
@@ -4146,6 +4147,7 @@ css/CSS2/visuren/remove-from-split-inline-6-ref.html
 css/CSS2/visuren/right-offset-position-fixed-001.xht
 css/CSS2/visuren/split-inner-inline-1.html
 css/CSS2/visuren/split-inner-inline-2.html
+css/CSS2/visuren/table-pseudo-in-part3-1.html
 css/CSS2/visuren/top-114.xht
 css/CSS2/visuren/top-115.xht
 css/CSS2/visuren/whitespace-present-1a.html
