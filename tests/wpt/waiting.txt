@@ -104,10 +104,6 @@ css/css-grid/alignment/grid-baseline-align-cycles-001.html
 # Waits for a paragraph to break its lines at the width its box had before layout rounded it to whole pixels: the test's inline block is 115.2px wide and zui breaks its lines at 115px. Every text leaf is measured at the rounded width, so this is no change of an inline block's alone. (PPP)
 css/css-inline/firefox-bug-2073465.html
 
-# Wait for a paragraph that is a table cell to be laid out as a cell, which `src/layout/table.zig` does not do (`table-paragraph-cell.patch` beside this file does, and gains 53 tests and loses 6), and for a table's columns to keep the fraction of a pixel that their text has. (PPP)
-css/CSS2/box-display/display-007.xht
-css/CSS2/bidi-text/unicode-bidi-applies-to-014.xht
-
 # Waits for `filter` to make its element the containing block of the boxes out of flow inside it (filter-effects-1 §5). The test passed while its reference, a relative inline box as the containing block, was placed as wrongly as it was. (PPP)
 css/filter-effects/filtered-inline-is-container-with-block-content.html
 
