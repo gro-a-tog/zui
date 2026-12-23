@@ -45,7 +45,7 @@ css/selectors/is-default-ns-001.html
 
 # The owner parked the one below on 2026-12-11, when a text began to keep the fraction of a pixel its corner stands at, as WebKitGTK does.
 
-# Waits for nothing zui lacks: its box has `overflow: hidden` and its left edge at 17.6 pixels, so the clip goes to pixel 18, and the `A` that starts a line stands at 17.6 and draws a little ink in column 17, which the clip cuts. The reference does not clip, and the two differ by 2 pixels. WebKitGTK cuts the same ink: its pictures of `.audit/probes/text-pixels/clip`, one text in a box at 17.6 pixels with `overflow: hidden` and without, differ by 3 pixels in column 17. Passing it would mean drawing a text in a clipping box from a whole device pixel, which WebKitGTK does not do.
+# Waits for nothing zui lacks: its box has `overflow: hidden` and its left edge at 17.6 pixels, so the clip goes to pixel 18, and the `A` that starts a line stands at 17.6 and draws a little ink in column 17, which the clip cuts. The reference does not clip, and the two differ by 2 pixels. WebKitGTK cuts the same ink: its pictures of one text in a box at 17.6 pixels with `overflow: hidden` and without, differ by 3 pixels in column 17. Passing it would mean drawing a text in a clipping box from a whole device pixel, which WebKitGTK does not do.
 css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 
 # The owner parked the 52 below on 2026-12-11, when an inline block, a float, a box out of flow in a paragraph and an inline grid became boxes of their own and each forced break began to end a line. Each passed only while one of those was not so. Lane inline-layout was sent back for them first and won back 21 others. The letters are WebKitGTK, Chrome and Firefox on wpt.fyi, P for a pass and F for a failure.
@@ -135,7 +135,7 @@ css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002b.html
 css/css-text/line-breaking/line-breaking-atomic-016.html
 css/css-text/line-breaking/line-breaking-atomic-017.html
 
-# The owner parked nine tests on 2026-12-15, when lane unicode-range began to load fonts in WOFF and WOFF2: until then no rule loaded these tests' WOFF fonts, so each drew its test and its reference alike in a fallback font, which hid the fault. Those below still wait, and `.audit/probes/unicode-range/README.md` has each in more detail. Lane font-language made `font-language-override-01` pass, and `system-ui-ja` and `system-ui-zh` once it read `lang`.
+# The owner parked nine tests on 2026-12-15, when lane unicode-range began to load fonts in WOFF and WOFF2: until then no rule loaded these tests' WOFF fonts, so each drew its test and its reference alike in a fallback font, which hid the fault. Those below still wait. Lane font-language made `font-language-override-01` pass, and `system-ui-ja` and `system-ui-zh` once it read `lang`.
 
 # Waits for shaping across the boundary of an inline box: three Mongolian letters in three spans must join.
 css/css-text/shaping/shaping-024.html
@@ -147,7 +147,7 @@ css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 css/css-text/line-break/line-break-normal-017b.xht
 css/css-text/line-break/line-break-strict-017b.xht
 
-# Waits for inline blocks in a container of `white-space: pre` to stay on one line, where zui wraps them, as `.audit/probes/unicode-range/inline-blocks-pre.html` shows with a system font. The heights, which the test is about, are right.
+# Waits for inline blocks in a container of `white-space: pre` to stay on one line, where zui wraps them. The heights, which the test is about, are right.
 css/CSS2/visudet/content-height-004.html
 
 # Waits for someone to look: the test page draws as it says, the left box taller, and the reference page draws both boxes alike with Gentium Plus loaded.
@@ -155,3 +155,42 @@ css/css-overflow/line-clamp/block-ellipsis-010.html
 
 # Waits for an element whose transform is inside a transformed element to draw through both: zui draws this table, inside a transformed div, with no transform at all. The owner parked it on 2026-12-16, when the paint of a paragraph in a view with a plane landed: until then the table's text sat a pixel below its line, which made the picture differ from the untransformed table of the mismatch reference, and that alone passed the test.
 css/css-transforms/transform-table-003.html
+
+# Waits for a block to break over columns (css-break-3): the static position is that of one column.
+css/css-position/multicol/static-position/vlr-ltr-ltr-in-multicol.html
+css/css-position/multicol/static-position/vlr-ltr-rtl-in-multicol.tentative.html
+css/css-position/multicol/static-position/vrl-ltr-ltr-in-multicol.html
+css/css-position/multicol/static-position/vrl-ltr-rtl-in-multicol.tentative.html
+
+# Waits for a grid with `direction: rtl` to start its columns at the right (css-grid-2).
+css/css-grid/grid-items/grid-item-margins-and-writing-modes-001.html
+css/css-grid/grid-items/grid-item-paddings-and-writing-modes-001.html
+css/css-grid/grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-002.html
+css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-001.html
+css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-002.html
+
+# Waits for a grid whose size is contained to take the size of `contain-intrinsic-size` and not of its gap (css-sizing-4).
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-column-002.html
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-row-002.html
+
+# Waits for a stretched flex item to give its children a definite height for `max-height: 100%` (css-flexbox-1 §9.8).
+css/css-flexbox/flexbox-definite-sizes-003.html
+
+# Waits for `clip-path: border-box` and `corner-shape` (css-masking-1, css-borders-4).
+css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
+
+# Waits for the marker of a transformed list item to stand where that of any other does.
+css/css-transforms/transform-transformable-list-item.html
+
+# Waits for a blur to read what a box holds past the edge of the window (filter-effects-1).
+css/filter-effects/filter-outsets-clipped-by-document-edge.html
+
+# Contradicts css-lists-3 §4.4: it wants the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
+css/css-lists/li-value-reversed-007a.html
+
+# Waits for the cells of a table that hold only text to stand in a row and not below each other.
+css/css-tables/col-definite-size-001.html
+css/css-tables/col-definite-min-size-001.html
+css/css-tables/col-definite-max-size-001.html
+css/css-values/calc-width-table-auto-1.html
+css/css-values/calc-width-table-fixed-1.html

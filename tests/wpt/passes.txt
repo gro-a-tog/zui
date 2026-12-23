@@ -4673,7 +4673,6 @@ css/css-borders/borders-on-sub-unit-sized-elements.html
 css/css-borders/corner-shape/corner-shape-backdrop-filter-overflow.html
 css/css-borders/corner-shape/corner-shape-backdrop-filter.html
 css/css-borders/corner-shape/corner-shape-border-side-colors.html
-css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
 css/css-borders/corner-shape/corner-shape-inset-shadow.html
 css/css-borders/corner-shape/corner-shape-noop-keyframe.html
 css/css-borders/corner-shape/corner-shape-opposite-scale-elliptical.html
@@ -5936,7 +5935,6 @@ css/css-flexbox/flexbox-column-row-gap-001.html
 css/css-flexbox/flexbox-column-row-gap-003.html
 css/css-flexbox/flexbox-definite-sizes-001.html
 css/css-flexbox/flexbox-definite-sizes-002.html
-css/css-flexbox/flexbox-definite-sizes-003.html
 css/css-flexbox/flexbox-definite-sizes-004.html
 css/css-flexbox/flexbox-definite-sizes-005.html
 css/css-flexbox/flexbox-definite-sizes-006.html
@@ -6726,12 +6724,10 @@ css/css-grid/grid-items/grid-item-containing-block-001.html
 css/css-grid/grid-items/grid-item-containing-block-002.html
 css/css-grid/grid-items/grid-item-containing-block-003.html
 css/css-grid/grid-items/grid-item-containing-block-004.html
-css/css-grid/grid-items/grid-item-margins-and-writing-modes-001.html
 css/css-grid/grid-items/grid-item-min-height-overrides-fixed-height-001.html
 css/css-grid/grid-items/grid-item-min-size-auto-overflow-002.html
 css/css-grid/grid-items/grid-item-min-width-overrides-fixed-width-001.html
 css/css-grid/grid-items/grid-item-overflow-auto-max-height-percentage.html
-css/css-grid/grid-items/grid-item-paddings-and-writing-modes-001.html
 css/css-grid/grid-items/grid-item-percentage-margins-intrinsic-tracks-001.html
 css/css-grid/grid-items/grid-item-percentage-margins-intrinsic-tracks-002.html
 css/css-grid/grid-items/grid-item-percentage-padding-auto-row-001.html
@@ -6807,7 +6803,6 @@ css/css-grid/grid-lanes/abspos/column-grid-lanes-out-of-flow-004.html
 css/css-grid/grid-lanes/abspos/row-grid-lanes-intrinsic-sizing-oof.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
 css/css-grid/grid-lanes/alignment/column-fill-reverse-align-content-003.tentative.html
-css/css-grid/grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-002.html
 css/css-grid/grid-lanes/alignment/column-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-overflow-alignment-001.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-content-001.tentative.html
@@ -6817,8 +6812,6 @@ css/css-grid/grid-lanes/alignment/grid-lanes-content-distribution-001.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-align-properties.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
 css/css-grid/grid-lanes/alignment/row-fill-reverse-justify-content-003.tentative.html
-css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-001.html
-css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-002.html
 css/css-grid/grid-lanes/alignment/row-justify-items-016.tentative.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-content-001.tentative.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-items-001.tentative.html
@@ -6827,8 +6820,6 @@ css/css-grid/grid-lanes/column-empty-grid-lanes-container-002.html
 css/css-grid/grid-lanes/column-empty-grid-lanes-container-content-editable-001.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-012.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-015.html
-css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-column-002.html
-css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-row-002.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-row-005.html
 css/css-grid/grid-lanes/intrinsic-sizing/row-intrinsic-inline-container-size.html
 css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-003.html
@@ -7286,7 +7277,6 @@ css/css-lists/li-value-reversed-006b.html
 css/css-lists/li-value-reversed-006c.html
 css/css-lists/li-value-reversed-006d.html
 css/css-lists/li-value-reversed-006e.html
-css/css-lists/li-value-reversed-007a.html
 css/css-lists/li-value-reversed-008a.html
 css/css-lists/li-value-reversed-008b.html
 css/css-lists/li-value-reversed-010.html
@@ -7722,10 +7712,6 @@ css/css-overflow/text-overflow-ellipsis-indent-001.html
 css/css-overflow/text-overflow-ellipsis-multiline-001.html
 css/css-overflow/text-overflow.html
 css/css-painting/outline-huge-offset-not-clipped.html
-css/css-position/multicol/static-position/vlr-ltr-ltr-in-multicol.html
-css/css-position/multicol/static-position/vlr-ltr-rtl-in-multicol.tentative.html
-css/css-position/multicol/static-position/vrl-ltr-ltr-in-multicol.html
-css/css-position/multicol/static-position/vrl-ltr-rtl-in-multicol.tentative.html
 css/css-position/nested-inline-abspos-child-with-siblings.html
 css/css-position/nested-inline-abspos-child.html
 css/css-position/overlay/backdrop-outside-top-layer.html
@@ -8160,9 +8146,6 @@ css/css-tables/border-conflict-resolution.html
 css/css-tables/calc-percent-plus-0px-auto.html
 css/css-tables/calc-percent-plus-0px-fixed.html
 css/css-tables/caption-relative-positioning.html
-css/css-tables/col-definite-max-size-001.html
-css/css-tables/col-definite-min-size-001.html
-css/css-tables/col-definite-size-001.html
 css/css-tables/collapsed-border-background-inset-spanning-and-missing-cells.html
 css/css-tables/collapsed-border-background-inset.html
 css/css-tables/collapsed-border-large-rowgroup-001.html
@@ -9562,7 +9545,6 @@ css/css-transforms/transform-table-010.html
 css/css-transforms/transform-table-011.html
 css/css-transforms/transform-transformable-inline-block.html
 css/css-transforms/transform-transformable-inline-table.html
-css/css-transforms/transform-transformable-list-item.html
 css/css-transforms/transform-transformable-table-caption.html
 css/css-transforms/transform-transformable-table-cell.html
 css/css-transforms/transform-transformable-table-footer-group.html
@@ -9728,8 +9710,6 @@ css/css-values/calc-size/calc-size-no-body-height-quirk-001.html
 css/css-values/calc-text-indent-1.html
 css/css-values/calc-transform-origin-1.html
 css/css-values/calc-width-block-1.html
-css/css-values/calc-width-table-auto-1.html
-css/css-values/calc-width-table-fixed-1.html
 css/css-values/cap-unit-001.html
 css/css-values/ch-unit-008.html
 css/css-values/ch-unit-016.html
@@ -10174,7 +10154,6 @@ css/filter-effects/filter-in-3d-transformed-ancestor-child-near-eye-plane.html
 css/filter-effects/filter-in-3d-transformed-ancestor.html
 css/filter-effects/filter-invert-001-test.html
 css/filter-effects/filter-invert-002-test.html
-css/filter-effects/filter-outsets-clipped-by-document-edge.html
 css/filter-effects/filter-outsets-do-not-escape-ancestor-clip.html
 css/filter-effects/filter-saturate-001-test.html
 css/filter-effects/filter-unbounded-child-in-layer-plane.html

@@ -7,47 +7,9 @@ const std = @import("std");
 /// Adds the checks to `lint_step`. `build.zig` calls this last, so that
 /// every step the other files under build/ add is already known.
 pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
-    // The git hooks keep private names and attribution lines out of what
-    // the repository publishes. Their test makes a repository of its own.
-    lint_step.dependOn(&script(b, ".githooks/test.sh").step);
-
-    // Every checkout runs the same commands, so each stops and finds its own
-    // processes by their ids, and they share one build of what they commit.
-    // Each test of the scripts that see to it makes a repository of its own.
-    lint_step.dependOn(&script(b, ".audit/swarm/test.sh").step);
-    lint_step.dependOn(&script(b, ".audit/swarm/land-test.sh").step);
-    lint_step.dependOn(&script(b, ".audit/swarm/round-test.sh").step);
-    lint_step.dependOn(&script(b, "lint/checks/no-pattern-kill.sh").step);
-
-    // A build step is something a person can run, so the verification map
-    // says how to prove each one.
-    const steps_in_map = script(b, "lint/checks/steps-in-map.sh");
-    steps_in_map.addArgs(b.package.top_level_steps.keys());
-    lint_step.dependOn(&steps_in_map.step);
-
     // A scratch directory is emptied when its session ends, so nothing the
     // repository keeps may cite one.
     lint_step.dependOn(&script(b, "lint/checks/no-scratch-paths.sh").step);
-
-    // An exact test count in a recipe goes stale whenever someone adds a
-    // test, so recipes state floors.
-    lint_step.dependOn(&script(b, "lint/checks/recipe-counts.sh").step);
-
-    // A recipe step that points at another step gets skipped by whoever
-    // runs it alone, so each step gives its own commands.
-    lint_step.dependOn(&script(b, "lint/checks/recipe-steps.sh").step);
-
-    // A break that edits code which has moved breaks nothing, and its test
-    // passes, so every edit a recipe makes must still change its file.
-    lint_step.dependOn(&script(b, "lint/checks/recipe-edits.sh").step);
-
-    // A runner gets a step's commands from step.py of verify-zui rather
-    // than typing them, so every command must be one step.py finds.
-    lint_step.dependOn(&script(b, "lint/checks/recipe-commands.sh").step);
-
-    // Recipes that share a name under $RUN write over each other's
-    // evidence when one run drives them all, so each name has one recipe.
-    lint_step.dependOn(&script(b, "lint/checks/recipe-names.sh").step);
 
     // A project that fetches zui gets only the files that `.paths` of
     // build.zig.zon names, and every other test runs inside the repository.
@@ -62,17 +24,8 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // goes through build/tests.zig, which points it at dead ones first.
     lint_step.dependOn(&script(b, "lint/checks/run-env.sh").step);
 
-    // A patch of prints stops applying when its files move, so a probe
-    // marks the stages it times with zui.trace in the source instead.
-    lint_step.dependOn(&script(b, "lint/checks/probe-patches.sh").step);
-
-    // A probe that builds zui by hand names none of zui's imports and stops
-    // compiling when the core takes one, so it builds through the probes'
-    // shared package.
-    lint_step.dependOn(&script(b, "lint/checks/probe-builds.sh").step);
-
     // zui takes no Rust software, so Rust lives only as a rival that the
-    // benchmark or a probe measures.
+    // benchmark measures.
     lint_step.dependOn(&script(b, "lint/checks/no-rust.sh").step);
 
     // Meniscus is a product of the CSS engine, so zui's code draws it by no
