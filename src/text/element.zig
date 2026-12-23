@@ -1156,20 +1156,21 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     sinkValue(sink, scale);
     sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     for (declared.node + 1..ends[declared.node]) |n| {
-        const head: [3]u32 = .{ @backingInt(kinds[n]), ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
-        sinkValue(sink, head);
+        const kind = @backingInt(kinds[n]);
+        const place: [2]u32 = .{ ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
+        // A text, which most elements are, is one value of at most 32 bytes,
+        // the longest that `std.mem.eql` compares in line.
+        if (kinds[n] != .text) sinkValue(sink, place ++ [_]u32{kind});
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                const look: [6]u32 = .{
+                sinkValue(sink, place ++ [_]u32{
+                    @bitCast([_]u8{ kind, @backingInt(run.font.weight), @intFromBool(run.font.italic), 0 }),
                     @backingInt(run.font.family),
-                    @backingInt(run.font.weight),
-                    @intFromBool(run.font.italic),
                     @bitCast(run.size),
                     @bitCast(run.line_height),
                     run.len,
-                };
-                sinkValue(sink, look);
+                });
                 sink.update(tape.textBytes(run));
             },
             .box => {
