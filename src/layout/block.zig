@@ -1,8 +1,8 @@
 //! Block flow by CSS 2.2: widths and horizontal margins by §10.3.3 and
 //! §10.4, boxes stacked by §9.4.1, and vertical margins collapsed by §8.3.1,
-//! but past a `min-height` and through a zero `height` as WebKitGTK 2.54
-//! collapses them. Both height passes walk a container with a `Stack`, so a
-//! child's place and its parent's height agree.
+//! but past a `min-height` as WebKitGTK 2.54 collapses them. Both height
+//! passes walk a container with a `Stack`, so a child's place and its
+//! parent's height agree.
 
 const std = @import("std");
 const assert = std.safety.assert;
@@ -55,7 +55,7 @@ pub const Margins = struct {
     bottom: Strut = .empty,
     /// Its top and bottom margins adjoin, as those of an empty box do, so
     /// that the margins before it collapse through it with those after it.
-    /// Then `top` and `bottom` hold the same margins.
+    /// Its top border edge still counts `top` alone.
     is_through: bool = false,
 
     /// The margins of a box whose children's margins stay inside it: its
@@ -349,16 +349,14 @@ test "min-width and max-width bound the width, and the equation is solved again 
 
 test "margins collapse between siblings and through an empty box (CSS 2.2 8.3.1)" {
     // A child 10 high with a bottom margin of 30, an empty child with
-    // margins of -10 and 5, and a child with a top margin of -25: the
-    // margins between the first and the last collapse into 30 - 25.
+    // margins of -10 and 40, and a child with a top margin of -25: the
+    // margins between the first and the last collapse into 40 - 25.
     var stack: Stack = .init(false, .empty);
     try testing.expectEqual(0, stack.place(.own(0, 30), 10));
-    const empty: Margins = .{ .top = .of(-10), .bottom = .of(5), .is_through = true };
-    var both = empty.top;
-    both.join(empty.bottom);
-    try testing.expectEqual(10 + 20, stack.place(.{ .top = both, .bottom = both, .is_through = true }, 0));
-    try testing.expectEqual(15, stack.place(.own(-25, 0), 10));
-    try testing.expectEqual(Stack.Finished{ .content = 25, .margins = .{} }, stack.finish(false, .empty, false));
+    // The top edge of the empty child counts no margin below it.
+    try testing.expectEqual(10 + 20, stack.place(.{ .top = .of(-10), .bottom = .of(40), .is_through = true }, 0));
+    try testing.expectEqual(25, stack.place(.own(-25, 0), 10));
+    try testing.expectEqual(Stack.Finished{ .content = 35, .margins = .{} }, stack.finish(false, .empty, false));
 }
 
 test "a first child's top margin and a last child's bottom margin collapse with their parent's (CSS 2.2 8.3.1)" {

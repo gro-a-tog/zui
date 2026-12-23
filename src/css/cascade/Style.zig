@@ -2467,7 +2467,7 @@ pub fn nextRecords(
         .float = s.float,
         .clear = s.clear,
         .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
-        .is_clipping = s.overflow_x != .visible or s.overflow_y != .visible,
+        .is_scroll_container = s.overflow_x.isScrolling() or s.overflow_y.isScrolling(),
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,

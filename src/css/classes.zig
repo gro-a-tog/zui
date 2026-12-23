@@ -418,7 +418,18 @@ pub const AutoFlow = struct {
 
 /// What `overflow-x` or `overflow-y` does along its axis (css-overflow-3
 /// §overflow-control).
-pub const Overflow = enum(u3) { visible, hidden, clip, scroll, auto };
+pub const Overflow = enum(u3) {
+    visible,
+    clip,
+    hidden,
+    scroll,
+    auto,
+
+    /// Whether it makes its box a scroll container (css-overflow-3 §3.1).
+    pub fn isScrolling(overflow: Overflow) bool {
+        return @backingInt(overflow) > @backingInt(Overflow.clip);
+    }
+};
 
 /// The longhands of the properties whose fields of `style.Box` depend on
 /// each other, as a rule declares them, null where it declares none. A
@@ -951,7 +962,7 @@ pub fn gapsOf(direction: style.Direction, row_gap: style.Distance, column_gap: s
 /// `clip` there `hidden`, as css-overflow-3 computes them. zui clips both
 /// axes or none, so `clip` beside `visible` clips both.
 pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.Scroll } {
-    const scrolls = isScrollContainer(x) or isScrollContainer(y);
+    const scrolls = x.isScrolling() or y.isScrolling();
     const used_x = if (scrolls) computedOverflow(x) else x;
     const used_y = if (scrolls) computedOverflow(y) else y;
     const horizontal = used_x == .scroll or used_x == .auto;
@@ -964,12 +975,8 @@ pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.S
 /// gutter at its inline edges when `scrollbar-gutter` asks for one: when its
 /// vertical overflow, once used, is `hidden`, `scroll` or `auto` (§3.1).
 pub fn hasGutter(x: Overflow, y: Overflow) bool {
-    const used_y = if (isScrollContainer(x) or isScrollContainer(y)) computedOverflow(y) else y;
-    return isScrollContainer(used_y);
-}
-
-fn isScrollContainer(overflow: Overflow) bool {
-    return overflow == .hidden or overflow == .scroll or overflow == .auto;
+    const used_y = if (x.isScrolling() or y.isScrolling()) computedOverflow(y) else y;
+    return used_y.isScrolling();
 }
 
 fn computedOverflow(overflow: Overflow) Overflow {

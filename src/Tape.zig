@@ -277,10 +277,11 @@ pub const RareLayout = struct {
     /// Whether its padding has a share of its containing block's width in
     /// its lengths, which layout asks of every record.
     has_padding_share: bool = false,
-    /// Whether it clips its children, which makes it a scroll container to
-    /// flexbox's automatic minimum (css-flexbox-1 §4.5). zui's `clip` stands for
-    /// `hidden` and `clip` alike, and takes the first.
-    is_clipping: bool = false,
+    /// Whether it is a scroll container (css-overflow-3 §3.1), which starts a
+    /// formatting context of its own and has no automatic minimum
+    /// (css-flexbox-1 §4.5). A body's `clip` stands for `hidden`, so a box
+    /// that sets it is one.
+    is_scroll_container: bool = false,
     /// Written by layout: what the shares of its padding added to the padding in
     /// its `Layout`, which layout and the cascade take away to read what the body
     /// declared. It lives in the record since a copy of a tape shares its
@@ -315,6 +316,13 @@ pub const RareLayout = struct {
         size,
     };
 
+    /// Whether the children of a block container with this record, which
+    /// scrolls as `scroll` says, lay out in the block formatting context
+    /// around it and not in one of their own (CSS 2.2 §9.4.1).
+    pub inline fn isInContext(record: *const RareLayout, scroll: style.Scroll) bool {
+        return record.display.isPlainBlock() and scroll == .none and !record.is_scroll_container;
+    }
+
     /// What `box` declares for the element at `node`, past its lengths,
     /// which `Tape.appendRareLayout` keeps. Inline, so that `Ui.open` hands
     /// over these fields alone and the box can stay in registers.
@@ -339,7 +347,7 @@ pub const RareLayout = struct {
             .float = box.float,
             .clear = box.clear,
             .has_padding_share = if (box.lengths) |lengths| lengths.hasPaddingShare() else false,
-            .is_clipping = box.clip,
+            .is_scroll_container = box.clip,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,
             .table_layout = box.table_layout,

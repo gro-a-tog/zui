@@ -1337,7 +1337,7 @@ fn passBlocks(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32, 
         const rect = nodes.items(.rect)[c];
         const own = &nodes.items(.layout)[c];
         const offsets = lengthsOf(tape, &flexbox).margin;
-        const is_open = flexbox.display.isPlainBlock() and own.scroll == .none and own.height != .fixed and own.height != .percent;
+        const is_open = flexbox.isInContext(own.scroll) and own.height != .fixed and own.height != .percent;
         const inner: Passed = if (is_open and own.padding.bottom == 0) passBlocks(scratch, tape, c + 1, ends[c], inside(rect, own.padding).w) else .{};
         var margins: Strut = .of(resolveLength(flexbox.margin.bottom, offsets.bottom, width) orelse 0);
         margins.join(inner.margins);
@@ -1382,8 +1382,8 @@ fn flowPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32,
     if (passed.bottom) |bottom| return bottom + passed.margins.collapsed();
     const own = &tape.nodes.items(.layout)[parent];
     const flexbox = rareLayoutOf(tape, parent);
-    const is_joined = parent != 0 and own.padding.top == 0 and own.scroll == .none and flexbox.float == .none and
-        flexbox.display.isPlainBlock() and !scratch.positionOf(parent).isOutOfFlow() and isBlockContainer(tape, boxParent(tape, parent));
+    const is_joined = parent != 0 and own.padding.top == 0 and flexbox.float == .none and
+        flexbox.isInContext(own.scroll) and !scratch.positionOf(parent).isOutOfFlow() and isBlockContainer(tape, boxParent(tape, parent));
     return content.y + if (is_joined) 0 else passed.margins.collapsed();
 }
 

@@ -1839,7 +1839,7 @@ pub const Box = struct {
     /// Three more terms keep a record for what it holds under another name
     /// or not at all. Baselines are part of flexbox, though `align_cross`
     /// is in every layout. A clip takes away an item's automatic minimum,
-    /// as the record's `is_clipping` says. A size of content is laid out by
+    /// as the record's `is_scroll_container` says. A size of content is laid out by
     /// flexbox's code, though the record holds no size.
     pub inline fn hasRareLayout(box: Box) bool {
         // `Ui.open` runs this at compile time for a box known then, where each
