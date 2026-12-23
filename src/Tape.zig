@@ -274,6 +274,9 @@ pub const RareLayout = struct {
     contain: Contain = .none,
     float: style.Float = .none,
     clear: style.Clear = .none,
+    /// Whether its lines, its row and its columns run from right to left,
+    /// which a style sheet's `direction` says.
+    is_rtl: bool = false,
     /// What its lengths hold past their fields, as an index into the `lengths`
     /// of `LayoutScratch`, or `none`. In line they made every record 80 bytes
     /// larger, which every restyle copied and compared.

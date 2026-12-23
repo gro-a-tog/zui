@@ -2480,7 +2480,9 @@ pub fn nextRecords(
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
     const lengths = s.recordLengths(placement);
-    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node })) {
+    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node }) or
+        s.align_main.isRare() or s.align_cross.isRare())
+    {
         result.flexbox = flexbox;
         if (lengths) |found| result.lengths = try Records.copyOne(arena, found);
     }

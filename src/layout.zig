@@ -14,6 +14,7 @@ const trace = @import("trace.zig");
 const Ui = @import("Ui.zig");
 const block = @import("layout/block.zig");
 const css_float = @import("layout/float.zig");
+const css_alignment = @import("layout/alignment.zig");
 const css_grid = @import("layout/grid.zig");
 const css_grid_area = @import("layout/grid_area.zig");
 const css_position = @import("layout/position.zig");
@@ -718,15 +719,7 @@ const Columns = struct {
 
     /// How child `c` aligns across the direction of `n`.
     fn alignOf(columns: Columns, n: usize, c: usize) style.AlignCross {
-        return switch (columns.rareLayoutOf(c).align_self) {
-            .auto => columns.layout[n].align_cross,
-            .start => .start,
-            .center => .center,
-            .end => .end,
-            .stretch => .stretch,
-            .baseline => .baseline,
-            .last_baseline => .last_baseline,
-        };
+        return columns.rareLayoutOf(c).align_self.over(columns.layout[n].align_cross);
     }
 };
 
@@ -1097,32 +1090,61 @@ const LineCross = struct {
 const Spread = struct { offset: f32 = 0, between: f32 = 0 };
 
 /// What `align_main` makes of `free` space among `count` children, as CSS
-/// Box Alignment section 5 does with `justify-content`. Space that is
-/// missing goes at the end whatever the alignment.
-fn spreadMain(alignment: style.AlignMain, free: f32, count: u32) Spread {
-    if (free <= 0) return .{};
+/// Box Alignment section 5 does with `justify-content`. Null for one that
+/// takes the `Way` of the axis: space that is missing, and the alignments
+/// that a direction does not turn around.
+inline fn spreadMain(alignment: style.AlignMain, free: f32, count: u32) ?Spread {
+    if (free == 0) return .{};
+    if (free < 0) return if (alignment == .start) .{} else null;
     const n: f32 = @floatFromInt(count);
     return switch (alignment) {
         .start => .{},
-        .center => .{ .offset = free / 2 },
-        .end => .{ .offset = free },
+        .center, .center_unsafe => .{ .offset = free / 2 },
+        .end, .end_unsafe => .{ .offset = free },
         .space_between => if (count > 1) .{ .between = free / (n - 1) } else .{},
         .space_around => .{ .offset = free / n / 2, .between = free / n },
         .space_evenly => .{ .offset = free / (n + 1), .between = free / (n + 1) },
+        else => null,
     };
 }
 
 /// What `align_content` makes of `free` space among `count` lines, which
-/// stretch has already shared out.
-fn spreadLines(alignment: style.AlignContent, free: f32, count: u32) Spread {
-    return switch (alignment) {
+/// stretch has already shared out, on an axis that runs by `way`.
+fn spreadLines(alignment: style.AlignContent, free: f32, count: u32, way: css_alignment.Way) Spread {
+    const plain: ?Spread = switch (alignment) {
         .start, .stretch => .{},
-        .center => spreadMain(.center, free, count),
-        .end => spreadMain(.end, free, count),
+        .center, .center_unsafe => spreadMain(.center, free, count),
+        .end, .end_unsafe => spreadMain(.end, free, count),
         .space_between => spreadMain(.space_between, free, count),
         .space_around => spreadMain(.space_around, free, count),
         .space_evenly => spreadMain(.space_evenly, free, count),
+        else => null,
     };
+    return plain orelse .{ .offset = css_alignment.ofLines(alignment, way).offset(free) };
+}
+
+/// How the main axis of a container with the record `flexbox` runs, along
+/// `axis`.
+fn mainWay(axis: Axis, flexbox: *const Tape.RareLayout) css_alignment.Way {
+    return .{ .is_reversed = flexbox.reverse, .is_leftward = if (axis == .horizontal) flexbox.reverse != flexbox.is_rtl else null };
+}
+
+/// Whether the cross axis of a container with the record `flexbox`, along
+/// `axis`, runs to the left or up: `wrap-reverse` turns it around, and so
+/// does a right-to-left direction in a column (css-flexbox-1 §5).
+fn isCrossMirrored(axis: Axis, flexbox: *const Tape.RareLayout) bool {
+    return (flexbox.wrap == .wrap_reverse) != (axis == .horizontal and flexbox.is_rtl);
+}
+
+/// Where item `item` of a container with the record `flexbox` goes across it
+/// along `axis`, with `free` space beside it, for an alignment that reads
+/// the directions of both. Out of line, as few items take one.
+noinline fn crossOffset(axis: Axis, alignment: style.AlignCross, flexbox: *const Tape.RareLayout, item: *const Tape.RareLayout, free: f32) f32 {
+    const is_self_leftward = axis == .horizontal and item.is_rtl;
+    return css_alignment.ofCross(alignment, .{
+        .is_reversed = flexbox.wrap == .wrap_reverse,
+        .is_self_reversed = is_self_leftward != isCrossMirrored(axis, flexbox),
+    }).offset(free);
 }
 
 /// The passes over one tape, with the leaf callback and its context. With
@@ -2449,7 +2471,7 @@ fn Pass(
                     line.last_descent = @max(line.last_descent, descent);
                     return;
                 },
-                .start, .center, .end, .stretch => {},
+                else => {},
             };
             line.size = @max(line.size, outer);
         }
@@ -2488,11 +2510,13 @@ fn Pass(
                 offset += layout.padding.top + top;
                 if (layout.direction == .row) {
                     const inner = columns.rect[e].h - layout.padding.top - layout.padding.bottom;
-                    const free = @max(inner - columns.rect[first].h - top - columns.marginOn(flexbox, .bottom, null, 0), 0);
-                    offset += switch (columns.alignOf(e, first)) {
-                        .center => free / 2,
-                        .end, .last_baseline => free,
+                    const free = inner - columns.rect[first].h - top - columns.marginOn(flexbox, .bottom, null, 0);
+                    const alignment = columns.alignOf(e, first);
+                    offset += switch (alignment) {
                         .start, .stretch, .baseline => 0,
+                        .center => @max(free, 0) / 2,
+                        .end, .last_baseline => @max(free, 0),
+                        else => crossOffset(.vertical, alignment, &default_rare_layout, &default_rare_layout, free),
                     };
                 }
                 e = first;
@@ -2530,11 +2554,13 @@ fn Pass(
                 offset += layout.padding.bottom + bottom;
                 if (layout.direction == .row) {
                     const inner = columns.rect[e].h - layout.padding.top - layout.padding.bottom;
-                    const free = @max(inner - columns.rect[last].h - bottom - columns.marginOn(flexbox, .top, null, 0), 0);
-                    offset += switch (columns.alignOf(e, last)) {
-                        .center => free / 2,
-                        .start, .stretch, .baseline => free,
+                    const free = inner - columns.rect[last].h - bottom - columns.marginOn(flexbox, .top, null, 0);
+                    const alignment = columns.alignOf(e, last);
+                    offset += switch (alignment) {
+                        .start, .stretch, .baseline => @max(free, 0),
+                        .center => @max(free, 0) / 2,
                         .end, .last_baseline => 0,
+                        else => free - crossOffset(.vertical, alignment, &default_rare_layout, &default_rare_layout, free),
                     };
                 }
                 e = last;
@@ -2775,12 +2801,14 @@ fn Pass(
                     .grow => rect.w = atLeast(inner, 0),
                     .percent => |fraction| rect.w = @max(fraction * inner, 0),
                 }
-                const free = @max(inner - rect.w, 0);
+                const free = inner - rect.w;
                 rect.x = start + switch (alignment) {
                     .start, .stretch => 0,
-                    .center => free / 2,
-                    .end => free,
-                    .baseline, .last_baseline => unreachable,
+                    .center => @max(free, 0) / 2,
+                    .end => @max(free, 0),
+                    .center_unsafe => free / 2,
+                    .end_unsafe => free,
+                    else => unreachable,
                 };
             }
         }
@@ -2794,9 +2822,8 @@ fn Pass(
         /// text alone takes `min(max-content, max(min-content, room))` of
         /// css-sizing-3 §5.1, the room being what its siblings leave. A
         /// child of another size keeps it, as an item whose `flex-shrink`
-        /// is 0 does, and the children are placed again from the start, as
-        /// a row that runs past its box has no free space to align. Out of
-        /// line, as `arrangeAlong` finds few rows that run past their box.
+        /// is 0 does, and the children are placed again. Out of line, as
+        /// `arrangeAlong` finds few rows that run past their box.
         noinline fn shrinkRow(pass: Self, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             const gap = columns.layout[n].gap;
@@ -2804,6 +2831,8 @@ fn Pass(
             // until it is frozen at a width, which NaN marks, as `resolve`
             // keeps a flex item's.
             var frozen: f32 = 0;
+            // What stays past the box once no child can shrink further.
+            var overflow: f32 = 0;
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (c != n + 1) frozen += gap;
@@ -2828,6 +2857,7 @@ fn Pass(
                     if (!std.math.isNan(columns.rect[c].x)) shrinking += columns.rect[c].w;
                 }
                 const over = frozen + shrinking - inner;
+                overflow = @max(over, 0);
                 if (shrinking <= 0 or over <= 0) break;
                 var is_clamped = false;
                 c = n + 1;
@@ -2845,9 +2875,14 @@ fn Pass(
                     const rect = &columns.rect[c];
                     if (!std.math.isNan(rect.x)) rect.w -= over * rect.w / shrinking;
                 }
+                overflow = 0;
                 break;
             }
-            var cursor = start;
+            var cursor = start - switch (columns.layout[n].align_main) {
+                .center_unsafe => overflow / 2,
+                .end_unsafe => overflow,
+                else => 0,
+            };
             c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 columns.rect[c].x = cursor;
@@ -4073,7 +4108,8 @@ fn Pass(
         fn place(pass: Self, comptime axis: Axis, n: usize, first: Items, count: u32, start: f32, inner: f32, basis: ?f32) void {
             const columns = pass.columns;
             const layout = &columns.layout[n];
-            const is_reversed = columns.rareLayoutOf(n).reverse;
+            const own = columns.rareLayoutOf(n);
+            const is_reversed = own.reverse != (axis == .horizontal and own.is_rtl);
             const gap = pass.mainGap(n, inner);
             var used = gap * @as(f32, @floatFromInt(count - 1));
             var autos: u32 = 0;
@@ -4091,7 +4127,8 @@ fn Pass(
                 auto = free / @as(f32, @floatFromInt(autos));
                 free = 0;
             }
-            const spread = spreadMain(layout.align_main, free, count);
+            const spread = spreadMain(layout.align_main, free, count) orelse
+                Spread{ .offset = css_alignment.ofMain(layout.align_main, mainWay(axis, own)).offset(free) };
             const between = gap + spread.between;
             var cursor = start + spread.offset;
             items = first;
@@ -4127,7 +4164,7 @@ fn Pass(
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) pass.addToLine(axis, n, c, basis, inner, false, &line);
                 }
-                try pass.alignLine(axis, n, .init(columns, n), line, start, inner, .{ .start = start, .inner = inner }, basis, false);
+                try pass.alignLine(axis, n, .init(columns, n), line, start, inner, .{ .start = start, .inner = inner }, basis, axis == .horizontal and flexbox.is_rtl);
                 return;
             }
             if (axis == .horizontal) {
@@ -4146,7 +4183,7 @@ fn Pass(
         /// direction, and the children in each.
         fn alignLines(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32, basis: ?f32) Error!void {
             const flexbox = pass.columns.rareLayoutOf(n);
-            const mirror = flexbox.wrap == .wrap_reverse;
+            const mirror = isCrossMirrored(axis, flexbox);
             var lines: u32 = 0;
             var total: f32 = 0;
             var items: Items = .init(pass.columns, n);
@@ -4162,7 +4199,7 @@ fn Pass(
                 stretch = free / @as(f32, @floatFromInt(lines));
                 free = 0;
             }
-            const spread = spreadLines(flexbox.align_content, free, lines);
+            const spread = spreadLines(flexbox.align_content, free, lines, .{ .is_reversed = flexbox.wrap == .wrap_reverse });
             var cursor = start + spread.offset;
             items = .init(pass.columns, n);
             while (true) {
@@ -4180,9 +4217,8 @@ fn Pass(
         /// Sizes and places the `line.count` children of one line from
         /// `first` across the direction of `n`, in a line that starts at
         /// `line_start` and is `line_size` long: auto margins, then
-        /// `align_self` or the parent's `align_cross`. A `mirror` line, of a
-        /// container that wraps in reverse, is placed as if the axis ran the
-        /// other way.
+        /// `align_self` or the parent's `align_cross`. A `mirror` line, as
+        /// `isCrossMirrored` says, is placed as if the axis ran the other way.
         fn alignLine(pass: Self, comptime axis: Axis, n: usize, first: Items, line: LineCross, line_start: f32, line_size: f32, bounds: Bounds, basis: ?f32, mirror: bool) Error!void {
             const columns = pass.columns;
             var items = first;
@@ -4240,17 +4276,20 @@ fn Pass(
                     }
                 } else switch (alignment) {
                     .start, .stretch => {},
-                    .center => offset = @max(free, 0) / 2,
-                    .end => offset = @max(free, 0),
-                    .baseline => if (axis == .vertical) {
-                        offset = line.ascent - before - (if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c));
-                    },
+                    .center_unsafe => offset = free / 2,
+                    .end_unsafe => offset = free,
+                    .center => offset = if (free >= 0) free / 2 else crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
+                    .baseline => offset = if (axis == .vertical)
+                        line.ascent - before - (if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c))
+                    else
+                        crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
                     .last_baseline => if (axis == .vertical) {
                         const descent = if (mirror) size - pass.descentOf(c) else pass.descentOf(c);
                         offset = line_size - line.last_descent - before - size + descent;
                     } else {
-                        offset = @max(free, 0);
+                        offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free);
                     },
+                    else => offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
                 }
                 const at = line_start + before + offset;
                 axis.extent(rect).* = size;
@@ -5444,6 +5483,9 @@ fn prepareGrids(scratch: *Tape.LayoutScratch, grids: []Tape.Grid, columns: Colum
         record.last = @intCast(scratch.grid_items.items.len);
     }
     while (scratch.grid_layouts.items.len < layouts) try scratch.grid_layouts.append(gpa, .empty);
+    for (grids) |*record| {
+        if (record.role == .root) scratch.grid_layouts.items[record.layout].is_rtl = columns.rareLayoutOf(record.node).is_rtl;
+    }
 }
 
 /// Marks the children of grid `n` that are subgrids, and theirs, and
@@ -5464,10 +5506,12 @@ fn markSubgrids(columns: Columns, n: usize) usize {
 /// own items.
 fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) Allocator.Error!void {
     const gpa = scratch.gpa;
+    const is_rtl = columns.rareLayoutOf(n).is_rtl;
     var c = n + 1;
     while (c < columns.end[n]) : (c = columns.end[c]) {
         const index = scratch.grid_items.items.len;
         try scratch.grid_items.append(gpa, gridItem(columns, c));
+        scratch.grid_items.items[index].is_in_rtl = is_rtl;
         try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
         try appendGridItems(scratch, columns, c);
@@ -5493,15 +5537,8 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
     const record = columns.gridOf(c);
     var item: css_grid.Item = .{
         .order = flexbox.order,
-        .align_self = switch (flexbox.align_self) {
-            .auto => .auto,
-            .stretch => .stretch,
-            .start => .start,
-            .center => .center,
-            .end => .end,
-            .baseline => .baseline,
-            .last_baseline => .last_baseline,
-        },
+        .align_self = css_alignment.inGrid(flexbox.align_self),
+        .is_rtl = flexbox.is_rtl,
         .margin = .{
             .top = gridLength(flexbox.margin.top, lengths.margin.top, 0),
             .right = gridLength(flexbox.margin.right, lengths.margin.right, 0),
@@ -5664,6 +5701,8 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
         .start => {},
         .center => offset = free / 2,
         .end => offset = free,
+        .center_unsafe => offset = (inner - taken) / 2,
+        .end_unsafe => offset = inner - taken,
         .space_between => if (count > 1) {
             between += free / @as(f32, @floatFromInt(count - 1));
         },
@@ -5675,6 +5714,8 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             offset = free / @as(f32, @floatFromInt(count + 1));
             between += free / @as(f32, @floatFromInt(count + 1));
         },
+        // `style.Box.hasRareLayout` takes a container with any other.
+        else => unreachable,
     }
 
     var cursor = start + offset;
@@ -5694,7 +5735,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     }
     // Children that run past the far edge have no free space, so `between`
     // is the gap.
-    return axis == .horizontal and cursor - between > start + inner + wrap.tolerance;
+    return axis == .horizontal and cursor - offset - between > start + inner + wrap.tolerance;
 }
 
 /// The length one unit of weight is worth once the growing children of `n`
@@ -5759,14 +5800,15 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
             .grow => extent.* = atLeast(inner, 0),
             .percent => |fraction| extent.* = @max(fraction * inner, 0),
         }
-        const free = @max(inner - extent.*, 0);
+        const free = inner - extent.*;
         axis.position(rect).* = start + switch (layout.align_cross) {
             .start, .stretch => 0,
-            .center => free / 2,
-            .end => free,
-            // `style.Box.hasRareLayout` takes a parent that aligns to
-            // baselines.
-            .baseline, .last_baseline => unreachable,
+            .center => @max(free, 0) / 2,
+            .end => @max(free, 0),
+            .center_unsafe => free / 2,
+            .end_unsafe => free,
+            // `style.Box.hasRareLayout` takes a parent with any other.
+            else => unreachable,
         };
     }
     return false;
@@ -6986,6 +7028,57 @@ test "reverse places children from the far end, margins and all (flexbox 5.1)" {
             .{ .x = xs[0], .y = 0, .w = 50, .h = 10 },
             .{ .x = xs[1], .y = 0, .w = 100, .h = 10 },
         }, tape);
+    }
+}
+
+test "a right-to-left row starts at the right, and a column at its right edge (flexbox 5.1)" {
+    // `flow_start` and `left` do not turn with `reverse`.
+    const cases = [_]struct { box: style.Box, xs: [2]f32 }{
+        .{ .box = .{}, .xs = .{ 250, 150 } },
+        .{ .box = .{ .reverse = true }, .xs = .{ 0, 50 } },
+        .{ .box = .{ .align_main = .left }, .xs = .{ 100, 0 } },
+        .{ .box = .{ .reverse = true, .align_main = .flow_start }, .xs = .{ 150, 200 } },
+        .{ .box = .{ .align_cross = .start }, .xs = .{ 250, 200 } },
+        .{ .box = .{ .align_cross = .end }, .xs = .{ 0, 0 } },
+        .{ .box = .{ .align_cross = .self_start }, .xs = .{ 0, 0 } },
+    };
+    for (cases, 0..) |case, index| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        var box = flexRow(300, 20, case.box);
+        if (index >= 4) box.direction = .column;
+        const root = try append(&tape, .box, null, box);
+        if (tape.rare_layouts.items.len == 0) try tape.appendRareLayout(std.testing.allocator, .init(0, box), null);
+        tape.rare_layouts.items[0].is_rtl = true;
+        _ = try append(&tape, .box, root, fixed(50, 10));
+        _ = try append(&tape, .box, root, fixed(100, 10));
+
+        _ = try runAsFlexbox(&tape, .{ .width = 800, .height = 600 });
+
+        for (case.xs, tape.nodes.items(.rect)[1..]) |x, rect| try std.testing.expectEqual(x, rect.x);
+    }
+}
+
+test "children that do not fit run past the edges their alignment says (css-align-3 4.4)" {
+    const cases = [_]struct { box: style.Box, at: [2]f32 }{
+        .{ .box = .{ .align_main = .center, .align_cross = .center }, .at = .{ 0, 0 } },
+        .{ .box = .{ .align_main = .center_unsafe, .align_cross = .center_unsafe }, .at = .{ -50, -10 } },
+        .{ .box = .{ .align_main = .end_unsafe, .align_cross = .end_unsafe }, .at = .{ -100, -20 } },
+        .{ .box = .{ .align_main = .end_unsafe, .align_cross = .end_unsafe, .wrap = .wrap }, .at = .{ -100, 0 } },
+        .{ .box = .{ .reverse = true, .align_main = .center, .wrap = .wrap_reverse, .align_content = .center }, .at = .{ 0, 0 } },
+        .{ .box = .{ .reverse = true, .align_main = .start, .wrap = .wrap_reverse, .align_content = .start }, .at = .{ -100, -20 } },
+        .{ .box = .{ .reverse = true, .align_main = .start_safe, .wrap = .wrap_reverse, .align_content = .start_safe }, .at = .{ 0, 0 } },
+    };
+    for (cases) |case| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, flexRow(100, 20, case.box));
+        _ = try append(&tape, .box, root, fixed(200, 40));
+
+        _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+        const rect = tape.nodes.items(.rect)[1];
+        try std.testing.expectEqual(case.at, .{ rect.x, rect.y });
     }
 }
 

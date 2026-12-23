@@ -13,6 +13,7 @@
 //! without it both baselines lie at the bottom edge (css-align-3 §9.1).
 
 const std = @import("std");
+const css_alignment = @import("alignment.zig");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 
@@ -236,7 +237,12 @@ pub const Flow = enum(u1) {
 /// Where an item goes in its area along one axis: CSS's `justify-self` and
 /// `align-self`, and on the container, `justify-items` and `align-items`
 /// (§row-align, §column-align).
-pub const SelfAlignment = enum(u3) {
+///
+/// An item that does not fit runs past the edge that its alignment has it
+/// leave, and one whose alignment ends in `safe` past the end alone
+/// (css-align-3 §4.4). `self_start`, `left` and their kin are safe unless
+/// they end in `unsafe`.
+pub const SelfAlignment = enum(u8) {
     /// What the container's `justify_items` or `align_items` says. On the
     /// container, `normal`.
     auto,
@@ -257,6 +263,18 @@ pub const SelfAlignment = enum(u3) {
     /// The same with the last baselines of the items that end in the row,
     /// and the group at the row's end. Across a column, `end`.
     last_baseline,
+    center_safe,
+    end_safe,
+    /// Where the item's own text starts.
+    self_start,
+    self_start_unsafe,
+    self_end,
+    self_end_unsafe,
+    /// The left edge of a column, and `start` down a row.
+    left,
+    left_unsafe,
+    right,
+    right_unsafe,
 };
 
 /// Where an item's baselines lie: its first below the top of its border
@@ -267,8 +285,9 @@ pub const Baseline = struct {
 };
 
 /// Where the tracks go when they do not fill the container along one axis:
-/// CSS's `justify-content` and `align-content` (§grid-align).
-pub const ContentAlignment = enum(u3) {
+/// CSS's `justify-content` and `align-content` (§grid-align). `safe` and
+/// `unsafe` are as `SelfAlignment` says.
+pub const ContentAlignment = enum(u8) {
     /// CSS's `normal`, which a grid treats as `stretch`.
     normal,
     start,
@@ -284,6 +303,13 @@ pub const ContentAlignment = enum(u3) {
     space_around,
     /// The space at either end and between any two tracks is the same.
     space_evenly,
+    center_safe,
+    end_safe,
+    /// The left edge of the container, and `start` for rows.
+    left,
+    left_unsafe,
+    right,
+    right_unsafe,
 };
 
 /// What a grid container declares for its grid.
@@ -434,6 +460,10 @@ pub const Item = struct {
     /// it with a height its area resolves, so that `remeasureDependent`
     /// asks for its width again once its rows are sized.
     is_height_dependent: bool = false,
+    /// Whether its own columns and text, and those of the grid or subgrid
+    /// it is in, run from right to left.
+    is_rtl: bool = false,
+    is_in_rtl: bool = false,
     /// What it declares as a subgrid, when it is one.
     subgrid: ?*const Subgrid = null,
 
@@ -906,8 +936,21 @@ pub const Layout = struct {
     /// Whether an item of this layout's own is `is_height_dependent`, as
     /// its columns were last measured.
     has_height_dependent: bool = false,
+    /// Whether the container's columns run from right to left. The caller
+    /// sets it on the layout of a grid of its own.
+    is_rtl: bool = false,
+    /// Whether that differs between the grid and a subgrid in it, or
+    /// between two of its subgrids.
+    has_turned_subgrids: bool = false,
+    /// The width of the content box that `arrange` last placed columns in.
+    width: f32 = 0,
 
     pub const empty: Layout = .{};
+
+    /// Whether the tracks of `axis` run from right to left.
+    fn isTurned(layout: *const Layout, axis: Axis) bool {
+        return layout.is_rtl and axis == .horizontal;
+    }
 
     pub fn deinit(layout: *Layout, gpa: Allocator) void {
         layout.placed.deinit(gpa);
@@ -1039,7 +1082,7 @@ pub const Layout = struct {
         for ([2]Axis{ .horizontal, .vertical }) |axis| {
             layout.gap[@backingInt(axis)] = resolveGap(template.gap(axis), spaces[@backingInt(axis)].size());
         }
-        const key = placementKey(template, items, repeats);
+        const key = placementKey(template, items, repeats) +% @intFromBool(layout.is_rtl);
         if (layout.is_placed and key == layout.placement_key and layout.placed.items.len == items.len) {
             // Gaps, margins and insets move no item to other tracks, but the
             // margins of subgrid edges come from them.
@@ -1060,6 +1103,7 @@ pub const Layout = struct {
         const children = try layout.relate(gpa, items);
         while (layout.subgrids.items.len < children) try layout.subgrids.append(gpa, .empty);
         layout.has_subgrids = children > 0;
+        layout.has_turned_subgrids = false;
 
         try layout.prepareGrid(gpa, template, repeats, .{ null, null });
         try layout.placeItems(gpa, template, items, .{ null, null });
@@ -1075,6 +1119,8 @@ pub const Layout = struct {
             child.base = @intCast(index + 1);
             child.self = @intCast(index);
             child.depth = placed.depth + 1;
+            child.is_rtl = item.is_rtl;
+            if (item.is_rtl != item.is_in_rtl) layout.has_turned_subgrids = true;
             try child.placeSubgrid(gpa, subgrid, items[index + 1 ..][0..count], parent, placed);
         }
         layout.lift(items);
@@ -1242,6 +1288,8 @@ pub const Layout = struct {
             }
         }
         try layout.prepareGrid(gpa, template, repeats, spans);
+        const inherited_from = layout.names.items.len;
+        defer if (layout.is_rtl != parent.is_rtl) if (spans[0]) |span| layout.turnNames(inherited_from, @intCast(span));
 
         // The parent's explicit grid numbers the subgrid's first line so.
         var first: [2]i32 = undefined;
@@ -1325,8 +1373,18 @@ pub const Layout = struct {
                     continue;
                 }
                 const run = placed.run[index];
+                const span = owner.run[index].count();
                 placed.sizer[index] = owner.sizer[index];
+                // Where the run lies from the owner's left or top edge, which
+                // its margin, border and padding are given for.
+                var before = run.start;
+                var after = span - run.end;
+                if (axis == .horizontal and item.is_in_rtl) std.mem.swap(u32, &before, &after);
                 placed.outer[index] = .{ .start = run.start + owner.outer[index].start, .end = run.end + owner.outer[index].start };
+                if (layout.has_turned_subgrids and axis == .horizontal and item.is_in_rtl != layout.isSizerRtl(items, placed.owner)) {
+                    @branchHint(.unlikely);
+                    placed.outer[index] = .{ .start = owner.outer[index].end - run.end, .end = owner.outer[index].end - run.start };
+                }
                 // An item at an edge takes the subgrid's margin, border and
                 // padding there as margin, and one away from it half the
                 // difference of the two grids' gaps.
@@ -1335,11 +1393,22 @@ pub const Layout = struct {
                 const half = (own_gap - parent_gap) / 2;
                 const margin = items[placed.owner].margin;
                 placed.extra[index] = .{
-                    if (run.start == 0) owner.extra[index][0] + (margin.start(axis).resolve(null) orelse 0) + subgrid.insets.start(axis) else half,
-                    if (run.end == owner.run[index].count()) owner.extra[index][1] + (margin.end(axis).resolve(null) orelse 0) + subgrid.insets.end(axis) else half,
+                    if (before == 0) owner.extra[index][0] + (margin.start(axis).resolve(null) orelse 0) + subgrid.insets.start(axis) else half,
+                    if (after == 0) owner.extra[index][1] + (margin.end(axis).resolve(null) orelse 0) + subgrid.insets.end(axis) else half,
                 };
             }
         }
+    }
+
+    /// Whether the columns of the layout that sizes those of the subgrid at
+    /// `subgrid` run from right to left.
+    fn isSizerRtl(layout: *const Layout, items: []const Item, subgrid: u32) bool {
+        var at = subgrid;
+        while (items[at].subgrid.?.columns) at = switch (layout.view[at].owner) {
+            Placed.none => return layout.is_rtl,
+            else => |owner| owner,
+        };
+        return items[at].is_rtl;
     }
 
     /// Fills `order` with the items in order-modified document order: by
@@ -1704,24 +1773,51 @@ pub const Layout = struct {
             }
         }
         const tracks = sizer.tracks[index].items[first..][0..count];
-        // The one line of a grid with no tracks is at its start.
-        const last: Track = if (count == 0) .{ .size = .auto } else tracks[count - 1];
+        const is_turned = sizer.isTurned(axis);
 
         var result: [2]?f32 = .{ null, null };
-        for (&result, [2]?i32{ edges.start, edges.end }, 0..) |*edge, explicit, side| {
+        for ([2]?i32{ edges.start, edges.end }, 0..) |explicit, end| {
             const line = (explicit orelse continue) + @as(i32, @intCast(layout.offset[index]));
             if (line < 0 or line > count) continue;
-            const at: usize = @intCast(line);
+            // The side of the area the line is, and its place among the
+            // tracks, both from the left or from the top.
+            const side = if (layout.isTurned(axis)) 1 - end else end;
+            const at: usize = if (layout.isTurned(axis)) count - @as(u32, @intCast(line)) else @intCast(line);
             if (length) |whole| if (at == 0 or at == count) {
-                edge.* = if (at == 0) 0 else whole;
+                result[side] = if (at == 0) 0 else whole;
                 continue;
             };
-            edge.* = base + if (side == 0)
-                (if (at < count) tracks[at].offset + gap else last.offset + last.base)
+            if (count == 0) {
+                // The one line of a grid with no tracks is at its start.
+                result[side] = base + if (is_turned) sizer.width else 0;
+                continue;
+            }
+            const track = &tracks[
+                if (side == 0)
+                    (if (is_turned) count - 1 - @min(at, count - 1) else @min(at, count - 1))
+                else
+                    (if (is_turned) count - @max(at, 1) else @max(at, 1) - 1)
+            ];
+            result[side] = base + if (side == 0)
+                (if (at < count) track.offset + gap else track.offset + track.base)
             else
-                (if (at > 0) tracks[at - 1].offset + tracks[at - 1].base - gap else if (count == 0) 0 else tracks[0].offset);
+                (if (at > 0) track.offset + track.base - gap else track.offset);
         }
         return result;
+    }
+
+    /// Numbers the names from `from`, which a subgrid inherited from a grid
+    /// whose columns run the other way, from its own first column of `span`.
+    fn turnNames(layout: *Layout, from: usize, span: i32) void {
+        for (layout.names.items[from..]) |*entry| {
+            if (entry.axis != .horizontal) continue;
+            entry.line = span - entry.line;
+            entry.suffix = switch (entry.suffix) {
+                .none => .none,
+                .start => .end,
+                .end => .start,
+            };
+        }
     }
 
     /// The line `nth` names, or null for the invalid number 0.
@@ -1807,10 +1903,12 @@ pub const Layout = struct {
         for (layout.names.items) |entry| {
             if (entry.axis == axis and layout.lineOf(entry) == line and entry.isNamed(name)) return true;
         }
+        // An area of a subgrid that reaches past its lines names the last.
+        const last = layout.explicit_count[@backingInt(axis)];
         for (layout.areas.items) |area| {
             const run = area.run[@backingInt(axis)];
-            if (run.start == line and isSuffixed(name, area.name, "-start")) return true;
-            if (run.end == line and isSuffixed(name, area.name, "-end")) return true;
+            if (@min(run.start, last) == line and isSuffixed(name, area.name, "-start")) return true;
+            if (@min(run.end, last) == line and isSuffixed(name, area.name, "-end")) return true;
         }
         return false;
     }
@@ -1840,7 +1938,7 @@ pub const Layout = struct {
             if (!std.mem.eql(u8, area.name, base)) continue;
             const run = area.run[@backingInt(axis)];
             const edge = if (std.mem.eql(u8, suffix, "-start")) run.start else run.end;
-            if (edge == line) return true;
+            if (@min(edge, layout.explicit_count[@backingInt(axis)]) == line) return true;
         }
         return false;
     }
@@ -1980,7 +2078,7 @@ pub const Layout = struct {
                             else
                                 .{ .first = height, .last = 0 };
                         },
-                        .auto, .normal, .stretch, .start, .end, .center => {},
+                        else => {},
                     }
                 },
             }
@@ -2202,7 +2300,7 @@ pub const Layout = struct {
         return switch (item.alignment(.vertical, layout.ownerTemplate(template, items, placed))) {
             .baseline => 0,
             .last_baseline => 1,
-            .auto, .normal, .stretch, .start, .end, .center => null,
+            else => null,
         };
     }
 
@@ -2783,6 +2881,16 @@ pub const Layout = struct {
     /// then the items in them, `base` from the start of the root's content
     /// box.
     fn arrangeOwn(layout: *Layout, axis: Axis, template: *const Template, items: []const Item, size: f32, base: f32) void {
+        if (layout.isTurned(axis)) {
+            @branchHint(.unlikely);
+            return layout.arrangeTracks(true, axis, template, items, size, base);
+        }
+        layout.arrangeTracks(false, axis, template, items, size, base);
+    }
+
+    /// `arrangeOwn` for columns that run from right to left when `turned`,
+    /// each of which lands where it would from the left, seen in a mirror.
+    fn arrangeTracks(layout: *Layout, comptime turned: bool, axis: Axis, template: *const Template, items: []const Item, size: f32, base: f32) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         const gap = layout.gap[index];
@@ -2790,7 +2898,7 @@ pub const Layout = struct {
         for (tracks) |track| {
             if (!track.is_collapsed) open += 1;
         }
-        const spread = distributeContent(template.content(axis), size - layout.sum(axis), open);
+        const spread = distributeContent(template.content(axis), size - layout.sum(axis), open, .{ .is_leftward = if (axis == .horizontal) turned else null });
         var position = spread.offset;
         var seen: u32 = 0;
         for (tracks) |*track| {
@@ -2800,6 +2908,10 @@ pub const Layout = struct {
             seen += 1;
             if (seen < open) position += gap + spread.between;
         }
+        if (axis == .horizontal) layout.width = size;
+        if (turned) for (tracks) |*track| {
+            track.offset = size - track.offset - track.base;
+        };
 
         for (items, layout.view) |*item, *placed| {
             if (placed.sizer[index] != layout.depth) continue;
@@ -2807,8 +2919,8 @@ pub const Layout = struct {
             // Placement puts every item across at least one track of the grid.
             assert(run.start < run.end);
             assert(run.end <= tracks.len);
-            const first = &tracks[run.start];
-            const last = &tracks[run.end - 1];
+            const first = &tracks[if (turned) run.end - 1 else run.start];
+            const last = &tracks[if (turned) run.start else run.end - 1];
             const start = first.offset;
             const area = @max(last.offset + last.base - start, 0);
             placed.area[index] = area;
@@ -2868,13 +2980,19 @@ pub const Layout = struct {
 
         const free = room - size;
         var offset = before;
-        if (is_auto_margin and free > 0) {
-            // §auto-margins: auto margins take the free space first.
-            if (margin_start == .auto and margin_end == .auto) {
+        if (is_auto_margin) {
+            // §auto-margins: auto margins take the free space first, and an
+            // item that does not fit runs past the end of its area.
+            if (free <= 0) {
+                if (axis == .horizontal and item.is_in_rtl) offset += free;
+            } else if (margin_start == .auto and margin_end == .auto) {
                 offset += free / 2;
             } else if (margin_start == .auto) {
                 offset += free;
             }
+        } else if (axis == .horizontal and item.is_in_rtl) {
+            @branchHint(.unlikely);
+            offset += css_alignment.ofItem(alignment, .{ .is_reversed = true, .is_leftward = false, .is_self_reversed = item.is_rtl }).offset(free);
         } else switch (alignment) {
             .auto, .normal, .stretch, .start => {},
             .end => offset += free,
@@ -2883,6 +3001,10 @@ pub const Layout = struct {
             // last baseline at the end, of the row (css-align-3 §9.3).
             .baseline => offset += if (axis == .vertical) placed.shim else 0,
             .last_baseline => offset += if (axis == .vertical) free - placed.shim else free,
+            else => offset += css_alignment.ofItem(alignment, .{
+                .is_leftward = if (axis == .horizontal) false else null,
+                .is_self_reversed = axis == .horizontal and item.is_rtl,
+            }).offset(free),
         }
         placed.offset[index] = start + offset;
         placed.size[index] = size;
@@ -2943,10 +3065,11 @@ fn subgridCount(items: []const Item, index: usize) u32 {
 const Spread = struct { offset: f32 = 0, between: f32 = 0 };
 
 /// The offset of the first of `count` tracks and the space between two that
-/// `alignment` gives with `free` space (css-align-3 §distribution-values).
-/// With no room to spread, `space-between` falls back to `start`, and
-/// `space-around` and `space-evenly` to a center that never starts before 0.
-fn distributeContent(alignment: ContentAlignment, free: f32, count: u32) Spread {
+/// `alignment` gives with `free` space on an axis that runs by `way`
+/// (css-align-3 §distribution-values). With no room to spread,
+/// `space-between` falls back to `start`, and `space-around` and
+/// `space-evenly` to a center that never starts before 0.
+fn distributeContent(alignment: ContentAlignment, free: f32, count: u32, way: css_alignment.Way) Spread {
     const tracks: f32 = @floatFromInt(count);
     return switch (alignment) {
         .normal, .stretch, .start => .{},
@@ -2955,6 +3078,7 @@ fn distributeContent(alignment: ContentAlignment, free: f32, count: u32) Spread 
         .space_between => if (free > 0 and count > 1) .{ .between = free / (tracks - 1) } else .{},
         .space_around => if (free > 0 and count > 0) .{ .offset = free / tracks / 2, .between = free / tracks } else .{ .offset = @max(free / 2, 0) },
         .space_evenly => if (free > 0 and count > 0) .{ .offset = free / (tracks + 1), .between = free / (tracks + 1) } else .{ .offset = @max(free / 2, 0) },
+        else => .{ .offset = css_alignment.ofTracks(alignment, way).offset(free) },
     };
 }
 
@@ -3071,7 +3195,7 @@ fn placementKey(template: *const Template, items: []const Item, repeats: [2]u32)
         hashPlacement(&hasher, item.row);
         hasher.update(std.mem.asBytes(&item.order));
         if (item.subgrid) |subgrid| {
-            hasher.update(&.{ @intFromBool(subgrid.columns), @intFromBool(subgrid.rows) });
+            hasher.update(&.{ @intFromBool(subgrid.columns), @intFromBool(subgrid.rows), @intFromBool(item.is_rtl) });
             hasher.update(std.mem.asBytes(&subgrid.count));
             const own = &subgrid.template;
             hashParts(&hasher, own.columns);

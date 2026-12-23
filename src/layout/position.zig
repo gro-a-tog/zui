@@ -13,6 +13,7 @@ const Tape = @import("../Tape.zig");
 const inline_layout = @import("inline.zig");
 const LineCache = @import("../text/LineCache.zig");
 const layout = @import("../layout.zig");
+const alignment = @import("alignment.zig");
 const grid_area = @import("grid_area.zig");
 const anchor = @import("../overlay/anchor.zig");
 const Point = geometry.Point;
@@ -325,7 +326,7 @@ fn inside(rect: Rect, edges: geometry.Edges) Rect {
 }
 
 /// What the rare layout record of element `n` declares, or the defaults.
-fn rareLayoutOf(tape: *const Tape, n: u32) Tape.RareLayout {
+pub fn rareLayoutOf(tape: *const Tape, n: u32) Tape.RareLayout {
     const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return .{ .node = n };
     return tape.rare_layouts.items[found];
 }
@@ -376,7 +377,7 @@ fn containingBlock(comptime against: Against, scratch: *const Scratch, tape: *co
             const padding_box = inside(nodes.items(.rect)[at], nodes.items(.paint)[at].border_widths);
             if (against != .grids) return padding_box;
             const content_box = inside(nodes.items(.rect)[at], nodes.items(.layout)[at].padding);
-            return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, content_box);
+            return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, content_box, space.scale);
         }
     }
     // The window's viewport is the initial containing block of a nested
@@ -506,10 +507,7 @@ pub fn run(
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
         if (has_grid) {
             @branchHint(.unlikely);
-            for (scratch.outs.items) |n| {
-                try grid_area.markEmpty(scratch, tape, n);
-                try placeOut(.grids, Error, scratch, tape, n, space, context, leafSize);
-            }
+            try placeInGrids(Error, scratch, tape, space, context, leafSize);
         } else for (scratch.outs.items) |n| try placeOut(.boxes, Error, scratch, tape, n, space, context, leafSize);
         try hideCutAway(scratch, tape);
     }
@@ -927,6 +925,22 @@ const Against = enum {
     window,
 };
 
+/// Places the elements out of flow of a tape with a grid, whose areas `gather`
+/// has listed. Out of line, so that a tape with none runs its loop alone.
+noinline fn placeInGrids(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    for (scratch.outs.items) |n| {
+        try grid_area.markEmpty(scratch, tape, n);
+        try placeOut(.grids, Error, scratch, tape, n, space, context, leafSize);
+    }
+}
+
 /// Lays out element `n`, which is out of flow, after its containing block
 /// and its parent, and puts it in place.
 fn placeOut(
@@ -1317,38 +1331,37 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         return .{ .x = content.x, .y = y };
     }
     if (against != .boxes) {
-        if (grid_area.templateOf(tape, parent)) |template| return grid_area.staticPosition(tape, n, rareLayoutOf(tape, n).align_self, template, content, outer);
+        if (grid_area.templateOf(tape, parent)) |template| return grid_area.staticPosition(tape, n, parent, template, content, outer);
     }
     const own = &nodes.items(.layout)[parent];
-    const parent_flexbox = rareLayoutOf(tape, parent);
-    const main = share(own.align_main, parent_flexbox.reverse);
-    const cross: f32 = switch (rareLayoutOf(tape, n).align_self) {
-        .auto => switch (own.align_cross) {
-            .center => 0.5,
-            .end => 1,
-            .start, .stretch, .baseline, .last_baseline => 0,
-        },
-        .center => 0.5,
-        .end => 1,
-        .start, .stretch, .baseline, .last_baseline => 0,
+    const flexbox = rareLayoutOf(tape, parent);
+    const is_row = own.direction == .row;
+    const free: [2]f32 = .{ content.w - outer.w, content.h - outer.h };
+    // The one item of a flexbox with one line (css-flexbox-1 §4.1).
+    const is_main_mirrored = flexbox.reverse != (is_row and flexbox.is_rtl);
+    const is_cross_mirrored = (flexbox.wrap == .wrap_reverse) != (!is_row and flexbox.is_rtl);
+    const item = rareLayoutOf(tape, n);
+    // A box out of flow that does not fit stays centered under these, where
+    // the items of a flexbox go from its start.
+    const align_main: style.AlignMain = switch (own.align_main) {
+        .space_around, .space_evenly => .center_unsafe,
+        else => own.align_main,
     };
-    const free_x = content.w - outer.w;
-    const free_y = content.h - outer.h;
-    return switch (own.direction) {
-        .row => .{ .x = content.x + (main * free_x), .y = content.y + (cross * free_y) },
-        .column => .{ .x = content.x + (cross * free_x), .y = content.y + (main * free_y) },
+    const main = alignment.ofMain(align_main, .{
+        .is_reversed = flexbox.reverse,
+        .is_leftward = if (is_row) is_main_mirrored else null,
+    }).offset(free[if (is_row) 0 else 1]);
+    const cross = alignment.ofCross(item.align_self.over(own.align_cross), .{
+        .is_reversed = flexbox.wrap == .wrap_reverse,
+        .is_self_reversed = (!is_row and item.is_rtl) != is_cross_mirrored,
+    }).offset(free[if (is_row) 1 else 0]);
+    return if (is_row) .{
+        .x = content.x + if (is_main_mirrored) free[0] - main else main,
+        .y = content.y + if (is_cross_mirrored) free[1] - cross else cross,
+    } else .{
+        .x = content.x + if (is_cross_mirrored) free[0] - cross else cross,
+        .y = content.y + if (is_main_mirrored) free[1] - main else main,
     };
-}
-
-/// The share of the free space before a container's only item along its
-/// direction.
-fn share(alignment: style.AlignMain, reverse: bool) f32 {
-    const ahead: f32 = switch (alignment) {
-        .start, .space_between => 0,
-        .center, .space_around, .space_evenly => 0.5,
-        .end => 1,
-    };
-    return if (reverse) 1 - ahead else ahead;
 }
 
 /// Moves each `relative` element from `begin` up to `end` by its insets,

@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const alignment = @import("alignment.zig");
 const grid = @import("grid.zig");
 const position = @import("position.zig");
 const Point = geometry.Point;
@@ -94,6 +95,7 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
     const sizes: [2]f32 = .{ @max(rect.w - padding.left - padding.right, 0), @max(rect.h - padding.top - padding.bottom, 0) };
     const gpa = tape.layout_scratch.?.gpa;
     const layout = &scratch.empty_grid;
+    layout.is_rtl = position.rareLayoutOf(tape, around).is_rtl;
     _ = try layout.place(gpa, record.template.?, &.{}, .{ .definite(sizes[0]), .definite(sizes[1]) });
     for ([2]grid.Axis{ .horizontal, .vertical }, sizes) |axis, size| {
         _ = try layout.sizeTracks(gpa, axis, record.template.?, &.{}, .definite(size));
@@ -104,47 +106,43 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
 
 /// The containing block of element `n`, whose containing block a grid
 /// container with these boxes may make: its area, or `padding_box` when it
-/// has none. `areas` is sorted by element.
-pub fn containingBlock(areas: []const Area, n: u32, padding_box: Rect, content_box: Rect) Rect {
+/// has none. `areas` is sorted by element. Its edges are on the device pixels
+/// of `scale`, as those of an item in flow are, so that a box as large as its
+/// area meets the next.
+pub fn containingBlock(areas: []const Area, n: u32, padding_box: Rect, content_box: Rect, scale: f32) Rect {
     const found = std.sort.binarySearch(Area, areas, n, order) orelse return padding_box;
     const edges = areas[found].edges;
-    const left = if (edges[0][0]) |x| content_box.x + x else padding_box.x;
-    const right = if (edges[0][1]) |x| content_box.x + x else padding_box.x + padding_box.w;
-    const top = if (edges[1][0]) |y| content_box.y + y else padding_box.y;
-    const bottom = if (edges[1][1]) |y| content_box.y + y else padding_box.y + padding_box.h;
+    const left = if (edges[0][0]) |x| snapped(content_box.x + x, scale) else padding_box.x;
+    const right = if (edges[0][1]) |x| snapped(content_box.x + x, scale) else padding_box.x + padding_box.w;
+    const top = if (edges[1][0]) |y| snapped(content_box.y + y, scale) else padding_box.y;
+    const bottom = if (edges[1][1]) |y| snapped(content_box.y + y, scale) else padding_box.y + padding_box.h;
     return .{ .x = left, .y = top, .w = @max(right - left, 0), .h = @max(bottom - top, 0) };
+}
+
+fn snapped(edge: f32, scale: f32) f32 {
+    return @floor(edge * scale + 0.5) / scale;
 }
 
 fn order(n: u32, area: Area) std.math.Order {
     return std.math.order(n, area.node);
 }
 
-/// The static position of element `n`, which declares `align_self` and has a
-/// margin box of `outer`, a child of a grid container with `template`: where
-/// the only item of a grid would go whose one area is the container's
-/// content box (css-grid-2 §9.2).
-pub fn staticPosition(tape: *const Tape, n: u32, align_self: style.AlignSelf, template: *const grid.Template, content_box: Rect, outer: geometry.Size) Point {
-    const justify = if (find(tape, n)) |own| own.justify_self else .auto;
-    const across = share(if (justify == .auto) template.justify_items else justify);
-    const down = switch (align_self) {
-        .auto => share(template.align_items),
-        .start, .stretch, .baseline => 0,
-        .center => 0.5,
-        .end, .last_baseline => 1,
-    };
+/// The static position of element `n`, which has a margin box of `outer`, a
+/// child of the grid container `parent` with `template`: where the only item
+/// of a grid would go whose one area is the container's content box
+/// (css-grid-2 §9.2).
+pub fn staticPosition(tape: *const Tape, n: u32, parent: u32, template: *const grid.Template, content_box: Rect, outer: geometry.Size) Point {
+    const own = position.rareLayoutOf(tape, n);
+    const justify = if (find(tape, n)) |record| record.justify_self else .auto;
+    const across = alignment.ofItem(if (justify == .auto) template.justify_items else justify, .{
+        .is_reversed = position.rareLayoutOf(tape, parent).is_rtl,
+        .is_leftward = false,
+        .is_self_reversed = own.is_rtl,
+    });
+    const down = alignment.ofItem(if (own.align_self == .auto) template.align_items else alignment.inGrid(own.align_self), .{});
     return .{
-        .x = content_box.x + (across * (content_box.w - outer.w)),
-        .y = content_box.y + (down * (content_box.h - outer.h)),
-    };
-}
-
-/// The share of the free space before a box aligned so. A baseline falls
-/// back to the side its group sits on (css-align-3 §4.2).
-fn share(alignment: grid.SelfAlignment) f32 {
-    return switch (alignment) {
-        .auto, .normal, .stretch, .start, .baseline => 0,
-        .center => 0.5,
-        .end, .last_baseline => 1,
+        .x = content_box.x + across.offset(content_box.w - outer.w),
+        .y = content_box.y + down.offset(content_box.h - outer.h),
     };
 }
 
