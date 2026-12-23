@@ -6467,7 +6467,7 @@ pub fn damageHeld(scene: *Scene, index: u32, held: u32) void {
 /// index among the tape's clips, where a scroll moves it. Out of line, as
 /// `paintText` is, so that a tape with no plane does not pay for its code.
 /// `broken` is as `paintStacked` has it: a tape that lays content out in
-/// columns has a copy of its own.
+/// columns has a copy of its own, which always walks the steps of the plan.
 noinline fn paintSpatial(
     comptime broken: bool,
     scene: *Scene,
@@ -6482,7 +6482,7 @@ noinline fn paintSpatial(
     // something, walks the steps of `position.plan`, and the rest walk in
     // declaration order, where a scroll moves this segment's runs by their
     // indices again.
-    const is_stacked = tape.declaredPositions().len != 0 or hasLifts(scene, tape);
+    const is_stacked = broken or tape.declaredPositions().len != 0 or hasLifts(scene, tape);
     if (!is_stacked) {
         forgetStacking(&scene.segments.items[index]);
         dropHands(scene, index);
@@ -6512,8 +6512,12 @@ noinline fn paintSpatial(
     spatial.runs.clearRetainingCapacity();
     spatial.contexts.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
-    if (is_stacked) {
-        try paintStacked(true, true, broken, scene, gpa, system, frame, tape, index, segments);
+    if (broken) {
+        const positions = try readyPositions(tape);
+        try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
+        positions.is_planned = true;
+    } else if (is_stacked) {
+        try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
     } else {
         try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     }
@@ -6534,7 +6538,9 @@ noinline fn paintSpatial(
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
-fn placePlanes(tape: *Tape) void {
+/// Inline, since each copy of `paintSpatial` calls it and a frame with a
+/// plane pays for the call.
+inline fn placePlanes(tape: *Tape) void {
     const transforms = tape.declaredTransforms();
     const parents = tape.nodes.items(.parent);
     const ends = tape.nodes.items(.end);

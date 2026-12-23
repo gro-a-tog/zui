@@ -8848,8 +8848,6 @@ css/css-overflow/line-clamp/line-clamp-with-fixed-pos-014.html
 css/css-overflow/line-clamp/line-clamp-with-fixed-pos-017.html
 css/css-overflow/line-clamp/line-clamp-with-floats-001.html
 css/css-overflow/line-clamp/line-clamp-with-floats-002.html
-css/css-overflow/line-clamp/line-clamp-with-floats-007.html
-css/css-overflow/line-clamp/line-clamp-with-floats-009.html
 css/css-overflow/line-clamp/line-clamp-with-floats-015.html
 css/css-overflow/line-clamp/line-clamp-with-floats-016.html
 css/css-overflow/line-clamp/line-clamp-with-text-overflow-string-001.html

@@ -666,31 +666,33 @@ test "a relative inline box moves each of its lines from the column that the lin
 
 /// A box of a plane that holds a box broken over two columns 100 wide.
 const BrokenInPlane = struct {
-    pub const Props = struct { transform: space.Mat4 };
+    pub const Props = struct { transform: space.Mat4, position: style.Position = .static };
 
     pub fn render(_: *BrokenInPlane, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
         defer ui.close(page);
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 40 } }));
-        const plane = ui.open(.{ .display = .block, .position = .relative, .transform = props.transform });
+        const plane = ui.open(.{ .display = .block, .position = props.position, .transform = props.transform });
         defer ui.close(plane);
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 30 }, .background = at_rest }));
     }
 };
 
 test "a box broken inside a box that a transform moves draws its fragments, css-break-3 §5.4" {
-    var harness: Harness = .init(testing.allocator, testing.io, .{});
-    defer harness.deinit();
-    const driver = try harness.openWindow(BrokenInPlane, .{ .transform = .translation(.{ .x = 5, .y = 0, .z = 0 }) }, .{ .size = .{ .w = 300, .h = 200 } });
-    var shown: [2]Rect = @splat(.{});
-    var count: usize = 0;
-    for (driver.window.core.scene.segments.items) |segment| {
-        for (segment.records.items) |record| {
-            if (!std.meta.eql(record.color, at_rest)) continue;
-            if (count < shown.len) shown[count] = record.rect;
-            count += 1;
+    for ([_]style.Position{ .static, .relative }) |positioned| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(BrokenInPlane, .{ .transform = .translation(.{ .x = 5, .y = 0, .z = 0 }), .position = positioned }, .{ .size = .{ .w = 300, .h = 200 } });
+        var shown: [2]Rect = @splat(.{});
+        var count: usize = 0;
+        for (driver.window.core.scene.segments.items) |segment| {
+            for (segment.records.items) |record| {
+                if (!std.meta.eql(record.color, at_rest)) continue;
+                if (count < shown.len) shown[count] = record.rect;
+                count += 1;
+            }
         }
+        try testing.expectEqual(2, count);
+        try testing.expectEqual([2]Rect{ .{ .y = 40, .w = 100, .h = 20 }, .{ .x = 100, .w = 100, .h = 10 } }, shown);
     }
-    try testing.expectEqual(2, count);
-    try testing.expectEqual([2]Rect{ .{ .y = 40, .w = 100, .h = 20 }, .{ .x = 100, .w = 100, .h = 10 } }, shown);
 }
