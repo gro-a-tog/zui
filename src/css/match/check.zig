@@ -700,8 +700,10 @@ pub const Context = struct {
         return a.tag == b.tag and namespaces.of(a.classes) == namespaces.of(b.classes);
     }
 
-    /// Whether `element` has no children but texts of white space, as
-    /// `:empty` asks. A slot has the first element of its view.
+    /// Whether `element` has no children but texts of no bytes, as `:empty`
+    /// asks. This departs from Selectors Level 4, where white space counts as
+    /// nothing, since no browser does that. A slot has the first element of
+    /// its view.
     fn isEmpty(context: *const Context, element: tree.Element) bool {
         const tape = &context.views.items(.tape)[element.view];
         const nodes = tape.nodes.slice();
@@ -713,9 +715,7 @@ pub const Context = struct {
                 if (context.isGenerated(nodes, at)) continue;
                 return false;
             }
-            const text = tape.texts.items[nodes.items(.payload)[at]];
-            const bytes = tape.bytes.items[text.start..][0..text.len];
-            if (std.mem.findNone(u8, bytes, Index.whitespace) != null) return false;
+            if (tape.texts.items[nodes.items(.payload)[at]].len != 0) return false;
         }
         return true;
     }
