@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; font-family: Inter; }
+}
+</style>
+<style id="sheet">
+/* A green tile is right and a red one is wrong. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 16px; gap: 16px; width: 400px; background-color: #dcfce7 }
+.tile { width: 76px; height: 56px; background-color: #16a34a }
+.reads, .format, .nested, .listed { background-color: #ef4444 }
+@supports selector(.a > .b:not(.c, .d)) { .reads { background-color: #22c55e } }
+@supports selector(.a:no-such-class) or selector(:is(.a, :no-such-class)) { .unread { background-color: #ef4444 } }
+@supports font-format(opentype) and (not font-format(no-such-format)) { .format { background-color: #22c55e } }
+.page { .nested { background-color: #22c55e } }
+.listed, #no-such-id { & { background-color: #22c55e } }
+.page .tile.listed { background-color: #ef4444 }
+.commented { --parts: 34/**/197/**/94; background-color: rgb(var(--parts)) }
+.placed { background: linear-gradient(#22c55e, #22c55e) no-repeat calc(100% - 6px) calc(50% + 4px) / calc(50% - 8px) 24px, #bbf7d0 }
+.large { font-size: large; width: 3em }
+.small { font-size: x-small; width: 3em }
+.lower { font-size: 11px; width: 8ex }
+</style>
+<div class="page">
+  <div class="tile reads"></div>
+  <div class="tile unread"></div>
+  <div class="tile format"></div>
+  <div class="tile nested"></div>
+  <div class="tile listed"></div>
+  <div class="tile commented"></div>
+  <div class="tile placed"></div>
+  <div class="tile large"></div>
+  <div class="tile small"></div>
+  <div class="tile lower"></div>
+</div>
