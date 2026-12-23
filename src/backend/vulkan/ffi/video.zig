@@ -5,7 +5,7 @@
 //! waits for the decoder (`Timeline`, `submit`). It follows `vk.zig`.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const zui = @import("zui");
 const c = @import("vulkan_c");
 const vk = @import("vk.zig");

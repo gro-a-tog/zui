@@ -290,7 +290,7 @@ pub const Interval = struct {
 /// outside them takes the stops at that end, and where several stops share
 /// an offset at either end, the first at 0 or the last at 1 stands alone.
 pub fn between(stops: []const Stop, at: f32) Interval {
-    std.lang.assert(stops.len >= 2);
+    std.safety.assert(stops.len >= 2);
     const last = stops.len - 1;
     if (at < 0 and stops[1].offset == 0) return .{ .first = 0, .second = 0, .fraction = 0 };
     if (at >= 1 and stops[last - 1].offset == 1) return .{ .first = last, .second = last, .fraction = 0 };

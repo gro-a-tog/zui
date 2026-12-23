@@ -480,7 +480,7 @@ pub fn setLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u3
 /// `typedOf` prints no number. A reader of its text calls `flushLive` first.
 pub fn moveLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u32) void {
     const live = &customs.live.items[@backingInt(slot)];
-    std.lang.assert(customs.isLiveFor(slot, typed));
+    std.safety.assert(customs.isLiveFor(slot, typed));
     if (live.stamp != stamp) {
         live.stamp = stamp;
         live.current = (live.current + 1) % live.count;
@@ -585,7 +585,7 @@ fn addRegion(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed:
         if (token.tag == .eof) break;
         try customs.tokens.append(gpa, token);
     }
-    std.lang.assert(customs.places.items.len == 0 or customs.places.getLast().end < start);
+    std.safety.assert(customs.places.items.len == 0 or customs.places.getLast().end < start);
     customs.places.appendAssumeCapacity(.{ .at = start, .end = end, .slot = slot, .region = region });
     return .{ .at = start, .run = .{ .start = first, .end = @intCast(customs.tokens.items.len) }, .typed = typed };
 }

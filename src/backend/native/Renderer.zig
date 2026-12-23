@@ -502,7 +502,7 @@ pub fn redraw(renderer: *Renderer, drawn: *const Scene) !void {
         renderer.stats = vulkan.stats;
         return;
     }
-    std.lang.assert(drawn == renderer.stand_in.?.last.?);
+    std.safety.assert(drawn == renderer.stand_in.?.last.?);
     _ = try renderer.takeOver(drawn);
 }
 

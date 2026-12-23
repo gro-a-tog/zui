@@ -818,7 +818,7 @@ const Parser = struct {
         if (token.tag != .ident and token.tag != .function) return p.fail(.expected_selector, token.loc);
         const name = nameOf(p.stream.text(token), token.tag == .function);
         const kind = lookup(PseudoElement, name) orelse return p.fail(.unknown_pseudo_element, token.loc);
-        if (legacy) std.lang.assert(token.tag == .ident);
+        if (legacy) std.safety.assert(token.tag == .ident);
         // Appendix B keeps every `::-webkit-` name that is not a function.
         if (kind == .vendor and token.tag == .function and std.ascii.startsWithIgnoreCase(name, "-webkit-")) {
             return p.fail(.pseudo_class_form, token.loc);

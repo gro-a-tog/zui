@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
@@ -1091,7 +1091,7 @@ pub const Clip = struct {
 
     comptime {
         // Every hit test inside a clip walks it, so a larger clip costs a scroll.
-        std.lang.assert(@sizeOf(Clip) == 88);
+        std.safety.assert(@sizeOf(Clip) == 88);
     }
 
     /// The offset as it is drawn: on the nearest device pixel at `scale`,

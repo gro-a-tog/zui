@@ -37,7 +37,7 @@ fn shown(window: *const TestWindow, id: Tape.Id, which: Tape.Generated) []const 
 fn textAt(core: *const Core, row: u32, box: u32) []const u8 {
     const tape = &core.views.items(.tape)[row];
     const nodes = tape.nodes.slice();
-    std.lang.assert(nodes.items(.kind)[box + 1] == .text);
+    std.safety.assert(nodes.items(.kind)[box + 1] == .text);
     return tape.textBytes(tape.texts.items[nodes.items(.payload)[box + 1]]);
 }
 

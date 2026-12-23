@@ -5,7 +5,7 @@
 //! their owner keeps them as long as the easing.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Linear = @This();
 
 /// The control points, by their `input` in order, none of which is missing

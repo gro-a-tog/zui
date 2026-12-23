@@ -77,8 +77,8 @@ const DriverHeader = extern struct {
 };
 
 comptime {
-    std.lang.assert(@sizeOf(Header) == 44);
-    std.lang.assert(@sizeOf(DriverHeader) == 32);
+    std.safety.assert(@sizeOf(Header) == 44);
+    std.safety.assert(@sizeOf(DriverHeader) == 32);
 }
 
 /// The largest file that is read, header and data. A larger one is left

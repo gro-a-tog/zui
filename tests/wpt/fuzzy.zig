@@ -26,8 +26,8 @@ pub const Difference = struct {
 /// Measures how `a` and `b`, of the same size, differ on red, green and
 /// blue. Alpha is left out, as wptrunner converts both pictures to RGB.
 pub fn measure(a: Picture, b: Picture) Difference {
-    std.lang.assert(a.width == b.width);
-    std.lang.assert(a.height == b.height);
+    std.safety.assert(a.width == b.width);
+    std.safety.assert(a.height == b.height);
     var difference: Difference = .{};
     const count = @as(usize, a.width) * a.height;
     for (0..count) |i| {

@@ -2,7 +2,7 @@
 //! of equal size at equal intervals, and holds still between them.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Steps = @This();
 
 /// How many intervals the time divides into. At least 1, and at least 2

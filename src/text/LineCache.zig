@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");

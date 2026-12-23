@@ -413,7 +413,7 @@ pub fn selectorSheet(gpa: Allocator, seed: u64, rule_count: u32, combinators: Co
         };
         allowed_len += 1;
     }
-    std.lang.assert(allowed_len > 0);
+    std.safety.assert(allowed_len > 0);
     const writer = &out.writer;
     var r: u32 = 0;
     while (r < rule_count) : (r += 1) {

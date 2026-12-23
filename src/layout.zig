@@ -5,7 +5,7 @@
 //! default, and alignment is always safe.
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const style = @import("style.zig");
