@@ -281,6 +281,8 @@ pub const Layers = struct {
     /// style holds this one.
     more_layers: ?*const MoreLayers = null,
     blend: style.Blend = .normal,
+    /// `isolate`, or `normal` for `isolation: auto`.
+    isolation: style.Blend = .normal,
     /// The parts of an outline, which draws only with a style.
     outline_width: f32 = 3,
     outline_style: style.BorderStyle = .none,
@@ -608,6 +610,7 @@ pub const Property = enum(u8) {
     corner_bottom_left_shape,
     border_shape,
     blend,
+    isolation,
     float,
     clear,
     cursor,
@@ -1387,7 +1390,7 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
         more_layers.border_shape = contour.border_shape;
         try s.setRare(arena, .more_layers, more_layers);
     };
-    if (effect.outline == null and effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and effect.images == null and !effect.isGroup()) return;
+    if (effect.outline == null and effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and effect.images == null and !effect.isContext()) return;
     var layers = s.rare(.layers).*;
     if (effect.outline) |outline| {
         layers.outline_width = outline.width;
@@ -1401,7 +1404,8 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
     layers.images = effect.images;
-    layers.blend = effect.blend;
+    layers.blend = if (effect.blend == .isolate) .normal else effect.blend;
+    layers.isolation = if (effect.blend == .isolate) .isolate else .normal;
     try s.setRare(arena, .layers, layers);
 }
 
@@ -1433,7 +1437,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .filter = l.filter,
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
-        .blend = l.blend,
+        .blend = classes.isolated(l.blend, l.isolation),
         .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;

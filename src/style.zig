@@ -1913,7 +1913,8 @@ pub const Box = struct {
 
     /// Whether what the element and everything inside it paint draws into a
     /// texture of its own first, which an effect then composites: a clip
-    /// path, a filter, a backdrop filter, a mask, or a blend mode.
+    /// path, a filter, a backdrop filter, a mask, or a blend mode, which
+    /// `isolate` counts as, since a blend inside may need a texture.
     pub inline fn isGroup(box: Box) bool {
         return box.clip_path != null or box.filter.len != 0 or box.backdrop_filter.len != 0 or (box.images != null and box.images.?.hasMask()) or box.blend != .normal;
     }

@@ -309,6 +309,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "inset-inline", .target = .box, .fields = &.{"inset"} },
     .{ .property = "inset-inline-end", .target = .box, .fields = &.{"inset"} },
     .{ .property = "inset-inline-start", .target = .box, .fields = &.{"inset"} },
+    .{ .property = "isolation", .target = .box, .fields = &.{"blend"} },
     .{ .property = "justify-content", .target = .box, .fields = &.{ "align_main", "grid" } },
     .{ .property = "justify-items", .target = .box, .fields = &.{"grid"} },
     .{ .property = "justify-self", .target = .box, .fields = &.{"justify_self"} },

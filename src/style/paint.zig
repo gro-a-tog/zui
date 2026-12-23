@@ -831,6 +831,14 @@ pub const Blend = enum(u8) {
     /// Adds the two, each times its alpha, and holds each channel at 1
     /// (compositing-2 §plus-lighter).
     plus_lighter,
+    /// `normal`, of an element that `isolation: isolate` makes a stacking
+    /// context, whose descendants mix with nothing behind it.
+    isolate,
+
+    /// Whether it draws a group otherwise than over what is under it.
+    pub fn mixes(blend: Blend) bool {
+        return blend != .normal and blend != .isolate;
+    }
 };
 
 test "a line to a corner points into its quarter at right angles to the diagonal through the corners beside it" {

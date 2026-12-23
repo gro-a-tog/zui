@@ -2430,13 +2430,15 @@ fn paintStacked(
     // where its context ends.
     var groups: [max_stacked_groups]StackedGroup = undefined;
     var open_groups: usize = 0;
+    var isolated: [max_stacked_groups]u32 = undefined;
+    const isolating: []const u32 = if (curves) isolatingContexts(tape, scratch, index, &isolated) else &.{};
     // The 3D record of the innermost plane open, whose segment the steps
     // write to.
     var inner_plane: u32 = Tape.Transform.none;
     for (steps) |step| {
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
             open_groups -= 1;
-            const rect = try closeGroup(scene, gpa, system, tape, out, out_index, &tape.decors.items[groups[open_groups].decor]);
+            const rect = try groups[open_groups].close(scene, gpa, system, tape, out, out_index);
             try out.records.ensureTotalCapacity(gpa, out.records.items.len + nodes.len + tape.decors.items.len);
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
@@ -2446,9 +2448,15 @@ fn paintStacked(
         if (step.kind == .own and !is_held and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
             try openGroup(scene, gpa, tape, out, out_index, &tape.decors.items[found]);
             try out.records.ensureTotalCapacity(gpa, out.records.items.len + nodes.len + tape.decors.items.len);
-            groups[open_groups] = .{ .decor = found, .depth = @intCast(scratch.pending.items.len) };
+            groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len) };
             open_groups += 1;
         };
+        if (curves and step.kind == .own and !is_held and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+            const group = try openIsolated(scene, gpa, out, out_index, nodes.items(.rect)[step.index]);
+            try out.records.ensureTotalCapacity(gpa, out.records.items.len + nodes.len + tape.decors.items.len);
+            groups[open_groups] = .{ .node = step.index, .group = group, .depth = @intCast(scratch.pending.items.len) };
+            open_groups += 1;
+        }
         if (is_held) {
             try paintHeldStep(scene, gpa, system, frame, tape, view, held, spatial, segments, step);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
@@ -2566,7 +2574,7 @@ fn paintStacked(
     }
     while (open_groups != 0) {
         open_groups -= 1;
-        const rect = try closeGroup(scene, gpa, system, tape, out, out_index, &tape.decors.items[groups[open_groups].decor]);
+        const rect = try groups[open_groups].close(scene, gpa, system, tape, out, out_index);
         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     }
@@ -2807,8 +2815,12 @@ const max_stacked_groups = 16;
 
 /// An effect group that `paintStacked` has opened.
 const StackedGroup = struct {
-    /// Its element's decor, as an index into the tape's `decors`.
-    decor: u32,
+    node: u32,
+    /// Its element's decor, as an index into the tape's `decors`, or
+    /// `Tape.Decor.none` for a group that isolates alone, which is `group`
+    /// of its segment.
+    decor: u32 = Tape.Decor.none,
+    group: u32 = Tape.Decor.none,
     /// How many runs were open when it opened, which a step that closes a
     /// run opened before it ends it at.
     depth: u32,
@@ -2818,7 +2830,7 @@ const StackedGroup = struct {
     /// one, closes a run that was open before the group, starts the top
     /// layer, or starts or ends what the view hands on.
     fn endsAt(group: StackedGroup, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
-        const node = tape.decors.items[group.decor].node;
+        const node = group.node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
             .own => step.index,
@@ -2837,7 +2849,50 @@ const StackedGroup = struct {
         };
         return element < node or element >= end;
     }
+
+    /// Closes the group and returns a rectangle that holds what it draws.
+    fn close(stacked: StackedGroup, scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!Rect {
+        if (stacked.decor != Tape.Decor.none) return closeGroup(scene, gpa, system, tape, segment, index, &tape.decors.items[stacked.decor]);
+        const open, const bounds = boundsOfGroup(tape, segment, stacked.group, stacked.node);
+        try segment.records.append(gpa, .group(stacked.group, tape.nodes.items(.rect)[stacked.node], .close));
+        segment.records.items[open].rect = bounds;
+        return bounds;
+    }
 };
+
+/// Finds the stacking contexts of `tape`, painted into segment `index`,
+/// whose descendants blend with what is behind them, and which draw into a
+/// group so that nothing outside mixes (compositing-1 §csscompositingrules_CSS).
+/// Those whose effects make a group anyway, and the window's own, are left
+/// out. Returns the part of `out` it filled, with no more than fit.
+fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index: u32, out: *[max_stacked_groups]u32) []const u32 {
+    var len: usize = 0;
+    for (tape.decors.items) |*decor| {
+        if (!decor.effect.blend.mixes() or decor.node == 0) continue;
+        const member = scratch.member.items[decor.node];
+        if (member == position.none) continue;
+        const context = scratch.stacked.items[member].context;
+        if (context == position.none) continue;
+        if (context == 0 and (index == root_segment or !position.rootMakesContext(scratch, tape))) continue;
+        if (tape.decorOf(context)) |found| if (tape.decors.items[found].isGroup()) continue;
+        if (std.mem.findScalar(u32, out[0..len], context) != null) continue;
+        if (len == out.len) break;
+        out[len] = context;
+        len += 1;
+    }
+    return out[0..len];
+}
+
+/// Opens a group of no effect in segment `index`, for a stacking context
+/// whose border box is `rect`, and returns it.
+fn openIsolated(scene: *Scene, gpa: Allocator, segment: *Segment, index: u32, rect: Rect) Allocator.Error!u32 {
+    if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
+    const groups = &scene.effects.items[index].groups;
+    try groups.append(gpa, .{ .box = rect, .radii = .{} });
+    const group: u32 = @intCast(groups.items.len - 1);
+    try segment.records.append(gpa, .group(group, rect, .open));
+    return group;
+}
 
 /// Opens a run of `segment` that moves what it holds by `origin` and cuts
 /// it by `rect`, at the records and children painted so far.
@@ -4295,7 +4350,7 @@ noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segm
         .filter = effect.filter,
         .backdrop_filter = backdrop_filter,
         .clip_path = effect.clip_path,
-        .blend = effect.blend,
+        .blend = if (effect.blend.mixes()) effect.blend else .normal,
     });
     decor.group = @intCast(groups.items.len - 1);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len - decor.node + tape.decors.items.len);
@@ -4314,21 +4369,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const n = decor.node;
     const rect = nodes.items(.rect)[n];
     const records = &segment.records;
-    // The record that opens the group is the last one of it before its
-    // element's records.
-    var open = records.items.len;
-    while (open > 0) {
-        open -= 1;
-        const mark = records.items[open].groupOf() orelse continue;
-        if (mark.index == group and mark.part == .open) break;
-    }
-    var bounds = rect;
-    for (records.items[open + 1 ..]) |record| {
-        if (record.groupOf() != null or record.contextIndex() != null) continue;
-        bounds = hull(bounds, drawnRect(record));
-    }
-    const rects = nodes.items(.rect);
-    for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
+    const open, var bounds = boundsOfGroup(tape, segment, group, n);
     const effect = decor.effect;
     const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
@@ -4343,6 +4384,28 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     records.items[open].rect = bounds;
     scene.effects.items[index].groups.items[group].box = rect;
     return bounds;
+}
+
+/// Finds the record that opens `group` of `segment`, the last one of it
+/// before the records of its element `n`, and a rectangle that holds what
+/// they and the elements inside `n` draw.
+fn boundsOfGroup(tape: *const Tape, segment: *const Segment, group: u32, n: usize) struct { usize, Rect } {
+    const records = segment.records.items;
+    var open = records.len;
+    while (open > 0) {
+        open -= 1;
+        const mark = records[open].groupOf() orelse continue;
+        if (mark.index == group and mark.part == .open) break;
+    }
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    var bounds = rects[n];
+    for (records[open + 1 ..]) |record| {
+        if (record.groupOf() != null or record.contextIndex() != null) continue;
+        bounds = hull(bounds, drawnRect(record));
+    }
+    for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
+    return .{ open, bounds };
 }
 
 /// Appends the layers of the mask of an effect group, `group` of element

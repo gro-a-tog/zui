@@ -112,7 +112,9 @@ record_rules: std.bit_set.Dynamic = .{},
 starting_rules: std.bit_set.Dynamic = .{},
 /// Whether a layer's image that a declaration sets may be a picture named
 /// by `url()`, which a restyle then asks the window's store to load: one
-/// that a value names, or any that waits for its element.
+/// that a value names, or any that waits for its element. Also set for a
+/// sheet that sets a contour, a blend mode or `isolation`, for which the
+/// restyle marks the view's tape by `Tape.markRoundClip`.
 has_pictures: bool = false,
 /// Whether a declaration sets a side that follows `direction`, which
 /// `Application.flow` marks, so that the cascade tracks each element's
@@ -753,7 +755,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.corner_radii = builder.corner_radii;
     builder.corner_radii = .empty;
     for (rules.applications) |application| rules.sets.insert(application.property);
-    rules.has_pictures = rules.setsContour() or hasPictures(rules.values, rules.contextual);
+    rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);

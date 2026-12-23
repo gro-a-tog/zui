@@ -310,6 +310,27 @@ test "multiply and screen mix an element with what is under it as compositing-1 
     try screened.expect(5, 5, .rgb(0xc0a0e0));
 }
 
+test "an element mixes with its stacking context alone, which isolation makes too (compositing-1 §csscompositingrules_CSS)" {
+    const under: style.Box = .{ .width = .fill, .height = .fill, .background = green };
+    const child = sized(40, 10, .{ .background = .rgb(0x808080), .blend = .multiply });
+    const parents = [_]struct { style.Box, Color }{
+        // No stacking context: past its parent, it mixes with the root.
+        .{ .{}, .rgb(0x008000) },
+        .{ .{ .position = .relative, .z_index = 0 }, .rgb(0x808080) },
+        .{ .{ .blend = .isolate }, .rgb(0x808080) },
+    };
+    for (parents) |parent| {
+        const base, const past = parent;
+        var box = sized(20, 10, base);
+        box.background = .rgb(0x8040c0);
+        var drawn = try draw(.{ .box = &box, .under = &under, .child = &child }, .{ .w = 60, .h = 20 });
+        defer drawn.deinit();
+        try drawn.expect(5, 5, .rgb(0x402060));
+        try drawn.expect(30, 5, past);
+        try drawn.expect(50, 5, green);
+    }
+}
+
 test "a clip path cuts the element and what is inside it to its shape" {
     const circle: style.ClipPath = .{ .circle = .{} };
     const child: style.Box = sized(60, 60, .{ .background = red });

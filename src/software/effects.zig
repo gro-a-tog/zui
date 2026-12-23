@@ -542,7 +542,7 @@ pub fn blendChannel(mode: style.Blend, cb: f32, cs: f32) f32 {
         .difference => @abs(cb - cs),
         .exclusion => cb + cs - 2 * cb * cs,
         // These mix the channels of a color together, as `composite` has them.
-        .hue, .saturation, .color, .luminosity, .plus_lighter => unreachable,
+        .hue, .saturation, .color, .luminosity, .plus_lighter, .isolate => unreachable,
     };
 }
 

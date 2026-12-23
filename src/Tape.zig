@@ -817,7 +817,13 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend != .normal;
+        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+    }
+
+    /// Whether it makes the element a stacking context, as an effect that
+    /// is a group does and `isolation` too (compositing-1 §isolation).
+    pub fn isContext(effect: Effect) bool {
+        return effect.isGroup() or effect.blend == .isolate;
     }
 };
 
@@ -1994,8 +2000,9 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 /// transforms, as `markTable` does, and sets `LayoutScratch.has_round_clip`,
 /// so that paint and the hit test take the tape out of the common walk. A
 /// tape with an element whose corners are a `style.paint.Contour` is marked
-/// too, since its paint cuts by curves as well. Out of line, as it runs
-/// once for a tape.
+/// too, since its paint cuts by curves as well, and one with an element
+/// that blends or isolates, whose stacking context draws into a texture.
+/// Out of line, as it runs once for a tape.
 pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);

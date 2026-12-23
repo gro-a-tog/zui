@@ -1510,7 +1510,7 @@ pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
     if (tape.nodes.len == 0) return false;
     if (tape.decorOf(0)) |found| {
         const decor = tape.decors.items[found];
-        if (decor.opacity < 1 or decor.isGroup()) return true;
+        if (decor.opacity < 1 or decor.effect.isContext()) return true;
     }
     if (tape.transformOf(0) != null) return true;
     const records = scratch.records.items;
@@ -1683,7 +1683,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             continue;
         }
         const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
-        const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
+        const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].effect.isContext());
         // css-transforms-1 section 2 and css-transforms-2 section 3.1: an
         // element with a plane, and one that contains what is positioned
         // inside it by what it declares of 3D space, makes a stacking

@@ -565,6 +565,8 @@ pub const Longhands = struct {
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
     image_orientation: ?pictures.Store.Turn = null,
+    /// compositing-1's `isolation`: `isolate`, or `normal` for `auto`.
+    isolation: ?style.Blend = null,
     /// css-borders-4's shape of each corner, and the radii of the corners
     /// that `Box.radius` cannot say, null for each it says: the parts of
     /// `style.paint.Contour`.
@@ -2284,7 +2286,15 @@ const Builder = struct {
         }
         if (eql(u8, property, "mix-blend-mode")) {
             // `plus-lighter` is no blend mode of a background layer.
-            box.blend = values.keyword(style.Blend, &(blend_keywords ++ .{.{ "plus-lighter", .plus_lighter }})) orelse return false;
+            const blend = values.keyword(style.Blend, &(blend_keywords ++ .{.{ "plus-lighter", .plus_lighter }})) orelse return false;
+            box.blend = isolated(blend, entry.longhands.isolation orelse .normal);
+            return values.isEnd();
+        }
+        if (eql(u8, property, "isolation")) {
+            const isolation = values.keyword(style.Blend, &.{ .{ "auto", .normal }, .{ "isolate", .isolate } }) orelse return false;
+            setLonghand(entry, .isolation, isolation, at);
+            const blend = box.blend orelse .normal;
+            box.blend = isolated(if (blend == .isolate) .normal else blend, isolation);
             return values.isEnd();
         }
         if (eql(u8, property, "filter") or eql(u8, property, "backdrop-filter")) {
@@ -3706,6 +3716,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "object-position", &[_]Longhands.Name{.object_position} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
     .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
+    .{ "isolation", &[_]Longhands.Name{.isolation} },
     .{ "corner-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
     .{ "border-shape", &[_]Longhands.Name{.border_shape} },
     .{ "corner-top-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape } },
@@ -3953,6 +3964,12 @@ const mask_mode_keywords = [_]struct { []const u8, style.paint.MaskMode }{ .{ "m
 
 /// The keywords of `mask-composite`.
 const composite_keywords = [_]struct { []const u8, style.paint.Composite }{ .{ "add", .add }, .{ "subtract", .subtract }, .{ "intersect", .intersect }, .{ "exclude", .exclude } };
+
+/// How an element of `mix-blend-mode: blend` and `isolation: isolation`
+/// mixes: a mode other than `normal` isolates by itself.
+pub fn isolated(blend: style.Blend, isolation: style.Blend) style.Blend {
+    return if (blend == .normal) isolation else blend;
+}
 
 /// The keywords of a blend mode of compositing-1.
 const blend_keywords = [_]struct { []const u8, style.Blend }{
@@ -8950,6 +8967,10 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
         \\.mix { mix-blend-mode: color-dodge }
         \\.add { mix-blend-mode: plus-lighter }
         \\.gray { mix-blend-mode: luminosity }
+        \\.apart { isolation: isolate }
+        \\.both { isolation: isolate; mix-blend-mode: normal }
+        \\.mixed { mix-blend-mode: multiply; isolation: isolate }
+        \\.joined { isolation: isolate; isolation: auto }
         \\.soft { filter: blur(4px) brightness(150%) hue-rotate(0.25turn) grayscale() }
         \\.frost { backdrop-filter: blur(6px) saturate(2) }
         \\.plain { filter: none }
@@ -8964,6 +8985,10 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqual(style.Blend.color_dodge, compiled.class("mix").box.blend.?);
     try std.testing.expectEqual(style.Blend.plus_lighter, compiled.class("add").box.blend.?);
     try std.testing.expectEqual(style.Blend.luminosity, compiled.class("gray").box.blend.?);
+    try std.testing.expectEqual(style.Blend.isolate, compiled.class("apart").box.blend.?);
+    try std.testing.expectEqual(style.Blend.isolate, compiled.class("both").box.blend.?);
+    try std.testing.expectEqual(style.Blend.multiply, compiled.class("mixed").box.blend.?);
+    try std.testing.expectEqual(style.Blend.normal, compiled.class("joined").box.blend.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
     try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);
