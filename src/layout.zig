@@ -2403,8 +2403,10 @@ fn Pass(
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const flexbox = columns.rareLayoutOf(c);
-                const is_share = columns.layout[c].height == .percent;
-                if (is_share) columns.rect[c].h = try pass.percentHeight(c, definite);
+                const has_share = columns.layout[c].height == .percent;
+                if (has_share) columns.rect[c].h = try pass.percentHeight(c, definite);
+                // A share of no definite height is what the content takes.
+                const is_share = has_share and definite != null;
                 if (flexbox.float != .none) {
                     var probe = stack;
                     const at = probe.place(.{ .is_through = true }, 0);
@@ -2437,7 +2439,9 @@ fn Pass(
                         }
                     }
                 } else if (columns.kind[c] == .box) {
+                    const height = columns.rect[c].h;
                     const beside = try pass.besideFloats(c, top + at, left, width, floats) - top;
+                    if (is_share) columns.rect[c].h = height;
                     if (beside > at) {
                         at = beside;
                         is_cleared = true;
@@ -8741,6 +8745,21 @@ test "a block beside a float is held to a share of its container's height (CSS 2
     _ = try run(Allocator.Error, &tape, .{ .width = 200, .height = 100 }, {}, noLeaf);
     const rects = tape.nodes.items(.rect);
     try std.testing.expectEqual([3]f32{ 30, 50, 50 }, .{ rects[1].h, rects[2].h, rects[4].y });
+}
+
+test "a flow root beside a float keeps its share of a definite height, and without one is as high as its content (CSS 2.2 §9.5 and §10.5)" {
+    for ([_]style.Sizing{ .{ .fixed = 100 }, .{ .fit = .{} } }, [_]f32{ 50, 40 }) |height, expected| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{ .display = .flow_root, .width = .{ .fixed = 60 }, .height = height });
+        _ = try append(&tape, .box, root, .{ .float = .left, .width = .{ .fixed = 20 }, .height = .{ .fixed = 80 } });
+        const beside = try append(&tape, .box, root, .{ .display = .flow_root, .height = .{ .percent = 0.5 } });
+        // Two floats of 30 fit a line of 60 and not one of 40.
+        for (0..2) |_| _ = try append(&tape, .box, beside, .{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 } });
+        _ = try run(Allocator.Error, &tape, .{ .width = 200, .height = 100 }, {}, noLeaf);
+        const rect = tape.nodes.items(.rect)[@backingInt(beside)];
+        try std.testing.expectEqual([3]f32{ 20, 40, expected }, .{ rect.x, rect.w, rect.h });
+    }
 }
 
 test "a percentage gap is of the content box along the direction, and of nothing while measured (css-align-3 §8.1)" {
