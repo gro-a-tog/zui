@@ -524,6 +524,28 @@ test "an outside marker hangs before its item's first line and takes no room on 
     try testing.expectApproxEqAbs(rects[block].y, rects[words].y, 1);
 }
 
+test "an outside marker stands as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
+    // The marker "1. " is 22.5 wide, so it starts between two device pixels.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Items, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.list { padding-left: 40px }
+        \\.li { display: list-item; list-style-type: decimal; font-size: 15px }
+        \\
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var starts: [2]f32 = @splat(std.math.inf(f32));
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        for (&starts, [_]Tape.Id{ .named("outside"), .named("block") }) |*start, name| {
+            const area = examples.rect(&window, name);
+            if (record.rect.y >= area.y and record.rect.y < area.y + area.h) start.* = @min(start.*, record.rect.x);
+        }
+    }
+    try testing.expectEqual(starts[0], starts[1]);
+}
+
 /// A paragraph with an inline block of text in it, beside an element out
 /// of flow.
 const Beside = struct {
