@@ -127,6 +127,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .important_wrap_mode => ".a { white-space: nowrap !important }",
         .hyphenation => ".a { hyphenate-character: \"=\" }",
         .corner_radii => ".a { border-radius: 50% }",
+        .white_space_trim => ".p { white-space-trim: discard-inner }",
     };
 }
 
@@ -159,6 +160,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         // The box hands its texts the string its sheet gives a hyphen.
         .hyphenation => !window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).hyphenation.character.isAuto(),
         .corner_radii => tape.contourOf(0) != null,
+        .white_space_trim => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming else false,
     };
 }
 

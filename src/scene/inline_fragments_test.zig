@@ -77,6 +77,16 @@ test "a shadow of a broken inline box stands past the edges that are its own" {
     try testing.expectEqual(red, at(&window, 20, 52));
 }
 
+test "each fragment of a broken inline box has an outline of its own, closed where the line cut it" {
+    var renders: u32 = 0;
+    var window = try open(testing.allocator, &.{ .outline = &.{ .width = 2, .color = red } }, &renders);
+    defer window.deinit();
+    for ([_]struct { usize, usize, Color }{ .{ 9, 20, red }, .{ 11, 20, white }, .{ 49, 20, white }, .{ 51, 20, red }, .{ 9, 40, red }, .{ 11, 40, white }, .{ 31, 40, red } }) |case| {
+        const x, const y, const color = case;
+        try testing.expectEqual(color, at(&window, x, y));
+    }
+}
+
 test "the mask of a broken inline box goes on from one line to the next" {
     var renders: u32 = 0;
     const half: style.Images = .{ .mask = &.{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red, .at = .share(0.5) }, .{ .color = .transparent, .at = .share(0.5) } } } } }} };

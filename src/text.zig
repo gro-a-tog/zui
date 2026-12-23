@@ -983,10 +983,13 @@ pub const EmitOptions = struct {
 pub const System = @import("text/system.zig").System;
 pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
+pub const autospace = @import("text/autospace.zig");
 pub const bidi = @import("text/bidi.zig");
+pub const emphasis = @import("text/emphasis.zig");
 pub const line_break = @import("text/line_break.zig");
 pub const spacing = @import("text/spacing.zig");
 pub const transform = @import("text/transform.zig");
+pub const white_space_trim = @import("text/white_space_trim.zig");
 pub const wrap = @import("text/wrap.zig");
 
 test Family {
@@ -1228,6 +1231,7 @@ test {
     _ = @import("text/system.zig");
     _ = @import("text/test.zig");
     _ = @import("text/spacing_test.zig");
+    _ = @import("text/white_space_test.zig");
     _ = spacing;
     _ = transform;
     _ = wrap;

@@ -19,6 +19,13 @@
   flex-shrink: 1;
   box-sizing: content-box;
 }
+::before, ::after { display: inline; }
+::marker {
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+  text-transform: none;
+}
 
 /* 15.3.1 Hidden elements */
 area, base, basefont, datalist, head, link, meta, noembed,
@@ -37,6 +44,8 @@ html {
   font-size: 16px;
   line-height: normal;
   white-space: normal;
+  hyphens: manual;
+  text-autospace: normal;
 }
 
 /* 15.3.3 Flow content */
@@ -69,6 +78,7 @@ dialog {
 cite, dfn, em, i, var { font-style: italic; }
 b, strong { font-weight: bolder; }
 code, kbd, samp, tt { font-family: monospace; }
+code, kbd, listing, plaintext, pre, samp, tt, xmp { text-autospace: no-autospace; }
 big { font-size: larger; }
 small { font-size: smaller; }
 sub { vertical-align: sub; }
@@ -92,6 +102,9 @@ q::after { content: close-quote; }
    which no rule of a page overrides: an important declaration of the
    first layer beats every other. */
 br { white-space: pre; font: inherit !important; }
+br[clear=left i] { clear: left; }
+br[clear=right i] { clear: right; }
+br[clear=all i], br[clear=both i] { clear: both; }
 nobr { white-space: nowrap; }
 wbr::before { content: "\200B"; }
 
@@ -99,6 +112,8 @@ wbr::before { content: "\200B"; }
 [dir] { unicode-bidi: isolate; }
 [dir=ltr i] { direction: ltr; }
 [dir=rtl i] { direction: rtl; }
+[zui-wpt-dir=ltr] { direction: ltr; }
+[zui-wpt-dir=rtl] { direction: rtl; }
 address, blockquote, center, div, figure, figcaption, footer, form, header,
 hr, legend, listing, main, p, plaintext, pre, summary, xmp, article, aside,
 h1, h2, h3, h4, h5, h6, hgroup, nav, section, table, caption, colgroup, col,
@@ -108,7 +123,7 @@ thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li {
 bdi, output { unicode-bidi: isolate; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 bdo:not([dir]) { direction: ltr; }
-pre, textarea { unicode-bidi: plaintext; }
+pre[dir=auto i], textarea[dir=auto i] { unicode-bidi: plaintext; }
 
 /* 15.3.6 Sections and headings */
 article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section {
@@ -148,6 +163,7 @@ table {
   text-indent: initial;
 }
 td, th { padding: 1px; }
+td[nowrap], th[nowrap] { white-space: nowrap; }
 th { font-weight: bold; }
 caption { text-align: center; }
 thead, tbody, tfoot, table > tr { vertical-align: middle; }
@@ -173,5 +189,22 @@ details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 
 /* 15.3.3: center aligns its content */
 center { text-align: center; }
+
+/* The parts of an inline box that a block breaks (CSS 2.2 section 9.2.1.1) */
+[zui-wpt-part=later] { text-indent: 0; }
+[zui-wpt-part=start], [zui-wpt-part=middle] {
+  margin-inline-end: 0 !important;
+  border-inline-end-width: 0 !important;
+  padding-inline-end: 0 !important;
+}
+[zui-wpt-part=end], [zui-wpt-part=middle] {
+  margin-inline-start: 0 !important;
+  border-inline-start-width: 0 !important;
+  padding-inline-start: 0 !important;
+}
+[zui-wpt-part=start]::after, [zui-wpt-part=middle]::after, [zui-wpt-part=blocks]::after,
+[zui-wpt-part=end]::before, [zui-wpt-part=middle]::before, [zui-wpt-part=blocks]::before {
+  content: none !important;
+}
 
 }
