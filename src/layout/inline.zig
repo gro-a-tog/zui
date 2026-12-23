@@ -755,6 +755,10 @@ pub const Lines = struct {
     /// Whether the last line holds floats alone, as `Shaped.ends_in_floats`
     /// says.
     ends_in_floats: bool = false,
+    /// Whether the box stands by its right edge, as one out of flow in a block
+    /// that reads right to left does, so that what rounding added to its width
+    /// lies left of its lines. `text/element.zig` sets `is_rare` with it.
+    is_held_right: bool = false,
     /// How many lines the paragraph had before a clamp cut them, which the
     /// texts after it inside a clamped block count against the clamp.
     natural_count: u32 = 0,
@@ -993,6 +997,7 @@ pub const Lines = struct {
         } else {
             alignLine(content, line, room, side, is_end);
         }
+        if (lines.is_held_right and side == .right and room - line.width < 1) line.offset = room - line.width;
         line.offset += left;
         const reach: justify.Reach = if (side != .justify or (is_last_like and wrapping.align_last != .justify)) .separators else switch (wrapping.justify) {
             .inter_character => .all,
@@ -1556,14 +1561,14 @@ pub const Lines = struct {
             return;
         }
         // A width that layout rounded up from the line's own leaves less than
-        // a pixel, which is no space but at the end of the line's box.
+        // a pixel, which is no space.
         const is_full = free < 1;
         switch (text_align) {
             .left, .start => {},
-            .right, .end => line.offset = if (is_full and !content.isRightToLeft(line.first)) 0 else free,
+            .right, .end => line.offset = if (is_full) 0 else free,
             .center => line.offset = if (is_full) 0 else free / 2,
             .justify => {
-                if (is_full and !content.isRightToLeft(line.first)) return;
+                if (is_full) return;
                 if (content.isRightToLeft(line.first)) line.offset = free;
                 if (is_last or !line.is_soft) return;
                 var separators: u32 = 0;
@@ -3567,6 +3572,15 @@ pub const Scratch = struct {
     pub fn isPhantom(scratch: *const Scratch, node: u32) bool {
         const kept = scratch.keptAt(node) orelse return false;
         return kept.shaped.is_phantom;
+    }
+
+    /// Notes for the paragraph at element `node`, if one is there, whether its
+    /// box stands by its right edge, as `Lines.is_held_right` has it.
+    pub fn holdRight(scratch: *Scratch, node: u32, is_held: bool) void {
+        const kept = &scratch.kept.items[scratch.paragraphOfNode(node) orelse return];
+        if (kept.lines.is_held_right == is_held) return;
+        kept.lines.is_held_right = is_held;
+        kept.limit = std.math.nan(f32);
     }
 
     /// What is kept of the paragraph at element `node` of the tape that

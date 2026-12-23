@@ -5069,6 +5069,8 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         if (before[flexbox.node + 1] == before[flexbox.node]) continue;
         var record = flexbox;
         record.node = before[flexbox.node];
+        if (record.display == .@"inline" and isInBlock(tape, flexbox.node)) record.display = .block;
+        if (record.display == .inline_block) record.display = .flow_root;
         try copy.rare_layouts.append(gpa, record);
     }
     for (tape.grids.items) |grid| {
@@ -5078,6 +5080,22 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         try copy.grids.append(gpa, record);
     }
     try copy.copyDirections(gpa, tape, .{ .nodes = kept.items });
+}
+
+/// Whether the parent of element `n` is a block container, or an inline box
+/// in one, where an inline box that no paragraph holds is a block. An item
+/// of a flex or a grid container is none.
+noinline fn isInBlock(tape: *const Tape, n: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) {
+        at = parents[at];
+        const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return false;
+        const display = tape.rare_layouts.items[found].display;
+        if (display != .@"inline" and display != .contents) return display.isBlockContainer();
+    }
+    // The root is a block, whatever it displays as (css-display-3 §2.8).
+    return true;
 }
 
 /// The leaf callback of the copy that `gatherParagraphs` makes, which hands

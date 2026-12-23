@@ -1340,11 +1340,11 @@ pub const Value = union(enum) {
             .{ scroll.Behavior, .scroll_behavior },                  .{ scroll.Overscroll, .overscroll },
             .{ scroll.SnapType, .snap_type },                        .{ scroll.SnapAlign, .snap_align },
             .{ scroll.snap.Stop, .snap_stop },                       .{ ?text.LanguageSystem, .font_language_override },
-            .{ style.ClipMargin.Side, .clip_margin },
-            .{ ?text.white_space_trim.Trim, .white_space_trim },     .{ style.text_decoration.Inset, .decoration_inset },
-            .{ ?*const OverflowSides, .text_overflow_strings },      .{ ?*const text.emphasis.Mark, .text_emphasis_style },
-            .{ ?Emphasis.Tint, .text_emphasis_color },               .{ ?text.autospace.Autospace, .text_autospace },
-            .{ ?text.emphasis.Position, .text_emphasis_position },   .{ ?text.emphasis.Skip, .text_emphasis_skip },
+            .{ style.ClipMargin.Side, .clip_margin },                .{ ?text.white_space_trim.Trim, .white_space_trim },
+            .{ style.text_decoration.Inset, .decoration_inset },     .{ ?*const OverflowSides, .text_overflow_strings },
+            .{ ?*const text.emphasis.Mark, .text_emphasis_style },   .{ ?Emphasis.Tint, .text_emphasis_color },
+            .{ ?text.autospace.Autospace, .text_autospace },         .{ ?text.emphasis.Position, .text_emphasis_position },
+            .{ ?text.emphasis.Skip, .text_emphasis_skip },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];

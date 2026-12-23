@@ -2219,9 +2219,9 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.lines.has_ideographs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
     // Content with a break after a solidus takes the rare path, whose
     // cutters rank it below the others, and so does a first line whose look
-    // changes the metrics of its boxes.
+    // changes the metrics of its boxes, and a box held by its right edge.
     kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
-    if (kept.lines.has_after_solidus or kept.lines.first_boxes.items.len != 0) kept.lines.is_rare = true;
+    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();

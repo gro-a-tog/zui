@@ -222,7 +222,10 @@ pub const Plan = struct {
             const collapse = spacing.wrapping.collapse;
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
-            const parts = try partsOf(arena, core, tape_node);
+            var parts = try partsOf(arena, core, tape_node);
+            // Layout takes a cell that is a paragraph for text of its row,
+            // which would lose the height that the cell declares.
+            if (computed.display == .table_cell and computed.height != .fit) parts.has_inline = false;
             if (parts.has_block != plan.has_block_part[i] or parts.has_inline != plan.has_inline_part[i]) is_changed = true;
             plan.has_block_part[i] = parts.has_block;
             plan.has_inline_part[i] = parts.has_inline;
@@ -353,11 +356,12 @@ fn partsOf(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error!Part
     const tape = &core.views.items(.tape)[0];
     for (Tape.generatedBoxes(tape.nodes.slice(), tape_node), 0..) |made, kind| {
         const node = made orelse continue;
-        if (kind == @backingInt(Tape.Generated.marker)) continue;
         const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = node });
         const position: style.Position = if (computed.placement) |placement| placement.position else .static;
         const display: Display = .of(computed.display, computed.float, position);
         if (display.is_out_of_flow) continue;
+        // An outside marker needs no line of its own.
+        if (kind == @backingInt(Tape.Generated.marker) and display.outer != .inline_box) continue;
         switch (display.outer) {
             .block => {
                 parts.has_block = true;
@@ -625,6 +629,9 @@ const Walk = struct {
         const own = walk.plan.boxes[node];
         const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node];
         const box = if (!has_box) own.with(.{ .display = .contents }) else own.with(.{
+            // Outside a paragraph it lays out as a block, and its blocks
+            // take a percent height from the block around it.
+            .display = .@"inline",
             .margin = .{},
             .padding = .{},
             .border = .{ .widths = .{} },

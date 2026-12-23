@@ -1124,6 +1124,7 @@ fn placeOut(
     const across_static = left == null and right == null;
     const down_static = top == null and bottom == null;
     const is_static: [2]bool = .{ across_static, down_static };
+    if (tape.paragraphScratch()) |paragraphs| paragraphs.holdRight(n, left == null and (right != null or is_reversed));
     _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS

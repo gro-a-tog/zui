@@ -6,6 +6,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
+const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
@@ -199,6 +200,32 @@ test "an atomic inline out of flow takes no room on the line, and stands where t
     try testing.expectEqual(16, rectOf(&window, 4).x);
 }
 
+test "a box out of flow that stands by its right edge has its lines end there, past what rounding added to its width (CSS 2.2 §10.3.7)" {
+    const Held = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+            const o = ui.openParagraph(.{ .classes = comptime &.{.fromName("o")}, .display = .block }, .{});
+            defer ui.closeParagraph(o);
+            ui.write("bbb", .{});
+        }
+    };
+    // The letters are 24.75 wide, and the box 25.
+    const sheet = ".p { width: 100px } .o { position: absolute; font-size: 16.5px; direction: rtl";
+    inline for (.{ .{ " } .p { direction: rtl }", 75, 0.25 }, .{ "; right: 700px }", 75, 0.25 }, .{ " }", 0, 0 } }) |case| {
+        var window: Window = try .init(testing.allocator, testing.io, Held, .{}, .{ .sheet = sheet ++ case[0], .size = .{ .w = 800, .h = 600 } });
+        defer window.deinit();
+        try window.frame();
+        const inner = window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[1];
+        try testing.expectEqual(25, rectOf(&window, 3).w);
+        try testing.expectEqual(case[1], rectOf(&window, 3).x);
+        try testing.expectEqual(case[2], inner.lines.positions.items[0].x);
+    }
+}
+
 test "a box out of flow after a forced break that nothing follows stands at the start of the next line" {
     var window = try open(&.{ .{ .text = "aa\n" }, .{ .open = "o" }, .close }, ".p { white-space: pre-line } .o { position: absolute; width: 5px; height: 5px }");
     defer window.deinit();
@@ -367,10 +394,6 @@ test "a line that leaves less than a pixel stays at the start" {
         defer window.deinit();
         try testing.expectEqual(0, penOf(&window, 0).x);
     }
-    // One that reads right to left starts at the right.
-    var reversed = try open(&.{.{ .text = "aaa" }}, ".p { width: 24.5px; white-space: normal; direction: rtl }");
-    defer reversed.deinit();
-    try testing.expectEqual(0.5, penOf(&reversed, 0).x);
 }
 
 test "match-parent takes the side the parent aligns to, by the direction of the parent (css-text-3 §6.1)" {
@@ -537,6 +560,31 @@ test "a bullet stands as far from the right edge of an item that reads right to 
             try testing.expectEqual(case[1], record.rect.x);
             break;
         } else return error.TestExpectedBullet;
+    }
+}
+
+test "an inline box and an inline block that no paragraph holds stack their blocks as wide as the block around them (CSS 2.2 §9.2.1.1)" {
+    const Split = struct {
+        pub const Props = struct { display: style.Display };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+            defer ui.close(root);
+            {
+                const outer = ui.open(.{ .display = props.display });
+                defer ui.close(outer);
+                for (0..2) |_| ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 5 } }));
+            }
+            const p = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+        }
+    };
+    for ([_]style.Display{ .@"inline", .inline_block }) |display| {
+        var window: Window = try .init(testing.allocator, testing.io, Split, .{ .display = display }, .{});
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(geometry.Rect{ .x = 0, .y = 5, .w = 100, .h = 5 }, rectOf(&window, 3));
     }
 }
 
