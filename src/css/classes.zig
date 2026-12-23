@@ -6466,8 +6466,13 @@ const Values = struct {
         if (outer.tag != .ident) return null;
         const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse {
             if (!v.isEnd()) return null;
-            if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-box")) return .webkit_box;
-            return if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-inline-box")) .webkit_inline_box else null;
+            // The last two are those of the Compatibility Standard §3.4.5.
+            const legacy = [_]struct { []const u8, Display }{
+                .{ "-webkit-box", .webkit_box }, .{ "-webkit-inline-box", .webkit_inline_box },
+                .{ "-webkit-flex", .flex },      .{ "-webkit-inline-flex", .inline_flex },
+            };
+            for (legacy) |pair| if (tokenizer.eqlKeyword(v.textOf(outer), pair[0])) return pair[1];
+            return null;
         };
         if (v.isEnd()) return switch (first) {
             .list_item => unreachable,
@@ -8168,9 +8173,10 @@ test "display maps each box zui lays out, the inline kinds among them and a list
         \\.m { display: block; display: grid } .n { display: grid; display: block }
         \\.o { display: inline-flex } .p { display: inline flow-root } .q { display: flex inline } .r { display: inline table }
         \\.s { display: inline-grid } .t { display: inline flow } .u { display: flow list-item block } .v { display: inline list-item }
+        \\.w { display: -webkit-flex } .x { display: -WebKit-inline-flex } .y { display: -webkit-box } .z { display: -webkit-inline-box }
     );
-    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block };
-    inline for (expected, "abcdefghijklopqrstu") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .flex, .inline_flex, .flex, .inline_flex };
+    inline for (expected, "abcdefghijklopqrstuwxyz") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
