@@ -1293,7 +1293,8 @@ inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32,
             .w = @as(f32, @floatFromInt(source.w)) / scale,
             .h = @as(f32, @floatFromInt(source.h)) / scale,
         },
-        .a = .{ source.x, source.y, source.w, source.h },
+        // Copied whole: LLVM may load the four fields one at a time.
+        .a = std.mem.bytesToValue([4]u16, std.mem.asBytes(&source)),
         .color = .transparent,
         .kind = switch (glyph.format) {
             .a8 => .glyph,
