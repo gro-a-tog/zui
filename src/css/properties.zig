@@ -628,12 +628,21 @@ fn isWide(raw: []const u8) bool {
 
 /// The mapping of a property, or null when zui does not map it yet.
 pub fn mapping(name: Name) ?*const Mapping {
-    const property = name.text() orelse return null;
-    for (&mapped) |*entry| {
-        if (std.mem.eql(u8, entry.property, property)) return entry;
-    }
-    return null;
+    const place = switch (name) {
+        .custom, .vendor, .descriptor => return null,
+        _ => places[@backingInt(name)],
+    };
+    return if (place == mapped.len) null else &mapped[place];
 }
+
+/// The place in `mapped` of each property of `names`, or the length of
+/// `mapped` for one that zui does not map yet.
+const places: [names.len]u16 = places: {
+    @setEvalBranchQuota(1_000_000);
+    var result: [names.len]u16 = @splat(mapped.len);
+    for (mapped, 0..) |entry, i| result[indexOf(entry.property)] = i;
+    break :places result;
+};
 
 /// The properties CSS defines that zui does not map yet, sorted. A legacy
 /// name is in neither list, since `lookup` gives the property it is an
@@ -674,7 +683,7 @@ test lookup {
 }
 
 test "every mapped property is a CSS property, and the lists split them" {
-    for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
+    for (&mapped) |*entry| try std.testing.expectEqual(entry, mapping(lookup(entry.property).?).?);
     try std.testing.expectEqual(names.len, mapped.len + unmapped.len + aliases.len);
     for (aliases) |alias| {
         try std.testing.expect(std.sort.binarySearch([]const u8, &names, alias[0], orderName) != null);
