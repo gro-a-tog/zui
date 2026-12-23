@@ -338,13 +338,12 @@ pub const Placement = struct {
 
 /// What a table, a part of one or a caption reads, as the fields of
 /// `style.Box` of the same names say. A cell takes `vertical_align` for
-/// where its content sits. `caption_side` and `empty_cells` are null where
-/// the element takes what the element around it hands down, as CSS
-/// inherits them.
+/// where its content sits. A field that CSS inherits is null where the
+/// element takes what the element around it hands down.
 pub const Table = struct {
     table_layout: style.TableLayout = .auto,
-    border_collapse: style.BorderCollapse = .separate,
-    border_spacing: style.BorderSpacing = .{},
+    border_collapse: ?style.BorderCollapse = null,
+    border_spacing: ?style.BorderSpacing = null,
     caption_side: ?style.CaptionSide = null,
     empty_cells: ?style.EmptyCells = null,
 };
@@ -763,7 +762,7 @@ pub const Property = enum(u8) {
     /// (css-cascade-5 §inherit-initial).
     pub fn isInherited(property: Property) bool {
         return switch (property) {
-            .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
+            .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
             .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
@@ -1321,7 +1320,7 @@ pub const agent: Style = .{};
 /// width computes to 0 (css-backgrounds-3 §border-width). `display` keeps
 /// zui's default in place of `inline`.
 pub const initial: Style = .{
-    .table = &.{ .caption_side = .top, .empty_cells = .show },
+    .table = &.{ .border_collapse = .separate, .border_spacing = .{}, .caption_side = .top, .empty_cells = .show },
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .scrollbars = &.{ .scrollbar_color = .{} } },
     .text_spacing = &Spacing.initial,
     .direction = .row,
@@ -2214,6 +2213,8 @@ pub fn get(s: *const Style, property: Property) Value {
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
+        .border_collapse => if (s.rare(.table).border_collapse) |model| .{ .border_collapse = model } else .inherit,
+        .border_spacing => if (s.rare(.table).border_spacing) |spacing| .{ .spacing = spacing } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
@@ -2255,8 +2256,8 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
-        inline .caption_side, .empty_cells => |tag| {
-            const field: FieldOf(tag) = if (value == .inherit) null else @field(value, @tagName(tag));
+        inline .border_collapse, .border_spacing, .caption_side, .empty_cells => |tag| {
+            const field: FieldOf(tag) = if (value == .inherit) null else @field(value, if (tag == .border_spacing) "spacing" else @tagName(tag));
             if (s.table == null and field == null) return;
             var group = s.rare(.table).*;
             @field(group, @tagName(tag)) = field;

@@ -1760,11 +1760,14 @@ pub const Box = struct {
     /// their places, and a table reads them from its own element.
     table_layout: TableLayout = .auto,
     /// Whether a table's cells share their borders: CSS's
-    /// `border-collapse`.
-    border_collapse: BorderCollapse = .separate,
+    /// `border-collapse`, or null for what the element around it hands
+    /// down, as CSS inherits it (CSS 2.2 §17.6). A table inside no element
+    /// that sets it keeps them apart.
+    border_collapse: ?BorderCollapse = null,
     /// The space between a table's cells, in the separated model: CSS's
-    /// `border-spacing`.
-    border_spacing: BorderSpacing = .{},
+    /// `border-spacing`, or null for what the element around it hands down,
+    /// as CSS inherits it (CSS 2.2 §17.6.1), and none at the outermost.
+    border_spacing: ?BorderSpacing = null,
     /// Which side of the table a caption goes: CSS's `caption-side`, or
     /// null for what the element around it hands down, as CSS inherits it
     /// (CSS 2.2 §17.4.1). A caption inside no element that sets it goes on
@@ -1822,7 +1825,7 @@ pub const Box = struct {
         &.{"blend"},               &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
         &.{"backface_visibility"}, &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
         &.{"position"},            &.{"float"},            &.{"clear"},            &.{"table_layout"},
-        &.{"border_collapse"},     &.{"border_spacing"},   &.{"vertical_align"},
+        &.{"vertical_align"},
     };
 
     /// The bit of `attached` that stands for `path`, a field of the box or

@@ -2616,6 +2616,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
         .text_direction => .{ .text_direction = named.class.line.direction orelse return null },
         // A class that sets one sets it to a side, and null is inherit.
+        .border_collapse => if (box.border_collapse orelse return null) |model| .{ .border_collapse = model } else .inherit,
+        .border_spacing => if (box.border_spacing orelse return null) |spacing| .{ .spacing = spacing } else .inherit,
         .caption_side => if (box.caption_side orelse return null) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (box.empty_cells orelse return null) |cells| .{ .empty_cells = cells } else .inherit,
         .unicode_bidi => .{ .unicode_bidi = named.class.line.unicode_bidi orelse return null },

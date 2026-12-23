@@ -1826,7 +1826,8 @@ pub const Scratch = struct {
                 const first: u32 = @intCast(scratch.segments.items.len);
                 try scratch.collapsedSubstitutes(table, rects);
                 const end: u32 = @intCast(scratch.segments.items.len);
-                if (first == end) continue;
+                // The last cell paints the borders of a table CSS makes.
+                if (first == end or table.node == none) continue;
                 try scratch.borders.append(gpa, .{ .table = table.node, .first = first, .end = end });
                 if (!scratch.has_covered_borders) scratch.has_covered_borders = coversBorders(tape, table);
                 continue;
@@ -1992,7 +1993,7 @@ pub const Scratch = struct {
         const scale = table.options.scale;
         const rows = table.rows.items.len;
         const count = table.column_count;
-        try scratch.substitutes.append(gpa, .{
+        if (table.node != none) try scratch.substitutes.append(gpa, .{
             .node = table.node,
             .kind = .background,
             .part = .table,
@@ -2451,13 +2452,15 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: u32, i
     const gpa = scratch.gpa;
     var options: Options = .{ .scale = source.scale };
     if (n != none) if (source.rareLayoutOf(n)) |own| {
-        options.is_collapsed = own.border_collapse == .collapse;
-        options.spacing = own.border_spacing;
         // Fixed layout needs a width to share, and a table with none lays
         // out automatically (§17.5.2.1).
         if (own.table_layout == .fixed and source.layouts[n].width != .fit) options.layout = .fixed;
     };
-    if (source.tape) |tape| options.is_right_to_left = tape.isRightToLeft(if (n != none) n else tape.nodes.items(.parent)[inside.at]);
+    // A table CSS makes inherits from the element around it.
+    const heir = if (n != none) n else source.tape.?.nodes.items(.parent)[inside.at];
+    if (source.tape) |tape| options.is_right_to_left = tape.isRightToLeft(heir);
+    options.is_collapsed = scratch.handed.items[heir].border_collapse == .collapse;
+    options.spacing = scratch.handed.items[heir].border_spacing;
     table.reset(options);
     table.node = n;
     if (n != none) table.border = source.borderOf(n);
@@ -3442,11 +3445,13 @@ test "the limits of a cell and of a group of columns bound its column (css-table
             .{ .box = .{ .id = .named("grouped"), .display = .table_cell } },
             .{ .box = .{ .id = .named("least"), .display = .table_cell, .min_width = .{ .fixed = 30 } } },
             .{ .box = .{ .id = .named("most"), .display = .table_cell, .width = .{ .fixed = 80 }, .max_width = .{ .fixed = 20 } } },
+            .{ .box = .{ .id = .named("overflown"), .display = .table_cell, .max_width = .{ .fixed = 0 }, .padding = .all(3) }, .inside = &.{comptime blockOf("wide", 50, 10)} },
         } } },
     }}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
-    try expectRect(driver, .named("grouped"), .{ .w = 40 });
-    try expectRect(driver, .named("least"), .{ .x = 40, .w = 30 });
-    try expectRect(driver, .named("most"), .{ .x = 70, .w = 20 });
+    try expectRect(driver, .named("grouped"), .{ .w = 40, .h = 16 });
+    try expectRect(driver, .named("least"), .{ .x = 40, .w = 30, .h = 16 });
+    try expectRect(driver, .named("most"), .{ .x = 70, .w = 20, .h = 16 });
+    try expectRect(driver, .named("overflown"), .{ .x = 90, .w = 6, .h = 16 });
 }
 
 const Snapped = struct {
@@ -3632,6 +3637,26 @@ test "a table that reads from right to left has its first column on the right (C
     try expectRect(driver, .named("third"), .{ .y = 5, .w = 40, .h = 5 });
 }
 
+test "a table takes border-collapse and border-spacing from the element around it, and so does one CSS makes (CSS 2.2 §17.6)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const cell: style.Box = comptime .{ .display = .table_cell, .vertical_align = .top, .border = .{ .widths = .all(4) } };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = .{ .id = .named("collapsing"), .display = .block, .border_collapse = .collapse }, .inside = &.{
+            .{ .box = cell, .inside = &.{comptime blockOf("a", 10, 10)} },
+            .{ .box = cell, .inside = &.{comptime blockOf("b", 10, 10)} },
+        } },
+        .{ .box = .{ .display = .block, .border_spacing = .all(5) }, .inside = &.{
+            comptime rowOf(.{ .display = .table }, &.{.{ .box = cell_box, .inside = &.{blockOf("c", 10, 10)} }}),
+            comptime rowOf(.{ .display = .table, .border_spacing = .all(1) }, &.{.{ .box = cell_box, .inside = &.{blockOf("d", 10, 10)} }}),
+        } },
+    }), .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try expectRect(driver, .named("a"), .{ .x = 4, .y = 4, .w = 10, .h = 10 });
+    try expectRect(driver, .named("b"), .{ .x = 18, .y = 4, .w = 10, .h = 10 });
+    try expectRect(driver, .named("c"), .{ .x = 5, .y = 23, .w = 10, .h = 10 });
+    try expectRect(driver, .named("d"), .{ .x = 1, .y = 39, .w = 10, .h = 10 });
+}
+
 test "of two borders that tie, the one nearer the first column wins (CSS 2.2 §17.6.2.1)" {
     const red: Side = .{ .width = 2, .color = comptime .rgb(0xff0000) };
     const blue: Side = .{ .width = 2, .color = comptime .rgb(0x0000ff) };
@@ -3669,6 +3694,35 @@ test "a cell that declares a height puts its content where vertical-align says i
     })}), .{}, .{ .size = .{ .w = 100, .h = 100 } });
     try expectRect(driver, .named("middle"), .{ .y = 20, .w = 10, .h = 10 });
     try expectRect(driver, .named("bottom"), .{ .x = 10, .y = 40, .w = 10, .h = 10 });
+}
+
+const TallText = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TallText, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        inline for (.{ .top, .middle, .bottom }) |vertical_align| {
+            const cell = ui.openParagraph(.{ .display = .table_cell, .height = .{ .fixed = 60 }, .vertical_align = vertical_align }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write("x", .{});
+        }
+    }
+};
+
+test "a cell that is a paragraph puts its lines where vertical-align says (CSS 2.2 §17.5.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TallText, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    for ([_]f32{ 200, 220 }) |width| {
+        try driver.act(&.{.{ .resize = .{ .size = .{ .w = width, .h = 100 }, .scale = 1 } }});
+        const glyphs = try paintedOf(driver, .glyph);
+        defer testing.allocator.free(glyphs);
+        try testing.expect(glyphs[1].y > glyphs[0].y);
+        try testing.expectApproxEqAbs((glyphs[2].y - glyphs[0].y) / 2, glyphs[1].y - glyphs[0].y, 1);
+    }
 }
 
 const LooseText = struct {

@@ -1052,8 +1052,8 @@ fn resetPadding(tape: *Tape, width: f32) void {
 }
 
 /// Gives each element of `tape` the padding that layout resolved for its
-/// copy in `copy`, whose element `i` is element `map[i]` of `tape`, and
-/// what layout added to it, as it left them in the copy, so that paint and
+/// copy in `copy`, whose element `i` is element `map[i]` of `tape`, or
+/// `css_table.none` for a box CSS makes, and what layout added to it, as it left them in the copy, so that paint and
 /// the cascade find them on the tape. Only a layout that added to a padding
 /// calls it. A tape's records need not follow its elements, so each finds its
 /// own by a search from the one before.
@@ -1065,6 +1065,7 @@ pub fn copyPadding(tape: *Tape, copy: *const Tape, map: []const u32) void {
     for (copy.rare_layouts.items) |*record| {
         if (!record.hasAddedPadding()) continue;
         const n = map[record.node];
+        if (n == css_table.none) continue;
         layouts[n].padding = copied[record.node].padding;
         for (0..records.len) |_| {
             const own = &records[next];
@@ -3766,8 +3767,11 @@ fn Pass(
             }
             for (table.cells.items) |*cell| {
                 const c = cell.node;
-                const least = @max(try pass.minContent(c), cell.min_width);
-                const most = @min(try pass.contentOf(.horizontal, c), cell.max_width);
+                // A maximum bounds the least too, as css-sizing-3
+                // §intrinsic-contribution has it, down to the cell's padding.
+                const largest = @max(cell.max_width, cell.used.left + cell.used.right);
+                const least = @max(@min(try pass.minContent(c), largest), cell.min_width);
+                const most = @min(try pass.contentOf(.horizontal, c), largest);
                 cell.min = least;
                 switch (cell.width) {
                     .fixed => |width| cell.max = @max(least, width),
@@ -5293,13 +5297,19 @@ fn placeParagraphs(
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
     const ends = nodes.items(.end);
+    var next_record: usize = 0;
     for (paragraphs.found.items) |found| {
         const n = found.node;
         const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[n].padding;
         // The leaf of a cell, whose lines go in it, is the last that the
         // copy gave the cell's element.
         const rect = rects[n];
-        if (found.is_table_part) rects[n] = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
+        if (found.is_table_part) {
+            const outer = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
+            rects[n] = outer;
+            const shift = rect.y - outer.y - layouts[n].padding.top;
+            if (shift > 0) padCell(tape, n, shift, &next_record);
+        }
         const width = @max(rect.w - padding.left - padding.right, 0);
         const kept = &paragraphs.kept.items[found.paragraph];
         // What is inside rounds from where the paragraph stands on the
@@ -5323,6 +5333,23 @@ fn placeParagraphs(
             const placed: geometry.Rect = if (offset < kept.placed.items.len) kept.placed.items[offset] else .{};
             to.* = .{ .x = x + placed.x, .y = y + placed.y, .w = placed.w, .h = placed.h };
         }
+    }
+}
+
+/// Adds to the padding of cell `n`, a paragraph, how far `vertical-align`
+/// moved its lines down, so that paint and the pointer find them where they
+/// find those of any paragraph. `next` is where the search for its record
+/// starts, and then the record after it.
+noinline fn padCell(tape: *Tape, n: u32, shift: f32, next: *usize) void {
+    const records = tape.rare_layouts.items;
+    for (0..records.len) |_| {
+        const record = &records[next.*];
+        next.* = if (next.* + 1 == records.len) 0 else next.* + 1;
+        if (record.node != n) continue;
+        record.padding_added.top += shift;
+        tape.nodes.items(.layout)[n].padding.top += shift;
+        tape.layout_scratch.?.has_padding_share = true;
+        return;
     }
 }
 

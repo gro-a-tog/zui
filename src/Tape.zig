@@ -295,8 +295,8 @@ pub const RareLayout = struct {
     /// What a table, a part of one or a caption declares, as the fields of
     /// `style.Box` of the same names say.
     table_layout: style.TableLayout = .auto,
-    border_collapse: style.BorderCollapse = .separate,
-    border_spacing: style.BorderSpacing = .{},
+    border_collapse: ?style.BorderCollapse = null,
+    border_spacing: ?style.BorderSpacing = null,
     caption_side: ?style.CaptionSide = null,
     empty_cells: ?style.EmptyCells = null,
     column_span: u16 = 1,
