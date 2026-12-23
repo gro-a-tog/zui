@@ -87,7 +87,7 @@ test Side {
     try std.testing.expectEqualStrings("a b", Side.of("a b").mark().string);
     for ([_][]const u8{ "\n", "\r\n", "\x0b", "\x0c", "\u{85}", "\u{2028}", "\u{2029}", "\n\n\u{2028}\u{2029}" }) |breaks| {
         var room: [64]u8 = undefined;
-        const string = try std.fmt.bufPrint(&room, "Hi{s}Hi", .{breaks});
+        const string = try std.mem.print(&room, "Hi{s}Hi", .{breaks});
         try std.testing.expectEqualStrings("Hi Hi", Side.of(string).mark().string);
     }
     // A character that does not fit goes whole.

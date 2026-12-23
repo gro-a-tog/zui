@@ -2788,7 +2788,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_records = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        const next_records = withContain(try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
+        const next_records = withContain(try styled.computed.nextRecords(true, gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             try Style.writeRecords(tape, gpa, node, next_records, current);
@@ -3782,8 +3782,6 @@ fn put(
     contain: Tape.RareLayout.Contain,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
-    // Which copy of the restyle calls it, as `restyleView` says.
-    _ = extended;
     const declared_style = &shared.declared;
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -3808,7 +3806,7 @@ fn put(
         if (reused.flexbox) |*record| record.node = node;
         break :reused reused;
     } else next: {
-        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
+        const next = try computed.nextRecords(extended, gpa, arena, rules, tape, node, declared_style, declared.records, current);
         if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
     }, node, contain);

@@ -2473,9 +2473,11 @@ fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*c
 /// its body declared, and `current`, what the tape holds now, whose fields
 /// that layout and paint write it keeps. A declared record stays, at its
 /// defaults where this style sets none, so that putting the declared records
-/// back never adds one.
+/// back never adds one. `extended` says whether the restyle reads the features
+/// of `rules`.
 pub fn nextRecords(
     s: *const Style,
+    comptime extended: bool,
     gpa: Allocator,
     arena: Allocator,
     rules: *Rules,
@@ -2634,7 +2636,7 @@ pub fn nextRecords(
         result.paragraph_bidi = s.unicode_bidi;
     }
     const inline_bidi = if (is_paragraph) (if (declared_records.inline_align) |own| own.unicode_bidi else .normal) else s.unicode_bidi;
-    const trim = if (rules.features.contains(.white_space_trim)) s.rare(.text_wrap).white_space_trim orelse text.white_space_trim.Trim.none else text.white_space_trim.Trim.none;
+    const trim = if (extended and rules.features.contains(.white_space_trim)) s.rare(.text_wrap).white_space_trim orelse text.white_space_trim.Trim.none else text.white_space_trim.Trim.none;
     if (declared_records.inline_align != null or s.vertical_align != inline_layout.VerticalAlign.baseline or inline_bidi != .normal or trim != text.white_space_trim.Trim.none) {
         result.inline_align = try Records.copyOne(arena, Tape.InlineAlign{ .node = node, .vertical_align = s.vertical_align, .unicode_bidi = inline_bidi, .white_space_trim = trim });
     }
