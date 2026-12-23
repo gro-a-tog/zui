@@ -20,6 +20,9 @@ hyphens: ?text_wrap.Hyphens = null,
 text_align_last: ?text_wrap.AlignLast = null,
 text_justify: ?text_wrap.Justify = null,
 text_overflow: ?text_wrap.Overflow = null,
+/// The strings that `text_overflow` shows where it is `strings`, and
+/// otherwise ignored.
+text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
 line_clamp: ?text_wrap.Clamp = null,
 /// Null is `none`: it acts on the element's own box and no text takes it.
 white_space_trim: ?Trim = null,

@@ -16,6 +16,9 @@ pub const hyphenation = @import("hyphenation.zig");
 /// and `hyphenate-character`.
 pub const Hyphenation = hyphenation.Hyphenation;
 
+/// The strings of `text-overflow`.
+pub const text_overflow = @import("text_overflow.zig");
+
 /// css-text-4's `white-space-collapse`.
 pub const Collapse = enum(u3) {
     /// Spaces, tabs and segment breaks stay as the text has them, and a
@@ -152,6 +155,9 @@ pub const Overflow = enum(u3) {
     ellipsis_left,
     /// `clip ellipsis`: an ellipsis at the right edge.
     ellipsis_right,
+    /// A string at an edge or at both, which `TextSpacing.overflow_strings`
+    /// holds.
+    strings,
 
     /// The value at the end edge of a line that reads right to left where
     /// `is_right_to_left`, which is the edge content that does not fit
@@ -160,7 +166,7 @@ pub const Overflow = enum(u3) {
     /// right otherwise. Each value of one is its own.
     pub fn atEnd(overflow: Overflow, is_right_to_left: bool) Overflow {
         return switch (overflow) {
-            .unset, .clip, .ellipsis => overflow,
+            .unset, .clip, .ellipsis, .strings => overflow,
             .ellipsis_left => if (is_right_to_left) .ellipsis else .clip,
             .ellipsis_right => if (is_right_to_left) .clip else .ellipsis,
         };

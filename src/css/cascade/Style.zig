@@ -27,6 +27,7 @@ const scroll = @import("../../scroll.zig");
 pub const Spacing = @import("Spacing.zig");
 pub const Wrapping = @import("Wrapping.zig");
 const text_wrap = style.text_wrap;
+const OverflowSides = text_wrap.text_overflow.Sides;
 const Color = geometry.Color;
 const Style = @This();
 
@@ -647,6 +648,7 @@ pub const Property = enum(u8) {
     text_align_last,
     text_justify,
     text_overflow,
+    text_overflow_strings,
     line_clamp,
     white_space_trim,
     scrollbar_width,
@@ -1115,6 +1117,7 @@ pub const Value = union(enum) {
     text_align_last: ?text_wrap.AlignLast,
     text_justify: ?text_wrap.Justify,
     text_overflow: ?text_wrap.Overflow,
+    text_overflow_strings: ?*const OverflowSides,
     line_clamp: ?text_wrap.Clamp,
     white_space_trim: ?text.white_space_trim.Trim,
     translate: ?style.Translate,
@@ -1254,7 +1257,7 @@ pub const Value = union(enum) {
             .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
             .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
             .{ ?text.LanguageSystem, .font_language_override },      .{ ?text.white_space_trim.Trim, .white_space_trim },
-            .{ style.text_decoration.Inset, .decoration_inset },
+            .{ style.text_decoration.Inset, .decoration_inset },     .{ ?*const OverflowSides, .text_overflow_strings },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1960,7 +1963,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => s.getText(property),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .white_space_trim => s.getWrap(property),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .white_space_trim => s.getWrap(property),
         else => unreachable,
     };
 }
@@ -1984,7 +1987,7 @@ fn getText(s: *const Style, property: Property) Value {
 fn getWrap(s: *const Style, property: Property) Value {
     const group = (s.text_spacing orelse return .inherit).text_wrap orelse return .inherit;
     return switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .white_space_trim => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .white_space_trim => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -1996,7 +1999,7 @@ fn getWrap(s: *const Style, property: Property) Value {
 /// `setText` sets one of the spacing group.
 noinline fn setWrap(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .white_space_trim => |tag| {
+        inline .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .white_space_trim => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(.text_wrap) and field == null) return;
             var group = s.rare(.text_wrap).*;
@@ -2156,7 +2159,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .white_space_trim, .padding => s.getWide(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .white_space_trim, .padding => s.getWide(property),
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
         inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
         // A part is known here, so that it reads its side as directly as a
@@ -2209,7 +2212,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             try s.setRare(arena, .layers, group);
         },
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge => try s.setText(arena, property, value),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .white_space_trim => try s.setWrap(arena, property, value),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .white_space_trim => try s.setWrap(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {

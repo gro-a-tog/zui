@@ -258,6 +258,24 @@ pub fn resolve(
     return paragraph;
 }
 
+/// Where a style placed an isolate control before the byte at `offset`, which
+/// takes a place of its own in the order of L2 at `level`, though no byte does.
+pub const Isolate = struct {
+    offset: u32,
+    level: Level,
+};
+
+/// Appends to `out` the isolate controls among the units of the last
+/// `resolve` that no byte holds, each `start` bytes further on.
+pub fn appendIsolates(gpa: Allocator, scratch: *const Scratch, start: u32, len: u32, out: *std.ArrayList(Isolate)) Allocator.Error!void {
+    const offsets = scratch.offsets.items;
+    for (scratch.original.items, scratch.levels.items, offsets, 0..) |class, level, offset, i| {
+        if (!isIsolateControl(class)) continue;
+        const end = if (i + 1 < offsets.len) offsets[i + 1] else len;
+        if (end == offset) try out.append(gpa, .{ .offset = start + offset, .level = level });
+    }
+}
+
 /// Fills the scratch with a unit for each code point of `bytes` and each
 /// of `controls`, in order.
 fn loadUnits(gpa: Allocator, scratch: *Scratch, bytes: []const u8, controls: []const Control) Allocator.Error!void {

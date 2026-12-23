@@ -41,6 +41,9 @@ pub const Device = struct {
     /// For the line of a text that a clamp cuts, a number that no other
     /// line has, so that the line is the text's alone, and 0 otherwise.
     own: u32 = 0,
+    /// The strings of `text-overflow`, of which a row shows the one at its
+    /// end, or null where it shows none.
+    overflow: ?*const wrapping.text_overflow.Sides = null,
 
     /// What `spacing` gives a text at `scale` device pixels to the logical
     /// pixel.
@@ -57,6 +60,7 @@ pub const Device = struct {
             .style = spacing.wrapping.style,
             .hyphen = spacing.wrapping.hyphens.showsHyphen(),
             .hyphenation = hyphenationOf(spacing),
+            .overflow = if (spacing.wrapping.overflow == .strings) spacing.overflow_strings else null,
         };
     }
 
@@ -82,6 +86,7 @@ pub const Device = struct {
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
         if (!device.hyphenation.isNone()) hasher.update(std.mem.asBytes(&device.hyphenation));
+        if (device.overflow) |sides| hasher.update(std.mem.asBytes(sides));
         return hasher.final();
     }
 

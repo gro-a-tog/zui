@@ -437,6 +437,8 @@ pub const Text = struct {
     /// rows are cut over what the text declared, which stays in `declared`. An
     /// ellipsis keeps the side the text declared, since no CSS value names one.
     /// Not for the anchor of a paragraph, whose lines the paragraph cuts.
+    /// Asserts that `wrapping` leaves no strings of `text-overflow` to choose
+    /// from, as `TextSpacing.wrappingAtEnd` gives it.
     pub fn wrapAs(run: *Text, wrapping: style.text_wrap.Wrapping) void {
         run.unwrap();
         if (wrapping.mode == .auto and wrapping.overflow == .unset and !wrapping.clamp.is_set) return;
@@ -454,7 +456,7 @@ pub const Text = struct {
             .ellipsis => if (run.overflow == .visible) {
                 run.overflow = .ellipsis;
             },
-            .ellipsis_left, .ellipsis_right => unreachable,
+            .ellipsis_left, .ellipsis_right, .strings => unreachable,
         }
         if (declared.is_clamped) {
             run.max_lines = wrapping.clamp.lines;

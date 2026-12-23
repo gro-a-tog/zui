@@ -10,6 +10,7 @@ const Distance = @import("paint.zig").Distance;
 const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
+const text_overflow = @import("../text/wrapping.zig").text_overflow;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -44,8 +45,37 @@ pub const TextSpacing = struct {
     /// Which edges of the block around the text are cut to the text, and
     /// to which of its font's metrics.
     text_box: TextBox = .{},
+    /// The strings that `text-overflow` shows, where the wrapping's
+    /// `overflow` is `strings`, and otherwise ignored. A value from the
+    /// window's table points into the table, good until its next `intern`.
+    overflow_strings: ?*const text_overflow.Sides = null,
 
     pub const none: TextSpacing = .{};
+
+    /// What a line that reads right to left where `is_right_to_left` shows
+    /// at its end edge where its content does not fit.
+    pub fn overflowAtEnd(spacing: *const TextSpacing, is_right_to_left: bool) text_overflow.Mark {
+        return switch (spacing.wrapping.overflow.atEnd(is_right_to_left)) {
+            .unset => .unset,
+            .clip => .clip,
+            .ellipsis => .ellipsis,
+            .ellipsis_left, .ellipsis_right => unreachable,
+            .strings => spacing.overflow_strings.?.atEnd(is_right_to_left).mark(),
+        };
+    }
+
+    /// The wrapping with its `overflow` as a line's end edge takes it, as
+    /// `overflowAtEnd` has it, where a string cuts a line as an ellipsis
+    /// does.
+    pub fn wrappingAtEnd(spacing: *const TextSpacing, is_right_to_left: bool) Wrapping {
+        var result = spacing.wrapping;
+        result.overflow = switch (spacing.overflowAtEnd(is_right_to_left)) {
+            .unset => .unset,
+            .clip => .clip,
+            .ellipsis, .string => .ellipsis,
+        };
+        return result;
+    }
 
     /// Whether it moves a glyph from where shaping put it: whether its
     /// letter spacing, its word spacing or its tab size is not the initial
@@ -218,23 +248,34 @@ pub const Id = enum(u16) {
 /// pass the largest id gives `none` for each new value past it.
 pub const Table = struct {
     values: std.array_hash_map.Auto(Key, void) = .empty,
+    /// The strings of the values that have some, each pair kept once.
+    strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
 
     pub const empty: Table = .{};
 
     pub fn deinit(table: *Table, gpa: Allocator) void {
         table.values.deinit(gpa);
+        table.strings.deinit(gpa);
         table.* = undefined;
     }
 
     /// The value that `id` names.
     pub fn get(table: *const Table, id: Id) TextSpacing {
         if (id == .none) return .none;
-        return table.values.keys()[@backingInt(id) - 1].value();
+        const key = &table.values.keys()[@backingInt(id) - 1];
+        var result = key.value();
+        if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
+        return result;
     }
 
     /// The id of `value`, which the table keeps when it is new.
     pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
-        const key: Key = .of(value);
+        var key: Key = .of(value);
+        if (value.wrapping.overflow == .strings) {
+            const strings = (try table.strings.getOrPut(gpa, value.overflow_strings.?.*)).index + 1;
+            // Past as many pairs as an id counts, a text shows an ellipsis.
+            if (std.math.cast(u16, strings)) |index| key.strings = index else key.wrapping = @bitCast(asEllipsis(value.wrapping));
+        }
         if (std.meta.eql(key, Key.of(.none))) return .none;
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
@@ -242,6 +283,12 @@ pub const Table = struct {
             break :made table.values.count() - 1;
         };
         return @fromBackingInt(@as(u16, @intCast(index + 1)));
+    }
+
+    fn asEllipsis(wrapping: Wrapping) Wrapping {
+        var result = wrapping;
+        result.overflow = .ellipsis;
+        return result;
     }
 };
 
@@ -266,6 +313,9 @@ const Key = extern struct {
     text_box: u8,
     start_owner: u16,
     end_owner: u16,
+    /// The index of the strings of `text-overflow` in the table, plus one,
+    /// or 0 for none.
+    strings: u16 = 0,
     variant: text.Variant,
 
     fn of(spacing: TextSpacing) Key {
@@ -360,6 +410,17 @@ test Table {
     const trimmed_id = try table.intern(testing.allocator, trimmed);
     try testing.expect(trimmed_id != .none and trimmed_id != id);
     try testing.expectEqual(trimmed, table.get(trimmed_id));
+    const strings: [2]text_overflow.Sides = .{
+        .{ .left = .of(">"), .right = .of(">") },
+        .{ .left = .clip, .right = .of("[...]") },
+    };
+    var ids: [2]Id = undefined;
+    for (&strings, &ids) |*sides, *found| found.* = try table.intern(testing.allocator, .{ .wrapping = .{ .overflow = .strings }, .overflow_strings = sides });
+    try testing.expect(ids[0] != ids[1]);
+    try testing.expectEqual(ids[0], try table.intern(testing.allocator, table.get(ids[0])));
+    try testing.expectEqualStrings(">", table.get(ids[0]).overflowAtEnd(true).string);
+    try testing.expectEqualStrings("[...]", table.get(ids[1]).overflowAtEnd(false).string);
+    try testing.expectEqual(.clip, table.get(ids[1]).overflowAtEnd(true));
 }
 
 test Indent {

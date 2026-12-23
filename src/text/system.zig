@@ -18,6 +18,7 @@ const line_break = @import("line_break.zig");
 const spacing = @import("spacing.zig");
 const wrap = @import("wrap.zig");
 const Character = @import("hyphenation.zig").Character;
+const Side = @import("text_overflow.zig").Side;
 
 pub fn System(comptime Stack: type) type {
     text.check(Stack);
@@ -50,13 +51,18 @@ pub fn System(comptime Stack: type) type {
         /// Room for the stretches of a line that the stack drew in another
         /// face, which `insertFallback` hands to the cache.
         fallback_runs: std.ArrayList(LineCache.Fallback) = .empty,
-        /// The ellipsis of each font at each size that a cut asked for.
+        /// The ellipsis of each font at each size that a cut asked for. The
+        /// glyphs of the marks in this map and the next two are the system's.
         ellipses: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
         /// The hyphen of each font at each size, for each string of
         /// `hyphenate-character`, that a line whose rows show one at a
         /// soft hyphen or at a break by the patterns asked for. A line
         /// names its own by its index here, `LineCache.Line.hyphen_mark`.
         hyphens: std.array_hash_map.Auto(HyphenKey, wrap.Ellipsis) = .empty,
+        /// Each string of `text-overflow` in each font at each size, that a
+        /// cut asked for in place of the ellipsis. A line names its own by
+        /// its index here, `LineCache.Line.string_mark`.
+        strings: std.array_hash_map.Auto(StringKey, wrap.Ellipsis) = .empty,
         /// The last number `nextOwn` gave.
         owns: u32 = 0,
         /// The text a transform shows, for the text being shaped.
@@ -79,6 +85,7 @@ pub fn System(comptime Stack: type) type {
 
         const EllipsisKey = struct { font: text.Font, size: u32 };
         const HyphenKey = struct { font: text.Font, size: u32, character: Character };
+        const StringKey = struct { font: text.Font, size: u32, direction: bidi.Direction, string: Side };
 
         /// What `line` and `emit` fail with: the allocator, an atlas too
         /// small for one line, and whatever the stack fails with. It is
@@ -118,8 +125,10 @@ pub fn System(comptime Stack: type) type {
             system.row_advances.deinit(gpa);
             system.placed.deinit(gpa);
             system.fallback_runs.deinit(gpa);
+            system.forgetMarks(gpa);
             system.ellipses.deinit(gpa);
             system.hyphens.deinit(gpa);
+            system.strings.deinit(gpa);
             system.transformed.deinit(gpa);
             system.* = undefined;
         }
@@ -464,6 +473,63 @@ pub fn System(comptime Stack: type) type {
             cached.ellipsis_width = (try system.shapeMark(gpa, &system.ellipses, cached.key, &.{ "\u{2026}", "..." })).width;
         }
 
+        /// Gives a line `string`, a string of `text-overflow`, in its font at its
+        /// size, in place of the ellipsis that `shapeEllipsis` gives one.
+        pub noinline fn shapeOverflow(system: *Self, gpa: Allocator, ref: text.LineRef, string: *const Side) Error!void {
+            const line_key = system.lines.at(ref).key;
+            const direction: bidi.Direction = .ofLevel(system.lines.at(ref).base_level);
+            const key: StringKey = .{ .font = line_key.font, .size = line_key.size, .direction = direction, .string = string.* };
+            const index = system.strings.getIndex(key) orelse shaped: {
+                try system.strings.ensureUnusedCapacity(gpa, 1);
+                const px = @as(f32, @floatFromInt(key.size)) / system.key_scale;
+                const mark = try system.shapeString(gpa, string.mark().string, key.font, px, direction);
+                system.strings.putAssumeCapacity(key, .{ .glyphs = try gpa.dupe(text.ShapedGlyph, mark.glyphs), .width = mark.width });
+                break :shaped system.strings.count() - 1;
+            };
+            // Shaping the string may have moved the line.
+            const cached = system.lines.at(ref);
+            cached.string_mark = std.math.cast(u16, index + 1) orelse return system.shapeEllipsis(gpa, ref);
+            cached.ellipsis_width = system.strings.values()[index].width;
+        }
+
+        /// The glyphs of `string` in `font` at `px` device pixels, as a
+        /// paragraph of its own that reads in `direction`, each where it
+        /// stands on screen from the string's left. They are the system's
+        /// until the next call that shapes or places.
+        pub noinline fn shapeString(system: *Self, gpa: Allocator, string: []const u8, font: text.Font, px: f32, direction: bidi.Direction) Error!wrap.Ellipsis {
+            if (string.len == 0) return .empty;
+            const cached = system.lines.at(try system.line(gpa, .none, string, font, px, null, .{ .direction = direction }));
+            if (cached.levels.len == 0) return .{ .glyphs = cached.glyphs, .width = cached.whole.w };
+            const len = cached.glyphs.len;
+            try system.placed.resize(gpa, len);
+            @memcpy(system.placed.items, cached.glyphs);
+            try system.row_levels.resize(gpa, len);
+            LineCache.lineLevels(cached.text, cached.glyphs, cached.levels, cached.base_level, system.row_levels.items);
+            const order = try gpa.alloc(u32, len);
+            defer gpa.free(order);
+            bidi.reorder(system.row_levels.items, order);
+            // Each glyph keeps its offset from its pen, as a paragraph's
+            // `Lines.placeReordered` places them, whose pens sum alike.
+            var pen: f32 = 0;
+            for (cached.glyphs, system.placed.items, cached.levels) |glyph, *placed, level| {
+                placed.x = if (level & 1 == 1) pen - glyph.x else glyph.x - pen;
+                pen += glyph.advance;
+            }
+            pen = 0;
+            for (order) |g| {
+                system.placed.items[g].x += pen;
+                pen += cached.glyphs[g].advance;
+            }
+            return .{ .glyphs = system.placed.items, .width = cached.whole.w };
+        }
+
+        /// The ellipsis that `shapeEllipsis` gave `cached`, or the string that
+        /// `shapeOverflow` did, or a mark of no glyph for a line it gave none.
+        fn ellipsisOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
+            if (cached.string_mark != 0) return system.strings.values()[cached.string_mark - 1];
+            return system.ellipses.get(.{ .font = cached.key.font, .size = cached.key.size }) orelse .empty;
+        }
+
         /// Gives a line whose rows show a hyphen the hyphen of its font at its size,
         /// as `shapeEllipsis` gives one its ellipsis: the string of `character`, or
         /// for `auto` U+2010, or "-" when the font has no glyph for it.
@@ -480,8 +546,9 @@ pub fn System(comptime Stack: type) type {
                 system.hyphens.putAssumeCapacity(key, mark);
                 break :shaped system.hyphens.count() - 1;
             };
+            // Past as many marks as a line can name, it shows none.
+            cached.hyphen_mark = std.math.cast(u16, index + 1) orelse return;
             cached.hyphen_width = system.hyphens.values()[index].width;
-            cached.hyphen_mark = @intCast(index + 1);
             // A row ends at a soft hyphen only where the hyphen fits after
             // it, as at a break by the patterns, which `wrap.cutRows`
             // checks for a line that holds such a break.
@@ -490,9 +557,9 @@ pub fn System(comptime Stack: type) type {
 
         /// The hyphen that `shapeHyphen` gave `cached`, or one of no glyph
         /// for a line it gave none.
-        pub fn hyphenOf(system: *const Self, cached: *const LineCache.Line) *const wrap.Ellipsis {
-            if (cached.hyphen_mark == 0) return &no_ellipsis;
-            return &system.hyphens.values()[cached.hyphen_mark - 1];
+        pub fn hyphenOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
+            if (cached.hyphen_mark == 0) return .empty;
+            return system.hyphens.values()[cached.hyphen_mark - 1];
         }
 
         /// The mark of `marks` for the font and the size of `line_key`,
@@ -515,24 +582,21 @@ pub fn System(comptime Stack: type) type {
 
         /// The glyphs of the first of `candidates` that `font` has every
         /// glyph for, at the size `size` in 64ths of a device pixel, or of
-        /// the last. A candidate of more glyphs than a mark holds gives
-        /// its first ones.
+        /// the last, which the caller owns.
         fn markOf(system: *Self, gpa: Allocator, font: text.Font, size: u32, candidates: []const []const u8) Error!wrap.Ellipsis {
             const face = try system.matchFont(gpa, font);
             const px = @as(f32, @floatFromInt(size)) / 64;
-            var mark: wrap.Ellipsis = .fromGlyphs(&.{});
+            system.glyphs.clearRetainingCapacity();
             for (candidates) |candidate| {
                 if (candidate.len == 0) continue;
                 system.glyphs.clearRetainingCapacity();
                 try system.stack.shape(gpa, candidate, face, px, .left_to_right, &system.glyphs);
-                const glyphs = system.glyphs.items;
-                mark = .fromGlyphs(glyphs[0..@min(glyphs.len, wrap.Ellipsis.max_len)]);
                 // Glyph 0 is the one a font draws for a code point it lacks.
-                for (glyphs) |glyph| {
+                for (system.glyphs.items) |glyph| {
                     if (glyph.glyph == 0) break;
                 } else break;
             }
-            return mark;
+            return .fromGlyphs(try gpa.dupe(text.ShapedGlyph, system.glyphs.items));
         }
 
         /// The size of a line in device pixels, its rows cut by `cut` for a box
@@ -571,8 +635,6 @@ pub fn System(comptime Stack: type) type {
 
         /// What `makeRecords` reads for a line whose font has no ellipsis
         /// yet, and whose rows then have none.
-        const no_ellipsis: wrap.Ellipsis = .fromGlyphs(&.{});
-
         /// A line height in device pixels as a line's key holds it, at the
         /// text scale.
         fn rowDistance(system: *const Self, line_height: ?f32) u32 {
@@ -754,9 +816,20 @@ pub fn System(comptime Stack: type) type {
         /// line shaped with one, which the stack may now match anew.
         fn forgetFonts(system: *Self, gpa: Allocator) void {
             system.fonts.clearRetainingCapacity();
+            system.forgetMarks(gpa);
+            system.lines.clearRetainingCapacity(gpa);
+        }
+
+        /// Frees the glyphs of every mark and forgets them.
+        fn forgetMarks(system: *Self, gpa: Allocator) void {
+            var ellipses = system.ellipses.valueIterator();
+            while (ellipses.next()) |mark| gpa.free(mark.glyphs);
+            for ([_][]const wrap.Ellipsis{ system.hyphens.values(), system.strings.values() }) |marks| {
+                for (marks) |mark| gpa.free(mark.glyphs);
+            }
             system.ellipses.clearRetainingCapacity();
             system.hyphens.clearRetainingCapacity();
-            system.lines.clearRetainingCapacity(gpa);
+            system.strings.clearRetainingCapacity();
         }
 
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, and
@@ -889,9 +962,9 @@ pub fn System(comptime Stack: type) type {
         /// pixel that the top-left corner of the first row stands `corner`
         /// from, so that each glyph rounds once from where it stands.
         noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, corner: LineCache.Corner, target: *scene.Scene) !void {
-            const ellipsis: *const wrap.Ellipsis = system.ellipses.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
+            const ellipsis = system.ellipsisOf(cached);
             const hyphen = system.hyphenOf(cached);
-            try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.len, hyphen.len));
+            try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.glyphs.len, hyphen.glyphs.len));
             cached.records_scale = 0;
             const at = corner.offset();
             // When the atlas starts over under this line, the records made
@@ -921,9 +994,9 @@ pub fn System(comptime Stack: type) type {
                         cached.records[count] = record orelse continue;
                         count += 1;
                     }
-                    const mark: *const wrap.Ellipsis = if (row.ellipsis != .none) ellipsis else if (row.hyphen) hyphen else continue;
+                    const mark = if (row.ellipsis != .none) ellipsis else if (row.hyphen) hyphen else continue;
                     const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - mark.width;
-                    for (mark.slice()) |shaped| {
+                    for (mark.glyphs) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x + at.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
                         cached.records[count] = record orelse continue;
@@ -949,7 +1022,7 @@ pub fn System(comptime Stack: type) type {
             gpa: Allocator,
             cached: *LineCache.Line,
             row: wrap.Row,
-            ellipsis: *const wrap.Ellipsis,
+            ellipsis: wrap.Ellipsis,
             left: f32,
             baseline: f32,
             scale: f32,
@@ -974,7 +1047,7 @@ pub fn System(comptime Stack: type) type {
                     next += 1;
                 }
             }
-            for (ellipsis.slice()) |shaped| {
+            for (ellipsis.glyphs) |shaped| {
                 const record = try system.glyphRecord(gpa, cached.key.size, shaped, ellipsis_x + shaped.x + left, baseline, scale, target);
                 if (system.atlas.generation != generation) return null;
                 cached.records[next] = record orelse continue;

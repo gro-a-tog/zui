@@ -26,6 +26,7 @@ const scrollbar = @import("../scrollbar.zig");
 const scrolling = @import("../scroll.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const fonts = @import("fonts.zig");
+const Index = @import("match/Index.zig");
 const text_wrap = style.text_wrap;
 const Color = geometry.Color;
 const Token = tokenizer.Token;
@@ -615,6 +616,7 @@ pub const Longhands = struct {
     text_align_last: ?text_wrap.AlignLast = null,
     text_justify: ?text_wrap.Justify = null,
     text_overflow: ?text_wrap.Overflow = null,
+    text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
     line_clamp: ?text_wrap.Clamp = null,
     white_space_trim: ?text.white_space_trim.Trim = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
@@ -678,7 +680,7 @@ pub const Longhands = struct {
         .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
         .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
         .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,     .font_language_override,  .white_space_trim,
+        .text_box_edge,     .font_language_override,  .white_space_trim,        .text_overflow_strings,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2239,7 +2241,7 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values);
+        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values);
     }
 
     /// Reads `text-shadow`, as css-text-decor-3 §4.1 writes it, into its
@@ -2264,6 +2266,27 @@ const Builder = struct {
             if (!values.isDelim(',')) return false;
         }
         setLonghand(entry, .text_shadow, @as(?[]const TextShadow, b.keep(TextShadow, read[0..len]) orelse return false), at);
+        return true;
+    }
+
+    /// Reads `text-overflow` into its longhands: the value as a line takes it,
+    /// and the strings of one that names any. Returns null for another
+    /// property, and false when zui cannot read the value.
+    fn applyTextOverflow(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        if (!std.mem.eql(u8, property, "text-overflow")) return null;
+        const at = values.declaration;
+        const sides = values.textOverflow() orelse return false;
+        const Sides = text_wrap.text_overflow.Sides;
+        const left = sides.left.kind;
+        const right = sides.right.kind;
+        if (left == .string or right == .string) {
+            setLonghand(entry, .text_overflow_strings, b.keepOne(Sides, sides) orelse return false, at);
+            setLonghand(entry, .text_overflow, .strings, at);
+        } else if (left == right) {
+            setLonghand(entry, .text_overflow, if (left == .ellipsis) .ellipsis else .clip, at);
+        } else {
+            setLonghand(entry, .text_overflow, if (left == .ellipsis) .ellipsis_left else .ellipsis_right, at);
+        }
         return true;
     }
 
@@ -2571,8 +2594,6 @@ const Builder = struct {
                 .{ "auto", .auto },                       .{ "none", .none },                  .{ "inter-word", .inter_word },
                 .{ "inter-character", .inter_character }, .{ "distribute", .inter_character },
             }) orelse return false, at);
-        } else if (eql(u8, property, "text-overflow")) {
-            setLonghand(entry, .text_overflow, values.textOverflow() orelse return false, at);
         } else if (eql(u8, property, "line-clamp") or eql(u8, property, "-webkit-line-clamp")) {
             setLonghand(entry, .line_clamp, values.lineClamp(true) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
@@ -3761,7 +3782,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "hyphens", &[_]Longhands.Name{.hyphens} },
     .{ "text-align-last", &[_]Longhands.Name{.text_align_last} },
     .{ "text-justify", &[_]Longhands.Name{.text_justify} },
-    .{ "text-overflow", &[_]Longhands.Name{.text_overflow} },
+    .{ "text-overflow", &[_]Longhands.Name{ .text_overflow, .text_overflow_strings } },
     .{ "line-clamp", &[_]Longhands.Name{.line_clamp} },
     .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
@@ -4664,17 +4685,25 @@ const Values = struct {
         return null;
     }
 
-    /// A value of `text-overflow`: one of `clip` and `ellipsis`, for a line's
-    /// end edge, or two, for its line-left edge and then its line-right edge,
-    /// of which two alike are the one (css-overflow-4 §4.1). Null for anything
-    /// after them too, so that a declaration of more sets nothing.
-    fn textOverflow(v: *Values) ?text_wrap.Overflow {
-        const names = [_]struct { []const u8, text_wrap.Overflow }{ .{ "clip", .clip }, .{ "ellipsis", .ellipsis } };
-        const left = v.keyword(text_wrap.Overflow, &names) orelse return null;
-        const right = v.maybeKeyword(text_wrap.Overflow, &names) orelse left;
-        if (!v.isEnd()) return null;
-        if (left == right) return left;
-        return if (left == .ellipsis) .ellipsis_left else .ellipsis_right;
+    /// A value of `text-overflow`: one of `clip`, `ellipsis` and a string, for a
+    /// line's end edge, which gives two sides alike, or two, for its line-left
+    /// edge and then its line-right edge (css-overflow-4 §4.1). Null for
+    /// anything after them too, so that a declaration of more sets nothing.
+    fn textOverflow(v: *Values) ?text_wrap.text_overflow.Sides {
+        const left = v.overflowSide() orelse return null;
+        const right = v.overflowSide() orelse left;
+        return if (v.isEnd()) .{ .left = left, .right = right } else null;
+    }
+
+    fn overflowSide(v: *Values) ?text_wrap.text_overflow.Side {
+        const token = v.peek() orelse return null;
+        if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "clip", .clip }, .{ "ellipsis", .ellipsis } });
+        v.index += 1;
+        // A string longer than the room is longer than a side keeps.
+        var room: [256]u8 = undefined;
+        var decoded: std.ArrayList(u8) = .initBuffer(&room);
+        Index.decodeValue(.failing, &decoded, v.textOf(token)) catch {};
+        return .of(decoded.items);
     }
 
     /// A value of `scrollbar-color`: `auto`, which leaves both colors to

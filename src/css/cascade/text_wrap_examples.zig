@@ -19,7 +19,12 @@ const Wrapping = style.text_wrap.Wrapping;
 
 /// The wrapping that the element named `id` hands down to its texts.
 fn wrapping(window: *const TestWindow, id: Tape.Id) Wrapping {
-    return window.core.groups.spacingOf(examples.inherited(window, id).spacing).wrapping;
+    return spacing(window, id).wrapping;
+}
+
+/// The spacing that the texts in the element named `id` take.
+fn spacing(window: *const TestWindow, id: Tape.Id) style.TextSpacing {
+    return window.core.groups.spacingOf(examples.inherited(window, id).spacing);
 }
 
 /// Where layout put the text of the element named `id`, which holds only
@@ -299,6 +304,96 @@ test "text-overflow's two values are those of the left and the right edge, and a
     try testing.expectEqual(9, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: ellipsis clip }"));
     try testing.expectEqual(4, try glyphCount("aaa bbb ccc", nowrap ++ "direction: rtl; text-overflow: ellipsis clip }"));
     try testing.expectEqual(9, try glyphCount("aaa bbb ccc", nowrap ++ "direction: rtl; text-overflow: clip ellipsis }"));
+}
+
+test "text-overflow takes a string for either edge, which a line shows in place of its ellipsis (css-overflow-4 4.1)" {
+    const nowrap = ".p { width: 48px; white-space: nowrap; overflow: hidden; ";
+    // "aaa bbb ccc" in 48 is "aaa" and a string of three glyphs, five and
+    // no room for one of six, which leaves no glyph.
+    try testing.expectEqual(3 + 3, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: '[+]' }"));
+    try testing.expectEqual(6, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: 'abcdef' }"));
+    try testing.expectEqual(3 + 3, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: clip '[+]' }"));
+    try testing.expectEqual(9, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: '[+]' clip }"));
+    try testing.expectEqual(3 + 3, try glyphCount("aaa bbb ccc", nowrap ++ "direction: rtl; text-overflow: '[+]' clip }"));
+    // A string with nothing in it shows nothing.
+    try testing.expectEqual(5, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: '' }"));
+
+    const root = page("a");
+    var window = try examples.open(&root, ".p { overflow: hidden; text-overflow: 'a\\' \\22 ' }");
+    defer window.deinit();
+    for ([_]struct { []const u8, style.text_wrap.Overflow, []const u8 }{
+        .{ ".p { overflow: hidden; text-overflow: \"a\\\"\\0A b\" }", .strings, "a\" b" },
+        .{ ".p { overflow: hidden; text-overflow: 'a' 'b' 'c' }", .unset, "" },
+        .{ ".p { overflow: hidden; text-overflow: 'a'; text-overflow: ellipsis }", .ellipsis, "" },
+        .{ ".p { overflow: hidden; text-overflow: 'a'; text-overflow: 'b' }", .strings, "b" },
+        .{ ".p { overflow: visible; text-overflow: 'a' }", .unset, "" },
+    }) |case| {
+        try window.setSheet(case[0], null);
+        try window.frame();
+        const found = spacing(&window, .named("p"));
+        try testing.expectEqual(case[1], found.wrapping.overflow);
+        if (case[1] == .strings) try testing.expectEqualStrings(case[2], found.overflowAtEnd(false).string);
+    }
+}
+
+/// A view of a paragraph of class `p` that holds "ab ", the Hebrew letters
+/// alef and bet, each a run of its own color, and " cd".
+const Mixed = struct {
+    const alef: geometry.Color = .rgb(0x0000ff);
+    const bet: geometry.Color = .rgb(0xff0000);
+
+    pub const Props = struct {};
+
+    pub fn render(_: *Mixed, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .classes = classes(&.{"p"}) }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("ab ", .{});
+        ui.write("\u{5d0}", .{ .color = alef });
+        ui.write("\u{5d1}", .{ .color = bet });
+        ui.write(" cd", .{});
+    }
+
+    /// Where its glyphs start across under `block` and `sheet`: alef and bet,
+    /// each null where it is hidden, and the others in the order they paint.
+    const Lefts = struct {
+        alef: ?f32 = null,
+        bet: ?f32 = null,
+        others: [6]f32 = @splat(-1),
+
+        fn of(comptime sheet: []const u8) !Lefts {
+            var window: TestWindow = try .init(testing.allocator, testing.io, Mixed, .{}, .{ .sheet = block ++ sheet });
+            defer window.deinit();
+            try window.frame();
+            const records = try window.renderer.records(testing.allocator);
+            defer testing.allocator.free(records);
+            var lefts: Lefts = .{};
+            var count: usize = 0;
+            for (records) |record| {
+                if (record.kind != .glyph) continue;
+                if (std.meta.eql(record.color, Mixed.alef)) {
+                    lefts.alef = record.rect.x;
+                } else if (std.meta.eql(record.color, Mixed.bet)) {
+                    lefts.bet = record.rect.x;
+                } else {
+                    lefts.others[count] = record.rect.x;
+                    count += 1;
+                }
+            }
+            return lefts;
+        }
+    };
+};
+
+test "text-overflow hides the glyphs at the end edge of a line in two directions, wherever the text has them (css-overflow-4 4.1)" {
+    const nowrap = ".p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; ";
+    // The line reads "ab", bet, alef, "cd", 64 wide. In 40 its last 32
+    // give way to the ellipsis, and alef is among them.
+    try testing.expectEqual(Mixed.Lefts{ .bet = 24, .others = .{ 0, 8, 32, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 40px }"));
+    // Right to left it reads "cd", bet, alef, "ab", and ends at its left,
+    // where the ellipsis stands.
+    try testing.expectEqual(Mixed.Lefts{ .alef = 8, .others = .{ 24, 32, 0, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 40px; direction: rtl }"));
+    // The first glyph of a line stays where no room is left for it.
+    try testing.expectEqual(Mixed.Lefts{ .others = .{ 0, 8, -1, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 4px }"));
 }
 
 test "a text whose sheet stops wrapping it goes back to what it declared" {

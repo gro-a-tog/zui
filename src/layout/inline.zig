@@ -506,6 +506,9 @@ pub const Content = struct {
     /// The level of the text after each forced break, where any differs
     /// from `base_level`, in the order of the text.
     levels_after: []const LevelAfter = &.{},
+    /// The isolate controls that `unicode-bidi` places in the text, in the
+    /// order they stand there.
+    isolates: []const bidi.Isolate = &.{},
     /// For each glyph when the paragraph has levels, or nothing: how far
     /// it stands off its pen, its `x` less the pen. The stack's offset of a
     /// glyph shaped right to left counts against its pen.
@@ -526,7 +529,7 @@ pub const Content = struct {
     }
 
     /// Whether the line that starts at glyph `first` reads right to left.
-    fn isRightToLeft(content: Content, first: u32) bool {
+    pub fn isRightToLeft(content: Content, first: u32) bool {
         return content.levelAt(first) & 1 == 1;
     }
 
@@ -564,11 +567,12 @@ pub const Line = struct {
     /// Whether wrapping ended it, where a forced break or the paragraph's
     /// end did not.
     is_soft: bool,
-    /// Whether it ends in the hyphen of the soft hyphen it broke at, and
-    /// in an ellipsis, as a sheet's `hyphens`, `text-overflow` and
-    /// `line-clamp` ask, which `width` counts.
-    has_hyphen: bool = false,
-    has_ellipsis: bool = false,
+    /// The mark it ends in, which `width` counts.
+    mark: Marks.Kind = .none,
+    /// Whether the mark takes the place of glyphs from `first` up to `end`,
+    /// which `Lines.isHidden` tells. Otherwise `end` comes before those it
+    /// takes the place of.
+    hides_glyphs: bool = false,
     /// Its top, from the top of the paragraph's content box, and its
     /// height.
     top: f32,
@@ -581,8 +585,7 @@ pub const Line = struct {
     stretch: f32,
 
     /// Its width with what `justify` added after each word separator on
-    /// it, which is where its content ends and a hyphen or an ellipsis
-    /// stands after it.
+    /// it, which is where its content ends and its mark stands after it.
     pub fn stretchedWidth(line: Line, content: Content) f32 {
         if (line.stretch == 0) return line.width;
         var separators: u32 = 0;
@@ -596,6 +599,12 @@ pub const Line = struct {
     pub fn isPlacedAlike(a: Line, b: Line) bool {
         return a.first == b.first and a.end == b.end and a.x == b.x and a.offset == b.offset and
             a.stretch == b.stretch and a.top == b.top and a.baseline == b.baseline;
+    }
+
+    /// Whether two lines that `isPlacedAlike` holds for show the same glyphs
+    /// too, in a paragraph with marks. A line that hides some is like none.
+    pub fn isMarkedAlike(a: Line, b: Line) bool {
+        return a.mark == b.mark and !a.hides_glyphs and !b.hides_glyphs;
     }
 };
 
@@ -656,6 +665,11 @@ pub const Lines = struct {
     row_xs: std.ArrayList(f32) = .empty,
     row_advances: std.ArrayList(f32) = .empty,
     row_order: std.ArrayList(u32) = .empty,
+    /// Room for the levels and the order of a line's glyphs and the isolate
+    /// controls between them, and for the glyph each is, if any.
+    isolate_levels: std.ArrayList(bidi.Level) = .empty,
+    isolate_order: std.ArrayList(u32) = .empty,
+    isolate_glyphs: std.ArrayList(?u32) = .empty,
     row_ranks: std.ArrayList(u32) = .empty,
     row_gaps: std.ArrayList([2]f32) = .empty,
     /// The margin box of each float the paragraph declares among its runs,
@@ -674,11 +688,16 @@ pub const Lines = struct {
     indent: style.text_spacing.Indent = .{},
     /// How the paragraph wraps, as its anchor's `TextSpacing` holds it,
     /// which `text/element.zig` sets as it sets `indent`, with the widths
-    /// of the paragraph's hyphen and ellipsis. Most paragraphs set none of
-    /// it, and their layout reads one comparison of it.
+    /// of the paragraph's hyphen, of the ellipsis of its clamp and of what
+    /// `text-overflow` shows. Most paragraphs set none of it, and their
+    /// layout reads one comparison of it.
     wrapping: text_wrap.Wrapping = .none,
     hyphen_width: f32 = 0,
     ellipsis_width: f32 = 0,
+    overflow_width: f32 = 0,
+    /// The glyphs that the mark of a line in two directions takes the place of,
+    /// in rising order.
+    hidden: std.ArrayList(u32) = .empty,
     /// Whether the breaks hold one of the kind `hyphen`, as `Shaped.tailored`
     /// says, which `text/element.zig` sets with `wrapping`, so that a line
     /// that ends at a soft hyphen looks for no break by the patterns in a
@@ -717,6 +736,10 @@ pub const Lines = struct {
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
         lines.lines.deinit(gpa);
+        lines.hidden.deinit(gpa);
+        lines.isolate_levels.deinit(gpa);
+        lines.isolate_order.deinit(gpa);
+        lines.isolate_glyphs.deinit(gpa);
         lines.positions.deinit(gpa);
         lines.fragments.deinit(gpa);
         lines.unit_rects.deinit(gpa);
@@ -829,6 +852,7 @@ pub const Lines = struct {
     /// `text-justify`.
     fn layOutWrapped(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         const wrapping = lines.wrapping;
+        lines.hidden.clearRetainingCapacity();
         const uses_emergency = usesEmergency(wrapping, limit);
         const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit };
         const hyphen: Hyphen = .of(lines, content);
@@ -852,7 +876,7 @@ pub const Lines = struct {
             const is_last = index == last;
             hyphen.mark(line);
             if (!line.is_soft) holdEndSpaces(content, line, room);
-            lines.endLine(content, line, room, is_last and (is_clamped or lines.goes_on));
+            try lines.endLine(gpa, content, line, room, is_last and (is_clamped or lines.goes_on));
             line.top = top;
             on.advance(content.units, line.*);
             lines.stack(content, line, is_last and !is_clamped, on, true);
@@ -865,15 +889,15 @@ pub const Lines = struct {
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
     }
 
-    /// Shortens `line` to end in an ellipsis within `room` where it is too
-    /// wide under `text-overflow: ellipsis`, or is the last line shown of
-    /// a clamp, which `ends_clamp` says, whose ellipsis `line-clamp` or
-    /// `text-overflow` asks for.
-    fn endLine(lines: *const Lines, content: Content, line: *Line, room: f32, ends_clamp: bool) void {
+    /// Shortens `line` to end in what `text-overflow` shows within `room`
+    /// where it is too wide, or in the ellipsis of `line-clamp` or of
+    /// `text-overflow` where it is the last line shown of a clamp, which
+    /// `ends_clamp` says.
+    fn endLine(lines: *Lines, gpa: Allocator, content: Content, line: *Line, room: f32, ends_clamp: bool) Allocator.Error!void {
         const wrapping = lines.wrapping;
-        if (ends_clamp and wrapping.clamp.has_ellipsis) return lines.endInBlockEllipsis(content, line, room);
+        if (ends_clamp and wrapping.clamp.has_ellipsis) return lines.endAt(content, line, lines.blockEllipsisEnd(content, line.*, room), .ellipsis);
         const is_wide = wrapping.overflow == .ellipsis and line.width > room + wrap.tolerance;
-        if (is_wide or (ends_clamp and wrapping.overflow == .ellipsis)) lines.endInEllipsis(content, line, room);
+        if (is_wide or (ends_clamp and wrapping.overflow == .ellipsis)) try lines.endInOverflow(gpa, content, line, room);
     }
 
     /// Aligns `line` within `room` as `text-align` and the paragraph's
@@ -961,28 +985,127 @@ pub const Lines = struct {
         lines.lines.items[lines.lines.items.len - 1].is_soft = last.is_soft;
     }
 
-    /// Shortens `line` to the glyphs that leave room for the ellipsis
-    /// within `limit`, whole clusters with no white space at the end, and
-    /// ends it in the ellipsis.
-    fn endInEllipsis(lines: *const Lines, content: Content, line: *Line, limit: f32) void {
-        lines.endAt(content, line, clusterEnd(content, line.*, limit - lines.ellipsis_width));
+    /// Shortens `line` to the glyphs that leave room for what
+    /// `text-overflow` shows within `limit`, whole clusters with no white
+    /// space at the end, but no shorter than its first one, which
+    /// css-overflow-4 §4.1 has clipped.
+    noinline fn endInOverflow(lines: *Lines, gpa: Allocator, content: Content, line: *Line, limit: f32) Allocator.Error!void {
+        const room = limit - lines.overflow_width;
+        const base = content.levelAt(line.first);
+        for (content.levels[@min(line.first, content.levels.len)..@min(line.end, content.levels.len)]) |level| {
+            if (level != base) return lines.hidePastEnd(gpa, content, line, room);
+        }
+        var at = clusterEnd(content, line.*, room);
+        if (at.glyph == line.first and line.end > line.first) at = firstClusterEnd(content, line.*);
+        lines.endAt(content, line, at, .overflow);
     }
 
-    /// Ends `line`, the last that a clamp shows, in the block ellipsis of
-    /// `line-clamp`, where `blockEllipsisEnd` places it within `limit`.
-    fn endInBlockEllipsis(lines: *const Lines, content: Content, line: *Line, limit: f32) void {
-        lines.endAt(content, line, lines.blockEllipsisEnd(content, line.*, limit));
+    /// Fills `row_order` with the glyphs of `line` in visual order, by rules L1
+    /// and L2 of UAX #9, each as its index from the line's first.
+    fn orderGlyphs(lines: *Lines, gpa: Allocator, content: Content, line: Line) Allocator.Error!void {
+        const glyphs = content.glyphs[line.first..line.end];
+        try lines.row_levels.resize(gpa, glyphs.len);
+        try lines.row_order.resize(gpa, glyphs.len);
+        LineCache.lineLevels(content.text, glyphs, content.levels[line.first..line.end], content.levelAt(line.first), lines.row_levels.items);
+        if (content.isolates.len != 0) return lines.orderAmongIsolates(gpa, content, glyphs);
+        bidi.reorder(lines.row_levels.items, lines.row_order.items);
+    }
+
+    /// The order of `glyphs`, whose levels `row_levels` holds, with each isolate
+    /// control in its place among them, since L2 reverses no stretch across one
+    /// of a lower level.
+    noinline fn orderAmongIsolates(lines: *Lines, gpa: Allocator, content: Content, glyphs: []const text.ShapedGlyph) Allocator.Error!void {
+        const levels = &lines.isolate_levels;
+        const shown = &lines.isolate_glyphs;
+        levels.clearRetainingCapacity();
+        shown.clearRetainingCapacity();
+        const most = glyphs.len + content.isolates.len;
+        try levels.ensureTotalCapacity(gpa, most);
+        try shown.ensureTotalCapacity(gpa, most);
+        const first: u32 = if (glyphs.len == 0) 0 else glyphs[0].cluster;
+        var left = content.isolates[std.sort.partitionPoint(bidi.Isolate, content.isolates, first, isIsolateBefore)..];
+        for (glyphs, lines.row_levels.items, 0..) |glyph, level, g| {
+            while (left.len != 0 and left[0].offset <= glyph.cluster) : (left = left[1..]) {
+                levels.appendAssumeCapacity(left[0].level);
+                shown.appendAssumeCapacity(null);
+            }
+            levels.appendAssumeCapacity(level);
+            shown.appendAssumeCapacity(@intCast(g));
+        }
+        const order = &lines.isolate_order;
+        try order.resize(gpa, levels.items.len);
+        bidi.reorder(levels.items, order.items);
+        var count: usize = 0;
+        for (order.items) |index| {
+            const g = shown.items[index] orelse continue;
+            lines.row_order.items[count] = g;
+            count += 1;
+        }
+    }
+
+    fn isIsolateBefore(offset: u32, isolate: bidi.Isolate) bool {
+        return isolate.offset < offset;
+    }
+
+    /// `endInOverflow` for a line in two directions, whose glyphs beside its
+    /// end edge are those css-overflow-4 §4.1 hides, wherever they stand in the
+    /// text.
+    fn hidePastEnd(lines: *Lines, gpa: Allocator, content: Content, line: *Line, room: f32) Allocator.Error!void {
+        const glyphs = content.glyphs[line.first..line.end];
+        try lines.orderGlyphs(gpa, content, line.*);
+        const order = lines.row_order.items;
+        // From the end edge.
+        if (!content.isRightToLeft(line.first)) std.mem.reverse(u32, order);
+        const shown = contentEnd(content, line.*);
+        const hidden_before = lines.hidden.items.len;
+        var width = line.width - if (line.mark == .hyphen) lines.hyphen_width else 0;
+        var i: usize = 0;
+        while (i < order.len) {
+            const cluster = glyphs[order[i]].cluster;
+            if (width <= room + wrap.tolerance and !white_space.isHanging(content.text, cluster)) break;
+            var next = i + 1;
+            while (next < order.len and glyphs[order[next]].cluster == cluster) next += 1;
+            if (next == order.len) break;
+            for (order[i..next]) |g| {
+                if (line.first + g < shown) width -= glyphs[g].advance;
+                try lines.hidden.append(gpa, line.first + @as(u32, @intCast(g)));
+            }
+            i = next;
+        }
+        std.mem.sortUnstable(u32, lines.hidden.items[hidden_before..], {}, std.sort.asc(u32));
+        line.width = width + lines.overflow_width;
+        line.mark = .overflow;
+        line.hides_glyphs = i != 0;
+    }
+
+    /// Whether the mark of its line takes the place of glyph `g`, on a line
+    /// that hides glyphs.
+    pub fn isHidden(lines: *const Lines, g: u32) bool {
+        return std.sort.binarySearch(u32, lines.hidden.items, g, orderGlyph) != null;
+    }
+
+    fn orderGlyph(g: u32, hidden: u32) std.math.Order {
+        return std.math.order(g, hidden);
     }
 
     /// Ends `line` where `at` ends the content before it, with no white
-    /// space at the end, and in the ellipsis after it.
-    fn endAt(lines: *const Lines, content: Content, line: *Line, at: wrap.Break) void {
+    /// space at the end, and in `mark` after it.
+    fn endAt(lines: *const Lines, content: Content, line: *Line, at: wrap.Break, mark: Marks.Kind) void {
         var shown = line.*;
         shown.end = at.glyph;
         line.end = contentEnd(content, shown);
-        line.width = @max(0, at.content_end - line.x) + lines.ellipsis_width;
-        line.has_hyphen = false;
-        line.has_ellipsis = true;
+        line.width = @max(0, at.content_end - line.x) + lines.markWidth(mark);
+        line.mark = mark;
+    }
+
+    /// The width of `mark` at the end of a line.
+    fn markWidth(lines: *const Lines, mark: Marks.Kind) f32 {
+        return switch (mark) {
+            .none => 0,
+            .hyphen => lines.hyphen_width,
+            .ellipsis => lines.ellipsis_width,
+            .overflow => lines.overflow_width,
+        };
     }
 
     /// Where `line`, the last that a clamp shows, ends before the block ellipsis
@@ -992,7 +1115,7 @@ pub const Lines = struct {
     /// that leave room.
     fn blockEllipsisEnd(lines: *const Lines, content: Content, line: Line, limit: f32) wrap.Break {
         const room = limit - lines.ellipsis_width;
-        const width = line.width - if (line.has_hyphen) lines.hyphen_width else 0;
+        const width = line.width - if (line.mark == .hyphen) lines.hyphen_width else 0;
         if (width <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = true };
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
@@ -1049,6 +1172,7 @@ pub const Lines = struct {
     /// beside its whole height. `text-wrap-style` does not apply beside a float,
     /// as in WebKitGTK.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        lines.hidden.clearRetainingCapacity();
         if (lines.float_sizes.items.len != 0) return layOutFloating(lines, gpa, content, limit, text_align);
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
@@ -1074,7 +1198,7 @@ pub const Lines = struct {
             }
             const is_last = cutter.isDone();
             if (!made.is_soft) holdEndSpaces(content, &made, band.width());
-            if (wraps.is_wrapped) lines.endLine(content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
+            if (wraps.is_wrapped) try lines.endLine(gpa, content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
             const line = &lines.lines.items[lines.lines.items.len - 1];
             line.top = top;
@@ -1157,7 +1281,7 @@ pub const Lines = struct {
             }
             const is_last = cutter.isDone();
             const end = made.end;
-            if (wraps.is_wrapped) lines.endLine(content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
+            if (wraps.is_wrapped) try lines.endLine(gpa, content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
             const line = &lines.lines.items[lines.lines.items.len - 1];
             line.top = top;
@@ -1450,12 +1574,11 @@ pub const Lines = struct {
         const positions = lines.positions.items;
         const shown = removedFrom(content, line);
         const stretch_end = stretchEnd(content, line);
-        try lines.row_levels.resize(gpa, glyphs.len);
         try lines.row_xs.resize(gpa, glyphs.len);
         try lines.row_advances.resize(gpa, glyphs.len);
-        try lines.row_order.resize(gpa, glyphs.len);
         try lines.row_ranks.resize(gpa, glyphs.len);
         try lines.row_gaps.resize(gpa, glyphs.len);
+        try lines.orderGlyphs(gpa, content, line);
         const pens = lines.row_xs.items;
         const advances = lines.row_advances.items;
         const order = lines.row_order.items;
@@ -1463,9 +1586,8 @@ pub const Lines = struct {
         for (advances, glyphs, line.first..) |*advance, glyph, g| {
             advance.* = if (g < shown) glyph.advance else 0;
             if (line.stretch != 0 and g < stretch_end and content.isSeparator(g)) advance.* += line.stretch;
+            if (line.hides_glyphs and lines.isHidden(@intCast(g))) advance.* = 0;
         }
-        LineCache.lineLevels(content.text, glyphs, levels, content.levelAt(line.first), lines.row_levels.items);
-        bidi.reorder(lines.row_levels.items, order);
         for (order, 0..) |g, rank| lines.row_ranks.items[g] = @intCast(rank);
 
         // The room on the left and on the right of each glyph for the edges
@@ -1477,8 +1599,13 @@ pub const Lines = struct {
             if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
             if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
         }
-        const hang = if (content.isRightToLeft(line.first)) hangOf(content, line) - advancesIn(content, shown, line.end) else 0;
-        var pen = line.offset - hang;
+        // The white space that hangs at the end of a line that reads right to
+        // left goes past its left, and the line's mark stands at its left.
+        var pen = line.offset;
+        if (content.isRightToLeft(line.first)) {
+            pen += lines.markWidth(line.mark);
+            if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content, shown, line.end);
+        }
         for (order) |g| {
             pen += gaps[g][0];
             pens[g] = pen;
@@ -1815,6 +1942,18 @@ fn clusterEnd(content: Content, line: Line, room: f32) wrap.Break {
     return .{ .glyph = end, .x = line.x + width, .content_end = line.x + width, .mandatory = true };
 }
 
+/// Where the first cluster of `line`, which holds a glyph, ends, as a break
+/// that ends a line there.
+fn firstClusterEnd(content: Content, line: Line) wrap.Break {
+    const cluster = content.glyphs[line.first].cluster;
+    var end = line.first;
+    var right = line.x;
+    while (end < line.end and content.glyphs[end].cluster == cluster) : (end += 1) {
+        right = @max(right, content.glyphs[end].x + content.glyphs[end].advance);
+    }
+    return .{ .glyph = end, .x = right, .content_end = right, .mandatory = true };
+}
+
 /// Whether `b` comes before glyph `glyph`, which orders a paragraph's
 /// breaks for `std.sort.partitionPoint`.
 fn isBreakBefore(glyph: u32, b: wrap.Break) bool {
@@ -1971,7 +2110,7 @@ const Hyphen = struct {
         if (!line.is_soft or hyphen.width == 0) return;
         const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false, .kind = if (hyphen.isPattern(line.end)) .hyphen else .soft });
         if (width == 0) return;
-        line.has_hyphen = true;
+        line.mark = .hyphen;
         line.width += width;
     }
 };
@@ -2279,6 +2418,7 @@ pub const Shaped = struct {
     base_level: bidi.Level = 0,
     /// As `Content.levels_after`.
     levels_after: std.ArrayList(LevelAfter) = .empty,
+    isolates: std.ArrayList(bidi.Isolate) = .empty,
     /// As `Content.offsets`, which the builder keeps when it is asked to.
     offsets: std.ArrayList(f32) = .empty,
     /// As `Content.fallbacks`.
@@ -2307,6 +2447,7 @@ pub const Shaped = struct {
         shaped.offsets.deinit(gpa);
         shaped.fallbacks.deinit(gpa);
         shaped.levels_after.deinit(gpa);
+        shaped.isolates.deinit(gpa);
         shaped.tabs.deinit(gpa);
         shaped.* = undefined;
     }
@@ -2323,6 +2464,7 @@ pub const Shaped = struct {
         shaped.offsets.clearRetainingCapacity();
         shaped.fallbacks.clearRetainingCapacity();
         shaped.levels_after.clearRetainingCapacity();
+        shaped.isolates.clearRetainingCapacity();
         shaped.tabs.clearRetainingCapacity();
         shaped.base_level = 0;
         shaped.is_phantom = false;
@@ -2400,6 +2542,7 @@ pub const Shaped = struct {
             .levels = shaped.levels.items,
             .base_level = shaped.base_level,
             .levels_after = shaped.levels_after.items,
+            .isolates = shaped.isolates.items,
             .offsets = shaped.offsets.items,
             .scale = shaped.scale,
             .fallbacks = shaped.fallbacks.items,
@@ -2648,14 +2791,78 @@ pub const Builder = struct {
     }
 };
 
-/// The marks a paragraph's lines may end in, in the font and at the size
-/// of its anchor: the ellipsis of `text-overflow` and `line-clamp`, and the
-/// hyphen shown at a soft hyphen, each null where the paragraph shows none.
+/// The marks a paragraph's lines may end in, in the font and at the size of
+/// its anchor, each null where the paragraph shows none.
 pub const Marks = struct {
     /// The size their glyphs rasterize at, as `Unit.size`.
     size: u32 = 0,
-    ellipsis: ?wrap.Ellipsis = null,
-    hyphen: ?wrap.Ellipsis = null,
+    glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
+    hyphen: ?Mark = null,
+    ellipsis: ?Mark = null,
+    overflow: ?Mark = null,
+
+    pub const empty: Marks = .{};
+
+    /// Which mark a line ends in.
+    pub const Kind = enum(u8) {
+        none,
+        /// The hyphen shown where a word breaks.
+        hyphen,
+        /// The ellipsis of `line-clamp`.
+        ellipsis,
+        /// The ellipsis or the string of `text-overflow`.
+        overflow,
+    };
+
+    /// The glyphs of a mark in `glyphs`, and the sum of their advances.
+    pub const Mark = struct {
+        first: u32,
+        end: u32,
+        width: f32,
+    };
+
+    pub fn deinit(marks: *Marks, gpa: Allocator) void {
+        marks.glyphs.deinit(gpa);
+        marks.* = undefined;
+    }
+
+    pub fn clearRetainingCapacity(marks: *Marks) void {
+        marks.glyphs.clearRetainingCapacity();
+        marks.* = .{ .glyphs = marks.glyphs };
+    }
+
+    /// Keeps a copy of the glyphs of `mark`.
+    pub fn append(marks: *Marks, gpa: Allocator, mark: wrap.Ellipsis) Allocator.Error!Mark {
+        const first: u32 = @intCast(marks.glyphs.items.len);
+        try marks.glyphs.appendSlice(gpa, mark.glyphs);
+        return .{ .first = first, .end = @intCast(marks.glyphs.items.len), .width = mark.width };
+    }
+
+    pub fn of(marks: *const Marks, kind: Kind) ?Mark {
+        return switch (kind) {
+            .none => null,
+            .hyphen => marks.hyphen,
+            .ellipsis => marks.ellipsis,
+            .overflow => marks.overflow,
+        };
+    }
+
+    pub fn widthOf(marks: *const Marks, kind: Kind) f32 {
+        return if (marks.of(kind)) |mark| mark.width else 0;
+    }
+
+    pub fn hasAny(marks: *const Marks) bool {
+        return marks.glyphs.items.len != 0;
+    }
+
+    /// The most glyphs one of them has.
+    pub fn longest(marks: *const Marks) usize {
+        var most: usize = 0;
+        for ([_]?Mark{ marks.hyphen, marks.ellipsis, marks.overflow }) |mark| {
+            if (mark) |found| most = @max(most, found.end - found.first);
+        }
+        return most;
+    }
 };
 
 /// What layout keeps for one paragraph across renders, by the paragraph's
@@ -2668,7 +2875,7 @@ pub const Kept = struct {
     inputs: std.ArrayList(u8) = .empty,
     /// The marks a line of the paragraph may end in, which its anchor's
     /// wrapping shows, as building its content shapes them.
-    marks: Marks = .{},
+    marks: Marks = .empty,
     /// How many times the content was built, which tells lines and records
     /// made from it that they are stale.
     contents: u32 = 0,
@@ -2818,6 +3025,7 @@ pub const Kept = struct {
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
         kept.inputs.deinit(gpa);
+        kept.marks.deinit(gpa);
         kept.shaped.deinit(gpa);
         kept.lines.deinit(gpa);
         kept.sizes.deinit(gpa);
@@ -4126,6 +4334,26 @@ test "an inline box with unicode-bidi isolate keeps a number after it out of its
     const apart = try glyphLefts(&isolated, testing.allocator);
     defer testing.allocator.free(apart);
     try testing.expectEqualSlices(f32, &.{ 0, 8, 24 }, apart);
+}
+
+fn declareIsolates(ui: *Ui, _: TestProps) void {
+    ui.write("x", .{});
+    for ([_][]const u8{ "\u{5d0}", "\u{5d1}" }) |letter| {
+        const span = ui.open(.{});
+        defer ui.close(span);
+        ui.embedInline(.isolate);
+        ui.styleDirection(.right_to_left);
+        ui.write(letter, .{});
+    }
+}
+
+test "two isolates side by side stand in the order of the text around them, though both read right to left" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareIsolates), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const lefts = try glyphLefts(&window, testing.allocator);
+    defer testing.allocator.free(lefts);
+    try testing.expectEqualSlices(f32, &.{ 0, 8, 16 }, lefts);
 }
 
 fn declareUnequalEdges(ui: *Ui, _: TestProps) void {

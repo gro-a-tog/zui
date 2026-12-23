@@ -636,7 +636,7 @@ noinline fn findStyled(
         const value = tape.spacings.?.get(run.spacing);
         // The anchor of a paragraph wraps as its paragraph does.
         const is_anchor = run.max_lines == Tape.paragraph_lines;
-        if (!is_anchor) run.wrapAs(value.wrapping);
+        if (!is_anchor) run.wrapAs(value.wrappingAtEnd(run.bidi.direction == .right_to_left));
         // A clamp cuts a text's rows by what the texts before it inside
         // the clamped block take, so a clamped text keeps a line of its
         // own, which `clampedSize` files those rows on, and one that a
@@ -652,7 +652,12 @@ noinline fn findStyled(
             device.breaks.is_nowrap = is_nowrap;
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
-            if (run.overflow != .visible or (value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis)) try system.shapeEllipsis(gpa, run.line);
+            const ends_clamp = value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis;
+            // One mark ends the rows of a text, and a clamp's is its ellipsis.
+            if (value.overflow_strings) |strings| {
+                const side = strings.atEnd(system.lines.at(run.line).isRightToLeft());
+                if (ends_clamp or side.kind != .string) try system.shapeEllipsis(gpa, run.line) else try system.shapeOverflow(gpa, run.line, side);
+            } else if (run.overflow != .visible or ends_clamp) try system.shapeEllipsis(gpa, run.line);
             if (value.wrapping.hyphens.showsHyphen() and (system.lines.at(run.line).breaking.has_patterns or std.mem.find(u8, bytes, wrap.soft_hyphen) != null)) {
                 try system.shapeHyphen(gpa, run.line, value.hyphenation.character);
             }
@@ -1853,35 +1858,46 @@ const Words = struct {
 };
 
 /// Shapes the marks paragraph `p`'s lines may end in, where its anchor's
-/// wrapping shows them: the ellipsis of `text-overflow` and `line-clamp`, and
-/// the hyphen, or the anchor's `hyphenate-character`, in the anchor's font and
-/// size. Out of line, as few paragraphs show either.
+/// wrapping shows them: the ellipsis of `line-clamp`, the ellipsis or the
+/// string of `text-overflow`, and the hyphen, or the anchor's
+/// `hyphenate-character`, in the anchor's font and size. Out of line, as few
+/// paragraphs show any.
 noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     const anchor = tape.texts.items[paragraphs.declared.items[p].anchor];
-    kept.marks = .{};
+    const marks = &kept.marks;
+    marks.clearRetainingCapacity();
     if (anchor.spacing == .none) return;
     const value = tape.spacings.?.get(anchor.spacing);
     const wrapping = value.wrapping;
     const px = anchor.size * scale;
-    kept.marks.size = system.keySize(px);
-    if (wrapping.overflow.atEnd(kept.shaped.base_level & 1 == 1) == .ellipsis or wrapping.clamp.has_ellipsis) {
-        kept.marks.ellipsis = try markGlyphs(system, gpa, anchor.font, px, "\u{2026}", "...");
+    const direction: bidi.Direction = .ofLevel(kept.shaped.base_level);
+    marks.size = system.keySize(px);
+    const overflow = value.overflowAtEnd(direction == .right_to_left);
+    if (overflow == .ellipsis or wrapping.clamp.has_ellipsis) {
+        marks.ellipsis = try marks.append(paragraphs.gpa, try markGlyphs(system, gpa, anchor.font, px, "\u{2026}", "..."));
     }
+    marks.overflow = switch (overflow) {
+        .unset, .clip => null,
+        .ellipsis => marks.ellipsis,
+        .string => |string| try marks.append(paragraphs.gpa, try system.shapeString(gpa, string, anchor.font, px, direction)),
+    };
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
-        kept.marks.hyphen = if (value.hyphenation.character.slice()) |string|
-            (if (string.len == 0) .fromGlyphs(&.{}) else try markGlyphs(system, gpa, anchor.font, px, string, string))
+        const glyphs = if (value.hyphenation.character.slice()) |string|
+            (if (string.len == 0) wrap.Ellipsis.empty else try markGlyphs(system, gpa, anchor.font, px, string, string))
         else
             try markGlyphs(system, gpa, anchor.font, px, "\u{2010}", "-");
+        marks.hyphen = try marks.append(paragraphs.gpa, glyphs);
     }
 }
 
 /// The glyphs of `mark` in `font` at `px` device pixels, or of `fallback`
-/// where the font has no glyph for `mark`.
+/// where the font has no glyph for `mark`, which are the system's until it
+/// next shapes a line.
 fn markGlyphs(system: anytype, gpa: Allocator, font: text.Font, px: f32, mark: []const u8, fallback: []const u8) @TypeOf(system.*).Error!wrap.Ellipsis {
     var glyphs = system.lines.at(try system.item(gpa, mark, font, px, &.{}, 0, &.{})).glyphs;
     if (glyphs.len == 0 or glyphs[0].glyph == 0) glyphs = system.lines.at(try system.item(gpa, fallback, font, px, &.{}, 0, &.{})).glyphs;
-    return .fromGlyphs(glyphs[0..@min(glyphs.len, wrap.Ellipsis.max_len)]);
+    return .fromGlyphs(glyphs);
 }
 
 /// Appends the unit of box `n`, an atomic inline inside the innermost
@@ -1948,6 +1964,7 @@ fn resolveLevels(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) 
     }
     if (around.len != 0) try controls.append(own_gpa, around[1]);
     shaped.base_level = try bidi.resolve(own_gpa, &paragraphs.bidi, shaped.text.items, properties.base(), controls.items, &paragraphs.byte_levels);
+    if (controls.items.len != 0) try bidi.appendIsolates(own_gpa, &paragraphs.bidi, 0, end, &shaped.isolates);
 }
 
 /// The controls that the inline box of `edge` places in the text of
@@ -1998,6 +2015,7 @@ noinline fn resolveSplitLevels(paragraphs: *inline_layout.Scratch, p: u32, prope
             if (edge.is_start) try open.append(own_gpa, edge) else _ = open.pop();
         }
         const level = try bidi.resolve(own_gpa, &paragraphs.bidi, bytes[start..end], properties.base(), controls.items, &part);
+        if (controls.items.len != 0) try bidi.appendIsolates(own_gpa, &paragraphs.bidi, start, end - start, &shaped.isolates);
         if (part.items.len != 0 and levels.items.len == 0) try levels.appendNTimes(own_gpa, 0, start);
         if (part.items.len != 0) try levels.appendSlice(own_gpa, part.items) else if (levels.items.len != 0) try levels.appendNTimes(own_gpa, 0, end - start);
         if (start == 0) {
@@ -2173,14 +2191,13 @@ fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, li
 /// since a run inside asked for them.
 fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, scale: f32) void {
     kept.lines.indent = indentOf(value.text_indent, scale);
-    var wrapping = value.wrapping;
+    var wrapping = value.wrappingAtEnd(kept.shaped.base_level & 1 == 1);
     if (kept.shaped.tailored.emergency and wrapping.rules().emergency == .none) wrapping.overflow_wrap = .anywhere;
-    // A line takes the value of `text-overflow` at its end edge.
-    wrapping.overflow = wrapping.overflow.atEnd(kept.shaped.base_level & 1 == 1);
     kept.lines.wrapping = wrapping;
     kept.lines.has_patterns = kept.shaped.tailored.patterns;
-    kept.lines.hyphen_width = if (kept.marks.hyphen) |hyphen| hyphen.width else 0;
-    kept.lines.ellipsis_width = if (kept.marks.ellipsis) |ellipsis| ellipsis.width else 0;
+    kept.lines.hyphen_width = kept.marks.widthOf(.hyphen);
+    kept.lines.ellipsis_width = kept.marks.widthOf(.ellipsis);
+    kept.lines.overflow_width = kept.marks.widthOf(.overflow);
     kept.lines.is_phantom = kept.shaped.is_phantom;
     kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone() or kept.shaped.is_phantom;
 }
@@ -2382,10 +2399,10 @@ fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
     return std.math.order(element, unit.element);
 }
 
-/// Appends the records of the mark that `line` ends in, its ellipsis or
-/// its hyphen, after its content on the root's baseline, and returns
-/// whether every glyph of it has its bitmap, as `appendGlyphRecords` does.
-/// Out of line, as few lines end in a mark.
+/// Appends the records of the mark that `line` ends in, at the end its
+/// paragraph reads to, on the root's baseline, and returns whether every
+/// glyph of it has its bitmap, as `appendGlyphRecords` does. Out of line, as
+/// few lines end in a mark.
 noinline fn appendMark(
     system: anytype,
     gpa: Allocator,
@@ -2395,16 +2412,54 @@ noinline fn appendMark(
     target: *scene.Scene,
     made: *std.ArrayList(scene.Record),
 ) @TypeOf(system.*).Error!bool {
-    const found = if (line.has_ellipsis) kept.marks.ellipsis else kept.marks.hyphen;
-    const mark = found orelse return true;
-    const glyphs = mark.slice();
-    var pens: [wrap.Ellipsis.max_len]geometry.Point = undefined;
-    var firsts: [wrap.Ellipsis.max_len]u32 = undefined;
+    const mark = kept.marks.of(line.mark) orelse return true;
+    const content_view = kept.shaped.content();
     const at = kept.corner.offset();
-    const x = line.offset + line.stretchedWidth(kept.shaped.content()) - mark.width + at.x;
+    const x = at.x + line.offset + if (content_view.isRightToLeft(line.first)) 0 else line.stretchedWidth(content_view) - mark.width;
     const y = line.top + line.baseline + at.y;
-    for (glyphs, pens[0..glyphs.len]) |glyph, *pen| pen.* = .{ .x = x + glyph.x, .y = y };
-    return system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, target, made);
+    var left = kept.marks.glyphs.items[mark.first..mark.end];
+    while (left.len != 0) {
+        var pens: [16]geometry.Point = undefined;
+        var firsts: [16]u32 = undefined;
+        const glyphs = left[0..@min(left.len, pens.len)];
+        for (glyphs, pens[0..glyphs.len]) |glyph, *pen| pen.* = .{ .x = x + glyph.x, .y = y };
+        if (!try system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, target, made)) return false;
+        left = left[glyphs.len..];
+    }
+    return true;
+}
+
+/// Appends the records of the glyphs of `line` that its mark did not take the
+/// place of, as `makeParagraphRecords` does for a line that hides none, and
+/// returns whether the atlas had room for each. `on` is what the line holds.
+/// Out of line, as only a line in two directions hides glyphs within it.
+noinline fn appendShownGlyphs(
+    system: anytype,
+    gpa: Allocator,
+    kept: *inline_layout.Kept,
+    line: inline_layout.Line,
+    on: inline_layout.OnLine,
+    positions: []const geometry.Point,
+    scale: f32,
+    target: *scene.Scene,
+    made: *std.ArrayList(scene.Record),
+) @TypeOf(system.*).Error!bool {
+    const content_view = kept.shaped.content();
+    const firsts = kept.spare_glyph_records.items;
+    for (content_view.units[on.first..on.end]) |unit| {
+        const end = @min(unit.end, line.end);
+        var first = @max(unit.first, line.first);
+        while (first < end) {
+            var next = first + 1;
+            const is_hidden = kept.lines.isHidden(first);
+            while (next < end and kept.lines.isHidden(next) == is_hidden) next += 1;
+            if (is_hidden or unit.is_atomic) {
+                @memset(firsts[first..next], @intCast(made.items.len));
+            } else if (!try system.appendGlyphRecords(gpa, unit.size, content_view.glyphs[first..next], positions[first..next], firsts[first..next], scale, target, made)) return false;
+            first = next;
+        }
+    }
+    return true;
 }
 
 /// Makes the glyph records of a paragraph's lines from the device pixel its
@@ -2430,8 +2485,8 @@ fn makeParagraphRecords(
     // much first, so that the records round from the page.
     const at = kept.corner.offset();
     const positions = if (at.x == 0 and at.y == 0) kept.lines.positions.items else try movedPens(own_gpa, kept, at);
-    const has_marks = kept.marks.ellipsis != null or kept.marks.hyphen != null;
-    const mark_room = if (has_marks) lines.len * wrap.Ellipsis.max_len else 0;
+    const has_marks = kept.marks.hasAny();
+    const mark_room = if (has_marks) lines.len * kept.marks.longest() else 0;
     try kept.spare_records.ensureTotalCapacity(own_gpa, glyph_count + kept.typographic.letter_glyphs.items.len + mark_room);
     try kept.spare_glyph_records.resize(own_gpa, glyph_count + 1);
     try kept.unit_records.resize(own_gpa, content_view.units.len);
@@ -2459,7 +2514,7 @@ fn makeParagraphRecords(
             on.advance(content_view.units, line);
             if (can_keep) {
                 while (old_index < old_lines.len and old_lines[old_index].first < line.first) old_index += 1;
-                if (old_index < old_lines.len and old_lines[old_index].isPlacedAlike(line)) {
+                if (old_index < old_lines.len and old_lines[old_index].isPlacedAlike(line) and (!has_marks or old_lines[old_index].isMarkedAlike(line))) {
                     const old_firsts = kept.glyph_records.items;
                     const from = old_firsts[line.first];
                     const to = old_firsts[line.end];
@@ -2469,7 +2524,12 @@ fn makeParagraphRecords(
                     continue;
                 }
             }
-            for (content_view.units[on.first..on.end]) |unit| {
+            const hides = has_marks and line.hides_glyphs;
+            if (hides and (!try appendShownGlyphs(system, gpa, kept, line, on, positions, scale, target, made) or system.atlas.generation != generation)) {
+                can_keep = false;
+                continue :attempt;
+            }
+            for (content_view.units[on.first..if (hides) on.first else on.end]) |unit| {
                 const first = @max(unit.first, line.first);
                 const end = @min(unit.end, line.end);
                 if (first >= end) continue;
@@ -2486,7 +2546,7 @@ fn makeParagraphRecords(
                     continue :attempt;
                 }
             }
-            if (has_marks and (line.has_hyphen or line.has_ellipsis)) {
+            if (has_marks and line.mark != .none) {
                 if (!try appendMark(system, gpa, kept, line, scale, target, made) or system.atlas.generation != generation) {
                     can_keep = false;
                     continue :attempt;

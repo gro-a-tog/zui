@@ -120,6 +120,7 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         // own.
         .hyphenation = inherited.hyphenation,
         .text_box = spacing.textBoxOver(inherited.text_box),
+        .overflow_strings = if (spacing.text_wrap) |group| group.text_overflow_strings else null,
     };
 }
 

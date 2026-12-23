@@ -168,7 +168,10 @@ pub const Line = struct {
     /// system's hyphens it is: its index plus one, or 0 for none. A hyphen may be
     /// no width wide, as `hyphenate-character: ""` is.
     hyphen_width: f32 = 0,
-    hyphen_mark: u32 = 0,
+    hyphen_mark: u16 = 0,
+    /// Which of the system's strings of `text-overflow` the rows show in place
+    /// of an ellipsis, and `ellipsis_width` measures: its index plus one, or 0.
+    string_mark: u16 = 0,
 
     /// The distance from one baseline to the next.
     line_height: f32,

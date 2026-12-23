@@ -134,18 +134,21 @@ pub const Cut = bitpack struct(u64) {
     }
 };
 
-/// The glyphs of an ellipsis in one font at one size, as the stack shaped
-/// them, with positions from 0. A row that ends in one draws them after its
-/// last glyph. It holds its glyphs in place, so that a line keeps a copy and
-/// its rows need no allocation.
+/// The glyphs of a mark that a row may end in, an ellipsis, a hyphen or a
+/// string, in one font at one size, as the stack shaped them, with positions
+/// from 0. Whoever shaped them owns them.
 pub const Ellipsis = struct {
-    glyphs: [max_len]text.ShapedGlyph,
-    len: u8,
+    glyphs: []const text.ShapedGlyph,
     /// The sum of the advances.
     width: f32,
 
-    /// The most glyphs an ellipsis has. One is usual, and three is "...".
-    pub const max_len = 3;
+    pub const empty: Ellipsis = .{ .glyphs = &.{}, .width = 0 };
+
+    pub fn fromGlyphs(glyphs: []const text.ShapedGlyph) Ellipsis {
+        var result: Ellipsis = .{ .glyphs = glyphs, .width = 0 };
+        for (glyphs) |glyph| result.width += glyph.advance;
+        return result;
+    }
 
     /// Where a row shows an ellipsis in place of the glyphs it leaves out, in the
     /// order the row reads, so that the start of a right-to-left row is at its
@@ -161,19 +164,6 @@ pub const Ellipsis = struct {
         /// as fits.
         middle,
     };
-
-    /// Asserts that `glyphs` is no longer than `max_len`.
-    pub fn fromGlyphs(glyphs: []const text.ShapedGlyph) Ellipsis {
-        assert(glyphs.len <= max_len);
-        var result: Ellipsis = .{ .glyphs = undefined, .len = @intCast(glyphs.len), .width = 0 };
-        @memcpy(result.glyphs[0..glyphs.len], glyphs);
-        for (glyphs) |glyph| result.width += glyph.advance;
-        return result;
-    }
-
-    pub fn slice(ellipsis: *const Ellipsis) []const text.ShapedGlyph {
-        return ellipsis.glyphs[0..ellipsis.len];
-    }
 };
 
 /// Keeps the first `cut.max_rows` of `cut_rows` and returns them. With an
