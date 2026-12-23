@@ -122,8 +122,9 @@ pub const Running = struct {
 pub const Shown = struct {
     vector: Vector = @splat(0),
     class: Class = .number,
-    /// Of a shadow, whether it is `none`, which the zero vector of a
-    /// transparent shadow also stands for while it moves.
+    /// Of a shadow or a clip path, whether it is `none`, which the zero
+    /// vector of a transparent shadow or of an inset of nothing also stands
+    /// for while it moves.
     is_none: bool = false,
     /// Of a margin or an inset, the sides that are `auto`, top first, whose
     /// numbers are zero. Each side moves on its own (css-box-4
@@ -2890,9 +2891,9 @@ fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Compo
 /// A clip path as it moves: an `inset()` with no rounded corners by its
 /// four sides, or a `circle()` of a length by its radius and its center,
 /// each distance by its pixels and its share. `none` moves as an inset of
-/// nothing. Any other shape does not move.
+/// nothing, and at rest makes no group. Any other shape does not move.
 fn clipShown(clip: ?*const style.ClipPath) Shown {
-    const shape = clip orelse return .{ .class = .fixed };
+    const shape = clip orelse return .{ .class = .fixed, .is_none = true };
     return switch (shape.*) {
         .inset => |inset| if (!std.meta.eql(inset.radius, geometry.Corners{}))
             .{ .class = .discrete }
@@ -3221,7 +3222,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                 effect.backdrop_filter = filtersOf(shown, &stored.filters);
             } else {
                 stored.clip = clipOf(shown);
-                effect.clip_path = &stored.clip;
+                effect.clip_path = if (shown.is_none) null else &stored.clip;
             }
             return true;
         },
@@ -5252,6 +5253,28 @@ test "a sheet moves a margin, a filter and a clip path, laying out only for the 
     try testing.expectEqual(0, painted.lastFrame().stats.layouts);
     try testing.expectEqual(1, painted.lastFrame().stats.segments_painted);
     try testing.expectEqualSlices(style.Filter, &.{.{ .brightness = 1.5 }}, (try swatchDecor(painted)).effect.filter);
+}
+
+test "a clip path that may move and is none makes no group at rest" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: all 1s linear; }
+        \\.swatch:open { clip-path: inset(10px); }
+    });
+    try testing.expect(!(try swatchDecor(driver)).effect.isGroup());
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectApproxEqAbs(@as(f32, 5), (try swatchDecor(driver)).effect.clip_path.?.inset.top.px, 0.01);
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(1100));
+    try testing.expect(!(try swatchDecor(driver)).effect.isGroup());
 }
 
 test "a list of filters moves function by function in any order, the shorter by functions that do nothing, and two lists that do not pair jump (filter-effects-1 §interpolation-of-filters)" {
