@@ -875,7 +875,7 @@ const Along = struct {
 /// fit the room left from its leading edge. `basis` is the containing
 /// block's size, `lead` the leading inset, or the static position's
 /// distance from the containing block's edge, and `margins` the two margins
-/// that are not `auto`.
+/// that are not `auto`. `placeOut` gives `stretch` the room between them.
 fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32) Along {
     return switch (sizing) {
         .fit => |fit| if (leading != null and trailing != null)
@@ -1001,8 +1001,13 @@ fn placeOut(
     const lead_down = top orelse if (bottom == null) start.y else 0;
     const margins_across = (margin_left orelse 0) + (margin_right orelse 0);
     const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
-    const across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across);
-    const down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
+    var across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across);
+    var down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
+    if (root.width == .percent or root.height == .percent) {
+        const calculations = &lengthsOf(tape, &flexbox).calculations;
+        if (layout.isStretch(calculations.width)) across = .{ .sizing = .{ .grow = 1 }, .space = cb.w - lead_across - (right orelse 0) };
+        if (layout.isStretch(calculations.height)) down = .{ .sizing = .{ .grow = 1 }, .space = cb.h - lead_down - (bottom orelse 0) };
+    }
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };

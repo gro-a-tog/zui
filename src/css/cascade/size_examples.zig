@@ -72,6 +72,8 @@ test "a size that stretches is its containing block's less its margins (css-sizi
         leaf("block", &.{"block"}),
         .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{leaf("item", &.{"item"})} },
         leaf("placed", &.{"placed"}),
+        leaf("inset", &.{"inset"}),
+        .{ .box = .{ .classes = classes(&.{"inner"}) }, .children = &.{leaf("static", &.{"static"})} },
         .{ .box = .{ .classes = classes(&.{"open"}) }, .children = &.{.{ .box = .{ .id = .named("auto"), .classes = classes(&.{"high"}) }, .children = &.{leaf("inside", &.{"block"})} }} },
         leaf("limited", &.{"limited"}),
     } };
@@ -81,6 +83,9 @@ test "a size that stretches is its containing block's less its margins (css-sizi
         \\.row { display: flex; flex-direction: row; height: 50px; width: 200px }
         \\.item { box-sizing: content-box; width: 10px; height: -webkit-fill-available; margin: 5px 0 10px; align-self: start; border: 2px solid; padding: 1px }
         \\.placed { position: absolute; width: stretch; height: stretch; margin: 20px }
+        \\.inset { position: absolute; width: stretch; height: stretch; left: 30px; bottom: 100px; margin-top: 10px }
+        \\.inner { display: block; height: 0; margin-left: 40px }
+        \\.static { position: absolute; width: stretch; height: 1px }
         \\.open { display: block }
         \\.high { display: block; height: stretch }
         \\.limited { width: 1000px; max-width: stretch; margin: 0 50px; height: 5px }
@@ -90,9 +95,62 @@ test "a size that stretches is its containing block's less its margins (css-sizi
     try expectSize(&window, "block", 370, 26);
     try expectSize(&window, "item", 16, 35);
     try expectSize(&window, "placed", 360, 260);
+    // Between its insets, or from its static position.
+    try expectSize(&window, "inset", 370, 190);
+    try expectSize(&window, "static", 360, 1);
     // Of a height that is `auto`, it is `auto`.
     try expectSize(&window, "auto", 400, 26);
     try expectSize(&window, "limited", 300, 5);
+}
+
+test "a height that stretches counts no margin that could collapse with its containing block's (css-sizing-4 §6.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("both", &.{"tall"})} },
+        .{ .box = .{ .classes = classes(&.{ "high", "padded" }) }, .children = &.{leaf("below", &.{"tall"})} },
+        .{ .box = .{ .classes = classes(&.{ "high", "root" }) }, .children = &.{leaf("neither", &.{"tall"})} },
+        .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("least", &.{"least"})} },
+        .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("most", &.{"most"})} },
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px; height: 900px }
+        \\.high { display: block; height: 100px }
+        \\.high > * { display: block; margin: 20px 0 30px }
+        \\.padded { box-sizing: content-box; padding-top: 1px }
+        \\.root { display: flow-root }
+        \\.tall { height: stretch }
+        \\.least { min-height: stretch }
+        \\.most { height: 500px; max-height: stretch }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "both", 400, 100);
+    try expectSize(&window, "below", 400, 80);
+    try expectSize(&window, "neither", 400, 50);
+    try expectSize(&window, "least", 400, 100);
+    try expectSize(&window, "most", 400, 100);
+}
+
+test "a box that stretches beside a float takes the room that the float leaves" {
+    const float: Element = .{ .box = .{ .classes = classes(&.{"float"}) } };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        float,
+        leaf("width", &.{ "beside", "width" }),
+        leaf("least", &.{ "beside", "least" }),
+        leaf("most", &.{ "beside", "most" }),
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px; height: 300px }
+        \\.float { float: left; width: 100px; height: 90px }
+        \\.beside { display: flow-root; height: 10px }
+        \\.width { width: stretch; margin-right: 20px }
+        \\.least { width: 0; min-width: stretch }
+        \\.most { width: 1000px; max-width: stretch }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "width", 280, 10);
+    try expectSize(&window, "least", 300, 10);
+    try expectSize(&window, "most", 300, 10);
 }
 
 test "a calc-size() over a size of content sizes the element by its calculation (css-sizing-4 §7)" {

@@ -987,6 +987,11 @@ noinline fn calculate(calculation: *const style.Calculation, flexbox: *const Tap
     return calculation.resolve(basis, around);
 }
 
+/// Whether `calculation` is CSS's `stretch`.
+pub fn isStretch(calculation: ?*const style.Calculation) bool {
+    return if (calculation) |kept| kept.* == .stretch else false;
+}
+
 /// Whether `length` is a size of content, which only a measure resolves.
 fn isContentLimit(length: style.Length) bool {
     return switch (length) {
@@ -1679,9 +1684,27 @@ fn Pass(
         fn holdHeight(pass: Self, c: usize, inner: f32) void {
             if (!pass.hasSharedLimit(c)) return;
             const columns = pass.columns;
-            const flexbox = columns.rareLayoutOf(c);
+            var joined: Tape.RareLayout = undefined;
+            const flexbox = pass.joiningStretch(c, &joined) orelse columns.rareLayoutOf(c);
             const padding = columns.layout[c].padding;
             columns.rect[c].h = columns.clampLimits(.vertical, flexbox, boxExtra(flexbox, padding.top + padding.bottom), inner, columns.rect[c].h);
+        }
+
+        /// The record of child `c` of a block container, kept in `joined`,
+        /// with no margin where a `stretch` down it counts none, or null when
+        /// each counts. One that could collapse with the margin of its
+        /// containing block, were that `auto` high, is zero (css-sizing-4
+        /// §6.1), and the root of a formatting context has none.
+        noinline fn joiningStretch(pass: Self, c: usize, joined: *Tape.RareLayout) ?*const Tape.RareLayout {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            const calculations = &columns.lengthsOf(flexbox).calculations;
+            const n = pass.scratch.parents[c];
+            if (!(isStretch(calculations.height) or isStretch(calculations.min_height) or isStretch(calculations.max_height)) or !pass.continuesContext(n)) return null;
+            joined.* = flexbox.*;
+            if (columns.layout[n].padding.top == 0) joined.margin.top = .auto;
+            if (columns.layout[n].padding.bottom == 0) joined.margin.bottom = .auto;
+            return joined;
         }
 
         /// The height of child `c`, whose height is a percent: of
@@ -1691,7 +1714,8 @@ fn Pass(
         fn percentHeight(pass: Self, c: usize, definite: ?f32) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[c];
-            const flexbox = columns.rareLayoutOf(c);
+            var joined: Tape.RareLayout = undefined;
+            const flexbox = pass.joiningStretch(c, &joined) orelse columns.rareLayoutOf(c);
             const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
             pass.scratch.block.entries.items[c].has_definite_height = definite != null;
             const height = if (definite) |known|
@@ -1899,7 +1923,13 @@ fn Pass(
                 .width = switch (layout.width) {
                     .fit, .grow => null,
                     .fixed => |length| @max(length, 0) + extra,
-                    .percent => |fraction| @max(fraction * inner + addedTo(.horizontal, .width, flexbox, columns.lengthsOf(flexbox), inner, extra), 0) + extra,
+                    .percent => |fraction| across: {
+                        const lengths = columns.lengthsOf(flexbox);
+                        // A box in the flow fills its containing block, or
+                        // the room that the floats beside it leave.
+                        if (isStretch(lengths.calculations.width)) break :across null;
+                        break :across @max(fraction * inner + addedTo(.horizontal, .width, flexbox, lengths, inner, extra), 0) + extra;
+                    },
                     // The pass going up measured them.
                     .min_content, .max_content => columns.rect[c].w,
                     .fit_content => |limit| try pass.fitContentWidth(c, limit, inner, room),
@@ -2263,7 +2293,8 @@ fn Pass(
             const flexbox = columns.rareLayoutOf(c);
             const start = left + columns.marginOn(flexbox, .left, width, 0);
             const end = left + width - columns.marginOn(flexbox, .right, width, 0);
-            const is_auto = switch (columns.layout[c].width) {
+            const is_stretched = pass.stretchesAcross(c);
+            const is_auto = is_stretched or switch (columns.layout[c].width) {
                 .fit, .grow => true,
                 .fixed, .percent, .min_content, .max_content, .fit_content => false,
             };
@@ -2274,7 +2305,7 @@ fn Pass(
                 y = css_float.below(floats.current(), y, y + columns.rect[c].h).?;
                 band = css_float.room(floats.current(), y, y + columns.rect[c].h, start, end);
             }
-            const placed = if (is_auto) @max(band.width(), 0) else columns.rect[c].w;
+            const placed = if (is_stretched) try pass.stretchedBeside(c, @max(band.width(), 0), width) else if (is_auto) @max(band.width(), 0) else columns.rect[c].w;
             if (band.left == columns.rect[c].x and placed == columns.rect[c].w) return y;
             _ = try pass.measure(.horizontal, c, columns.end[c], pass.context);
             columns.rect[c].x = band.left;
@@ -2282,6 +2313,25 @@ fn Pass(
             try pass.arrange(.horizontal, c, columns.end[c]);
             _ = try pass.measure(.vertical, c, columns.end[c], pass.context);
             return y;
+        }
+
+        /// Whether the width of box `c`, or a limit of it, is `stretch`.
+        fn stretchesAcross(pass: Self, c: usize) bool {
+            const flexbox = pass.columns.rareLayoutOf(c);
+            if (pass.columns.layout[c].width != .percent and flexbox.min_width != .percent and flexbox.max_width != .percent) return false;
+            const calculations = &pass.columns.lengthsOf(flexbox).calculations;
+            return isStretch(calculations.width) or isStretch(calculations.min_width) or isStretch(calculations.max_width);
+        }
+
+        /// The width of box `c`, of which `stretchesAcross` says that it
+        /// stretches, where the floats beside it leave it `room` of a
+        /// containing block `inner` wide.
+        noinline fn stretchedBeside(pass: Self, c: usize, room: f32, inner: f32) Error!f32 {
+            const calculations = &pass.columns.lengthsOf(pass.columns.rareLayoutOf(c)).calculations;
+            var declared = try pass.declaredAcross(c, inner);
+            if (isStretch(calculations.min_width)) declared.least = room;
+            if (isStretch(calculations.max_width)) declared.most = room;
+            return @max(@min(declared.width orelse room, declared.most), declared.least, declared.floor);
         }
 
         /// The height of the content of leaf `c` laid out around the floats
