@@ -829,12 +829,25 @@ pub const Lines = struct {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
         if (lines.first_boxes.items.len != 0) lines.fitFirst(content.boxes);
+        if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) {
             for (lines.lines.items) |*line| line.height = 0;
             lines.size.h = if (lines.is_asked) 0 else @max(0, float.lowest(lines.own.items));
         }
     }
+
+    /// Holds the rectangles that a far indent moved to `farthest`, past the
+    /// edge of any window, where the rectangle around them and the texts
+    /// beside them keeps its near edge.
+    noinline fn holdRects(lines: *Lines) void {
+        for ([_][]geometry.Rect{ lines.unit_rects.items, lines.box_rects.items }) |rects| {
+            for (rects) |*rect| rect.x = std.math.clamp(rect.x, -farthest, farthest);
+        }
+    }
+
+    /// The farthest an f32 holds with half a pixel to spare.
+    const farthest: f32 = 1 << 22;
 
     /// Fits the fragments of `boxes` on the first line, which `place` made
     /// from the boxes' own metrics, to their metrics in its look.

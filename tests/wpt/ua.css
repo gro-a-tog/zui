@@ -183,6 +183,7 @@ details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 center { text-align: center; }
 
 /* The parts of an inline box that a block breaks (CSS 2.2 section 9.2.1.1) */
+[zui-wpt-part=later] { text-indent: 0; }
 [zui-wpt-part=start], [zui-wpt-part=middle] {
   margin-inline-end: 0 !important;
   border-inline-end-width: 0 !important;

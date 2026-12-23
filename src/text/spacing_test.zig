@@ -248,11 +248,25 @@ test "a hanging indent moves every line but the first, and each-line the first a
     try testing.expectEqualSlices([2]f32, &.{ .{ 8, 0 }, .{ 16, 0 }, .{ 8, 16 }, .{ 16, 16 } }, lines);
 }
 
-test "an indent longer than any window puts its line's glyphs out of sight, at the closest pen zui holds (css-values-4 §5)" {
+test "an indent longer than any window puts its line's glyphs out of sight, and leaves the texts beside it in place" {
     // A sheet's `text-indent: -1000000000000em` at 16 pixels, and as far
     // the other way.
     inline for (.{ -1.6e13, 1.6e13 }) |length| {
-        var window = try open(Indented(.{ .length = .pixels(length) }, "aaa"));
+        const Page = struct {
+            pub const Props = struct {};
+
+            pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+                const root = ui.open(.{ .width = .{ .fixed = 100 }, .direction = .column });
+                defer ui.close(root);
+                ui.styleText(.{ .size = 16 });
+                ui.write("b", .{});
+                const p = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(p);
+                ui.styleText(.{ .size = 16, .spacing = &.{ .text_indent = .{ .length = .pixels(length) } } });
+                ui.write("aaa", .{});
+            }
+        };
+        var window = try open(Page);
         defer window.deinit();
         // The paragraph makes a record of each glyph, far along the side
         // the indent moves it to.
@@ -263,6 +277,9 @@ test "an indent longer than any window puts its line's glyphs out of sight, at t
             try testing.expect(@abs(record.rect.x) > 1e8);
             try testing.expect(std.math.sign(record.rect.x) == std.math.sign(@as(f32, length)));
         }
+        // The box around both keeps its near edge.
+        const root = tape.nodes.items(.rect)[0];
+        try testing.expectEqual(Rect{ .w = 100, .h = 32 }, root);
     }
 }
 

@@ -117,6 +117,8 @@ pub const Plan = struct {
     /// Whether one of them is on a line, which makes a paragraph of an
     /// element that holds nothing else.
     has_inline_part: []bool,
+    /// Whether its `::before` is the block.
+    starts_with_block: []bool,
     /// Whether it has a margin, a border or padding on its left or its right,
     /// as the cascade said when it first styled it.
     has_edges: []bool,
@@ -145,6 +147,8 @@ pub const Plan = struct {
         @memset(has_block_part, false);
         const has_inline_part = try arena.alloc(bool, n);
         @memset(has_inline_part, false);
+        const starts_with_block = try arena.alloc(bool, n);
+        @memset(starts_with_block, false);
         const has_edges = try arena.alloc(bool, n);
         @memset(has_edges, false);
         const is_decorating = try arena.alloc(bool, n);
@@ -161,7 +165,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .has_edges = has_edges, .is_decorating = is_decorating, .arena = arena };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -187,6 +191,8 @@ pub const Plan = struct {
             if (parts.has_block != plan.has_block_part[i] or parts.has_inline != plan.has_inline_part[i]) is_changed = true;
             plan.has_block_part[i] = parts.has_block;
             plan.has_inline_part[i] = parts.has_inline;
+            if (parts.starts_with_block != plan.starts_with_block[i]) is_changed = true;
+            plan.starts_with_block[i] = parts.starts_with_block;
         }
         // An inline box that holds a block was declared as a box, and is
         // declared again as none now that the cascade has said it is one
@@ -236,6 +242,7 @@ pub const Plan = struct {
 const Parts = struct {
     has_block: bool = false,
     has_inline: bool = false,
+    starts_with_block: bool = false,
 };
 
 /// Which boxes of `::before` and of `::after` the cascade of `core`'s last
@@ -251,7 +258,10 @@ fn partsOf(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error!Part
         const display: Display = .of(computed.display, computed.float, position);
         if (display.is_out_of_flow) continue;
         switch (display.outer) {
-            .block => parts.has_block = true,
+            .block => {
+                parts.has_block = true;
+                if (kind == @backingInt(Tape.Generated.before)) parts.starts_with_block = true;
+            },
             .inline_box, .atomic => parts.has_inline = true,
             .none, .contents => {},
         }
@@ -434,6 +444,12 @@ const anonymous: style.Box = (style.Box{}).with(.{
     .position = .static,
 });
 
+/// `anonymous` for a paragraph after another block, which the sheet of the
+/// loader gives no indent.
+const later_anonymous: style.Box = anonymous.with(.{
+    .attributes = &.{.{ .name = .named(part_attribute), .value = "later" }},
+});
+
 /// The root view of a test's window: the page's root element and all
 /// inside it.
 pub const Root = struct {
@@ -582,15 +598,17 @@ const Walk = struct {
         var around: Around = .{};
         var holders: Holders = .{};
         var start: usize = 0;
+        var is_first = !walk.plan.starts_with_block[node];
         for (steps, 0..) |step, i| switch (step) {
             .item, .enter, .leave => {},
             .block => |child| {
-                walk.run(steps[start..i], &around, &holders);
+                walk.run(steps[start..i], &around, &holders, is_first);
                 start = i + 1;
+                is_first = false;
                 walk.blockAround(child, around, &holders);
             },
         };
-        walk.run(steps[start..], &around, &holders);
+        walk.run(steps[start..], &around, &holders, is_first);
         holders.keep(walk, 0);
     }
 
@@ -664,8 +682,10 @@ const Walk = struct {
 
     /// Declares `steps`, none of them a block, inside the broken boxes of
     /// `around`: in an anonymous paragraph when one is inline or an end of a
-    /// broken box, and otherwise each out-of-flow element alone.
-    fn run(walk: *Walk, steps: []const Step, around: *Around, holders: *Holders) void {
+    /// broken box, and otherwise each out-of-flow element alone. Only a
+    /// paragraph that `is_first` among the blocks has the first line of the
+    /// element around them, which `text-indent` moves (css-text-3 §7.1).
+    fn run(walk: *Walk, steps: []const Step, around: *Around, holders: *Holders, is_first: bool) void {
         const has_inline = for (steps) |step| switch (step) {
             .item => |node| if (walk.classOf(node) == .inline_level) break true,
             .enter, .leave => |node| if (walk.plan.has_edges[node]) break true,
@@ -681,7 +701,7 @@ const Walk = struct {
             return;
         }
         holders.keep(walk, 0);
-        const paragraph = walk.ui.openParagraph(anonymous, .{});
+        const paragraph = walk.ui.openParagraph(if (is_first) anonymous else later_anonymous, .{});
         defer walk.ui.closeParagraph(paragraph);
         var opened: [Around.max]Tape.Node = undefined;
         for (around.slice(), 0..) |node, depth| opened[depth] = walk.openPart(node, if (leavesIn(steps, node)) .end else .middle);
