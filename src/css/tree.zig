@@ -170,8 +170,9 @@ pub const Siblings = struct {
     before: u32,
     start: u32 = 0,
 
-    /// Counts the siblings of `element`, itself among them.
-    pub fn init(core: *const Core, element: Element) Siblings {
+    /// Counts the siblings of `element`, itself among them. Inline, as the
+    /// matching of `:nth-child()` counts them for each parent.
+    pub inline fn init(core: *const Core, element: Element) Siblings {
         const nodes = core.views.items(.tape)[element.view].nodes.slice();
         const parents = nodes.items(.parent);
         const ends = nodes.items(.end);

@@ -172,17 +172,17 @@ pub fn isReached(styles: *Styles, core: *const Core, tape: *const Tape, element:
     return false;
 }
 
-/// The entries that style the first line and the first letter of `element`
-/// and whose gates are open, which hold until the next cascade of either,
-/// and whether a gate around one asked for a query container.
-pub fn openOf(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!struct { entries: []const u32, is_queried: bool } {
+/// Leaves in `styles.firsts.entries` the entries that style the first line
+/// and the first letter of `element` and whose gates are open, which hold
+/// until the next cascade of either. Returns whether a gate around one
+/// asked for a query container.
+pub noinline fn openFirsts(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!bool {
     const scratch = &styles.firsts;
     scratch.entries.clearRetainingCapacity();
     for ([_]Typographic.Which{ .first_line, .first_letter }) |which| {
         try styles.matched.matchPseudo(core.gpa, core, &styles.rules.index, element, which, &scratch.entries);
     }
-    const is_queried = styles.keepOpen(core, element, &scratch.entries);
-    return .{ .entries = scratch.entries.items, .is_queried = is_queried };
+    return styles.keepOpen(core, element, &scratch.entries);
 }
 
 /// The first line of a block, `handed`, as it reaches a paragraph inside

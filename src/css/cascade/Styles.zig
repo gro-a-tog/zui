@@ -1328,9 +1328,6 @@ const Opened = struct {
     /// Whether an open one has a contextual value that may need the size
     /// of the window, the color scheme the user prefers or the accent.
     needs_environment: bool = false,
-    /// A hash of the open entries of its first line and its first letter,
-    /// or 0 where no gate is around one.
-    firsts: u64 = 0,
 
     /// Whether a change of a container's size, of the window's, or of the
     /// preferences may change what they give the element.
@@ -1340,9 +1337,13 @@ const Opened = struct {
 };
 
 /// What `requery` compares to tell that the open entries of `element`, or
-/// what their container query units resolve to, changed.
+/// what their container query units resolve to, changed. `opened` is what
+/// `openOf` just gave, as this also reads the entries of the first line and
+/// the first letter that it left.
 fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
-    var hash = hashOf(opened.entries) ^ opened.firsts;
+    const styles = core.styles.?;
+    var hash = hashOf(opened.entries);
+    if (styles.rules.typographic_reach != 0) hash ^= hashOf(styles.firsts.entries.items);
     if (opened.needs_environment) hash = environmentHash(hash, core, opened.entries);
     if (!opened.has_units) return hash;
     return std.hash.Wyhash.hash(hash, std.mem.asBytes(&unitsOf(core, element).sizes));
@@ -1393,13 +1394,8 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
         needs_environment = needs_environment or styles.rules.needsEnvironment(entry);
         styles.open.appendAssumeCapacity(entry);
     }
-    var opened: Opened = .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_environment = needs_environment };
-    if (styles.rules.typographic_reach != 0) {
-        const open = try firsts_cascade.openOf(styles, core, element);
-        opened.firsts = hashOf(open.entries);
-        opened.is_queried = opened.is_queried or open.is_queried;
-    }
-    return opened;
+    const is_queried = styles.rules.typographic_reach != 0 and try firsts_cascade.openFirsts(styles, core, element);
+    return .{ .entries = styles.open.items, .reach = reach, .is_queried = is_queried or finder.has_asked, .has_units = has_units, .needs_environment = needs_environment };
 }
 
 /// Takes out of `entries`, which style a pseudo-element of `element`, those
@@ -1984,14 +1980,13 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 if (marks_mode) own.spacing = try styles.markImportantMode(shared.applicable.items, own.spacing);
                 if (hyphenates) hyphenated = shared.applicable.items;
-                var moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
-                if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, &moves);
+                const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
                     .node = node,
                     .transition = moves.transition,
-                    .animation = moves.animation,
+                    .animation = if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, moves.animation) else moves.animation,
                     .transform = moves.transform,
                     .starting = moves.starting,
                     .sizes = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only,
@@ -2824,7 +2819,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     // The transitions the element's new values call for start as a body's
     // change starts them.
     var moves = try styles.motions.resolve(gpa, &styles.rules, applicable, &subject);
-    if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, &moves);
+    if (styles.motions.waiting_rules.len != 0) moves.animation = try styles.readKeyframes(core, element, outer, own, own_customs, moves.animation);
     try styles.setMotions(core, row, node, moves);
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
@@ -2916,11 +2911,11 @@ fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, applica
     }, tape, .{ .customs = &styles.customs, .resolver = &styles.resolver, .rules = &styles.rules, .motions = &styles.custom_motions });
 }
 
-/// Puts in `moves` the keyframes that `element` runs through, where their
-/// values need what it knows: its custom properties `customs`, and the font
+/// `declared`, the animation of `element`, with its keyframes read where their values need
+/// what the element knows: its custom properties `customs`, and the font
 /// and the color that its `own` over those of the group `outer` give it.
-noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, moves: *Motions.Built) Allocator.Error!void {
-    const animated = moves.animation orelse return;
+noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, declared: ?*const style.Animation) Allocator.Error!?*const style.Animation {
+    const animated = declared orelse return null;
     const around = core.groups.get(outer);
     const shown = around.with(own);
     var up: Parent = .init(styles, core, element, around, customs);
@@ -2934,8 +2929,9 @@ noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Elem
         // Below 0 it is a number.
         if (shown.line_height > 0) up.line_height.? /= zoom;
     }
-    moves.animation = try styles.own_keyframes.resolve(core.gpa, styles, &up, animated, zoom);
+    const read = try styles.own_keyframes.resolve(core.gpa, styles, &up, animated, zoom);
     if (up.failure) |err| return err;
+    return read;
 }
 
 /// Gives element `node` of view `row` the transition and the animation

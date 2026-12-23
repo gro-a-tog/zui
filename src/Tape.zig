@@ -321,6 +321,13 @@ pub const RareLayout = struct {
     /// finds either with one test.
     pub const calculated_ratio: f32 = -1;
 
+    /// Whether an aspect ratio or a calculation makes a size of the
+    /// element from another. It tests the bits, which costs layout less
+    /// for each element than a comparison of floats.
+    pub fn isDerived(record: *const RareLayout) bool {
+        return !std.math.isPositiveZero(record.aspect_ratio);
+    }
+
     /// What `box` declares for the element at `node`, past its lengths,
     /// which `Tape.appendRareLayout` keeps. Inline, so that `Ui.open` hands
     /// over these fields alone and the box can stay in registers.

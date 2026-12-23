@@ -875,7 +875,7 @@ const Along = struct {
 /// fit the room left from its leading edge. `basis` is the containing
 /// block's size, `lead` the leading inset, or the static position's
 /// distance from the containing block's edge, and `margins` the two margins
-/// that are not `auto`. `placeOut` gives `stretch` the room between them.
+/// that are not `auto`.
 fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32) Along {
     return switch (sizing) {
         .fit => |fit| if (leading != null and trailing != null)
@@ -885,6 +885,13 @@ fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: 
         .grow => .{ .sizing = .{ .grow = 1 }, .space = basis - lead - (trailing orelse 0) },
         .fixed, .percent, .min_content, .max_content, .fit_content => .{ .sizing = sizing, .space = basis },
     };
+}
+
+/// Makes each size of `root` that `calculations` says is `stretch` one
+/// that grows, to which `along` gives the room between the insets.
+noinline fn growStretched(root: *Tape.Layout, calculations: *const style.Calculations) void {
+    if (layout.isStretch(calculations.width)) root.width = .{ .grow = 1 };
+    if (layout.isStretch(calculations.height)) root.height = .{ .grow = 1 };
 }
 
 /// Where an element out of flow goes along one axis, as the distance of its
@@ -997,17 +1004,13 @@ fn placeOut(
     const root = &scratch.part.nodes.items(.layout)[0];
     const declared_width = root.width;
     const declared_height = root.height;
+    if (declared_width == .percent or declared_height == .percent) growStretched(root, &lengthsOf(tape, &flexbox).calculations);
     const lead_across = left orelse if (right == null) start.x else 0;
     const lead_down = top orelse if (bottom == null) start.y else 0;
     const margins_across = (margin_left orelse 0) + (margin_right orelse 0);
     const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
-    var across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across);
-    var down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
-    if (root.width == .percent or root.height == .percent) {
-        const calculations = &lengthsOf(tape, &flexbox).calculations;
-        if (layout.isStretch(calculations.width)) across = .{ .sizing = .{ .grow = 1 }, .space = cb.w - lead_across - (right orelse 0) };
-        if (layout.isStretch(calculations.height)) down = .{ .sizing = .{ .grow = 1 }, .space = cb.h - lead_down - (bottom orelse 0) };
-    }
+    const across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across);
+    const down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
