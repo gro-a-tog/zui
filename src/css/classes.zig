@@ -6321,6 +6321,7 @@ const Values = struct {
             .contents => .contents,
             .none => .none,
             .flow => .block,
+            .math => .@"inline",
             inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
         };
         const inner = v.next() orelse return null;
@@ -6329,7 +6330,7 @@ const Values = struct {
         if (first == .@"inline" or second == .@"inline") {
             const inside = if (first == .@"inline") second else first;
             return switch (inside) {
-                .flow => .@"inline",
+                .flow, .math => .@"inline",
                 .flow_root => .inline_block,
                 .flex => .inline_flex,
                 .grid => .inline_grid,
@@ -6340,7 +6341,7 @@ const Values = struct {
         const inside = if (first == .block) second else if (second == .block) first else return null;
         return switch (inside) {
             .flex => .flex,
-            .flow, .block => .block,
+            .flow, .block, .math => .block,
             .flow_root => .flow_root,
             .grid => .grid,
             .table => .table,
@@ -6409,6 +6410,9 @@ const Values = struct {
         table_column,
         table_cell,
         table_caption,
+        /// On an element that is none of MathML's, `flow` (mathml-core
+        /// §2.1).
+        math,
     };
 
     /// A value of `border-spacing`: one length for both directions, or the
@@ -7967,9 +7971,10 @@ test "display maps each box zui lays out, the inline kinds among them and a list
         \\.m { display: block; display: grid } .n { display: grid; display: block }
         \\.o { display: inline-flex } .p { display: inline flow-root } .q { display: flex inline } .r { display: inline table }
         \\.s { display: inline-grid } .t { display: inline flow } .u { display: flow list-item block } .v { display: inline list-item }
+        \\.w { display: math } .x { display: block math }
     );
-    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block };
-    inline for (expected, "abcdefghijklopqrstu") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .@"inline", .block };
+    inline for (expected, "abcdefghijklopqrstuwx") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
