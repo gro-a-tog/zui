@@ -31,14 +31,16 @@ pub const Strut = struct {
 
     /// Adds a margin that adjoins the ones the strut holds.
     pub fn add(strut: *Strut, margin: f32) void {
-        strut.positive = @max(strut.positive, margin);
-        strut.negative = @min(strut.negative, margin);
+        // No margin is NaN, and a comparison is one instruction where
+        // `@max` and `@min` of two variables also handle NaN.
+        if (margin > strut.positive) strut.positive = margin;
+        if (margin < strut.negative) strut.negative = margin;
     }
 
     /// Adds every margin of `other`, which adjoins the ones the strut holds.
     pub fn join(strut: *Strut, other: Strut) void {
-        strut.positive = @max(strut.positive, other.positive);
-        strut.negative = @min(strut.negative, other.negative);
+        if (other.positive > strut.positive) strut.positive = other.positive;
+        if (other.negative < strut.negative) strut.negative = other.negative;
     }
 
     /// The one margin the strut's margins collapse into.
