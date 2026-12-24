@@ -32,7 +32,7 @@ pub fn paintOwn(
     n: u32,
     alpha: f32,
 ) @TypeOf(system.*).Error!?Rect {
-    const columns = tape.columnScratch() orelse return scene.paintOwn(target, gpa, system, frame, tape, segment, segments, n, alpha);
+    const columns = tape.columnScratch() orelse return scene.paintOwn(true, target, gpa, system, frame, tape, segment, segments, n, alpha);
     var drawn: ?Rect = null;
     if (hasBrokenClip(tape, columns, n)) {
         const place = columns.cut.places.items[n];
@@ -40,13 +40,13 @@ pub fn paintOwn(
             const run = segment.clips.items.len;
             const band = clipIn(tape, columns, n, @intCast(k));
             try openCut(gpa, tape, segment, band);
-            if (try paintPart(target, gpa, system, frame, tape, segment, segments, n, alpha, @intCast(k))) |part| {
+            if (try paintPart(true, target, gpa, system, frame, tape, segment, segments, n, alpha, @intCast(k))) |part| {
                 const shown = scene.intersect(part, band);
                 drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
             }
             closeCut(segment, run);
         }
-    } else drawn = try paintPart(target, gpa, system, frame, tape, segment, segments, n, alpha, null);
+    } else drawn = try paintPart(true, target, gpa, system, frame, tape, segment, segments, n, alpha, null);
     if (columns.containerAt(n)) |m| if (try paintRules(target, gpa, tape, segment, &columns.all()[m], alpha)) |rect| {
         drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;
     };
@@ -77,10 +77,10 @@ pub fn paintHeld(
         if (tape.decorOf(n) != null or !fitsRadii(look, fragment)) break true;
     } else false);
     if (is_whole) {
-        _ = try scene.paintOwn(target, gpa, system, frame, tape, held, segments, n, alpha);
+        _ = try scene.paintOwn(false, target, gpa, system, frame, tape, held, segments, n, alpha);
         return;
     }
-    _ = try paintPart(target, gpa, system, frame, tape, held, segments, n, alpha, null);
+    _ = try paintPart(false, target, gpa, system, frame, tape, held, segments, n, alpha, null);
     // A look rewrites records of the view's segment.
     for (fragments) |*fragment| fragment.record = css_columns.none;
 }
@@ -97,8 +97,9 @@ fn isMove(spatial: *const scene.Spatial, plane: u32) bool {
 }
 
 /// Paints element `n`, or what of it stands in column `k` where that is not
-/// null.
+/// null. `has_runs` is as in `scene.paintOwn`.
 fn paintPart(
+    comptime has_runs: bool,
     target: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -117,9 +118,9 @@ fn paintPart(
     // A row of a table paints under its cells, each where it is broken.
     const is_under_cells = scene.tablePieces(tape, n) != null;
     const drawn = if (fragments.len != 0 and !is_under_cells)
-        try paintBroken(target, gpa, system, frame, tape, segment, segments, n, alpha, shown)
+        try paintBroken(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha, shown)
     else
-        try scene.paintOwn(target, gpa, system, frame, tape, segment, segments, n, alpha);
+        try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha);
     if (cut.pieces.items.len != 0) switch (scene.lineHolderOf(tape, n)) {
         .paragraph => |p| if (moveLines(tape, segment, p, n, first, target.scale, k)) |rect| return rect,
         .outside, .none => {},
@@ -246,6 +247,7 @@ fn cutOf(tape: *const Tape, clip: *const Tape.Clip, container: *const css_column
 /// each as a box of its own, and any other is painted whole and cut
 /// (css-break-3 §5.4).
 fn paintBroken(
+    comptime has_runs: bool,
     target: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -286,7 +288,7 @@ fn paintBroken(
         rect.* = paintedRect(fragment.*, is_clone);
         const run = segment.clips.items.len;
         if (!is_clone) try openCut(gpa, tape, segment, bandOf(fragment.*));
-        if (try scene.paintOwn(target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
+        if (try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
             const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*));
             drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
         }
@@ -339,7 +341,9 @@ pub noinline fn repaint(
     return is_changed;
 }
 
-fn isCloned(tape: *const Tape, n: u32) bool {
+/// Whether each fragment of element `n` has the edges of a box of its own
+/// (css-break-3 §5.4).
+pub fn isCloned(tape: *const Tape, n: u32) bool {
     const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
     const lengths = tape.lengthsOf(&tape.rare_layouts.items[found]) orelse return false;
     return lengths.columns.box_decoration_break == .clone;

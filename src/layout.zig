@@ -482,7 +482,7 @@ fn runAs(
         scratch.is_ordered = scratch.is_ordered or has_order;
         scratch.has_padding_share = has_share;
         scratch.has_content_limit = false;
-        scratch.has_ratio = false;
+        scratch.ratio_container = .none;
         scratch.has_height_share = false;
         scratch.has_block_entries = false;
         scratch.parents = nodes.items(.parent);
@@ -1488,6 +1488,26 @@ noinline fn crossOffset(axis: Axis, alignment: style.AlignCross, flexbox: *const
     }).offset(free);
 }
 
+/// Whether the size that its aspect ratio gives a box of `flexbox` and
+/// `layout` along `axis` is no smaller than its content, as the automatic
+/// minimum of css-sizing-4 §5.1 ("Automatic content-based minimum sizes") has
+/// it: where the minimum along `axis` is `auto` and the box is no scroll
+/// container and clips nothing. Out of line, as few boxes have a ratio.
+noinline fn hasContentFloor(comptime axis: Axis, flexbox: *const Tape.RareLayout, layout: *const Tape.Layout) bool {
+    return axis.minimum(flexbox) == .auto and layout.scroll == .none and flexbox.context != .scroll_container;
+}
+
+/// Whether the flex base size of an item of `flexbox` and `layout` along
+/// `axis` is what its content gives it, which the item's aspect ratio
+/// replaces (css-flexbox-1 §9.2 step 3 B).
+fn hasAutomaticBase(comptime axis: Axis, flexbox: *const Tape.RareLayout, layout: *const Tape.Layout) bool {
+    return switch (flexbox.flex.basis) {
+        .content => true,
+        .auto => axis.sizing(layout) == .fit,
+        .fixed, .percent, .min_content, .max_content, .fit_content => false,
+    };
+}
+
 /// The passes over one tape, with the leaf callback and its context. With
 /// `flexible` false they never look for a flexbox, which a tape that
 /// declares none does not need.
@@ -1718,28 +1738,46 @@ fn Pass(
         /// of `auto` or of its content, from `extent`, which its content
         /// gives it: what the ratio makes of a definite height, and no less
         /// than its min-content width where `hasContentFloor` says so
-        /// (css-sizing-4 §5.1). It notes that the tape has a ratio, for the
-        /// flex containers. Out of line, as few boxes have a ratio.
-        noinline fn widthByRatio(pass: Self, i: usize, extent: f32) Error!f32 {
-            pass.scratch.has_ratio = true;
-            const ratio = pass.transferred(.horizontal, i) orelse pass.stretchedInRow(i) orelse
+        /// (css-sizing-4 §5.1). Out of line, as few boxes have a ratio.
+        noinline fn widthByRatio(pass: *const Self, i: usize, extent: f32) Error!f32 {
+            pass.noteRatio(.horizontal, i);
+            const ratio = pass.transferred(.horizontal, i) orelse pass.stretchedInRow(i) orelse {
+                const flexbox = pass.columns.rareLayoutOf(i);
+                // Few boxes with a ratio have a limit to send across.
+                const has_least = flexbox.min_height != .auto and (flexbox.min_height != .fixed or flexbox.min_height.fixed > 0);
+                if (!has_least and flexbox.max_height == .auto) return extent;
                 return pass.columns.transferLimits(pass.scratch, i, .{}).hold(extent);
-            return if (pass.hasContentFloor(.horizontal, i)) @max(ratio, try pass.minContent(i)) else ratio;
+            };
+            return if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(i), &pass.columns.layout[i])) @max(ratio, try pass.minContent(i)) else ratio;
         }
 
         /// The height that the aspect ratio of element `i` makes of its
         /// width, where its height is `auto` or a size of its content, which
         /// are one height (css-sizing-3 §3.1), and no less than `extent`,
-        /// which its content gives it, where `hasContentFloor` says so. It
-        /// notes the ratio as `widthByRatio` does.
-        noinline fn heightByRatio(pass: Self, i: usize, extent: f32) f32 {
-            pass.scratch.has_ratio = true;
+        /// which its content gives it, where `hasContentFloor` says so.
+        noinline fn heightByRatio(pass: *const Self, i: usize, extent: f32) f32 {
+            pass.noteRatio(.vertical, i);
             const ratio = pass.transferred(.vertical, i) orelse return extent;
-            if (!pass.hasContentFloor(.vertical, i)) return ratio;
+            if (!hasContentFloor(.vertical, pass.columns.rareLayoutOf(i), &pass.columns.layout[i])) return ratio;
             // The least content of a column that wraps is its largest item
             // (css-flexbox-1 §9.9.1).
             const least = if (pass.columns.isWrappedColumn(i)) pass.columns.largestItem(i) else extent;
             return @max(least, ratio);
+        }
+
+        /// Notes element `i`, whose aspect ratio gives it a size along `axis`,
+        /// for the flex container that shares out its space along `axis`
+        /// among its items, where the ratio has a say in what the item
+        /// starts from or in its automatic minimum, as `prepareRatios` has
+        /// it.
+        inline fn noteRatio(pass: *const Self, comptime axis: Axis, i: usize) void {
+            if (i == 0) return;
+            const columns = pass.columns;
+            const n = pass.scratch.parents[i];
+            if (columns.layout[n].direction != axis.direction()) return;
+            const flexbox = columns.rareLayoutOf(i);
+            const layout = &columns.layout[i];
+            if (hasAutomaticBase(axis, flexbox, layout) or hasContentFloor(axis, flexbox, layout)) pass.scratch.ratio_container.add(n);
         }
 
         /// The width that the aspect ratio of element `i` makes of the height its
@@ -1770,19 +1808,7 @@ fn Pass(
             const ratio = pass.transferred(.horizontal, i) orelse {
                 return pass.columns.transferLimits(pass.scratch, i, .{}).hold(own);
             };
-            return if (pass.hasContentFloor(.horizontal, i)) @max(own, ratio) else ratio;
-        }
-
-        /// Whether the size that the aspect ratio of element `i` gives it
-        /// along `axis` is no smaller than its content, as the automatic
-        /// minimum of css-sizing-4 §5.1 ("Automatic content-based minimum
-        /// sizes") has it: where the minimum along `axis` is `auto` and the
-        /// box is no scroll container and clips nothing. Out of line, as
-        /// few boxes have a ratio.
-        noinline fn hasContentFloor(pass: Self, comptime axis: Axis, i: usize) bool {
-            const columns = pass.columns;
-            const flexbox = columns.rareLayoutOf(i);
-            return axis.minimum(flexbox) == .auto and columns.layout[i].scroll == .none and flexbox.context != .scroll_container;
+            return if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(i), &pass.columns.layout[i])) @max(own, ratio) else ratio;
         }
 
         /// The extent that the aspect ratio of element `i` gives it along
@@ -2003,7 +2029,7 @@ fn Pass(
                 if (flexbox.aspect_ratio <= 0 or columns.layout[c].width != .fit) continue;
                 const part = if (free > 0 and grow > 0) free * flexbox.flex.grow / @max(grow, 1) else 0;
                 const width = columns.widthOfRatio(c, columns.rect[c].h + part);
-                columns.rect[c].w = if (pass.hasContentFloor(.horizontal, c)) @max(width, try pass.minContent(c)) else width;
+                columns.rect[c].w = if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) @max(width, try pass.minContent(c)) else width;
             }
         }
 
@@ -2262,7 +2288,7 @@ fn Pass(
         fn automaticHeight(pass: *const Self, c: usize) Error!f32 {
             const content = try pass.contentOf(.vertical, c);
             const ratio = pass.transferred(.vertical, c) orelse return content;
-            return if (pass.hasContentFloor(.vertical, c)) @max(content, ratio) else ratio;
+            return if (hasContentFloor(.vertical, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) @max(content, ratio) else ratio;
         }
 
         /// Cuts text `c`, a block-level box of a block container, as CSS cuts a
@@ -2546,7 +2572,7 @@ fn Pass(
             if (pass.columns.layout[c].width == .fit) {
                 if (pass.transferred(.horizontal, c)) |width| {
                     declared.width = width;
-                    if (pass.hasContentFloor(.horizontal, c)) declared.least = @max(declared.least, @min(try pass.minContent(c), declared.most));
+                    if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) declared.least = @max(declared.least, @min(try pass.minContent(c), declared.most));
                 }
             }
             // A width that is a length, a percent or all of the room is not
@@ -3984,10 +4010,11 @@ fn Pass(
                 try pass.whole.noteMaxima(axis, items, inner, basis);
             }
             // As with the content limits, the pass going up, and the items
-            // just prepared, noted whether any has an aspect ratio.
-            if (pass.scratch.has_ratio) {
+            // just prepared, noted which container has an aspect ratio to
+            // look at.
+            if (pass.scratch.ratio_container != .none) {
                 @branchHint(.unlikely);
-                try pass.whole.prepareRatios(axis, items, inner, basis);
+                if (pass.scratch.ratio_container.includes(n)) try pass.whole.prepareRatios(axis, items, inner, basis);
             }
             if (flexible and pass.tables != null) {
                 @branchHint(.unlikely);
@@ -4001,7 +4028,8 @@ fn Pass(
             var line = items;
             var index: f32 = 0;
             while (true) : (index += 1) {
-                var after = line;
+                // Written with the first child of the line.
+                var after: Items = undefined;
                 var probe = line;
                 var count: u32 = 0;
                 var used: f32 = 0;
@@ -4095,7 +4123,7 @@ fn Pass(
         /// container looks for what the ratio gives. Out of line, as few
         /// items have a basis of `content`.
         noinline fn contentBase(pass: *const Self, comptime axis: Axis, c: usize) Error!f32 {
-            if (pass.columns.rareLayoutOf(c).aspect_ratio > 0) pass.scratch.has_ratio = true;
+            if (pass.columns.rareLayoutOf(c).aspect_ratio > 0) pass.noteRatio(axis, c);
             return pass.contentOf(axis, c);
         }
 
@@ -4148,11 +4176,10 @@ fn Pass(
                 const layout = &columns.layout[c];
                 const lengths = columns.lengthsOf(flexbox);
                 const sizing = axis.sizing(layout);
-                const is_automatic = switch (flexbox.flex.basis) {
-                    .content => true,
-                    .auto => sizing == .fit,
-                    .fixed, .percent, .min_content, .max_content, .fit_content => false,
-                };
+                const is_automatic = hasAutomaticBase(axis, flexbox, layout);
+                // Without a floor, a size that the item declares stands.
+                const has_floor = hasContentFloor(axis, flexbox, layout);
+                if (!is_automatic and !has_floor) continue;
                 const rect = &columns.rect[c];
                 const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
                 const given = pass.transferred(axis, c) orelse if (axis == .horizontal) pass.stretchedWidth(c, basis) else null;
@@ -4161,7 +4188,7 @@ fn Pass(
                     .vertical => css_ratio.heightLimits(flexbox, lengths, layout.padding, basis),
                 };
                 if (is_automatic) axis.position(rect).* = given orelse limits.hold(axis.position(rect).*);
-                if (!pass.hasContentFloor(axis, c) or (sizing == .grow and flexbox.flex.basis == .auto)) continue;
+                if (!has_floor or (sizing == .grow and flexbox.flex.basis == .auto)) continue;
                 const specified = switch (sizing) {
                     .fixed => |length| @max(length, 0) + extra,
                     .percent => |fraction| @max(fraction * inner + axis.offset(lengths), 0) + extra,
@@ -4237,7 +4264,7 @@ fn Pass(
             const layout = &columns.layout[c];
             // An item whose sizes are both lengths has met no ratio on the
             // way here, and `prepareRatios` has its minimum to raise.
-            if (flexbox.aspect_ratio > 0) pass.scratch.has_ratio = true;
+            if (flexbox.aspect_ratio > 0) pass.noteRatio(axis, c);
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             var least = switch (axis) {
                 .horizontal => try pass.minContent(c),
@@ -4491,7 +4518,7 @@ fn Pass(
         /// null: no less than its content where `hasContentFloor` says so.
         noinline fn ratioInArea(pass: Self, c: usize, known: ?f32) Error!?f32 {
             const ratio = pass.transferred(.horizontal, c) orelse pass.columns.widthOfRatio(c, known orelse return null);
-            return if (pass.hasContentFloor(.horizontal, c)) @max(ratio, try pass.minContent(c)) else ratio;
+            return if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) @max(ratio, try pass.minContent(c)) else ratio;
         }
 
         /// The content sizes of grid items that a grid asks for: a width
@@ -4788,9 +4815,10 @@ fn Pass(
         }
 
         /// The extent of element `i` from `extent`, which its own size
-        /// gives it: a table is never narrower than its columns at their
-        /// least, nor shorter than its rows, and its captions lie outside
-        /// the height it declares (CSS 2.2 sections 17.4 and 17.5.3).
+        /// gives it: a table is never narrower than its columns or its
+        /// captions at their least, nor shorter than its rows, and its
+        /// captions lie outside the height it declares (CSS 2.2 sections 17.4,
+        /// 17.5.2 and 17.5.3).
         noinline fn tableExtent(pass: *const Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             if (!pass.isTableBox(i)) return extent;
             const table = pass.tables.?.tableOf(i);
@@ -5816,7 +5844,8 @@ fn boundParts(
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         var width = kept.exact_width / scale;
         if (columns) |cut| width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
-        const height = definiteHeight(paragraphs, tape, found.node) orelse std.math.inf(f32);
+        const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, found.node);
+        const height = definite orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
         kept.part_limit = width;
         kept.part_height = height;
@@ -6211,8 +6240,10 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
     const kept = &paragraphs.copy_nodes;
     kept.clearRetainingCapacity();
     paragraphs.found.clearRetainingCapacity();
-    // Each paragraph that the tape declares is one element of it at the most.
-    try paragraphs.found.ensureTotalCapacity(gpa, paragraphs.declared.items.len);
+    // Each node goes in once, and a part of a table twice.
+    const declared = paragraphs.declared.items.len;
+    try kept.ensureTotalCapacity(gpa, nodes.len + declared);
+    try paragraphs.found.ensureTotalCapacity(gpa, declared);
     try paragraphs.before.resize(gpa, nodes.len + 1);
     const before = paragraphs.before.items;
     if (tabled) {
@@ -6227,11 +6258,11 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
         next += 1;
         const is_part = tabled and before[i] == 1;
         before[i] = @intCast(kept.items.len);
-        try kept.append(gpa, i);
+        kept.appendAssumeCapacity(i);
         if (kinds[i] != .box or next >= ends[i] or kinds[next] != .text) continue;
         const p = paragraphs.paragraphOfAnchor(payloads[next]) orelse continue;
         if (paragraphs.declared.items[p].key != keys[i]) continue;
-        if (is_part) try kept.append(gpa, i);
+        if (is_part) kept.appendAssumeCapacity(i);
         paragraphs.found.appendAssumeCapacity(.{ .node = i, .paragraph = p, .is_table_part = is_part });
         // The copy has nothing of what is inside a paragraph.
         @memset(before[next..ends[i]], @intCast(kept.items.len));
@@ -9353,6 +9384,37 @@ test "a height of content is the height an aspect ratio gives (css-sizing-4 §5.
         .{ .x = 0, .y = 0, .w = 100, .h = 50 },
         .{ .x = 0, .y = 50, .w = 100, .h = 25 },
     }, tape);
+}
+
+test "only the flex container of an item with an aspect ratio looks for one" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    // Its row has no room, and it shrinks no further than what its ratio
+    // makes of its height.
+    const square: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .aspect_ratio = 1, .flex = .initial };
+    const narrow: style.Box = .{ .display = .flex, .direction = .row, .width = .{ .fixed = 0 } };
+    const root = try append(&tape, .box, null, .{ .display = .flex, .direction = .column, .width = .{ .fixed = 300 }, .height = .{ .fixed = 300 } });
+    const plain = try append(&tape, .box, root, narrow);
+    _ = try append(&tape, .box, plain, .{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .flex = .initial });
+    const row = try append(&tape, .box, root, narrow);
+    const item = try append(&tape, .box, row, square);
+    // A basis of a length and a minimum of zero leave this one's ratio no say
+    // in the column it is in.
+    _ = try append(&tape, .box, root, .{ .width = .fill, .aspect_ratio = 2, .min_height = .zero, .flex = .{ .grow = 1, .shrink = 1, .basis = .{ .fixed = 0 } } });
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try std.testing.expectEqual(100, tape.nodes.items(.rect)[@backingInt(item)].w);
+    const noted = tape.layout_scratch.?.ratio_container;
+    try std.testing.expect(noted.includes(@backingInt(row)));
+    for ([_]Tape.Node{ root, plain }) |n| try std.testing.expect(!noted.includes(@backingInt(n)));
+
+    // With such an item in a second row, both rows find theirs.
+    const other = try append(&tape, .box, try append(&tape, .box, root, narrow), square);
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    for ([_]Tape.Node{ item, other }) |n| try std.testing.expectEqual(100, tape.nodes.items(.rect)[@backingInt(n)].w);
 }
 
 test "a flex item's content size suggestion goes through its aspect ratio (css-flexbox-1 §4.5)" {

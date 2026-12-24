@@ -1,8 +1,5 @@
 # Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes and takes its line out of here.
 
-# Waits for the mask of an inline box broken across lines to be sliced the same way (css-break-3 §5.4).
-css/css-masking/mask-image/mask-image-inline-sliced-1.html
-
 # Waits for `-webkit-text-fill-color` of the Compatibility Standard.
 css/css-backgrounds/background-gradient-interpolation-002.html
 
@@ -104,9 +101,6 @@ css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 # Waits for someone to look: the test page draws as it says, the left box taller, and the reference page draws both boxes alike with Gentium Plus loaded.
 css/css-overflow/line-clamp/block-ellipsis-010.html
 
-# Waits for an element whose transform is inside a transformed element to draw through both: zui draws this table, inside a transformed div, with no transform at all. The owner parked it on 2026-12-16, when the paint of a paragraph in a view with a plane landed: until then the table's text sat a pixel below its line, which made the picture differ from the untransformed table of the mismatch reference, and that alone passed the test.
-css/css-transforms/transform-table-003.html
-
 # Wait for `display: grid-lanes` (css-grid-3), which zui draws as blocks. Each passed while the grid or the aligned block of its reference was drawn as wrongly.
 css/css-grid/grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-002.html
 css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-001.html
@@ -125,7 +119,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-a
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-nested-subgrid-inherited-tracks-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-nested-subgrid-inherited-tracks-003.html
 
-# Waits for `clip-path: border-box` and `corner-shape` (css-masking-1, css-borders-4).
+# Waits for `clip-path: border-box` (css-masking-1).
 css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
 
 # Waits for the marker of a transformed list item to stand where that of any other does.

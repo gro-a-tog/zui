@@ -287,6 +287,32 @@ test "a backdrop blur filters what is behind the element inside its rounded bord
     try drawn.expect(5, 25, blue);
 }
 
+test "a backdrop's picture fades with its element, takes the element's other effects, and reads nothing past the box (filter-effects-2 §backdrop-filter-operation)" {
+    // Red up to 10 pixels, and blue from there on, where each box starts.
+    const halves = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = red, .at = .pixels(10) }, .{ .color = blue, .at = .pixels(10) } } } } }};
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10), .backgrounds = &halves };
+    const invert = [_]style.Filter{.{ .invert = 1 }};
+    const cut: style.ClipPath = .{ .inset = .{ .right = .pixels(15) } };
+    // What each box shows at its left end and at its right end.
+    const cases = [_]struct { style.Box, Color, Color }{
+        .{ .{ .backdrop_filter = &invert }, .rgb(0xffff00), .rgb(0xffff00) },
+        .{ .{ .backdrop_filter = &invert, .opacity = 0.5 }, .rgb(0x808080), .rgb(0x808080) },
+        .{ .{ .backdrop_filter = &invert, .filter = &.{.{ .brightness = 0.5 }} }, .rgb(0x808000), .rgb(0x808000) },
+        .{ .{ .backdrop_filter = &invert, .clip_path = &cut }, .rgb(0xffff00), blue },
+        .{ .{ .backdrop_filter = &.{.{ .blur = 4 }} }, blue, blue },
+    };
+    for (cases) |case| {
+        const base, const left, const right = case;
+        const box = sized(30, 30, base);
+        var drawn = try draw(.{ .box = &box, .under = &under }, .{ .w = 50, .h = 50 });
+        defer drawn.deinit();
+        try drawn.expect(11, 25, left);
+        try drawn.expect(38, 25, right);
+        try drawn.expect(8, 25, red);
+        try drawn.expect(42, 25, blue);
+    }
+}
+
 test "a mask's alpha multiplies what the element draws" {
     const mask: style.Background = .{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } };
     const box = sized(101, 10, .{ .background = blue, .images = &.{ .mask = &.{mask} } });
@@ -308,6 +334,31 @@ test "multiply and screen mix an element with what is under it as compositing-1 
     var screened = try draw(.{ .box = &screen, .under = &under }, .{ .w = 20, .h = 10 });
     defer screened.deinit();
     try screened.expect(5, 5, .rgb(0xc0a0e0));
+}
+
+test "an element mixes with its stacking context alone, which isolation makes too (compositing-1 §csscompositingrules_CSS)" {
+    const under: style.Box = .{ .width = .fill, .height = .fill, .background = green };
+    const child = sized(40, 10, .{ .background = .rgb(0x808080), .blend = .multiply });
+    const parents = [_]struct { style.Box, Color }{
+        // No stacking context: past its parent, it mixes with the root.
+        .{ .{}, .rgb(0x008000) },
+        .{ .{ .position = .relative, .z_index = 0 }, .rgb(0x808080) },
+        .{ .{ .blend = .isolate }, .rgb(0x808080) },
+    };
+    for (parents) |parent| {
+        const base, const past = parent;
+        var box = sized(20, 10, base);
+        box.background = .rgb(0x8040c0);
+        var drawn = try draw(.{ .box = &box, .under = &under, .child = &child }, .{ .w = 60, .h = 20 });
+        defer drawn.deinit();
+        try drawn.expect(5, 5, .rgb(0x402060));
+        try drawn.expect(30, 5, past);
+        try drawn.expect(50, 5, green);
+    }
+    // The root makes one, so nothing mixes with the window's background.
+    var alone = try draw(.{ .box = &sized(20, 10, .{ .background = .rgba(0xff000080), .blend = .multiply }) }, .{ .w = 60, .h = 20 });
+    defer alone.deinit();
+    try alone.expect(5, 5, .rgb(0xff7f7f));
 }
 
 test "a clip path cuts the element and what is inside it to its shape" {
@@ -412,6 +463,20 @@ test "a blurred inset shadow fades into the padding box from its edges" {
     const near = drawn.at(30, 2).r;
     const far = drawn.at(30, 6).r;
     try testing.expect(near < far);
+}
+
+test "an outer shadow shows nothing under a box, though its background lets it through" {
+    // css-backgrounds-3 §shadow-shape: the shadow is clipped inside the
+    // border box.
+    for ([_]?Color{ null, .rgba(0xff000080) }) |background| {
+        const box = sized(20, 20, .{ .background = background orelse .transparent, .shadow = .{ .offset = .{ .x = 6, .y = 4 }, .color = blue } });
+        var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+        defer drawn.deinit();
+        try drawn.expect(15, 15, if (background == null) white else .rgb(0xff7f7f));
+        try drawn.expect(23, 15, blue);
+        try drawn.expect(15, 22, blue);
+        try drawn.expect(3, 22, white);
+    }
 }
 
 test "of two outer shadows the first paints over the second" {

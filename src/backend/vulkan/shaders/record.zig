@@ -22,6 +22,7 @@ const kind_styled = 6;
 const kind_inset = 7;
 const kind_corrected = 8;
 const kind_nearest = 9;
+const kind_cut = 10;
 const kind_blur_across = 16;
 const kind_blur_down = 17;
 const kind_color = 18;
@@ -193,6 +194,8 @@ export fn vertex() callconv(.spirv_vertex) void {
     const is_blurred = kind == kind_shadow and !is_inset and record.b.*[0] != 0 and @min(size[0], size[1]) > 0.0;
     var drawn_kind: u32 = if (kind == kind_shadow and !is_blurred) kind_quad else kind;
     if (is_inset) drawn_kind = kind_inset;
+    const is_cut = kind == kind_shadow and !is_inset and flags & 4 != 0;
+    if (is_cut) drawn_kind = kind_cut;
     if (kind == kind_gradient and flags != 0) drawn_kind = kind_ramp;
     if (kind == kind_quad and page != 0) drawn_kind = kind_styled;
     if (kind == kind_glyph and flags & 1 != 0) drawn_kind = kind_corrected;
@@ -297,6 +300,15 @@ export fn vertex() callconv(.spirv_vertex) void {
         inner = shape.inner;
         limits = shape.limits;
         corner += (unit * vec2(2.0) - vec2(1.0)) * vec2((3.0 * shape.sigma + 0.5) / frame.scale);
+        out.layer.* = 1.0;
+    } else if (is_cut) {
+        const half_size = size * vec2(frame.scale * 0.5);
+        const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
+        outer = .{ center[0], center[1], half_size[0], half_size[1] };
+        radii = fitRadii(a * vec4(frame.scale / fixed_steps), half_size * vec2(2.0));
+        limits = .{ coverageLimit(half_size), 0.0 };
+        corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
+        out.layer.* = 0.0;
     } else if (is_inset) {
         const half_size = size * vec2(frame.scale * 0.5);
         const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
@@ -369,6 +381,26 @@ export fn vertex() callconv(.spirv_vertex) void {
         }
     }
 
+    if (is_cut) {
+        // The box that casts the shadow, as `record.vert` finds it.
+        const raw = record.b.*;
+        const spread: f32 = @bitCast(raw[3] | (page << 16));
+        const shift = Vec2{ signed16(raw[1]), signed16(raw[2]) } / vec2(inset_steps);
+        const box_half = (size - vec2(2.0 * spread)) * vec2(frame.scale * 0.5);
+        const box_center = (origin + vec2(spread) - shift) * vec2(frame.scale) + box_half;
+        texel_bounds = .{ box_center[0], box_center[1], box_half[0], box_half[1] };
+        const near: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
+        const far: @Vector(4, u32) = @intFromFloat(@round(record.end_color.* * vec4(255.0)));
+        const corners: Vec4 = .{
+            @floatFromInt(near[0] | (near[1] << 8)),
+            @floatFromInt(near[2] | (near[3] << 8)),
+            @floatFromInt(far[0] | (far[1] << 8)),
+            @floatFromInt(far[2] | (far[3] << 8)),
+        };
+        fill_end = fitRadii(corners * vec4(frame.scale / fixed_steps), box_half * vec2(2.0));
+        band = .{ coverageLimit(box_half), 0.0, 0.0, 0.0 };
+    }
+
     out.texel.* = texel;
     out.radii.* = radii;
     out.limits.* = limits;
@@ -409,7 +441,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     const exact = origin + unit * size;
     var grown = exact;
     const at = mapPoint(map_x, map_y, map_w, exact);
-    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred or is_inset;
+    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred or is_inset or is_cut;
     if (is_grown and at[2] > 0.0) {
         const at_xy: Vec2 = .{ at[0], at[1] };
         const along_x = (Vec2{ map_x[0], map_y[0] } * vec2(at[2]) - at_xy * vec2(map_w[0])) / vec2(at[2] * at[2]);
@@ -501,6 +533,28 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         pixel.* = background * vec4(inner_coverage) + border * vec4(outer_coverage - inner_coverage);
     } else if (kind == kind_shadow) {
         pixel.* = fill * vec4(blurredAlpha(at));
+    } else if (kind == kind_cut) {
+        const box = in.texel_bounds.*;
+        const box_half: Vec2 = .{ box[2], box[3] };
+        const corners = in.fill_end.*;
+        const from_box = at - Vec2{ box[0], box[1] };
+        const box_coverage = if (is_projective)
+            coverageInPlane(from_box, box_half, cornerRadius(from_box, corners), dx, dy)
+        else
+            coverageNear(from_box, box_half, corners, corners, in.band.*[0]);
+        var covered: f32 = undefined;
+        if (in.layer.* > 0.5) {
+            covered = blurredAlpha(at);
+        } else {
+            const outer = in.outer.*;
+            const half_size: Vec2 = .{ outer[2], outer[3] };
+            const from_outer = at - Vec2{ outer[0], outer[1] };
+            covered = if (is_projective)
+                coverageInPlane(from_outer, half_size, cornerRadius(from_outer, in.radii.*), dx, dy)
+            else
+                coverageNear(from_outer, half_size, in.radii.*, in.radii.*, in.limits.*[0]);
+        }
+        pixel.* = fill * vec4(covered * (1.0 - box_coverage));
     } else if (kind == kind_inset) {
         const box = in.texel_bounds.*;
         const corners = in.fill_end.*;
@@ -561,23 +615,72 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         }
     }
     // A rounded clip cuts what it holds by its curves, as in `record.frag`.
-    const cuts = in.cuts.*;
-    if (!is_projective and cuts[1] != 0) pixel.* *= vec4(clipCoverage(cuts, .{ frag_coord.*[0], frag_coord.*[1] }));
+    var curves = in.cuts.*;
+    if (is_projective) curves = .{ @intFromFloat(planes.data[curves[0] - 3][3]), @intFromFloat(planes.data[curves[0] - 2][3]) };
+    if (curves[1] != 0) pixel.* *= vec4(clipCoverage(curves, .{ frag_coord.*[0], frag_coord.*[1] }));
+}
+
+/// How far `from` is from the line of a corner of a traced edge, the
+/// `count` pieces from `first` in `planes`, as `record.frag` measures it.
+fn lineDistance(from: Vec2, first: u32, count: u32) f32 {
+    const last = planes.data[first + count - 1];
+    var is_cut = from[1] < last[3] and from[0] < last[2];
+    var nearest: f32 = 1e30;
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        const piece = planes.data[first + i];
+        const start: Vec2 = .{ piece[0], piece[1] };
+        const edge = Vec2{ piece[2], piece[3] } - start;
+        const to = from - start;
+        const size = dot(edge, edge);
+        const along: f32 = if (size > 0.0) clamp(dot(to, edge) / size, 0.0, 1.0) else 0.0;
+        const away = to - edge * vec2(along);
+        nearest = @min(nearest, dot(away, away));
+        if ((piece[1] <= from[1]) != (piece[3] <= from[1]) and from[0] < piece[0] + edge[0] * to[1] / edge[1]) is_cut = !is_cut;
+    }
+    return if (is_cut) -@sqrt(nearest) else @sqrt(nearest);
+}
+
+/// How much of the pixel at `from_center` from the middle of a traced
+/// edge's box the edge lets through, as `record.frag` measures it.
+fn tracedCoverage(box: Vec4, head: Vec4, from_center: Vec2) f32 {
+    const half_size: Vec2 = .{ box[2], box[3] };
+    const is_outside = head[2] > 0.5;
+    var share: f32 = 1.0;
+    if (is_outside) {
+        const low = @min(@max(half_size + from_center + vec2(0.5), vec2(0.0)), vec2(1.0));
+        const high = @min(@max(half_size - from_center + vec2(0.5), vec2(0.0)), vec2(1.0));
+        const along = @max(low + high - vec2(1.0), vec2(0.0));
+        share = along[0] * along[1];
+    }
+    const at: u32 = @intFromFloat(head[1] + 0.5);
+    inline for (0..4) |corner| {
+        const cut = planes.data[at + corner];
+        const from = half_size - cornerSign(corner) * from_center;
+        if (cut[3] != 0.0 and from[0] <= cut[0] + 1.0 and from[1] <= cut[1] + 1.0) {
+            share *= clamp(0.5 + lineDistance(from, @intFromFloat(cut[2] + 0.5), @intFromFloat(cut[3] + 0.5)), 0.0, 1.0);
+        }
+    }
+    return if (is_outside) 1.0 - share else share;
 }
 
 /// How much of the pixel centered on `p` the curves of the rounded clips
-/// that cut a flat record let through, the `cuts[1]` curves from `cuts[0]`
+/// that cut a record let through, the `curves[1]` curves from `curves[0]`
 /// in `planes`, as `record.frag`'s `clipCoverage` measures them.
-fn clipCoverage(cuts: @Vector(2, u32), p: Vec2) f32 {
+fn clipCoverage(curves: @Vector(2, u32), p: Vec2) f32 {
     var share: f32 = 1.0;
     var index: u32 = 0;
-    while (index < cuts[1]) : (index += 1) {
-        const at = cuts[0] + 3 * index;
+    while (index < curves[1]) : (index += 1) {
+        const at = curves[0] + 3 * index;
         const box = planes.data[at];
         const rx = planes.data[at + 1];
         const ry = planes.data[at + 2];
         const from_center = p - Vec2{ box[0], box[1] };
         const half_size: Vec2 = .{ box[2], box[3] };
+        if (rx[0] < 0.0) {
+            share *= tracedCoverage(box, rx, from_center);
+            continue;
+        }
         const is_left = from_center[0] < 0.0;
         const is_top = from_center[1] < 0.0;
         const near = [3]u32{
@@ -807,6 +910,7 @@ fn pass(kind: u32) Vec4 {
         const deviation = widths[0] / 64.0;
         const radius: i32 = @intFromFloat(@ceil(3.0 * deviation));
         const step_by: Vec2 = if (kind == kind_blur_across) .{ 1.0, 0.0 } else .{ 0.0, 1.0 };
+        const mirrors = @as(u32, @intFromFloat(in.inner.*[0] + 0.5)) & 1 != 0;
         var sum = vec4(0);
         var total: f32 = 0;
         var i: i32 = -radius;
@@ -814,7 +918,8 @@ fn pass(kind: u32) Vec4 {
             const x: f32 = @floatFromInt(i);
             const weight = @exp(-(x * x) / (2.0 * deviation * deviation));
             total += weight;
-            sum += sourceAt(at + step_by * vec2(x)) * vec4(weight);
+            const tap = at + step_by * vec2(x);
+            sum += sourceAt(if (mirrors) mirrored(tap) else tap) * vec4(weight);
         }
         return sum / vec4(total);
     }
@@ -855,6 +960,19 @@ fn pass(kind: u32) Vec4 {
         }
         return vec4(value);
     }
+    if (kind == kind_drop and widths[3] >= 0.5) {
+        const first_row: u32 = @intFromFloat(widths[2] + 0.5);
+        const point: Vec3 = .{ here[0], here[1], 1.0 };
+        const from: Vec3 = .{ std.spirv.dot(row(first_row), point), std.spirv.dot(row(first_row + 1), point), std.spirv.dot(row(first_row + 2), point) };
+        if (from[2] <= 0.0) return vec4(0);
+        const spot = Vec2{ from[0] / from[2], from[1] / from[2] } - vec2(0.5);
+        const whole = @floor(spot);
+        const first = whole + vec2(0.5);
+        const part = spot - whole;
+        const top = mix(vec4(sourceAt(first)[3]), vec4(sourceAt(first + Vec2{ 1.0, 0.0 })[3]), part[0]);
+        const bottom = mix(vec4(sourceAt(first + Vec2{ 0.0, 1.0 })[3]), vec4(sourceAt(first + Vec2{ 1.0, 1.0 })[3]), part[0]);
+        return in.fill.* * mix(top, bottom, part[1]);
+    }
     if (kind == kind_drop) {
         const offset: Vec2 = .{ signed16(@intFromFloat(widths[0] + 0.5)), signed16(@intFromFloat(widths[1] + 0.5)) };
         return in.fill.* * vec4(sourceAt(at - offset)[3]);
@@ -874,27 +992,25 @@ fn pass(kind: u32) Vec4 {
         const source = mix(top, bottom, part[1]) * vec4(widths[1] / 65535.0);
         if (widths[0] < 0.5) return source;
         const backdrop = sample(layer_backdrop, here, 0.0);
-        const sum = @min(source + backdrop, vec4(1.0));
-        const alpha: f32 = if (backdrop[3] < 1.0) (sum[3] - backdrop[3]) / (1.0 - backdrop[3]) else 1.0;
-        const under = backdrop * vec4(1.0 - alpha);
-        return .{ sum[0] - under[0], sum[1] - under[1], sum[2] - under[2], alpha };
+        return plusLighter(source, backdrop);
     }
     if (kind == kind_composite) {
         const source = sourceAt(at);
         const mode: u32 = @intFromFloat(widths[0] + 0.5);
         if (mode == 0 or source[3] <= 0.0) return source;
         const backdrop = sample(layer_backdrop, here, 0.0);
+        if (mode == 16) return plusLighter(source, backdrop);
         const cs = Vec3{ source[0], source[1], source[2] } / @as(Vec3, @splat(source[3]));
         const cb: Vec3 = if (backdrop[3] > 0.0) Vec3{ backdrop[0], backdrop[1], backdrop[2] } / @as(Vec3, @splat(backdrop[3])) else @splat(0.0);
-        const mixed: Vec3 = .{ blendChannel(mode, cb[0], cs[0]), blendChannel(mode, cb[1], cs[1]), blendChannel(mode, cb[2], cs[2]) };
+        const mixed = blend(mode, cb, cs);
         const result = @as(Vec3, @splat(source[3])) * (@as(Vec3, @splat(1.0 - backdrop[3])) * cs + @as(Vec3, @splat(backdrop[3])) * mixed);
         return .{ result[0], result[1], result[2], source[3] };
     }
-    // A backdrop filter's picture, in place of what is behind it inside the
-    // element's rounded border box.
-    const covered = shapeCoverage(@intFromFloat(widths[1] + 0.5), here);
-    const behind = sourceAt(at);
-    return .{ behind[0] * covered, behind[1] * covered, behind[2] * covered, covered };
+    // A backdrop filter's picture inside the element's rounded border box
+    // and its clip path, faded, as `record.frag` draws it.
+    var covered = shapeCoverage(@intFromFloat(widths[1] + 0.5), here) * (1.0 - widths[2] / 65535.0);
+    if (widths[0] > 0.5) covered *= shapeCoverage(@as(u32, @intFromFloat(widths[0] + 0.5)) - 1, here);
+    return sourceAt(at) * vec4(covered);
 }
 
 /// What `record.vert`'s `blurredShape` works out for a blurred rounded
@@ -1357,6 +1473,18 @@ fn sourceAt(at: Vec2) Vec4 {
     return sample(a8, at, 0.0);
 }
 
+/// Where a pass's source, mirrored at each of its edges, takes the texel
+/// for `at`.
+fn mirrored(at: Vec2) Vec2 {
+    const bounds = in.texel_bounds.*;
+    var result: Vec2 = undefined;
+    inline for (0..2) |axis| {
+        const from = fmod(at[axis] - bounds[axis], 2.0 * bounds[axis + 2]);
+        result[axis] = bounds[axis] + @min(from, 2.0 * bounds[axis + 2] - from);
+    }
+    return result;
+}
+
 /// An estimate of the signed distance from a point to an ellipse.
 fn ellipseDistance(from_center: Vec2, radii: Vec2) f32 {
     const k0 = glslLength(from_center / radii);
@@ -1488,6 +1616,49 @@ fn colorFunction(function: u32, amount: f32, matrix: u32, color: Vec4) Vec4 {
 /// one number.
 fn diagonal(value: f32) [3]Vec3 {
     return .{ .{ value, 0, 0 }, .{ 0, value, 0 }, .{ 0, 0, value } };
+}
+
+/// `source` added to `backdrop`, as `record.frag`'s `plusLighter` has it.
+fn plusLighter(source: Vec4, backdrop: Vec4) Vec4 {
+    const sum = @min(source + backdrop, vec4(1.0));
+    const alpha: f32 = if (backdrop[3] < 1.0) (sum[3] - backdrop[3]) / (1.0 - backdrop[3]) else 1.0;
+    const under = backdrop * vec4(1.0 - alpha);
+    return .{ sum[0] - under[0], sum[1] - under[1], sum[2] - under[2], alpha };
+}
+
+/// The blend function B(cb, cs) of compositing-1.
+fn blend(mode: u32, cb: Vec3, cs: Vec3) Vec3 {
+    return switch (mode) {
+        12 => withLuminosity(withSaturation(cs, saturationOf(cb)), luminosityOf(cb)),
+        13 => withLuminosity(withSaturation(cb, saturationOf(cs)), luminosityOf(cb)),
+        14 => withLuminosity(cs, luminosityOf(cb)),
+        15 => withLuminosity(cb, luminosityOf(cs)),
+        else => .{ blendChannel(mode, cb[0], cs[0]), blendChannel(mode, cb[1], cs[1]), blendChannel(mode, cb[2], cs[2]) },
+    };
+}
+
+fn luminosityOf(c: Vec3) f32 {
+    return c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+}
+
+fn saturationOf(c: Vec3) f32 {
+    return @max(c[0], @max(c[1], c[2])) - @min(c[0], @min(c[1], c[2]));
+}
+
+fn withLuminosity(c: Vec3, l: f32) Vec3 {
+    const gray: Vec3 = @splat(l);
+    var moved = c + @as(Vec3, @splat(l - luminosityOf(c)));
+    const low = @min(moved[0], @min(moved[1], moved[2]));
+    const high = @max(moved[0], @max(moved[1], moved[2]));
+    if (low < 0.0) moved = gray + (moved - gray) * @as(Vec3, @splat(l / (l - low)));
+    if (high > 1.0) moved = gray + (moved - gray) * @as(Vec3, @splat((1.0 - l) / (high - l)));
+    return moved;
+}
+
+fn withSaturation(c: Vec3, s: f32) Vec3 {
+    const range = saturationOf(c);
+    if (range <= 0.0) return @splat(0.0);
+    return (c - @as(Vec3, @splat(@min(c[0], @min(c[1], c[2]))))) * @as(Vec3, @splat(s / range));
 }
 
 /// The separable blend function B(cb, cs) of compositing-1, for one

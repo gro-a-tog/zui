@@ -21,6 +21,7 @@ test {
     _ = Styles;
     _ = @import("cascade/attached.zig");
     _ = @import("cascade/color_examples.zig");
+    _ = @import("cascade/contour_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");
     _ = @import("cascade/flow_examples.zig");
