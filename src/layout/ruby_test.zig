@@ -193,6 +193,19 @@ test "containment leaves an annotation as it is (css-contain-2 §3)" {
     try expectGlyphs(&window, &.{ .{ 0, 0 }, .{ 18, 0 }, .{ 0, 8 }, .{ 8, 8 }, .{ 16, 8 } });
 }
 
+test "a line after the last forced break holds an inline box that takes room, and none holds an empty one (css-inline-3 §2.1)" {
+    const page = comptime &[_]Item{ .{ .text = "a\n" }, .{ .inside = "i" }, .close };
+    var padded = try open(page, ".c { white-space: pre } .i { padding-left: 8px }");
+    defer padded.deinit();
+    try testing.expectEqual(32, clamp_test.rectOf(&padded, 1).h);
+    var empty = try open(page, ".c { white-space: pre }");
+    defer empty.deinit();
+    try testing.expectEqual(16, clamp_test.rectOf(&empty, 1).h);
+    var leftover = try open([_]Item{.{ .text = "a\n" }} ++ comptime text("1"), ".c { white-space: pre }");
+    defer leftover.deinit();
+    try expectGlyphs(&leftover, &.{ .{ 0, 0 }, .{ 0, 16 } });
+}
+
 test "an annotation past the bases stands in the direction of the line, and before a forced break it stays on its line" {
     var window = try open([_]Item{.{ .text = "\u{5d0}" }} ++ comptime text("1") ++ [_]Item{.{ .text = "\u{5d1}" }}, ".c { direction: rtl; width: 40px }");
     defer window.deinit();

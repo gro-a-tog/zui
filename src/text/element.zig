@@ -1609,6 +1609,7 @@ fn buildParagraph(
         }
         u = end;
     }
+    if (edges.items.len != 0 and builder.ends_at_break) builder.ends_at_break = !endsInBox(kept, edges.items);
     try builder.finish(own_gpa);
     if (!shaped.tailored.isNone()) markBreaks(paragraphs.opportunities.items, shaped);
     if (firsts) |given| typographic.forceLineEnd(shaped, typographic.lineEnd(kept, given));
@@ -1622,7 +1623,7 @@ fn buildParagraph(
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
     if (tape.spacings != null) {
-        if (builder.ends_at_break) {
+        if (endsAtBreak(tape, declared.anchor)) {
             shaped.is_phantom = phantom.isPhantom(shaped);
             shaped.ends_in_floats = kept.floats.items.len != 0 and phantom.endsInFloats(shaped);
         }
@@ -1726,6 +1727,24 @@ noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped, edges: []co
         const at = std.mem.findScalarPos(u8, bytes[0..after], edge.offset, '\n') orelse continue;
         try shaped.fallbacks.append(gpa, breakOf(bytes, at, box.first, edge.box, box.bounds()));
     }
+}
+
+/// Whether an inline box that takes room along the line comes after the forced
+/// break that the text of `kept` ends in, on a line of its own (css-inline-3
+/// §2.1). Out of line, as few paragraphs end in a box.
+noinline fn endsInBox(kept: *const inline_layout.Kept, edges: []const inline_layout.Edge) bool {
+    const bytes = kept.shaped.text.items;
+    if (bytes.len == 0 or bytes[bytes.len - 1] != '\n') return false;
+    var e = edges.len;
+    while (e != 0 and edges[e - 1].offset == bytes.len) {
+        e -= 1;
+        if (!edges[e].is_start) continue;
+        const box = kept.shaped.boxes.items[edges[e].box];
+        if (box.padding.left != 0 or box.padding.right != 0 or box.margin_left != 0 or box.margin_right != 0) return true;
+        // An annotation is yet to widen its base.
+        for (kept.lines.rubies.items) |column| if (column.box == edges[e].box) return true;
+    }
+    return false;
 }
 
 /// The forced break at byte `at` of `bytes`, before `glyph`, in or after inline
