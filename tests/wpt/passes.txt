@@ -10911,7 +10911,6 @@ css/css-text/white-space/text-wrap-balance-float-001.html
 css/css-text/white-space/text-wrap-balance-float-002.html
 css/css-text/white-space/text-wrap-balance-float-003.html
 css/css-text/white-space/text-wrap-balance-float-004.html
-css/css-text/white-space/text-wrap-balance-float-005.html
 css/css-text/white-space/text-wrap-balance-float-006.html
 css/css-text/white-space/text-wrap-balance-inline-block-001.html
 css/css-text/white-space/text-wrap-balance-line-clamp-001.html
