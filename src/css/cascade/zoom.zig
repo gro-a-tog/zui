@@ -183,6 +183,8 @@ pub noinline fn scaleStyle(arena: Allocator, computed: *Style, factor: f32) Allo
     for (std.enums.values(Style.Property)) |property| {
         // The field holds the sides, which `property` is one of.
         if (property.whole() != null) continue;
+        // These two start above 0, which would give each element columns.
+        if ((property == .column_em or property == .column_rule_width) and !computed.hasRare(.columns)) continue;
         const value = computed.get(property);
         const scaled: Style.Value = switch (value) {
             // A line height below 0 is a number.

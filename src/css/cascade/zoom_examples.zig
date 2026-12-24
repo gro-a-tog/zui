@@ -68,6 +68,18 @@ test "zoom reaches the lengths inside a calculation, a track and a list, and lea
     try testing.expectEqual(style.Distance{ .px = 4, .percent = 0.1 }, decorations[0].declared.thickness.sum);
 }
 
+test "zoom multiplies the lengths of columns, and gives none to an element that has none" {
+    var window = try open(&.{ .children = &.{ box("columns", &.{}), box("plain", &.{}) } },
+        \\.columns { zoom: 2; font-size: 10px; column-width: 50px; column-height: 30px; column-rule: medium solid red }
+        \\.plain { zoom: 2; width: 10px; height: 10px }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[Core.root];
+    try testing.expectEqual(1, tape.rare_layouts.items.len);
+    const columns = tape.lengthsOf(&tape.rare_layouts.items[0]).?.columns;
+    try testing.expectEqual(.{ 100, 60, 6, 20 }, .{ columns.column_width.?, columns.column_height.?, columns.column_rule_width, columns.gap.px });
+}
+
 test "the lists of a zoomed element outlast the restyle that made them, each kept once" {
     var window = try open(&.{ .children = &.{ box("one", &.{}), box("two", &.{}), box("late", &.{}) } },
         \\.one, .two, .late { zoom: 2; width: 9px; height: 9px; filter: blur(3px); clip-path: polygon(0 0, 8px 0, 0 8px) }
