@@ -102,6 +102,9 @@ pub const Column = struct {
     /// Whether it or its group is `visibility: collapse`, which takes its
     /// width and the spacing after it out of the table (CSS 2.2 §17.5.5).
     is_collapsed: bool = false,
+    /// Written by `collapse`: whether a border runs along the line that the
+    /// column starts at.
+    has_line: bool = false,
     /// Written by `measure`: the least and the largest width the column
     /// takes, the width that the cells and the column declare, which a
     /// spanning cell may change, and whether no cell in it has content.
@@ -526,6 +529,7 @@ pub const Table = struct {
                 @memset(table.down.items[r * (count + 1) + cell.column + 1 ..][0 .. cell.columns - 1], .{});
             }
         }
+        for (table.columns.items, 0..) |*column, x| column.has_line = table.outermost(x).side.width > 0;
         const scale = table.options.scale;
         for (table.cells.items) |*cell| {
             const left = table.edgeDown(cell.row, cell.column);
@@ -945,7 +949,6 @@ pub const Table = struct {
         const available_width = width - table.gapsAcross();
         if (table.options.layout == .fixed) table.sizeFixed(available_width) else table.sizeAuto(available_width);
         const columns = table.columns.items;
-        const scale = table.options.scale;
         var offset = spacing;
         if (!table.options.is_collapsed) {
             for (columns) |*column| {
@@ -955,14 +958,21 @@ pub const Table = struct {
             return;
         }
         for (columns, 0..) |*column, i| {
-            // The lines between columns stand on whole device pixels, so that
-            // the halves of a collapsed border meet on one. Of two pixels as
-            // near, the first keeps the odd half where `halfAfter` puts it.
             const end = offset + column.size;
-            column.offset = @ceil(offset * scale - 0.5) / scale;
-            column.size = if (i + 1 == columns.len) end - column.offset else @ceil(end * scale - 0.5) / scale - column.offset;
+            column.offset = table.lineAt(i, offset);
+            column.size = (if (i + 1 == columns.len) end else table.lineAt(i + 1, end)) - column.offset;
             offset = end + spacing;
         }
+    }
+
+    /// Where the line that column `x` starts at stands, which the widths of the
+    /// columns before it put at `offset`. One that a border runs along stands on
+    /// a whole device pixel, so that the halves of the border meet on one. Of
+    /// two pixels as near, the first keeps the odd half where `halfAfter` puts
+    /// it.
+    fn lineAt(table: *const Table, x: usize, offset: f32) f32 {
+        const scale = table.options.scale;
+        return if (table.columns.items[x].has_line) @ceil(offset * scale - 0.5) / scale else offset;
     }
 
     /// `sizeColumns` for a grid with collapsed columns: shares `width` and
@@ -3722,20 +3732,26 @@ test "a percentage of a content box in fixed layout has the cell's border and pa
     try expectRect(driver, .named("middle"), .{ .x = 50, .w = 100, .h = 0 });
 }
 
-test "the lines between columns whose borders collapse stand on whole device pixels, and the table keeps its width" {
+test "the lines between columns that a collapsed border runs along stand on whole device pixels, and the table keeps its width" {
     const gpa = testing.allocator;
-    var table = testTable(.{ .layout = .fixed, .is_collapsed = true });
-    defer table.deinit(gpa);
-    try table.startGroup(gpa, .{ .node = none, .first = 0 });
-    try table.startRow(gpa, .{});
-    _ = try table.addCell(gpa, .{});
-    _ = try table.addCell(gpa, .{ .width = .{ .fixed = 75.75 } });
-    _ = try table.addCell(gpa, .{});
-    try table.finish(gpa);
-    table.measure();
-    table.sizeColumns(100.75);
-    for ([_][2]f32{ .{ 0, 12 }, .{ 12, 76 }, .{ 88, 12.75 } }, table.columns.items) |expected, column| {
-        try testing.expectEqual(expected, .{ column.offset, column.size });
+    // Each case is the border right of the middle cell, and the columns.
+    for ([_]struct { f32, [3][2]f32 }{
+        .{ 0, .{ .{ 0, 12.5 }, .{ 12.5, 75.75 }, .{ 88.25, 12.5 } } },
+        .{ 1, .{ .{ 0, 12.5 }, .{ 12.5, 75.5 }, .{ 88, 12.75 } } },
+    }) |case| {
+        const width, const expected = case;
+        var table = testTable(.{ .layout = .fixed, .is_collapsed = true });
+        defer table.deinit(gpa);
+        try table.startGroup(gpa, .{ .node = none, .first = 0 });
+        try table.startRow(gpa, .{});
+        _ = try table.addCell(gpa, .{});
+        _ = try table.addCell(gpa, .{ .width = .{ .fixed = 75.75 }, .border = .{ .right = .{ .width = width, .style = .solid } } });
+        _ = try table.addCell(gpa, .{});
+        try table.finish(gpa);
+        try table.collapse(gpa);
+        table.measure();
+        table.sizeColumns(100.75);
+        for (expected, table.columns.items) |sizes, column| try testing.expectEqual(sizes, .{ column.offset, column.size });
     }
 }
 
