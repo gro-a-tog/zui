@@ -464,6 +464,7 @@ pub const names = [_][]const u8{
     "nav-up",
     "object-fit",
     "object-position",
+    "object-view-box",
     "offset",
     "offset-anchor",
     "offset-distance",

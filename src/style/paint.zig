@@ -719,10 +719,12 @@ pub const Images = struct {
     /// `image-orientation`, of every picture they name by `url()`.
     turn: images.Store.Turn = .from_image,
     contour: ?Contour = null,
+    /// `object-view-box`, of the picture that the element draws.
+    view_box: ?*const ClipPath = null,
 
     /// Whether it says nothing that an element without one does not do.
     pub fn isEmpty(group: Images) bool {
-        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null;
+        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null and group.view_box == null;
     }
 
     /// Whether it says the radii of corners and nothing else.
@@ -732,6 +734,12 @@ pub const Images = struct {
         var rest = group;
         rest.contour = null;
         return rest.isEmpty();
+    }
+
+    /// The size of what the element shows of a picture of `size`.
+    pub fn viewSize(group: Images, size: geometry.Size) geometry.Size {
+        const view = (group.view_box orelse return size).viewOf(size);
+        return .{ .w = view.w, .h = view.h };
     }
 
     /// Whether it masks the element, which then draws into a texture
@@ -845,6 +853,15 @@ pub const ClipPath = union(enum) {
                 return .{ .x = box.x + least[0], .y = box.y + least[1], .w = most[0] - least[0], .h = most[1] - least[1] };
             },
         }
+    }
+
+    /// The part of a picture of `size` that the shape shows as an
+    /// `object-view-box`, in the picture's own pixels, which is all of it
+    /// where the shape has no area (css-images-5 §object-view-box).
+    pub fn viewOf(shape: ClipPath, size: geometry.Size) geometry.Rect {
+        const whole: geometry.Rect = .{ .w = size.w, .h = size.h };
+        const view = shape.extent(whole);
+        return if (view.w > 0 and view.h > 0) view else whole;
     }
 
     fn around(box: geometry.Rect, center: geometry.Point, radii: [2]f32) geometry.Rect {

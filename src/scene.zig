@@ -3671,8 +3671,8 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
 /// slot of a video. Out of line, so that `paintDecorated` holds none of
 /// its code: inlined there, it costs each element with a decor eight
 /// instructions of saved registers, whether or not a window shows a video.
-noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, drawn: ?Rect) Allocator.Error!?Rect {
-    const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n) orelse return drawn;
+noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, view_box: ?*const style.ClipPath, drawn: ?Rect) Allocator.Error!?Rect {
+    const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n, view_box) orelse return drawn;
     return if (drawn) |inside| hull(inside, video_rect) else video_rect;
 }
 
@@ -3731,12 +3731,13 @@ inline fn paintHeld(
     switch (nodes.items(.kind)[n]) {
         .box => if (decor.image) |picture| {
             const first = segment.records.items.len;
-            if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
+            const view_box = if (decor.effect.images) |images| images.view_box else null;
+            if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n, view_box)) |image_rect| {
                 if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
             } else if (scene.videos.entries.items.len != 0) {
                 @branchHint(.cold);
-                drawn = try paintVideo(scene, gpa, picture, tape, segment, n, drawn);
+                drawn = try paintVideo(scene, gpa, picture, tape, segment, n, view_box, drawn);
             }
         } else if (decor.path != Tape.Decor.none) {
             if (try path.element.paint(scene, gpa, system, tape, decor.path, segment, n)) |path_rect| {

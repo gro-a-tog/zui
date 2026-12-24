@@ -2069,6 +2069,7 @@ fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Ta
     const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
     // A picture with no size gives no ratio. The store's state says nothing
     // here, since a video's slot has a size and never counts as ready.
+    var size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
     if (picture.width == 0 or picture.height == 0) {
         if (!is_width_set) computed.width = layout.width;
         if (!is_height_set) computed.height = layout.height;
@@ -2086,7 +2087,11 @@ fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Ta
     box.max_height = computed.max_height;
     box.lengths = computed.lengths;
     var lengths: style.Lengths = undefined;
-    const sized = Ui.imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height), &lengths);
+    if (computed.rare(.more_layers).object_view_box) |shape| {
+        const view = shape.viewOf(size);
+        size = .{ .w = view.w, .h = view.h };
+    } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
+    const sized = Ui.imageBox(box, size.w, size.h, &lengths);
     computed.width = sized.width;
     computed.height = sized.height;
     computed.aspect_ratio = sized.aspect_ratio;

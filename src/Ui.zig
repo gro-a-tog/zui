@@ -1291,7 +1291,7 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
     }
     const shown = if (look.is_still and picture.playback != null and ui.mode == .render) try store.stillOf(core.gpa, index) else index;
     var lengths: style.Lengths = undefined;
-    const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height), &lengths);
+    const sized = pictureBox(box, picture.width, picture.height, &lengths);
     ui.is_replaced = true;
     const appended = ui.append(.box, sized, 0);
     ui.is_replaced = false;
@@ -1342,7 +1342,7 @@ fn appendVideo(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Loo
     const core = ui.core;
     const width, const height = player.size();
     var lengths: style.Lengths = undefined;
-    const sized = imageBox(box, @floatFromInt(width), @floatFromInt(height), &lengths);
+    const sized = pictureBox(box, width, height, &lengths);
     ui.is_replaced = true;
     const appended = ui.append(.box, sized, 0);
     ui.is_replaced = false;
@@ -1400,6 +1400,13 @@ fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allo
     decors[decors.len - 1].path = index;
     declared.drawnBy(@intCast(decors.len - 1));
     core.scene.paths.is_used = true;
+}
+
+/// `imageBox` for what `box` shows of a picture of `width` by `height` texels.
+fn pictureBox(box: style.Box, width: u32, height: u32, lengths: *style.Lengths) style.Box {
+    const whole: geometry.Size = .{ .w = @floatFromInt(width), .h = @floatFromInt(height) };
+    const shown = if (box.images) |images_declared| images_declared.viewSize(whole) else whole;
+    return imageBox(box, shown.w, shown.h, lengths);
 }
 
 /// `box` with the sides it leaves to its content sized by a picture of `w` by

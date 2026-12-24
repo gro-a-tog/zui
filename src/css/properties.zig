@@ -389,6 +389,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "mix-blend-mode", .target = .box, .fields = &.{"blend"} },
     .{ .property = "object-fit", .target = .box, .fields = &.{} },
     .{ .property = "object-position", .target = .box, .fields = &.{} },
+    .{ .property = "object-view-box", .target = .box, .fields = &.{} },
     // The motion path, which no field of the box holds and the cascade
     // composes into the element's 3D record.
     .{ .property = "offset-anchor", .target = .box, .fields = &.{} },

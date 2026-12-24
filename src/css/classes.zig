@@ -558,12 +558,14 @@ pub const Longhands = struct {
     mask_border_outset: ?ImageWidths = null,
     mask_border_repeat: ?ImageRepeats = null,
     mask_border_mode: ?style.paint.MaskMode = null,
-    /// css-images-3's `object-fit`, `object-position`, `image-rendering` and
-    /// `image-orientation`, which an element that draws a picture takes. No
+    /// css-images-5's `object-fit`, `object-position`, `object-view-box`,
+    /// `image-rendering` and `image-orientation`, which an element that draws
+    /// a picture takes. No
     /// field of the box holds them, since `Ui.image` takes its picture's
     /// look apart from its box, so the cascade composes them.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
+    object_view_box: ??*const style.ClipPath = null,
     image_rendering: ?style.paint.Rendering = null,
     image_orientation: ?pictures.Store.Turn = null,
     /// compositing-1's `isolation`: `isolate`, or `normal` for `auto`.
@@ -766,7 +768,7 @@ pub const Longhands = struct {
     pub const of_mask_border = [_]Name{ .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode };
 
     /// The longhands of a picture's look, which no class composes.
-    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering, .image_orientation };
+    pub const of_picture = [_]Name{ .object_fit, .object_position, .object_view_box, .image_rendering, .image_orientation };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -3491,6 +3493,8 @@ const Builder = struct {
                 setLonghand(entry, .object_fit, values.maybeKeyword(pictures.Fit, &.{ .{ "fill", .fill }, .{ "contain", .contain }, .{ "cover", .cover }, .{ "none", .none }, .{ "scale-down", .scale_down } }) orelse return false, at);
             } else if (eql(u8, property, "object-position")) {
                 setLonghand(entry, .object_position, values.objectPosition() orelse return false, at);
+            } else if (eql(u8, property, "object-view-box")) {
+                setLonghand(entry, .object_view_box, values.viewBox() orelse return false, at);
             } else if (eql(u8, property, "image-rendering")) {
                 setLonghand(entry, .image_rendering, values.maybeKeyword(style.paint.Rendering, &.{
                     .{ "auto", .auto }, .{ "smooth", .smooth }, .{ "high-quality", .smooth }, .{ "pixelated", .pixelated }, .{ "crisp-edges", .crisp_edges },
@@ -3867,6 +3871,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "mask-border-mode", &[_]Longhands.Name{.mask_border_mode} },
     .{ "object-fit", &[_]Longhands.Name{.object_fit} },
     .{ "object-position", &[_]Longhands.Name{.object_position} },
+    .{ "object-view-box", &[_]Longhands.Name{.object_view_box} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
     .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
     .{ "isolation", &[_]Longhands.Name{.isolation} },
@@ -6272,21 +6277,21 @@ const Values = struct {
         const is_far = !is_near and v.isKeyword(far);
         if (!is_near and !is_far) return v.lengthPercentage();
         const offset: style.Distance = if (v.isAtDistance()) v.lengthPercentage() orelse return null else .{};
-        return if (is_far) .{ .px = -offset.px, .percent = 1 - offset.percent } else offset;
+        return if (is_far) fromFarEdge(offset) else offset;
     }
 
-    /// A place of a picture in its box, as `object-position` gives one. A
-    /// place that adds a length to a share, such as `right 10px`, reads as
-    /// null, since `image.Offset` holds one or the other.
+    /// The distance from the other edge of a box of a place `offset` from one.
+    fn fromFarEdge(offset: style.Distance) style.Distance {
+        return .{ .px = -offset.px, .percent = 1 - offset.percent };
+    }
+
+    /// A place of a picture in its box, as `object-position` gives one.
     fn objectPosition(v: *Values) ?pictures.Position {
         const place = v.position() orelse return null;
-        return .{ .x = offsetOf(place.x) orelse return null, .y = offsetOf(place.y) orelse return null };
-    }
-
-    fn offsetOf(distance: style.Distance) ?pictures.Offset {
-        if (distance.px == 0) return .{ .percent = distance.percent };
-        if (distance.percent == 0) return .{ .fixed = distance.px };
-        return null;
+        return .{
+            .x = .{ .percent = place.x.percent, .fixed = place.x.px },
+            .y = .{ .percent = place.y.percent, .fixed = place.y.px },
+        };
     }
 
     /// The image of `border-image-source` or `mask-border-source`, `none`
@@ -6546,12 +6551,8 @@ const Values = struct {
         if (token.tag != .function) return null;
         const name = v.textOf(token);
         var shape: style.ClipPath = undefined;
-        if (tokenizer.eqlKeyword(name, "inset(")) {
-            var sides: [4]style.Distance = undefined;
-            var len: usize = 0;
-            while (len < 4 and v.isAtDistance()) : (len += 1) sides[len] = v.lengthPercentage() orelse return null;
-            if (len == 0) return null;
-            const right = if (len > 1) sides[1] else sides[0];
+        if (tokenizer.eqlKeyword(name, "inset(") or tokenizer.eqlKeyword(name, "rect(") or tokenizer.eqlKeyword(name, "xywh(")) {
+            const sides = v.rectangleSides(name) orelse return null;
             var radius: geometry.Corners = .{};
             if (v.isKeyword("round")) {
                 var radii: [4]f32 = undefined;
@@ -6561,7 +6562,7 @@ const Values = struct {
                 const top_right = if (count > 1) radii[1] else radii[0];
                 radius = .{ .top_left = radii[0], .top_right = top_right, .bottom_right = if (count > 2) radii[2] else radii[0], .bottom_left = if (count > 3) radii[3] else top_right };
             }
-            shape = .{ .inset = .{ .top = sides[0], .right = right, .bottom = if (len > 2) sides[2] else sides[0], .left = if (len > 3) sides[3] else right, .radius = radius } };
+            shape = .{ .inset = .{ .top = sides[0], .right = sides[1], .bottom = sides[2], .left = sides[3], .radius = radius } };
         } else if (tokenizer.eqlKeyword(name, "circle(")) {
             var circle: @FieldType(style.ClipPath, "circle") = .{};
             if (!v.isAtKeyword("at")) if (v.shapeRadius()) |radius| {
@@ -6596,6 +6597,47 @@ const Values = struct {
         } else return null;
         if (!v.isClose()) return null;
         return shape;
+    }
+
+    /// How far inside the box each side of a rectangle is, from the top on:
+    /// the arguments of `inset(`, `rect(` or `xywh(`, whichever `name` is, up
+    /// to its radii (css-shapes-1 §basic-shape-functions).
+    fn rectangleSides(v: *Values, name: []const u8) ?[4]style.Distance {
+        var read: [4]style.Distance = undefined;
+        if (tokenizer.eqlKeyword(name, "inset(")) {
+            var len: usize = 0;
+            while (len < 4 and v.isAtDistance()) : (len += 1) read[len] = v.lengthPercentage() orelse return null;
+            return if (len == 0) null else fourSides(style.Distance, read[0..len]);
+        }
+        if (tokenizer.eqlKeyword(name, "rect(")) {
+            // Each edge from the top or the left of the box, where `auto` is
+            // the box's own.
+            for (&read, 0..) |*side, i| {
+                side.* = .{};
+                if (v.isKeyword("auto")) continue;
+                const edge = v.lengthPercentage() orelse return null;
+                side.* = if (i == 1 or i == 2) fromFarEdge(edge) else edge;
+            }
+            return read;
+        }
+        for (&read) |*measure| measure.* = v.lengthPercentage() orelse return null;
+        const left, const top, const width, const height = read;
+        for ([_]style.Distance{ width, height }) |side| if (side.px < 0 or side.percent < 0) return null;
+        return .{
+            top,
+            fromFarEdge(.{ .px = left.px + width.px, .percent = left.percent + width.percent }),
+            fromFarEdge(.{ .px = top.px + height.px, .percent = top.percent + height.percent }),
+            left,
+        };
+    }
+
+    /// A value of `object-view-box`, kept: `none`, or a rectangle, whose radii
+    /// nothing reads (css-images-5 §object-view-box).
+    fn viewBox(v: *Values) ??*const style.ClipPath {
+        if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
+        const shape = v.basicShape() orelse return null;
+        if (shape != .inset or !v.isEnd()) return null;
+        return v.builder.keepOne(style.ClipPath, shape) orelse null;
     }
 
     /// A value of `offset-path` but `none`: `ray()`, `path()` or `circle()`
@@ -9258,6 +9300,9 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
         \\.sized { background-image: linear-gradient(90deg, red, white 30%, blue); background-size: cover; background-position: right bottom; background-repeat: space round; background-clip: content-box; background-origin: border-box }
         \\.triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%) }
         \\.inset { clip-path: inset(4px 2px round 3px) }
+        \\.rect { clip-path: rect(1px 75% auto 10%) }
+        \\.placed { clip-path: xywh(1px 20% 30% 4px round 2px) }
+        \\.later { background: repeat-x content-box #00ff00; background-image: radial-gradient(red, blue) }
         \\.oval { clip-path: ellipse(40% 30% at left top) }
         \\.round { clip-path: circle(farthest-side) }
         \\.masked { mask-image: linear-gradient(black, transparent); mask-size: 100% 50%; mask-repeat: no-repeat; mask-position: 0 100% }
@@ -9295,6 +9340,15 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     const inset = compiled.class("inset").box.clip_path.?.?.inset;
     try std.testing.expectEqual(style.Distance.pixels(2), inset.left);
     try std.testing.expectEqual(geometry.Corners.all(3), inset.radius);
+    const rect = compiled.class("rect").box.clip_path.?.?.inset;
+    try std.testing.expectEqual([4]style.Distance{ .pixels(1), .share(0.25), .{}, .share(0.1) }, .{ rect.top, rect.right, rect.bottom, rect.left });
+    const placed = compiled.class("placed").box.clip_path.?.?.inset;
+    try std.testing.expectEqual([4]style.Distance{ .share(0.2), .{ .px = -1, .percent = 0.7 }, .{ .px = -4, .percent = 0.8 }, .pixels(1) }, .{ placed.top, placed.right, placed.bottom, placed.left });
+    try std.testing.expectEqual(geometry.Corners.all(2), placed.radius);
+    const later = compiled.class("later").box.backgrounds.?[0];
+    try std.testing.expectEqual(style.paint.Repeat.repeat, later.repeat_x);
+    try std.testing.expectEqual(style.paint.Repeat.no_repeat, later.repeat_y);
+    try std.testing.expectEqual(style.paint.BoxEdge.content_box, later.clip);
     const oval = compiled.class("oval").box.clip_path.?.?.ellipse;
     try std.testing.expectEqual(style.paint.ShapeRadius{ .length = .share(0.4) }, oval.x);
     try std.testing.expectEqual(style.paint.Position.top_left, oval.center);

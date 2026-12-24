@@ -237,6 +237,7 @@ pub const MoreLayers = struct {
     /// keeps the look its body declared.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
+    object_view_box: ?*const style.ClipPath = null,
     image_rendering: ?style.paint.Rendering = null,
     image_orientation: ?pictures.Store.Turn = null,
     /// The superellipse parameter of each corner, 1 for a round one.
@@ -662,6 +663,7 @@ pub const Property = enum(u8) {
     mask_border_mode,
     object_fit,
     object_position,
+    object_view_box,
     image_rendering,
     image_orientation,
     corner_top_left_shape,
@@ -1615,7 +1617,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
         if (corner < 0) held.* = rules.radiusOf(corner);
     }
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
-    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null) return;
+    const view_box = if (decor.image != null) p.object_view_box else null;
+    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null and view_box == null) return;
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
@@ -1637,6 +1640,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     if (has_border) group.border = classes.borderImageOf(p.border_image_source, p.border_image_slice, p.border_image_width, p.border_image_outset, p.border_image_repeat, null, false);
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     if (contour) |held| group.contour = held;
+    if (view_box) |shape| group.view_box = shape;
     group.rendering = p.image_rendering orelse .auto;
     group.turn = p.image_orientation orelse .from_image;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
