@@ -3841,7 +3841,8 @@ fn Pass(
                 .horizontal => {
                     try pass.measureCells(table);
                     table.measure();
-                    return table.max + (used.left + used.right) - (declared.left + declared.right);
+                    table.caption_min = try pass.captionsMinContent(table);
+                    return table.mostWidth(used.left + used.right) - (declared.left + declared.right);
                 },
                 .vertical => {
                     try pass.measureRows(table);
@@ -3852,27 +3853,30 @@ fn Pass(
         }
 
         /// The least width the table of element `n` takes, inside what `n`
-        /// declared, as `minContent` reads it: its columns at their least.
+        /// declared, as `minContent` reads it: its columns at their least, or
+        /// its captions.
         fn tableMinContent(pass: Self, n: usize) Error!f32 {
             const table = pass.tables.?.tableOf(n);
             const declared = pass.columns.layout[n].padding;
             const used = pass.tableInsets(table, n);
             try pass.measureCells(table);
             table.measure();
-            return table.min + (used.left + used.right) - (declared.left + declared.right);
+            table.caption_min = try pass.captionsMinContent(table);
+            return table.leastWidth(used.left + used.right) - (declared.left + declared.right);
         }
 
         /// The extent of element `i` from `extent`, which its own size
-        /// gives it: a table is never narrower than its columns at their
-        /// least, nor shorter than its rows, and its captions lie outside
-        /// the height it declares (CSS 2.2 sections 17.4 and 17.5.3).
+        /// gives it: a table is never narrower than its columns or its
+        /// captions at their least, nor shorter than its rows, and its
+        /// captions lie outside the height it declares (CSS 2.2 sections 17.4,
+        /// 17.5.2 and 17.5.3).
         noinline fn tableExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             const tables = pass.tables.?;
             if (tables.placeOf(i).role != .table) return extent;
             const table = tables.tableOf(i);
             const used = pass.tableInsets(table, i);
             return switch (axis) {
-                .horizontal => @max(extent, table.min + used.left + used.right),
+                .horizontal => @max(extent, table.leastWidth(used.left + used.right)),
                 .vertical => blk: {
                     const captions = pass.captionsHeight(table);
                     const grid = table.height + used.top + used.bottom;
@@ -3894,7 +3898,7 @@ fn Pass(
             const used = pass.tableInsets(table, c);
             const around = (declared.margin_left orelse 0) + (declared.margin_right orelse 0);
             const most = pass.columns.rect[c].w;
-            declared.width = @max(@min(inner - around, most), table.min + used.left + used.right);
+            declared.width = @max(@min(inner - around, most), table.leastWidth(used.left + used.right));
         }
 
         /// Fills in the least and the largest width of each cell of
@@ -3910,14 +3914,8 @@ fn Pass(
                     var least: f32 = 0;
                     var most: f32 = 0;
                     for (table.contents.items[cell.first_content..][0..cell.content_count]) |k| {
-                        const around = pass.margins(.horizontal, k, null);
-                        const own = columns.rect[k].w;
-                        const min = switch (columns.layout[k].width) {
-                            .fit, .min_content, .fit_content => try pass.minContent(k),
-                            .grow, .fixed, .percent, .max_content => own,
-                        };
-                        least = @max(least, min + around);
-                        most = @max(most, own + around);
+                        least = @max(least, try pass.leastOuterWidth(k));
+                        most = @max(most, columns.rect[k].w + pass.margins(.horizontal, k, null));
                     }
                     cell.min = least;
                     cell.max = @max(most, least);
@@ -3933,6 +3931,24 @@ fn Pass(
                     .auto, .percent => cell.max = @max(least, most),
                 }
             }
+        }
+
+        /// The least width box `k` of a table takes with its margins: what its
+        /// content needs, or the width it declares.
+        fn leastOuterWidth(pass: Self, k: usize) Error!f32 {
+            const own = switch (pass.columns.layout[k].width) {
+                .fit, .min_content, .fit_content => try pass.minContent(k),
+                .grow, .fixed, .percent, .max_content => pass.columns.rect[k].w,
+            };
+            return own + pass.margins(.horizontal, k, null);
+        }
+
+        /// The least width that the captions of `table` take, which its width
+        /// is no less than (CAPMIN of css-tables-3 §computing-the-table-width).
+        fn captionsMinContent(pass: Self, table: *const css_table.Table) Error!f32 {
+            var least: f32 = 0;
+            for (table.captions.items) |caption| least = @max(least, try pass.leastOuterWidth(caption.node));
+            return least;
         }
 
         /// Fills in the height of each cell's content at the width the pass
@@ -4009,7 +4025,7 @@ fn Pass(
                 .horizontal => {
                     const left = rect.x + insets.left;
                     var width = @max(rect.w - insets.left - insets.right, 0);
-                    if (table.is_anonymous) width = @max(@min(pass.roomInside(n, left, width), table.max), table.min);
+                    if (table.is_anonymous) width = @max(@min(pass.roomInside(n, left, width), table.mostWidth(0)), table.leastWidth(0));
                     table.sizeColumns(width);
                     for (table.captions.items) |caption| {
                         const used = block.widths(rect.w, try pass.declaredAcross(caption.node, rect.w));
