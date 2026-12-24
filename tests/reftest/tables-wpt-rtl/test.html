@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A table that reads from right to left has its first column on the right,
+   its cells span to the left, and of two borders that tie the one nearer
+   the first column wins (CSS 2.2 §17.5, §17.6.2.1). */
+.page { padding: 10px; gap: 10px }
+.table { display: table; direction: rtl; background-color: #cbd5e1 }
+.apart { border-spacing: 4px }
+.joined { border-collapse: collapse }
+.row { display: table-row }
+.cell { display: table-cell; background-color: #ffffff; vertical-align: top }
+.red { border: 6px solid #dc2626 }
+.blue { border: 6px solid #2563eb }
+.box { height: 16px; background-color: #6366f1 }
+.w20 { width: 20px } .w40 { width: 40px } .w70 { width: 70px }
+</style>
+<div class="page">
+<div class="table apart"><div class="row"><div class="cell"><div class="box w20"></div></div><div class="cell"><div class="box w40"></div></div><div class="cell"><div class="box w70"></div></div></div><div class="row"><div class="cell"><div class="box w40"></div></div><div class="cell"><div class="box w20"></div></div></div></div>
+<div class="table joined"><div class="row"><div class="cell red"><div class="box w20"></div></div><div class="cell blue"><div class="box w40"></div></div><div class="cell red"><div class="box w70"></div></div></div></div>
+</div>

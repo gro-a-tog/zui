@@ -54,6 +54,8 @@ pub const Container = struct {
     /// The height of its columns and of what spans them, which its content
     /// box takes where its height is `auto`. Null before the first cut.
     held: ?f32 = null,
+    /// The height that the last layout took for its content.
+    laid: f32 = 0,
     /// How far under the top of its content box the highest and the lowest
     /// baseline in its columns are, where they are not those of its content in
     /// one column, and whether a pass has asked for them.
@@ -263,7 +265,10 @@ pub const Scratch = struct {
     /// `content`, that of its content in one column.
     pub fn contentHeight(scratch: *const Scratch, record: *const Tape.RareLayout, content: f32) f32 {
         const role = scratch.roleOf(record);
-        return if (role.container == none) content else scratch.all()[role.container].held orelse content;
+        if (role.container == none) return content;
+        const container = &scratch.all()[role.container];
+        container.laid = container.held orelse content;
+        return container.laid;
     }
 
     /// The first baseline of the element of `record`, or its last, from the
@@ -306,6 +311,7 @@ pub const Scratch = struct {
     pub noinline fn paragraphSize(scratch: *Scratch, key: Tape.Key, width: ?f32, size: geometry.Size) geometry.Size {
         const container = scratch.paragraphOf(key) orelse return size;
         const height = container.held orelse size.h;
+        container.laid = height;
         const inner = width orelse return .{ .w = container.intrinsic(size.w, false), .h = height };
         return .{ .w = if (inner == 0) container.intrinsic(size.w, true) else inner, .h = height };
     }

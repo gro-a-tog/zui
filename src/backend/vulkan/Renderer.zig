@@ -2478,7 +2478,9 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
         const filters = if (group.holds_backdrop) backdrop else backdrop[0 .. backdrop.len - 1];
         for (filters) |step| {
             renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
-            if (step.what == .pass) frame.pixels_filtered += step.rect.pixels();
+            if (step.what != .pass) continue;
+            effects.forget(step.rect);
+            frame.pixels_filtered += step.rect.pixels();
         }
         if (!group.holds_backdrop) renderer.recordStep(commands, frame, drawn, backdrop[backdrop.len - 1], cuts, size, area);
     }
@@ -2555,6 +2557,7 @@ fn recordBackdropFilters(renderer: *Renderer, commands: vk.CommandBuffer, frame:
     const steps = frame.plan.steps.items[group.first_backdrop..group.end_backdrop];
     renderer.copyBehind(commands, steps[0].to, reads);
     const at_home: scene.PixelRect = .{ .x = reads.x - backdrop.box.x + backdrop.home.x, .y = reads.y - backdrop.box.y + backdrop.home.y, .w = reads.w, .h = reads.h };
+    renderer.effects.forget(at_home);
     for (steps[1 .. steps.len - 1]) |step| {
         const cut = if (step.to == .kept) out else at_home;
         renderer.recordLayerPass(commands, frame, drawn, step, .{}, areaOf(cut));
