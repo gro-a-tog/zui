@@ -2089,17 +2089,11 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
-        /// Open a run that cuts what it holds at the box of a cell, and moves
-        /// nothing.
-        cut,
+        /// Close the innermost run open.
+        close,
         /// Open the run of an anchored element, which src/scene.zig
         /// composes above every view.
         top,
-        /// Close the innermost run open.
-        close,
-        /// Paint the collapsed borders of the table of element `index`, faded by
-        /// `alpha`.
-        borders,
         /// Place what proxy `index` paints, faded by `alpha`.
         lift,
         /// Start the segment of what the view hands as lift `index`, which
@@ -2117,11 +2111,12 @@ pub const Step = struct {
         /// Close the plane that `plane_open` opened, after the last step of
         /// its element's stacking context.
         plane_close,
-
-        /// Whether it opens a run of the view's segment.
-        pub inline fn opensRun(kind: Kind) bool {
-            return @backingInt(kind) -% @backingInt(Kind.open) <= @backingInt(Kind.top) - @backingInt(Kind.open);
-        }
+        /// Open a run that cuts what it holds at the box of a cell, and moves
+        /// nothing.
+        cut,
+        /// Paint the collapsed borders of the table of element `index`, faded by
+        /// `alpha`.
+        borders,
     };
 };
 
@@ -2299,10 +2294,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     try scratch.clip_of.resize(gpa, len);
     @memset(scratch.clip_of.items, none);
     for (tape.clips.items, 0..) |clip, i| scratch.clip_of.items[clip.node] = @intCast(i);
-    const cut = cutCells(tape);
-    for (cut) |n| {
-        if (scratch.clip_of.items[n] == none) scratch.clip_of.items[n] = cut_mark | n;
-    }
+    if (cutCells(tape).len != 0) markCuts(scratch, tape);
     try scratch.member.resize(gpa, len);
     @memset(scratch.member.items, none);
     if (len == 0 or scratch.isHidden(ends, 0)) return;
@@ -2419,7 +2411,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len + cut.len != 0, .has_order = has_order, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .root_members = root_members };
     try planner.context(0, 1);
     // What the view hands to the view around it, each in a segment of its
     // own, in declaration order, which the view around it orders. A
@@ -2450,6 +2442,28 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         try planner.step(.top, stacked.node);
         try planner.context(stacked.node, 1);
         try planner.step(.close, 0);
+    }
+    if (cutCells(tape).len != 0) nameCuts(scratch);
+}
+
+/// Gives each cell of `tape` that cuts what it holds a clip for the planner,
+/// which writes its steps as those of a clip of the tape.
+noinline fn markCuts(scratch: *Scratch, tape: *const Tape) void {
+    for (cutCells(tape)) |n| {
+        if (scratch.clip_of.items[n] == none) scratch.clip_of.items[n] = cut_mark | n;
+    }
+}
+
+/// Makes a `cut` of each step that opens or copies a clip that `markCuts`
+/// gave.
+noinline fn nameCuts(scratch: *Scratch) void {
+    for (scratch.steps.items) |*step| {
+        const clip = switch (step.kind) {
+            .open => scratch.clip_of.items[step.index],
+            .copy => step.index,
+            else => continue,
+        };
+        if (cutCellOf(clip)) |cell| step.* = .{ .kind = .cut, .index = cell };
     }
 }
 
@@ -2590,17 +2604,6 @@ const Planner = struct {
         try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = kind, .index = index });
     }
 
-    /// Opens the run of what cuts element `n`, which `clip_of` names.
-    fn open(planner: *Planner, n: u32) Allocator.Error!void {
-        return if (cutCellOf(planner.scratch.clip_of.items[n])) |cell| planner.step(.cut, cell) else planner.step(.open, n);
-    }
-
-    /// Opens a run that cuts and moves what it holds as `clip` of `clip_of`
-    /// does.
-    fn copy(planner: *Planner, clip: u32) Allocator.Error!void {
-        return if (cutCellOf(clip)) |cell| planner.step(.cut, cell) else planner.step(.copy, clip);
-    }
-
     fn own(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         scratch.rank.items[n] = planner.next_rank;
@@ -2619,7 +2622,7 @@ const Planner = struct {
         if (plane != none) try planner.step(.plane_open, plane);
         try planner.own(n, alpha);
         const clips = scratch.clip_of.items[n] != none;
-        if (clips) try planner.open(n);
+        if (clips) try planner.step(.open, n);
         const stacked = scratch.stacked.items;
         const order = scratch.order.items;
         const first = if (n == 0) planner.root_members else stacked[scratch.member.items[n]].members;
@@ -2664,7 +2667,7 @@ const Planner = struct {
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.copy(scratch.pending.items[i]);
+            try planner.step(.copy, scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2677,7 +2680,7 @@ const Planner = struct {
         } else {
             try planner.own(stacked.node, alpha);
             const clips = scratch.clip_of.items[stacked.node] != none;
-            if (clips) try planner.open(stacked.node);
+            if (clips) try planner.step(.open, stacked.node);
             try planner.flow(stacked.node, alpha);
             if (clips) try planner.step(.close, 0);
         }
@@ -2706,7 +2709,7 @@ const Planner = struct {
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.copy(scratch.pending.items[i]);
+            try planner.step(.copy, scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2741,7 +2744,7 @@ const Planner = struct {
             }
             try planner.own(i, alpha);
             if (scratch.clip_of.items[i] != none) {
-                try planner.open(i);
+                try planner.step(.open, i);
                 try scratch.pending.append(scratch.gpa, ends[i]);
             }
             i += 1;
@@ -2766,7 +2769,7 @@ const Planner = struct {
             if (planner.isSkipped(c)) continue;
             try planner.own(c, alpha);
             const clips = scratch.clip_of.items[c] != none;
-            if (clips) try planner.open(c);
+            if (clips) try planner.step(.open, c);
             try planner.flowOrdered(c, alpha);
             if (clips) try planner.step(.close, 0);
         }
@@ -2814,7 +2817,7 @@ const Planner = struct {
     fn whole(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
         try planner.own(c, alpha);
         const clips = planner.scratch.clip_of.items[c] != none;
-        if (clips) try planner.open(c);
+        if (clips) try planner.step(.open, c);
         try planner.flowInLayers(c, alpha);
         if (clips) try planner.step(.close, 0);
     }
@@ -2964,6 +2967,14 @@ fn isParagraphBox(tape: *const Tape, n: u32) bool {
 fn cutCells(tape: *const Tape) []const u32 {
     const scratch = tape.layout_scratch orelse return &.{};
     return if (scratch.tables) |tables| tables.cut.items else &.{};
+}
+
+/// Whether `plan` may write a step of kind `cut` or `borders` for `tape`, by
+/// its last paint.
+pub fn hasTableSteps(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    const tables = scratch.tables orelse return false;
+    return tables.cut.items.len != 0 or tables.borders.items.len != 0;
 }
 
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS

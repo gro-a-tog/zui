@@ -1875,6 +1875,22 @@ fn paintFloated(
         made.* = .empty;
         tape.transforms = made;
     }
+    return paintOrdered(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape in the order of CSS 2.2 Appendix E whose clips round no
+/// edge. The walk that cuts by curves also takes the steps of a table, so
+/// that the plain one asks nothing about them.
+inline fn paintOrdered(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    if (position.hasTableSteps(tape)) return paintStacked(false, true, false, scene, gpa, system, frame, tape, index, segments);
     return paintStacked(false, false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
@@ -2134,7 +2150,7 @@ inline fn paintPositionedTape(
     const tabled = try prepareTables(tape, scene.scale);
     if (tape.columnScratch() != null) return paintBroken(scene, gpa, system, frame, tape, index, segments);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
-    if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(false, false, false, scene, gpa, system, frame, tape, index, segments);
+    if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintOrdered(scene, gpa, system, frame, tape, index, segments);
     if (position.isLayered(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
@@ -2472,7 +2488,7 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind.opensRun());
+        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top or (curves and step.kind == .cut));
         tops += @intFromBool(step.kind == .top);
     }
     const nodes = tape.nodes.slice();
@@ -2544,7 +2560,6 @@ fn paintStacked(
                 try out.stacking.sources.ensureUnusedCapacity(gpa, reserve.runs);
                 break :drawn drawn;
             } else try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
-            .cut, .borders => try paintTableStep(gpa, tape, out, &scratch.pending, step),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
                 const rect = if (curves) try openCurvedClip(scene, gpa, tape, out, clip) else openClip(scene, tape, out, clip);
@@ -2638,6 +2653,7 @@ fn paintStacked(
             },
             // Only a plane that is open closes, and it holds the step.
             .plane_close => unreachable,
+            .cut, .borders => if (curves) try paintTableStep(gpa, tape, out, &scratch.pending, step) else unreachable,
         };
         if (drawn) |rect| {
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
