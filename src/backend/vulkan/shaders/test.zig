@@ -542,7 +542,7 @@ const scenes = struct {
     };
 
     /// Steps of a blur across and down, wide and narrow, over the source
-    /// of four colors.
+    /// of four colors, and two that mirror it at its edges.
     pub const blurs: Scene = .{
         .name = "blurs",
         .frame = .{ .source = .rgba8 },
@@ -551,6 +551,8 @@ const scenes = struct {
             .{ .rect = .{ .x = 0, .y = 0, .w = 32, .h = 32 }, .a = effect_source, .b = .{ 128, 0, 0, 0 }, .kind = .blur_across },
             .{ .rect = .{ .x = 32, .y = 0, .w = 32, .h = 32 }, .a = effect_source, .b = .{ 128, 0, 0, 0 }, .kind = .blur_down },
             .{ .rect = .{ .x = 0, .y = 32, .w = 32, .h = 32 }, .a = effect_source, .b = .{ 32, 0, 0, 0 }, .kind = .blur_across },
+            .{ .rect = .{ .x = 32, .y = 32, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 512, 0, 0, 0 }, .flags = 1, .kind = .blur_across },
+            .{ .rect = .{ .x = 48, .y = 32, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 128, 0, 0, 0 }, .flags = 1, .kind = .blur_down },
         },
     };
 
@@ -619,24 +621,27 @@ const scenes = struct {
     };
 
     /// The first step of a drop shadow: the source's alpha, moved and
-    /// colored, at two offsets.
+    /// colored, at two offsets, and through a map that a perspective bends.
     pub const drops: Scene = .{
         .name = "drops",
-        .frame = .{ .source = .rgba8 },
+        .frame = .{ .source = .rgba8, .shapes = &.{ .{ 1, 0, 9.25, 0 }, .{ 0, 1, 4, 0 }, .{ 0.004, 0, 1, 0 } } },
         .uploads = &effect_uploads,
         .passes = &.{
             .{ .rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 }, .a = effect_source, .b = .{ 3, @bitCast(@as(i16, -2)), 0, 0 }, .color = .rgba(0x00000080), .kind = .drop },
             .{ .rect = .{ .x = 32, .y = 32, .w = 24, .h = 24 }, .a = effect_source, .b = .{ @bitCast(@as(i16, -4)), 5, 0, 0 }, .color = blue, .kind = .drop },
+            .{ .rect = .{ .x = 32, .y = 0, .w = 24, .h = 24 }, .a = effect_source, .b = .{ 0, 0, 0, 1 }, .color = blue, .kind = .drop },
         },
     };
 
-    /// A backdrop filter's picture, cut to a rounded border box.
+    /// A backdrop filter's picture, cut to a rounded border box, and one
+    /// that its element's opacity fades by half.
     pub const backdrop: Scene = .{
         .name = "backdrop",
-        .frame = .{ .source = .rgba8, .shapes = &.{ .{ 5, 0, 0, 0 }, .{ 4.5, 4, 40, 39.5 }, .{ 10, 4, 14, 0 } } },
+        .frame = .{ .source = .rgba8, .shapes = &.{ .{ 5, 0, 0, 0 }, .{ 4.5, 4, 40, 39.5 }, .{ 10, 4, 14, 0 }, .{ 5, 0, 0, 0 }, .{ 4, 46, 41, 16 }, .{ 0, 0, 0, 0 } } },
         .uploads = &effect_uploads,
         .passes = &.{
             .{ .rect = .{ .x = 4, .y = 4, .w = 41, .h = 40 }, .a = .{ 4, 4, 41, 40 }, .b = .{ 0, 0, 0, 0 }, .kind = .backdrop },
+            .{ .rect = .{ .x = 4, .y = 46, .w = 41, .h = 16 }, .a = .{ 4, 4, 41, 16 }, .b = .{ 0, 3, 32768, 0 }, .kind = .backdrop },
         },
     };
 };

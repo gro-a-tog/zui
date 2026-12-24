@@ -97,6 +97,13 @@ pub const Class = struct {
         result.box.flex = mergeParts(style.Flex, class.box.flex, over.box.flex, over.parts, .{ "grow", "shrink", "basis" }, .{ .flex_grow, .flex_shrink, .flex_basis });
         result.box.radius = mergeParts(geometry.Corners, class.box.radius, over.box.radius, over.parts, corners, .{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left });
         result.box.lengths = mergeLengths(class.box, over.box, over.parts);
+        // Radii that `over` gives in the box stand over those `class` gives
+        // in its images.
+        if (over.box.radius != null and over.box.images == null) {
+            if (class.box.images) |held| if (held) |images| if (images.isRadiiAlone()) {
+                result.box.images = @as(?*const style.Images, null);
+            };
+        }
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
             const property = @field(Inheritable, name);
             if (@field(over.text, name)) |value| {
@@ -170,7 +177,7 @@ pub const Class = struct {
         }
         if (over.inset != null) merged.inset = top.inset;
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
-        inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
+        inline for (.{ "min_width", "max_width", "min_height", "max_height", "transform_origin", "perspective_origin" }) |name| {
             if (@field(over, name) != null) @field(merged, name) = @field(top, name);
         }
         const sides = .{ "top", "right", "bottom", "left" };
@@ -297,6 +304,20 @@ const Corner = enum {
         switch (corner) {
             inline else => |tag| @field(radii, @tagName(tag)) = radius,
         }
+    }
+
+    /// Gives the corner of `entry` the radius `radius`, which its box holds
+    /// where it is one length and `Longhands.corner_radii` elsewhere.
+    fn setRadius(corner: Corner, entry: *Entry, radius: style.paint.Contour.Radius) void {
+        const is_length = radius.x.percent == 0 and std.meta.eql(radius.x, radius.y);
+        var radii = entry.class.box.radius orelse geometry.Corners{};
+        corner.set(&radii, if (is_length) radius.x.px else 0);
+        entry.class.box.radius = radii;
+        const longhands = &entry.longhands;
+        if (is_length and longhands.corner_radii == null) return;
+        var held: [4]?style.paint.Contour.Radius = longhands.corner_radii orelse @splat(null);
+        held[@backingInt(corner)] = if (is_length) null else radius;
+        longhands.corner_radii = held;
     }
 };
 
@@ -563,13 +584,26 @@ pub const Longhands = struct {
     mask_border_outset: ?ImageWidths = null,
     mask_border_repeat: ?ImageRepeats = null,
     mask_border_mode: ?style.paint.MaskMode = null,
-    /// css-images-3's `object-fit`, `object-position` and
-    /// `image-rendering`, which an element that draws a picture takes. No
+    /// css-images-3's `object-fit`, `object-position`, `image-rendering` and
+    /// `image-orientation`, which an element that draws a picture takes. No
     /// field of the box holds them, since `Ui.image` takes its picture's
     /// look apart from its box, so the cascade composes them.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
+    image_orientation: ?pictures.Store.Turn = null,
+    /// compositing-1's `isolation`: `isolate`, or `normal` for `auto`.
+    isolation: ?style.Blend = null,
+    /// css-borders-4's shape of each corner, and the radii of the corners
+    /// that `Box.radius` cannot say, null for each it says: the parts of
+    /// `style.paint.Contour`.
+    corner_top_left_shape: ?f32 = null,
+    corner_top_right_shape: ?f32 = null,
+    corner_bottom_right_shape: ?f32 = null,
+    corner_bottom_left_shape: ?f32 = null,
+    corner_radii: ?[4]?style.paint.Contour.Radius = null,
+    /// css-borders-4's `border-shape`, null within for `none`.
+    border_shape: ??*const style.paint.BorderShape = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
     /// properties of an underline that CSS inherits. No field of the box
     /// holds a decoration, which `Ui.decorateText` declares, so the
@@ -663,6 +697,9 @@ pub const Longhands = struct {
     /// No field of the box holds them, so the cascade composes them into
     /// the element's 3D record, where each moves on its own.
     translate: ??style.Translate = null,
+    /// A `transform` that takes shares of the element's box, which
+    /// `Box.transform` cannot hold.
+    sized_transform: ?*const style.SizedTransform = null,
     rotate: ??style.Rotate = null,
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
@@ -759,7 +796,7 @@ pub const Longhands = struct {
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
     pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
@@ -794,7 +831,7 @@ pub const Longhands = struct {
     pub const of_mask_border = [_]Name{ .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode };
 
     /// The longhands of a picture's look, which no class composes.
-    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering };
+    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering, .image_orientation };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -969,11 +1006,28 @@ pub fn borderImageOf(source: style.paint.Image, slice: ?Slice, width: ?ImageWidt
     };
 }
 
+/// The corners that `l` gives past `Box.radius`, or null where it gives
+/// none.
+pub fn contourOf(l: Longhands) ?style.paint.Contour {
+    const contour: style.paint.Contour = .{
+        .radii = l.corner_radii orelse @splat(null),
+        .shapes = .{
+            l.corner_top_left_shape orelse style.paint.Contour.round,
+            l.corner_top_right_shape orelse style.paint.Contour.round,
+            l.corner_bottom_right_shape orelse style.paint.Contour.round,
+            l.corner_bottom_left_shape orelse style.paint.Contour.round,
+        },
+        .border_shape = l.border_shape orelse null,
+    };
+    return if (std.meta.eql(contour, style.paint.Contour{})) null else contour;
+}
+
 /// `layers` less each layer of `none` that changes nothing, moved to its
 /// front: a layer of `none` draws nothing, and only the bottom one counts,
 /// since the background color takes its clip (css-backgrounds-3
 /// §background-color). That one stays unless it is the only layer left and
-/// clips to the border box, where the color goes with no layer.
+/// clips to the border box, where the color goes with no layer, which a
+/// `local` one does only in an element that scrolls nothing.
 fn withoutBlankLayers(layers: []style.Background) []style.Background {
     if (layers.len == 0) return layers;
     const bottom = layers[layers.len - 1];
@@ -983,7 +1037,7 @@ fn withoutBlankLayers(layers: []style.Background) []style.Background {
         layers[kept] = layer;
         kept += 1;
     }
-    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box) return layers[0..0];
+    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box and bottom.attachment != .local) return layers[0..0];
     layers[kept] = bottom;
     return layers[0 .. kept + 1];
 }
@@ -1004,6 +1058,7 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
         layer.attachment != .scroll or layer.blend != .normal) return null;
     const first = linear.stops[0];
     const last = linear.stops[1];
+    if (first.exact != null or last.exact != null) return null;
     if (first.at) |at| if (!std.meta.eql(at, style.Distance{})) return null;
     if (last.at) |at| if (!std.meta.eql(at, style.Distance.share(1))) return null;
     return .{ .angle = linear.angle, .from = first.color, .to = last.color };
@@ -1806,9 +1861,7 @@ const Builder = struct {
         }
         // The corner a corner's radius names goes to 0, and the rest stay.
         if (cornerOf(mapping.property)) |corner| {
-            var radii = box.radius orelse geometry.Corners{};
-            corner.set(&radii, 0);
-            box.radius = radii;
+            corner.setRadius(entry, .{});
             return;
         }
         // zui keeps no field for the initial `currentcolor` of a border,
@@ -1922,10 +1975,9 @@ const Builder = struct {
             }
         }
         // A percentage of these is of a size that only layout knows.
-        for ([_][]const u8{ "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
+        for ([_][]const u8{ "gap", "row-gap", "column-gap", "font-size" }) |name| {
             if (eql(u8, property, name)) values.percentages = true;
         }
-        if (std.mem.endsWith(u8, property, "-radius")) values.percentages = true;
     }
 
     /// Reads the value of `property` in a state's rule and sets what it maps
@@ -2065,8 +2117,8 @@ const Builder = struct {
         } else if (eql(u8, property, "border-width")) {
             box.border.widths = values.edges() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
-            const l = values.lengths() orelse return false;
-            box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
+            const radii = values.cornerRadii() orelse return false;
+            for (std.enums.values(Corner), radii) |corner, radius| corner.setRadius(entry, radius);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
             var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding };
             if (!values.paddingSides(&sides, property["padding-".len..])) return false;
@@ -2308,13 +2360,10 @@ const Builder = struct {
             return applyPair(entry, pair, values);
         }
         const corner = cornerOf(property) orelse return null;
-        // A second radius is the vertical one, which zui holds only where it
-        // is the horizontal one, as for `border-radius`.
-        const radius = values.length() orelse return false;
-        if (!values.isEnd() and (values.length() orelse return false) != radius) return false;
-        var radii = entry.class.box.radius orelse geometry.Corners{};
-        corner.set(&radii, radius);
-        entry.class.box.radius = radii;
+        // A second radius is the vertical one.
+        const across = values.padding() orelse return false;
+        const down = if (values.isEnd()) across else values.padding() orelse return false;
+        corner.setRadius(entry, .{ .x = across, .y = down });
         return true;
     }
 
@@ -2421,7 +2470,11 @@ const Builder = struct {
             const named = parts.border_style orelse (if (parts.width != null and parts.width.? == 0) style.BorderStyle.none else .solid);
             setLonghand(entry, .outline_width, parts.width orelse (style.Outline{}).width, at);
             setLonghand(entry, .outline_style, named, at);
-            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse (style.Outline{}).color), at);
+            entry.longhands.outline_color = null;
+            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse {
+                values.context = true;
+                return false;
+            }), at);
             return true;
         }
         if (eql(u8, property, "outline-width")) {
@@ -2442,12 +2495,16 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "mix-blend-mode")) {
-            box.blend = values.keyword(style.Blend, &.{
-                .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
-                .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
-                .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
-                .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
-            }) orelse return false;
+            // `plus-lighter` is no blend mode of a background layer.
+            const blend = values.keyword(style.Blend, &(blend_keywords ++ .{.{ "plus-lighter", .plus_lighter }})) orelse return false;
+            box.blend = isolated(blend, entry.longhands.isolation orelse .normal);
+            return values.isEnd();
+        }
+        if (eql(u8, property, "isolation")) {
+            const isolation = values.keyword(style.Blend, &.{ .{ "auto", .normal }, .{ "isolate", .isolate } }) orelse return false;
+            setLonghand(entry, .isolation, isolation, at);
+            const blend = box.blend orelse .normal;
+            box.blend = isolated(if (blend == .isolate) .normal else blend, isolation);
             return values.isEnd();
         }
         if (eql(u8, property, "filter") or eql(u8, property, "backdrop-filter")) {
@@ -3251,12 +3308,27 @@ const Builder = struct {
             },
             .@"overflow-x" => setLonghand(entry, .overflow_x, values.overflow() orelse return false, at),
             .@"overflow-y" => setLonghand(entry, .overflow_y, values.overflow() orelse return false, at),
-            .transform => box.transform = switch (values.transform() orelse return false) {
-                .none => @as(?space.Mat4, null),
-                .matrix => |matrix| matrix,
+            .transform => {
+                entry.longhands.sized_transform = null;
+                switch (values.transform() orelse return false) {
+                    .none => box.transform = @as(?space.Mat4, null),
+                    .matrix => |matrix| box.transform = matrix,
+                    .sized => |sized| {
+                        box.transform = null;
+                        setLonghand(entry, .sized_transform, sized, at);
+                    },
+                }
             },
-            .@"transform-origin" => box.transform_origin = values.origin(true) orelse return false,
-            .@"perspective-origin" => box.perspective_origin = values.origin(false) orelse return false,
+            .@"transform-origin" => {
+                const pivot = values.pivot() orelse return false;
+                box.transform_origin = pivot.shares();
+                entry.lengths.transform_origin = pivot.offset();
+            },
+            .@"perspective-origin" => {
+                const pivot: style.Pivot = .{ .at = values.position() orelse return false };
+                box.perspective_origin = pivot.shares();
+                entry.lengths.perspective_origin = pivot.offset();
+            },
             .@"transform-style" => box.transform_style = values.keyword(style.TransformStyle, &.{ .{ "flat", .flat }, .{ "preserve-3d", .preserve_3d } }) orelse return false,
             .@"backface-visibility" => box.backface_visibility = values.keyword(style.BackfaceVisibility, &.{ .{ "visible", .visible }, .{ "hidden", .hidden } }) orelse return false,
             .perspective => box.perspective = values.perspective() orelse return false,
@@ -3453,7 +3525,7 @@ const Builder = struct {
         }
         // css-backgrounds-3 §background-image: no image is one layer of
         // `none`, whose clip still clips the color.
-        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null) blank_images else null;
+        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null or l.background_attachment != null) blank_images else null;
         if (background_images) |images| {
             var layers: [16]style.Background = undefined;
             const made = layersOf(&layers, backgroundLists(images, l));
@@ -3508,8 +3580,12 @@ const Builder = struct {
         for (Longhands.of_picture) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
+        if (contourOf(l)) |contour| {
+            group.contour = contour;
+            is_set = true;
+        }
         if (!is_set) return;
-        const has_any = group.border != null or group.hasMask();
+        const has_any = group.border != null or group.hasMask() or group.contour != null;
         box.images = if (has_any) (b.keepOne(style.Images, group) orelse return) else @as(?*const style.Images, null);
     }
 
@@ -3600,6 +3676,21 @@ const Builder = struct {
                 setLonghand(entry, .image_rendering, values.maybeKeyword(style.paint.Rendering, &.{
                     .{ "auto", .auto }, .{ "smooth", .smooth }, .{ "high-quality", .smooth }, .{ "pixelated", .pixelated }, .{ "crisp-edges", .crisp_edges },
                 }) orelse return false, at);
+            } else if (eql(u8, property, "image-orientation")) {
+                setLonghand(entry, .image_orientation, values.maybeKeyword(pictures.Store.Turn, &.{ .{ "from-image", .from_image }, .{ "none", .none } }) orelse return false, at);
+            } else if (eql(u8, property, "border-shape")) {
+                setLonghand(entry, .border_shape, values.borderShape() orelse return false, at);
+            } else if (std.mem.startsWith(u8, property, "corner-")) {
+                const names = longhandsOf(property);
+                var shapes: [4]f32 = undefined;
+                var len: usize = 0;
+                while (len < names.len and !values.isEnd()) : (len += 1) shapes[len] = values.cornerShape() orelse return false;
+                if (len == 0) return false;
+                // One to four values, as `margin` takes them, or one or two.
+                for (names, 0..) |name, i| switch (name) {
+                    inline .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => |tag| setLonghand(entry, tag, shapes[if (i < len) i else if (i == 3 and len > 1) 1 else 0], at),
+                    else => unreachable,
+                };
             } else return null;
         }
         return values.isEnd();
@@ -3974,6 +4065,18 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "object-fit", &[_]Longhands.Name{.object_fit} },
     .{ "object-position", &[_]Longhands.Name{.object_position} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
+    .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
+    .{ "isolation", &[_]Longhands.Name{.isolation} },
+    .{ "corner-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
+    .{ "border-shape", &[_]Longhands.Name{.border_shape} },
+    .{ "corner-top-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape } },
+    .{ "corner-right-shape", &[_]Longhands.Name{ .corner_top_right_shape, .corner_bottom_right_shape } },
+    .{ "corner-bottom-shape", &[_]Longhands.Name{ .corner_bottom_left_shape, .corner_bottom_right_shape } },
+    .{ "corner-left-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_bottom_left_shape } },
+    .{ "corner-top-left-shape", &[_]Longhands.Name{.corner_top_left_shape} },
+    .{ "corner-top-right-shape", &[_]Longhands.Name{.corner_top_right_shape} },
+    .{ "corner-bottom-right-shape", &[_]Longhands.Name{.corner_bottom_right_shape} },
+    .{ "corner-bottom-left-shape", &[_]Longhands.Name{.corner_bottom_left_shape} },
     .{ "text-decoration", &[_]Longhands.Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness } },
     .{ "text-decoration-line", &[_]Longhands.Name{.text_decoration_line} },
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
@@ -4184,6 +4287,10 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         .{ .border_left_style, .border_right_style }
     else if (std.mem.eql(u8, property, "border-inline-color"))
         .{ .border_left_color, .border_right_color }
+    else if (std.mem.eql(u8, property, "corner-block-start-shape"))
+        .{ .corner_top_left_shape, .corner_top_right_shape }
+    else if (std.mem.eql(u8, property, "corner-block-end-shape"))
+        .{ .corner_bottom_left_shape, .corner_bottom_right_shape }
     else {
         if (std.mem.eql(u8, property, "padding-inline")) {
             if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
@@ -4194,12 +4301,14 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         return;
     };
     switch (names[0]) {
-        inline .margin_left, .inset_left, .border_left_style, .border_left_color => |left| {
+        inline .margin_left, .inset_left, .border_left_style, .border_left_color, .corner_top_left_shape, .corner_bottom_left_shape => |left| {
             const right: Longhands.Name = comptime switch (left) {
                 .margin_left => .margin_right,
                 .inset_left => .inset_right,
                 .border_left_style => .border_right_style,
                 .border_left_color => .border_right_color,
+                .corner_top_left_shape => .corner_top_right_shape,
+                .corner_bottom_left_shape => .corner_bottom_right_shape,
                 else => unreachable,
             };
             std.mem.swap(@FieldType(Longhands, @tagName(left)), &@field(l, @tagName(left)), &@field(l, @tagName(right)));
@@ -4271,12 +4380,20 @@ const mask_mode_keywords = [_]struct { []const u8, style.paint.MaskMode }{ .{ "m
 /// The keywords of `mask-composite`.
 const composite_keywords = [_]struct { []const u8, style.paint.Composite }{ .{ "add", .add }, .{ "subtract", .subtract }, .{ "intersect", .intersect }, .{ "exclude", .exclude } };
 
-/// The keywords of a separable blend mode of compositing-1.
+/// How an element of `mix-blend-mode: blend` and `isolation: isolation`
+/// mixes: a mode other than `normal` isolates by itself.
+pub fn isolated(blend: style.Blend, isolation: style.Blend) style.Blend {
+    return if (blend == .normal) isolation else blend;
+}
+
+/// The keywords of a blend mode of compositing-1.
 const blend_keywords = [_]struct { []const u8, style.Blend }{
     .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
     .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
     .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
     .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
+    .{ "hue", .hue },                 .{ "saturation", .saturation }, .{ "color", .color },
+    .{ "luminosity", .luminosity },
 };
 
 /// The keywords of `border-image-repeat`.
@@ -4462,7 +4579,7 @@ fn offsetsOf(sides: [4]style.Mixed(style.Length)) geometry.Edges {
 fn setsLengths(box: style.Partial(style.Box)) bool {
     return box.width != null or box.height != null or box.margin != null or box.inset != null or box.padding != null or
         box.min_width != null or box.max_width != null or box.min_height != null or box.max_height != null or
-        box.flex != null or box.aspect_ratio != null;
+        box.flex != null or box.aspect_ratio != null or box.transform_origin != null or box.perspective_origin != null;
 }
 
 /// The lengths group that a class's box holds, at zui's defaults where it
@@ -4524,6 +4641,7 @@ const GridShorthand = struct {
 const Transformed = union(enum) {
     none,
     matrix: space.Mat4,
+    sized: *const style.SizedTransform,
 };
 
 /// Up to four grid lines of a placement shorthand, split by `/`.
@@ -4535,25 +4653,6 @@ const Lines = struct {
 /// The most parts a track list, names in a line or rows of a template may
 /// hold. A longer one reads as a value zui does not map.
 const max_parts = 64;
-
-/// CSS's `rotate3d(x, y, z, angle)`, with the angle in radians, by the
-/// matrix of css-transforms-2 §Rotate3dDefined. An axis of no length turns
-/// nothing.
-fn rotation(axis: space.Vec3, angle: f32) space.Mat4 {
-    const length = axis.mag();
-    if (length == 0) return .identity;
-    const x = axis.x / length;
-    const y = axis.y / length;
-    const z = axis.z / length;
-    const sc = @sin(angle / 2) * @cos(angle / 2);
-    const sq = @sin(angle / 2) * @sin(angle / 2);
-    return .{
-        .r0 = .{ .x = 1 - 2 * (y * y + z * z) * sq, .y = 2 * (x * y * sq - z * sc), .z = 2 * (x * z * sq + y * sc), .w = 0 },
-        .r1 = .{ .x = 2 * (x * y * sq + z * sc), .y = 1 - 2 * (x * x + z * z) * sq, .z = 2 * (y * z * sq - x * sc), .w = 0 },
-        .r2 = .{ .x = 2 * (x * z * sq - y * sc), .y = 2 * (y * z * sq + x * sc), .z = 1 - 2 * (x * x + y * y) * sq, .w = 0 },
-        .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
-    };
-}
 
 /// CSS's `skew(ax, ay)`, with the angles in radians.
 fn skewing(ax: f32, ay: f32) space.Mat4 {
@@ -4871,6 +4970,48 @@ const Values = struct {
             3 => .{ found[0], found[1], found[2], found[1] },
             else => found,
         };
+    }
+
+    /// The radii of `border-radius` (css-backgrounds-3 §border-radius), in
+    /// the order of `Corner`: one to four across, and after a slash as many
+    /// down.
+    fn cornerRadii(v: *Values) ?[4]style.paint.Contour.Radius {
+        const across = v.cornerLengths() orelse return null;
+        const down = if (v.isDelim('/')) v.cornerLengths() orelse return null else across;
+        var radii: [4]style.paint.Contour.Radius = undefined;
+        for (&radii, across, down) |*radius, x, y| radius.* = .{ .x = x, .y = y };
+        return radii;
+    }
+
+    fn cornerLengths(v: *Values) ?[4]style.Distance {
+        var found: [4]style.Distance = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd() and !v.isAtDelim('/')) : (len += 1) found[len] = v.padding() orelse return null;
+        return switch (len) {
+            0 => null,
+            1 => @splat(found[0]),
+            2 => .{ found[0], found[1], found[0], found[1] },
+            3 => .{ found[0], found[1], found[2], found[1] },
+            else => found,
+        };
+    }
+
+    /// A `<corner-shape-value>` of css-borders-4 §corner-shape-value, as its
+    /// superellipse parameter.
+    fn cornerShape(v: *Values) ?f32 {
+        const Contour = style.paint.Contour;
+        if (v.maybeKeyword(f32, &.{
+            .{ "round", Contour.round }, .{ "squircle", Contour.squircle }, .{ "square", Contour.square },
+            .{ "bevel", Contour.bevel }, .{ "scoop", Contour.scoop },       .{ "notch", Contour.notch },
+        })) |shape| return shape;
+        const token = v.next() orelse return null;
+        if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "superellipse(")) return null;
+        const shape = v.maybeKeyword(f32, &.{ .{ "infinity", Contour.square }, .{ "-infinity", Contour.notch } }) orelse parsed: {
+            _ = v.next() orelse return null;
+            const numeric = v.numericOf(.number, null) orelse return null;
+            break :parsed @as(f32, @floatCast(numeric.value));
+        };
+        return if (v.isClose()) shape else null;
     }
 
     fn edges(v: *Values) ?geometry.Edges {
@@ -5340,12 +5481,19 @@ const Values = struct {
     /// color, waits for context.
     fn colorOf(v: *Values, token: Token) ?Color {
         _ = token;
+        v.index -= 1;
+        return (v.absoluteColor() orelse return null).toColor();
+    }
+
+    /// The next color as it is written, in its own space, as `color` reads one.
+    fn absoluteColor(v: *Values) ?colors.Absolute {
+        _ = v.next() orelse return null;
         var reader = v.readerAt(v.index - 1);
         const current: ?colors.Absolute = if (v.current) |c| .fromColor(c) else null;
         switch (colors.parse(&reader, .{ .current = current }) orelse return null) {
             .absolute => |parsed| {
                 v.index = @intCast(reader.index);
-                return parsed.toColor();
+                return parsed;
             },
             .current, .context => {
                 v.context = true;
@@ -5527,10 +5675,7 @@ const Values = struct {
     /// A length or a percentage, as `style.Distance` holds one: a
     /// percentage is a share of what the property measures against.
     fn lengthPercentage(v: *Values) ?style.Distance {
-        _ = v.next() orelse return null;
-        const numeric = v.numericOf(.length_percentage, null) orelse return null;
-        if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
-        return .pixels(@floatCast(numeric.value));
+        return v.mixedDistance();
     }
 
     /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
@@ -5808,7 +5953,7 @@ const Values = struct {
     }
 
     fn isImageFunction(name: []const u8) bool {
-        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(" }) |function| {
+        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(", "image-set(", "-webkit-image-set(", "image(", "light-dark(" }) |function| {
             if (tokenizer.eqlKeyword(name, function)) return true;
         }
         return false;
@@ -5838,8 +5983,10 @@ const Values = struct {
         return v.builder.keep(style.paint.Image, read[0..len]);
     }
 
-    /// One gradient function and its arguments, or a picture that `url()`
-    /// names.
+    /// One gradient function and its arguments, a picture that `url()` names,
+    /// an `image-set()`, or the color of an `image()`, which is a gradient of
+    /// one stop (css-images-4 §image-notation). The images of a `light-dark()`
+    /// wait for the element's color scheme (css-color-5 §light-dark).
     fn image(v: *Values) ?style.paint.Image {
         const token = v.next() orelse return null;
         if (token.tag == .url) return .{ .url = v.urlOf(token) orelse return null };
@@ -5850,6 +5997,16 @@ const Values = struct {
             const string = v.next() orelse return null;
             if (string.tag != .string or !v.isClose()) return null;
             return .{ .url = unquoted(v.textOf(string)) orelse return null };
+        }
+        if (tokenizer.eqlKeyword(name, "image-set(") or tokenizer.eqlKeyword(name, "-webkit-image-set(")) return v.imageSet();
+        if (tokenizer.eqlKeyword(name, "image(")) {
+            const fill = v.color() orelse return null;
+            if (!v.isClose()) return null;
+            return .{ .linear = .{ .stops = v.builder.keep(style.Stop, &.{.{ .color = fill }}) orelse return null } };
+        }
+        if (tokenizer.eqlKeyword(name, "light-dark(")) {
+            v.context = true;
+            return null;
         }
         const Kind = enum { linear, radial, conic };
         const functions = [_]struct { []const u8, Kind, bool }{
@@ -5937,6 +6094,51 @@ const Values = struct {
         }
     }
 
+    /// The options of `image-set()` up to its closing parenthesis, kept: each
+    /// an image or the string of a `url()`, with a resolution and a `type()`
+    /// after it in either order (css-images-4 §image-set-notation). An option
+    /// of a type zui does not decode is left out, and so is one whose
+    /// resolution an option before it has.
+    fn imageSet(v: *Values) ?style.paint.Image {
+        var read: [16]style.paint.SetOption = undefined;
+        var len: usize = 0;
+        while (true) {
+            const token = v.peek() orelse return null;
+            var option: style.paint.SetOption = .{ .image = if (token.tag == .string) named: {
+                v.index += 1;
+                break :named .{ .url = unquoted(v.textOf(token)) orelse return null };
+            } else v.image() orelse return null };
+            if (option.image == .set) return null;
+            var is_decoded = true;
+            var has_resolution = false;
+            var has_type = false;
+            while (!v.isAtDelimOrClose()) {
+                const part = v.next() orelse return null;
+                if (part.tag == .function and tokenizer.eqlKeyword(v.textOf(part), "type(")) {
+                    const string = v.next() orelse return null;
+                    if (has_type or string.tag != .string or !v.isClose()) return null;
+                    has_type = true;
+                    is_decoded = pictures.isDecoded(unquoted(v.textOf(string)) orelse return null);
+                } else {
+                    if (has_resolution) return null;
+                    has_resolution = true;
+                    option.resolution = @floatCast((v.numericOf(.resolution, null) orelse return null).value);
+                }
+            }
+            const is_repeated = for (read[0..len]) |earlier| {
+                if (earlier.resolution == option.resolution) break true;
+            } else false;
+            if (is_decoded and !is_repeated) {
+                if (len == read.len) return null;
+                read[len] = option;
+                len += 1;
+            }
+            if (v.isClose()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        return .{ .set = v.builder.keep(style.paint.SetOption, read[0..len]) orelse return null };
+    }
+
     /// The color stops of a gradient up to its closing parenthesis, kept:
     /// each a color and up to two places, as css-images-3
     /// §color-stop-syntax reads them, a place a length or a percentage of a
@@ -5958,23 +6160,49 @@ const Values = struct {
                 continue;
             }
             if (v.isModernColor()) is_modern.* = true;
-            const stop_color = v.color() orelse return null;
+            const read_color = v.absoluteColor() orelse return null;
+            const stop_color = read_color.toColor();
+            const exact = v.exactColor(read_color);
+            // sRGB's legacy syntax has no `none`.
+            if (read_color.missing[0] or read_color.missing[1] or read_color.missing[2] or read_color.missing[3]) is_modern.* = true;
             var count: usize = 0;
             while (count < 2 and !v.isAtDelimOrClose()) : (count += 1) {
                 if (len == read.len) return null;
-                read[len] = .{ .color = stop_color, .at = v.stopPlace(places) orelse return null };
+                read[len] = .{ .color = stop_color, .exact = exact, .at = v.stopPlace(places) orelse return null };
                 len += 1;
             }
             if (count == 0) {
                 if (len == read.len) return null;
-                read[len] = .{ .color = stop_color };
+                read[len] = .{ .color = stop_color, .exact = exact };
                 len += 1;
             }
             if (v.isClose()) break;
             if (!v.isDelim(',')) return null;
         }
-        if (len < 2 or read[len - 1].is_hint) return null;
+        if (read[len - 1].is_hint) return null;
         return v.builder.keep(style.Stop, read[0..len]);
+    }
+
+    /// `parsed` as a gradient mixes it, kept, or null when zui's color holds
+    /// it: one of sRGB's legacy syntax with no component missing.
+    fn exactColor(v: *Values, parsed: colors.Absolute) ?*const style.paint.ExactColor {
+        const is_missing = std.mem.findScalar(bool, &parsed.missing, true) != null;
+        switch (parsed.space) {
+            .hsl, .hwb => if (!is_missing) return null,
+            .srgb => {
+                const c = parsed.components;
+                if (!is_missing and @min(c[0], c[1], c[2]) >= 0 and @max(c[0], c[1], c[2]) <= 1) return null;
+            },
+            else => {},
+        }
+        return v.builder.keepOne(style.paint.ExactColor, .{
+            .space = switch (parsed.space) {
+                inline else => |tag| @field(style.paint.ColorSpace, @tagName(tag)),
+            },
+            .components = .{ @floatCast(parsed.components[0]), @floatCast(parsed.components[1]), @floatCast(parsed.components[2]) },
+            .alpha = @floatCast(parsed.alpha),
+            .missing = parsed.missing,
+        });
     }
 
     /// What a stop's place is: a length-percentage along a line, or an
@@ -6009,17 +6237,25 @@ const Values = struct {
                     v.index += 1;
                     return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
                 };
-                return .pixels(v.angle() orelse return null);
+                const token = v.next() orelse return null;
+                if (token.tag == .number and tokenizer.numberValue(v.textOf(token)) == 0) return .{};
+                // A math function may add a percentage, of a turn, to an angle.
+                const accepts: css_values.Accepts = .{ .dimension = .angle, .percentages = .dimension };
+                return .pixels(@floatCast((v.numericOf(accepts, 360) orelse return null).value));
             },
         }
     }
 
     /// Whether the next token is a color written in a syntax past the
     /// legacy ones of sRGB, which css-color-4 §12.1 names: hex, a name,
-    /// `rgb()`, `hsl()` and `hwb()`.
+    /// `rgb()`, `hsl()` and `hwb()`, none of them relative to another color.
     fn isModernColor(v: *Values) bool {
         const token = v.peek() orelse return false;
         if (token.tag != .function) return false;
+        v.index += 1;
+        const is_relative = v.isAtKeyword("from");
+        v.index -= 1;
+        if (is_relative) return true;
         for ([_][]const u8{ "lab(", "lch(", "oklab(", "oklch(", "color(", "color-mix(" }) |name| {
             if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
         }
@@ -6107,12 +6343,18 @@ const Values = struct {
         var len: usize = 0;
         while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart() orelse return null;
         if (len > 2) return edgePosition(parts[0..len]);
-        const first = parts[0];
-        const second: ?PositionPart = if (len > 1) parts[1] else null;
+        return placeOf(parts[0], if (len > 1) parts[1] else null);
+    }
+
+    /// The place that one or two parts give, or null when both are of one
+    /// axis or a distance stands on the axis of the other.
+    fn placeOf(first: PositionPart, second: ?PositionPart) ?style.paint.Position {
         var result: style.paint.Position = .center;
         if (second) |down| {
-            // A vertical keyword first turns the pair around.
+            // A vertical keyword first turns the pair around, and a
+            // distance keeps the axis of where it stands.
             const swapped = first.axis == .y or down.axis == .x;
+            if (swapped and (first.edge == .none or down.edge == .none)) return null;
             const x = if (swapped) down else first;
             const y = if (swapped) first else down;
             if (x.axis == .y or y.axis == .x) return null;
@@ -6207,7 +6449,12 @@ const Values = struct {
 
     fn layerLength(v: *Values) ?style.paint.LayerLength {
         if (v.isKeyword("auto")) return .auto;
-        return .{ .length = v.lengthPercentage() orelse return null };
+        const read = v.mixed(style.Length, .non_negative) orelse return null;
+        return switch (read.length) {
+            .fixed => |px| .{ .length = .pixels(px) },
+            .percent => |share| .{ .length = .{ .px = read.offset, .percent = share } },
+            else => null,
+        };
     }
 
     fn isAtKeyword(v: *Values, word: []const u8) bool {
@@ -6527,6 +6774,50 @@ const Values = struct {
     fn clipPath(v: *Values) ??*const style.ClipPath {
         if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
         _ = v.isKeyword("border-box");
+        const shape = v.basicShape() orelse return null;
+        _ = v.isKeyword("border-box");
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+    }
+
+    /// A value of `border-shape`, kept (css-borders-4 §border-shape-prop).
+    /// A shape that is no `circle()`, `ellipse()` or `inset()`, and two
+    /// shapes that are not ovals around one center, read as null.
+    fn borderShape(v: *Values) ??*const style.paint.BorderShape {
+        if (v.isKeyword("none")) return @as(?*const style.paint.BorderShape, null);
+        const first = v.basicShape() orelse return null;
+        const first_box = v.shapeBox();
+        if (first == .polygon) return null;
+        var shape: style.paint.BorderShape = .{ .outer = .{ .shape = first, .box = first_box orelse .half_border_box } };
+        if (!v.isEnd()) {
+            const second = v.basicShape() orelse return null;
+            const outer_center = centerOf(first) orelse return null;
+            const inner_center = centerOf(second) orelse return null;
+            if (!std.meta.eql(outer_center, inner_center)) return null;
+            shape.outer.box = first_box orelse .border_box;
+            shape.inner = .{ .shape = second, .box = v.shapeBox() orelse .padding_box };
+        }
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.paint.BorderShape, shape) orelse null;
+    }
+
+    fn centerOf(shape: style.ClipPath) ?style.paint.Position {
+        return switch (shape) {
+            .circle => |circle| circle.center,
+            .ellipse => |ellipse| ellipse.center,
+            .inset, .polygon => null,
+        };
+    }
+
+    fn shapeBox(v: *Values) ?style.paint.BorderShape.Box {
+        return v.maybeKeyword(style.paint.BorderShape.Box, &.{
+            .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box }, .{ "half-border-box", .half_border_box },
+        });
+    }
+
+    /// One basic shape of css-shapes-1, but a path and one of `evenodd`,
+    /// whose points `Builder` keeps.
+    fn basicShape(v: *Values) ?style.ClipPath {
         const token = v.next() orelse return null;
         if (token.tag != .function) return null;
         const name = v.textOf(token);
@@ -6566,7 +6857,7 @@ const Values = struct {
             if (v.isKeyword("nonzero")) {
                 if (!v.isDelim(',')) return null;
             }
-            var points: [64]style.ClipPath.Point = undefined;
+            var points: [256]style.ClipPath.Point = undefined;
             var len: usize = 0;
             while (true) {
                 if (len == points.len) return null;
@@ -6580,9 +6871,7 @@ const Values = struct {
             shape = .{ .polygon = v.builder.keep(style.ClipPath.Point, points[0..len]) orelse return null };
         } else return null;
         if (!v.isClose()) return null;
-        _ = v.isKeyword("border-box");
-        if (!v.isEnd()) return null;
-        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+        return shape;
     }
 
     /// A value of `offset-path` but `none`: `ray()`, `path()` or `circle()`
@@ -6730,6 +7019,8 @@ const Values = struct {
     fn shapeRadius(v: *Values) ?style.paint.ShapeRadius {
         if (v.isKeyword("closest-side")) return .closest_side;
         if (v.isKeyword("farthest-side")) return .farthest_side;
+        if (v.isKeyword("closest-corner")) return .closest_corner;
+        if (v.isKeyword("farthest-corner")) return .farthest_corner;
         if (!v.isAtDistance()) return null;
         return .{ .length = v.lengthPercentage() orelse return null };
     }
@@ -7686,79 +7977,16 @@ const Values = struct {
         return @max(distance, 1);
     }
 
-    /// A value of `transform-origin`, or of `perspective-origin` when not
-    /// `takes_z`: one or two of the keywords and percentages of a position,
-    /// and a length toward the viewer. A length across the box needs the
-    /// box's size, which only layout knows, and waits for context.
-    fn origin(v: *Values, takes_z: bool) ?style.Origin {
-        const Part = union(enum) { x: f32, y: f32, center, fraction: f32 };
-        var parts: [2]Part = undefined;
-        var len: usize = 0;
-        while (len < 2 and !v.isEnd()) {
-            const token = v.peek().?;
-            if (token.tag == .ident) {
-                parts[len] = if (v.isKeyword("left")) .{ .x = 0 } else if (v.isKeyword("right")) .{ .x = 1 } else if (v.isKeyword("top")) .{ .y = 0 } else if (v.isKeyword("bottom")) .{ .y = 1 } else if (v.isKeyword("center")) .center else return null;
-                len += 1;
-                continue;
-            }
-            if (token.tag == .number or token.tag == .percentage or token.tag == .dimension or token.tag == .function) {
-                const start = v.index;
-                v.index += 1;
-                const numeric = v.numericOf(.length_percentage, null) orelse return null;
-                if (numeric.unit != .percent) {
-                    // A length here may be the depth, after two parts.
-                    if (len < 2 and numeric.value != 0) {
-                        if (len == 0 or !takes_z) {
-                            v.context = true;
-                            return null;
-                        }
-                        v.index = start;
-                        break;
-                    }
-                    parts[len] = .{ .fraction = 0 };
-                } else parts[len] = .{ .fraction = @floatCast(numeric.value / 100) };
-                len += 1;
-                continue;
-            }
-            return null;
-        }
-        if (len == 0) return null;
-        var result: style.Origin = .{};
-        switch (len) {
-            1 => switch (parts[0]) {
-                .x, .fraction => |x| result.x = x,
-                .y => |y| result.y = y,
-                .center => {},
-            },
-            else => {
-                // Two keywords may come in either order, and a percentage
-                // takes its axis from where it stands.
-                const swap = parts[0] == .y or parts[1] == .x;
-                const first = if (swap) parts[1] else parts[0];
-                const second = if (swap) parts[0] else parts[1];
-                switch (first) {
-                    .x => |x| result.x = x,
-                    .fraction => |x| if (swap) return null else {
-                        result.x = x;
-                    },
-                    .center => {},
-                    .y => return null,
-                }
-                switch (second) {
-                    .y => |y| result.y = y,
-                    .fraction => |y| if (swap) return null else {
-                        result.y = y;
-                    },
-                    .center => {},
-                    .x => return null,
-                }
-            },
-        }
-        if (takes_z and !v.isEnd()) {
-            if (len < 2) return null;
-            result.z = v.signedLength() orelse return null;
-        }
-        return result;
+    /// A value of `transform-origin`: one or two parts of a position, and a
+    /// length toward the viewer after two (css-transforms-1
+    /// §transform-origin-property).
+    fn pivot(v: *Values) ?style.Pivot {
+        const first = v.positionPart() orelse return null;
+        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart() orelse return null else null;
+        return .{
+            .at = placeOf(first, second) orelse return null,
+            .z = if (second == null or v.isEnd()) 0 else v.signedLength() orelse return null,
+        };
     }
 
     /// A value of `translate` but `none`: a length or a percentage along x,
@@ -7780,7 +8008,8 @@ const Values = struct {
         var has_axis = false;
         var has_angle = false;
         while (!v.isEnd()) {
-            if (!has_angle) if (v.angle()) |degrees| {
+            // A number is part of the axis, 0 too, which `angle` reads.
+            if (!has_angle and v.peek().?.tag != .number) if (v.angle()) |degrees| {
                 result.angle = degrees;
                 has_angle = true;
                 continue;
@@ -7832,25 +8061,40 @@ const Values = struct {
 
     /// A value of `transform`: `none`, or a list of transform functions,
     /// composed into one matrix, the first applied last, as
-    /// css-transforms-2 §transform-rendering multiplies them from the left.
+    /// css-transforms-2 §transform-rendering multiplies them from the left,
+    /// or into a `style.SizedTransform` where one takes a percentage.
     fn transform(v: *Values) ?Transformed {
         if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
-        var matrix: space.Mat4 = .identity;
+        var first: space.Mat4 = .identity;
+        var steps: [16]style.SizedTransform.Step = undefined;
+        var len: usize = 0;
         var count: usize = 0;
         while (v.next()) |token| : (count += 1) {
             if (token.tag != .function) return null;
             const raw = v.textOf(token);
             const function = keywordEnum(TransformFunction, raw[0 .. raw.len - 1]) orelse return null;
-            matrix = matrix.times(v.transformFunction(function) orelse return null);
+            var share: geometry.Point = .{};
+            const made = v.transformFunction(function, &share) orelse return null;
+            if (share.x != 0 or share.y != 0) {
+                if (len == steps.len) return null;
+                steps[len] = .{ .x = share.x, .y = share.y, .next = .identity };
+                len += 1;
+            }
+            const into = if (len == 0) &first else &steps[len - 1].next;
+            into.* = into.times(made);
         }
-        return if (count == 0) null else .{ .matrix = matrix };
+        if (count == 0) return null;
+        if (len == 0) return .{ .matrix = first };
+        const kept = v.builder.keep(style.SizedTransform.Step, steps[0..len]) orelse return null;
+        return .{ .sized = v.builder.keepOne(style.SizedTransform, .{ .first = first, .steps = kept }) orelse return null };
     }
 
     const TransformFunction = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
 
     /// The matrix of one transform function whose name was just read, with
-    /// its arguments and its `)`.
-    fn transformFunction(v: *Values, function: TransformFunction) ?space.Mat4 {
+    /// its arguments and its `)`. The percentages of a translation, which
+    /// comes first in it, go into `share`.
+    fn transformFunction(v: *Values, function: TransformFunction, share: *geometry.Point) ?space.Mat4 {
         const radians = std.math.pi / 180.0;
         const Mat4 = space.Mat4;
         const result: Mat4 = switch (function) {
@@ -7874,16 +8118,16 @@ const Values = struct {
                 };
             },
             .translate => translate: {
-                const x = v.argument(0, .length_percentage) orelse return null;
-                const y = if (v.isAt(.comma)) v.argument(1, .length_percentage) orelse return null else 0;
+                const x = v.distanceArgument(0, &share.x) orelse return null;
+                const y = if (v.isAt(.comma)) v.distanceArgument(1, &share.y) orelse return null else 0;
                 break :translate .translation(.{ .x = x, .y = y, .z = 0 });
             },
-            .translatex => .translation(.{ .x = v.argument(0, .length_percentage) orelse return null, .y = 0, .z = 0 }),
-            .translatey => .translation(.{ .x = 0, .y = v.argument(0, .length_percentage) orelse return null, .z = 0 }),
+            .translatex => .translation(.{ .x = v.distanceArgument(0, &share.x) orelse return null, .y = 0, .z = 0 }),
+            .translatey => .translation(.{ .x = 0, .y = v.distanceArgument(0, &share.y) orelse return null, .z = 0 }),
             .translatez => .translation(.{ .x = 0, .y = 0, .z = v.argument(0, .length) orelse return null }),
             .translate3d => .translation(.{
-                .x = v.argument(0, .length_percentage) orelse return null,
-                .y = v.argument(1, .length_percentage) orelse return null,
+                .x = v.distanceArgument(0, &share.x) orelse return null,
+                .y = v.distanceArgument(1, &share.y) orelse return null,
                 .z = v.argument(2, .length) orelse return null,
             }),
             .scale => scale: {
@@ -7908,7 +8152,7 @@ const Values = struct {
                 const z = v.argument(2, .number) orelse return null;
                 if (!v.isDelim(',')) return null;
                 const a = (v.angle() orelse return null) * radians;
-                break :rotate rotation(.{ .x = x, .y = y, .z = z }, a);
+                break :rotate .rotation(.{ .x = x, .y = y, .z = z }, a);
             },
             .skew => skew: {
                 const ax = v.angle() orelse return null;
@@ -7927,26 +8171,27 @@ const Values = struct {
         return result;
     }
 
+    /// The length in the argument at `index` of a translation, after its
+    /// comma, with its percentage as a fraction in `share`.
+    fn distanceArgument(v: *Values, index: usize, share: *f32) ?f32 {
+        if (index > 0 and !v.isDelim(',')) return null;
+        const distance = v.mixedDistance() orelse return null;
+        share.* = distance.percent;
+        return distance.px;
+    }
+
     /// The argument at `index` of a transform function, after its comma,
     /// as a number, a scale whose percentage is a hundredth, or a length.
-    /// A percentage of a length is of the box's size, which only layout
-    /// knows, and waits for context.
-    fn argument(v: *Values, index: usize, kind: enum { number, number_percentage, length, length_percentage }) ?f32 {
+    fn argument(v: *Values, index: usize, kind: enum { number, number_percentage, length }) ?f32 {
         if (index > 0 and !v.isDelim(',')) return null;
         _ = v.next() orelse return null;
         const accepts: css_values.Accepts = switch (kind) {
             .number => .number,
             .number_percentage => .number_percentage,
             .length => .length,
-            .length_percentage => .length_percentage,
         };
         const numeric = v.numericOf(accepts, null) orelse return null;
-        if (numeric.unit == .percent) {
-            if (kind == .number_percentage) return @floatCast(numeric.value / 100);
-            v.context = true;
-            return null;
-        }
-        return @floatCast(numeric.value);
+        return @floatCast(if (numeric.unit == .percent) numeric.value / 100 else numeric.value);
     }
 
     /// A number or a percentage, or a math function of one, clamped to 0
@@ -8631,14 +8876,95 @@ test "a calculation of a length and a percentage is a size of both, and one that
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {
-    // A percentage of `border-radius` is of the box's size, and of
-    // `font-size` of the parent's font size, which the class does not
-    // know. `border-width` takes no percentage at all. Padding keeps its
-    // share in the box's lengths.
+    // A percentage of `font-size` is of the parent's font size, which the
+    // class does not know. `border-width` takes no percentage at all.
+    // Padding keeps its share in the box's lengths, and a radius in the
+    // box's contour.
     const app = comptime sheet(".p { padding: 5%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
-    try expectReasons(app, &.{ .context, .context, .value });
-    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
-    try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(app.class("p").box).padding);
+    try expectReasons(app, &.{ .context, .value });
+    const p = app.class("p").box;
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, p.width);
+    try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(p).padding);
+    try std.testing.expectEqual(style.paint.Contour.Radius{ .x = .share(0.5), .y = .share(0.5) }, p.images.?.?.contour.?.radii[0].?);
+}
+
+test "border-radius gives each corner a radius across and down, and a later one takes the corner back (css-backgrounds-3 §border-radius)" {
+    const Radius = style.paint.Contour.Radius;
+    const app = comptime sheet(
+        \\.slash { border-radius: 10px 20% / 5px 6px 7px }
+        \\.even { border-radius: 4px / 4px }
+        \\.corner { border-top-left-radius: 10px 20px; border-bottom-right-radius: calc(50% - 2px) }
+        \\.back { border-radius: 50%; border-top-left-radius: 3px }
+        \\.plain { border-radius: 2px }
+        \\.bad { border-radius: 1px /; border-radius: -1px; border-radius: 1px 2px 3px 4px 5px }
+    );
+    try expectReasons(app, &.{ .value, .value, .value });
+    try std.testing.expectEqual([4]?Radius{
+        .{ .x = .pixels(10), .y = .pixels(5) },
+        .{ .x = .share(0.2), .y = .pixels(6) },
+        .{ .x = .pixels(10), .y = .pixels(7) },
+        .{ .x = .share(0.2), .y = .pixels(6) },
+    }, app.class("slash").box.images.?.?.contour.?.radii);
+    try expectSome(geometry.Corners, .all(4), app.class("even").box.radius);
+    try std.testing.expectEqual(null, app.class("even").box.images);
+    const corner = app.class("corner").box.images.?.?.contour.?.radii;
+    try std.testing.expectEqual([4]?Radius{ .{ .x = .pixels(10), .y = .pixels(20) }, null, .{ .x = .{ .px = -2, .percent = 0.5 }, .y = .{ .px = -2, .percent = 0.5 } }, null }, corner);
+    const back = app.class("back").box;
+    try expectSome(geometry.Corners, .{ .top_left = 3 }, back.radius);
+    try std.testing.expectEqual(null, back.images.?.?.contour.?.radii[0]);
+    try std.testing.expect(back.images.?.?.contour.?.radii[1] != null);
+    // A class of plain radii over one of percentages takes every corner.
+    const both = app.class("slash").with(app.class("plain")).box;
+    try std.testing.expectEqual(@as(?*const style.Images, null), both.images.?);
+}
+
+test "corner-shape reads its keywords and superellipse(), for all corners, a side or one (css-borders-4 §corner-shaping)" {
+    const Contour = style.paint.Contour;
+    const app = comptime sheet(
+        \\.all { corner-shape: squircle bevel scoop }
+        \\.side { corner-bottom-shape: notch square }
+        \\.one { corner-top-right-shape: superellipse(0.5); corner-end-start-shape: superellipse(-infinity) }
+        \\.start { corner-block-start-shape: bevel scoop }
+        \\.bad { corner-shape: superellipse(); corner-shape: oval; corner-top-shape: bevel bevel bevel }
+    );
+    try expectReasons(app, &.{ .value, .value, .value });
+    const shapesOf = struct {
+        fn shapesOf(class: Class) [4]f32 {
+            return class.box.images.?.?.contour.?.shapes;
+        }
+    }.shapesOf;
+    try std.testing.expectEqual([4]f32{ Contour.squircle, Contour.bevel, Contour.scoop, Contour.bevel }, shapesOf(app.class("all")));
+    try std.testing.expectEqual([4]f32{ Contour.round, Contour.round, Contour.square, Contour.notch }, shapesOf(app.class("side")));
+    try std.testing.expectEqual([4]f32{ Contour.round, 0.5, Contour.round, Contour.notch }, shapesOf(app.class("one")));
+    try std.testing.expectEqual([4]f32{ Contour.bevel, Contour.scoop, Contour.round, Contour.round }, shapesOf(app.class("start")));
+    try std.testing.expectEqual([4]f32{ Contour.scoop, Contour.bevel, Contour.round, Contour.round }, shapesOf(comptime app.classIn("start", .right_to_left)));
+}
+
+test "border-shape reads one shape, or two ovals around one center (css-borders-4 §border-shape-prop)" {
+    const app = comptime sheet(
+        \\.stroke { border-shape: inset(4px round 10px) }
+        \\.ring { border-shape: circle(50%) circle(closest-side) }
+        \\.boxes { border-shape: ellipse(50% 40%) padding-box ellipse(40% 30%) content-box }
+        \\.none { border-shape: none }
+        \\.bad { border-shape: polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) inset(4px); border-shape: circle(at 0 0) circle(at 1px 0); border-shape: circle(50%) circle(40%) circle(30%) }
+    );
+    try expectReasons(app, &.{ .value, .value, .value, .value });
+    const shapeOf = struct {
+        fn shapeOf(class: Class) style.paint.BorderShape {
+            return class.box.images.?.?.contour.?.border_shape.?.*;
+        }
+    }.shapeOf;
+    const stroke = shapeOf(app.class("stroke"));
+    try std.testing.expectEqual(.half_border_box, stroke.outer.box);
+    try std.testing.expectEqual(10, stroke.outer.shape.inset.radius.top_left);
+    try std.testing.expectEqual(null, stroke.inner);
+    const ring = shapeOf(app.class("ring"));
+    try std.testing.expectEqual(.border_box, ring.outer.box);
+    try std.testing.expectEqual(.padding_box, ring.inner.?.box);
+    const boxes = shapeOf(app.class("boxes"));
+    try std.testing.expectEqual(.padding_box, boxes.outer.box);
+    try std.testing.expectEqual(.content_box, boxes.inner.?.box);
+    try std.testing.expectEqual(null, app.class("none").box.images);
 }
 
 test "padding and margins in percent and in sums keep both parts, on each side (CSS 2.2 §8.3 and §8.4)" {
@@ -9148,7 +9474,7 @@ test "transform composes its functions into the box's matrix" {
         \\.cube { transform: matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1) }
         \\.axis { transform: rotate3d(0, 0, 2, 0.25turn) skewX(45deg) scaleY(50%) }
         \\.none { transform: none }
-        \\.percent { transform: translateX(50%) }
+        \\.percent { transform: scale(2) translateX(50%) rotate(90deg) translate(10px, calc(5px - 100%)) }
         \\.bad { transform: rotate(10px) }
     );
     const Mat4 = space.Mat4;
@@ -9168,6 +9494,9 @@ test "transform composes its functions into the box's matrix" {
     try expectMatrix(axis, app.class("axis").box.transform.?.?);
     try std.testing.expectEqual(@as(?Mat4, null), app.class("none").box.transform.?);
     // A percentage of a translation is of the box's size.
+    const percent = app.classes[6].longhands.sized_transform.?;
+    const turned = Mat4.scaling(.{ .x = 2, .y = 2, .z = 1 }).times(.translation(.{ .x = 40, .y = 0, .z = 0 })).times(.rotationZ(90 * radians)).times(.translation(.{ .x = 10, .y = -25, .z = 0 }));
+    try expectMatrix(turned, percent.matrix(.{ .w = 80, .h = 30 }));
     try expectReasons(app, &.{ .context, .value });
 }
 
@@ -9176,7 +9505,9 @@ test "the origins, the perspective, the transform style and the back face" {
         \\.a { transform-origin: left top; perspective-origin: 25% 75%; perspective: 500px; transform-style: preserve-3d; backface-visibility: hidden }
         \\.b { transform-origin: bottom right 10px; perspective-origin: top; perspective: none }
         \\.c { transform-origin: 30% center 2px; perspective: 0 }
-        \\.d { transform-origin: 10px 20px }
+        \\.d { transform-origin: 10px 20px; perspective-origin: right 10px top 20% }
+        \\.e { transform-origin: calc(50% + 4px) bottom; transform-origin: top 5px }
+        \\.f { transform-origin: left }
     );
     const a = app.class("a").box;
     try expectSome(style.Origin, .{ .x = 0, .y = 0 }, a.transform_origin);
@@ -9191,8 +9522,20 @@ test "the origins, the perspective, the transform style and the back face" {
     try expectSome(style.Origin, .{ .x = 0.3, .y = 0.5, .z = 2 }, app.class("c").box.transform_origin);
     // A perspective is 1px at least.
     try expectSome(?f32, 1, app.class("c").box.perspective);
-    // An origin in pixels across the box needs the box's size.
-    try expectReasons(app, &.{.context});
+    // Lengths go beside the shares of the box, and a value that does not
+    // read, as a length on the axis of `top`, leaves the one before it.
+    const d = app.class("d").box;
+    try expectSome(style.Origin, .{ .x = 0, .y = 0 }, d.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = 10, .y = 20 }, lengthsOf(d).transform_origin);
+    try expectSome(style.Origin, .{ .x = 1, .y = 0.2 }, d.perspective_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = -10 }, lengthsOf(d).perspective_origin);
+    const e = app.class("e").box;
+    try expectSome(style.Origin, .{ .x = 0.5, .y = 1 }, e.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = 4 }, lengthsOf(e).transform_origin);
+    const merged = comptime lengthsOf(app.class("d").with(app.class("f")).box);
+    try std.testing.expectEqual(geometry.Point{}, merged.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = -10 }, merged.perspective_origin);
+    try expectReasons(app, &.{.value});
 }
 
 test "overflow maps onto clip and scroll" {
@@ -9346,6 +9689,53 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     }, compiled.class("shadow").box.filter.?);
 }
 
+test "image-set() keeps an option for each resolution, without those of a type zui does not decode (css-images-4 §image-set-notation)" {
+    const compiled = comptime sheet(
+        \\.a { background-image: image-set("a.png" 1x, url(b.png) type("image/png") calc(1x * 2), linear-gradient(red, blue) 192dpi) }
+        \\.b { background-image: image-set("a.svg" type("image/svg+xml")) }
+        \\.c { background: -webkit-image-set(url(c.png) 96dpi) no-repeat }
+        \\.d { background-image: image-set("a.png" -1x) }
+        \\.e { background-image: image-set("a.png" 1x 2x) }
+        \\.f { background-image: image-set(image-set("a.png")) }
+    );
+    const options = compiled.class("a").box.backgrounds.?[0].image.set;
+    try std.testing.expectEqual(2, options.len);
+    try std.testing.expectEqualStrings("a.png", options[0].image.url);
+    try std.testing.expectEqualStrings("b.png", options[1].image.url);
+    try std.testing.expectEqual(2, options[1].resolution);
+    try std.testing.expectEqual(0, compiled.class("b").box.backgrounds.?[0].image.set.len);
+    try std.testing.expectEqualStrings("c.png", compiled.class("c").box.backgrounds.?[0].image.set[0].image.url);
+    try expectReasons(compiled, &.{ .value, .value, .value });
+}
+
+test "a gradient of one stop and image() are one color, and a stop keeps a color that sRGB cannot hold" {
+    const compiled = comptime sheet(
+        \\.a { background-image: linear-gradient(to right, green 90%) } .b { background-image: image(rgb(0 128 0)) }
+        \\.c { background-image: linear-gradient(red, lch(60% 60 170), rgb(none 255 0)) }
+        \\.d { background-image: conic-gradient(red calc(90deg + 25%), blue) }
+        \\.e { background-image: linear-gradient(red, 20%) }
+    );
+    const green: Color = .rgb(0x008000);
+    try std.testing.expectEqualDeep(&[_]style.Stop{.{ .color = green, .at = .share(0.9) }}, compiled.class("a").box.backgrounds.?[0].image.linear.stops);
+    try std.testing.expectEqualDeep(&[_]style.Stop{.{ .color = green }}, compiled.class("b").box.backgrounds.?[0].image.linear.stops);
+    const mixed = compiled.class("c").box.backgrounds.?[0].image.linear;
+    try std.testing.expectEqual(style.paint.Interpolation.oklab, mixed.interpolation);
+    try std.testing.expectEqual(null, mixed.stops[0].exact);
+    try std.testing.expectEqual(style.paint.ExactColor{ .space = .lch, .components = .{ 60, 60, 170 } }, mixed.stops[1].exact.?.*);
+    try std.testing.expect(mixed.stops[2].exact.?.missing[0]);
+    const conic = compiled.class("d").box.backgrounds.?[0].image.conic;
+    try std.testing.expectEqual(style.Distance.pixels(180), conic.stops[0].at.?);
+    try expectReasons(compiled, &.{.value});
+}
+
+test "a relative color among a gradient's stops mixes them in Oklab" {
+    var parsed = try Sheet.parse(std.testing.allocator, ".a { background-image: linear-gradient(red, rgb(from lime r g b)) }", null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    try std.testing.expectEqual(style.paint.Interpolation.oklab, compiled.classes[0].class.box.backgrounds.?[0].image.linear.interpolation);
+}
+
 test "url() names a picture as a layer's image, quoted or not, and an escape in it waits for no copy" {
     const app = comptime sheet(
         \\.a { background-image: url(pictures/a.png), linear-gradient(red, blue) } .b { background: url( "b c.png" ) center / cover no-repeat #102030 }
@@ -9369,6 +9759,12 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
         \\.top { border-top-style: inset }
         \\.ring { outline: 3px dashed #00ff00; outline-offset: -2px }
         \\.mix { mix-blend-mode: color-dodge }
+        \\.add { mix-blend-mode: plus-lighter }
+        \\.gray { mix-blend-mode: luminosity }
+        \\.apart { isolation: isolate }
+        \\.both { isolation: isolate; mix-blend-mode: normal }
+        \\.mixed { mix-blend-mode: multiply; isolation: isolate }
+        \\.joined { isolation: isolate; isolation: auto }
         \\.soft { filter: blur(4px) brightness(150%) hue-rotate(0.25turn) grayscale() }
         \\.frost { backdrop-filter: blur(6px) saturate(2) }
         \\.plain { filter: none }
@@ -9381,6 +9777,12 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqual(style.BorderStyles{ .top = .inset }, compiled.class("top").box.border.styles.?);
     try std.testing.expectEqual(style.Outline{ .width = 3, .style = .dashed, .color = .rgb(0x00ff00), .offset = -2 }, compiled.class("ring").box.outline.?.?.*);
     try std.testing.expectEqual(style.Blend.color_dodge, compiled.class("mix").box.blend.?);
+    try std.testing.expectEqual(style.Blend.plus_lighter, compiled.class("add").box.blend.?);
+    try std.testing.expectEqual(style.Blend.luminosity, compiled.class("gray").box.blend.?);
+    try std.testing.expectEqual(style.Blend.isolate, compiled.class("apart").box.blend.?);
+    try std.testing.expectEqual(style.Blend.isolate, compiled.class("both").box.blend.?);
+    try std.testing.expectEqual(style.Blend.multiply, compiled.class("mixed").box.blend.?);
+    try std.testing.expectEqual(style.Blend.normal, compiled.class("joined").box.blend.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
     try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);
@@ -9445,7 +9847,7 @@ test "a var() that fails gives a class's property its initial value, or its inhe
 test "translate, rotate, scale and transform-box read into their longhands, each with none, and a value of none of them reads as nothing (css-transforms-2 §individual-transforms)" {
     const source =
         \\.t { translate: 10px 50% 2px; rotate: y 0.25turn; scale: 2 50%; transform-box: content-box }
-        \\.a { translate: -16px; rotate: 1 1 0 45deg; scale: 3 }
+        \\.a { translate: -16px; rotate: 0 1 0 45deg; scale: 3 }
         \\.b { rotate: 30deg z; translate: none; rotate: none; scale: none }
         \\.bad { translate: 1px 2px 3%; rotate: x y 10deg; scale: 1px; transform-box: padding-box }
     ;
@@ -9460,7 +9862,7 @@ test "translate, rotate, scale and transform-box read into their longhands, each
     try std.testing.expectEqual(style.TransformBox.content_box, t.transform_box.?);
     const a = compiled.classes[1].longhands;
     try std.testing.expectEqual(style.Translate{ .x = .pixels(-16) }, a.translate.?.?);
-    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 1, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
+    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
     try std.testing.expectEqual(style.Scale{ .x = 3, .y = 3 }, a.scale.?.?);
     const b = compiled.classes[2].longhands;
     try std.testing.expectEqual(@as(?style.Translate, null), b.translate.?);

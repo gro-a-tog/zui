@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A blended element mixes with what its stacking context holds, and with
+   nothing behind it: a level, a filter and `isolation` each make one, and
+   the first box makes none. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 20px; gap: 20px; width: 400px; height: 300px; background: linear-gradient(90deg, #fde68a 50%, #a7f3d0 50%) }
+.card { width: 100px; height: 80px; padding: 10px; background: #94a3b8; margin-bottom: 40px }
+.blob { width: 90px; height: 90px; margin-left: 20px; background: linear-gradient(#f97316 50%, #2563eb 50%); mix-blend-mode: difference; flex-shrink: 0 }
+.level { position: relative; z-index: 0 }
+.faded { filter: opacity(0.8) }
+.apart { isolation: isolate }
+.joined { isolation: auto }
+.open { background: none }
+</style>
+<div class="page">
+  <div class="card"><div class="blob"></div></div>
+  <div class="card level"><div class="blob"></div></div>
+  <div class="card faded"><div class="blob"></div></div>
+  <div class="card apart"><div class="blob"></div></div>
+  <div class="card joined"><div class="blob"></div></div>
+  <div class="card apart open"><div class="blob"></div></div>
+</div>

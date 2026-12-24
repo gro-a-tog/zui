@@ -34,6 +34,7 @@ const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const trace = @import("trace.zig");
 const Layer = @import("overlay/Layer.zig");
+const attached_layers = @import("scene/attached_layers.zig");
 const layers = @import("scene/layers.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const looks = @import("looks.zig");
@@ -2745,6 +2746,12 @@ noinline fn appendRareLayout(ui: *Ui, flexbox: Tape.RareLayout, lengths: ?*const
     // An event pass lays nothing out.
     if (ui.mode == .event) return;
     try ui.tape.appendRareLayout(ui.core.gpa, flexbox, lengths);
+    if (lengths) |own| if (own.columns.box_decoration_break == .clone) {
+        @branchHint(.unlikely);
+        var record = ui.lastInlineRecord();
+        record.decoration_break = .clone;
+        try ui.tape.appendInlineAlign(ui.core.gpa, record);
+    };
 }
 
 /// Keeps what an element declared of CSS grid. Out of line for the reason
@@ -2784,8 +2791,10 @@ noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
     // An event pass paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.decors.append(ui.core.gpa, decor);
-    if (decor.effect.backgrounds.len != 0 or decor.effect.images != null) {
-        try layers.waitForPictures(&ui.core.scene.images, ui.core.gpa, ui.core.io, ui.core.wake, decor.effect, ui.core.views.items(.key)[ui.current]);
+    if (decor.effect.backgrounds.len != 0 or decor.effect.images != null or decor.effect.blend != .normal) {
+        const has_contour = if (decor.effect.images) |group| group.contour != null else false;
+        if (has_contour or decor.effect.blend != .normal or attached_layers.isAttached(decor.effect.backgrounds)) try ui.tape.markStepped(ui.core.gpa);
+        try layers.waitForPictures(&ui.core.scene, ui.core.gpa, ui.core.io, ui.core.wake, decor.effect, ui.core.views.items(.key)[ui.current]);
     }
 }
 

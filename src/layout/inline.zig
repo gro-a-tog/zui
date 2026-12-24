@@ -4603,6 +4603,9 @@ pub const Found = struct {
     node: u32,
     /// The paragraph, as an index into `declared`.
     paragraph: u32,
+    /// Whether the element is a cell or a caption of a table, which the copy
+    /// holds as a box around a leaf for its lines.
+    is_table_part: bool = false,
 };
 
 fn orderFirsts(node: u32, firsts: Firsts) std.math.Order {
@@ -4953,20 +4956,18 @@ test "an inline box across two lines paints its outline around each fragment, an
         for (records) |record| {
             if (record.kind == .quad and record.contextIndex() == null) try quads.append(testing.allocator, record);
         }
+        // Each fragment shows its part of the box drawn whole, 58 wide, with
+        // every side.
         try testing.expectEqual(4, quads.items.len);
         for (quads.items, [_]Rect{
-            .{ .x = 32, .y = -3, .w = 29, .h = 22 },
+            .{ .x = 32, .y = -3, .w = 58, .h = 22 },
+            .{ .x = -29, .y = 13, .w = 58, .h = 22 },
             .{ .x = 30, .y = -5, .w = 33, .h = 26 },
-            .{ .x = 0, .y = 13, .w = 29, .h = 22 },
             .{ .x = -2, .y = 11, .w = 33, .h = 26 },
-        }) |quad, rect| try testing.expectEqual(rect, quad.rect);
-        // The sides that have a border: top, right, bottom and left.
-        for (quads.items, [_][4]bool{
-            .{ true, false, true, true },
-            @splat(true),
-            .{ true, true, true, false },
-            @splat(true),
-        }) |quad, sides| for (quad.b, sides) |width, has_border| try testing.expectEqual(has_border, width != 0);
+        }) |quad, rect| {
+            try testing.expectEqual(rect, quad.rect);
+            for (quad.b) |width| try testing.expect(width != 0);
+        }
     }
 }
 
