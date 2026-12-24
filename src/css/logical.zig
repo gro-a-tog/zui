@@ -19,6 +19,8 @@ const physical = std.StaticStringMap([]const u8).initComptime(.{
     .{ "min-block-size", "min-height" },
     .{ "max-inline-size", "max-width" },
     .{ "max-block-size", "max-height" },
+    .{ "contain-intrinsic-inline-size", "contain-intrinsic-width" },
+    .{ "contain-intrinsic-block-size", "contain-intrinsic-height" },
     .{ "border-block-start", "border-top" },
     .{ "border-block-end", "border-bottom" },
     .{ "border-inline-start", "border-left" },

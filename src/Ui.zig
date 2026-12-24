@@ -2520,8 +2520,9 @@ pub fn isDragging(ui: *Ui, node: Node) bool {
 /// Asks for the keyboard's focus to go to `node`, as HTML's `focus()` does,
 /// and scroll containers around it scroll it into view. A slot that is not
 /// focusable passes it to the first focusable element of its view. The focus
-/// moves once the event pass ends, and the last request wins. A body that
-/// runs to render asks nothing.
+/// moves once the event pass ends, or with the next frame for a node that
+/// took no focus before, and the last request wins. A body that runs to render
+/// asks nothing.
 pub fn focus(ui: *Ui, node: Node) void {
     if (ui.mode != .event or ui.err != null) return;
     ui.core.focus_request = .{ .focus = .{ .view = ui.key, .element = ui.keyOf(node) } };
