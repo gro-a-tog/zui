@@ -4798,13 +4798,12 @@ noinline fn paintBrokenDecorated(
     const count = fragments.count();
     var drawn: ?Rect = null;
     var seen: usize = 0;
-    for (fragments.all) |fragment| {
+    for (fragments.all, 0..) |fragment, f| {
         if (fragment.box != fragments.box) continue;
         const is_first = seen == 0;
         seen += 1;
-        const is_last = seen == count and !fragments.is_open;
+        const has_left, const has_right = fragments.lines.sidesOfFragment(f, fragments.direction, is_first, seen == count and !fragments.is_open);
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, fragments.at, scene.scale);
-        const has_left, const has_right = inline_layout.sidesOf(fragments.direction, is_first, is_last);
         const look = sliceOf(nodes.items(.paint)[n], has_left, has_right);
         var insets = nodes.items(.layout)[n].padding;
         if (!has_left) insets.left = 0;
@@ -4863,7 +4862,7 @@ noinline fn paintInlineBox(
     try kept.fragment_records.resize(paragraphs.gpa, kept.lines.fragments.items.len);
     var drawn: ?Rect = null;
     var seen: usize = 0;
-    for (kept.lines.fragments.items, kept.fragment_records.items) |fragment, *record| {
+    for (kept.lines.fragments.items, kept.fragment_records.items, 0..) |fragment, *record, f| {
         if (fragment.box != b) continue;
         const is_first = seen == 0;
         seen += 1;
@@ -4871,7 +4870,7 @@ noinline fn paintInlineBox(
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        const has_left, const has_right = inline_layout.sidesOf(boxes[b].direction, is_first, is_last);
+        const has_left, const has_right = kept.lines.sidesOfFragment(f, boxes[b].direction, is_first, is_last);
         segment.records.appendAssumeCapacity(fragmentQuad(look, rect, has_left, has_right));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }

@@ -190,14 +190,15 @@ details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 /* 15.3.3: center aligns its content */
 center { text-align: center; }
 
-/* The parts of an inline box that a block breaks (CSS 2.2 section 9.2.1.1) */
+/* The parts of an inline box that a block breaks (CSS 2.2 section 9.2.1.1),
+   each with both edges under box-decoration-break: clone */
 [zui-wpt-part=later] { text-indent: 0; }
-[zui-wpt-part=start], [zui-wpt-part=middle] {
+[zui-wpt-part=start]:not([zui-wpt-cloned]), [zui-wpt-part=middle]:not([zui-wpt-cloned]) {
   margin-inline-end: 0 !important;
   border-inline-end-width: 0 !important;
   padding-inline-end: 0 !important;
 }
-[zui-wpt-part=end], [zui-wpt-part=middle] {
+[zui-wpt-part=end]:not([zui-wpt-cloned]), [zui-wpt-part=middle]:not([zui-wpt-cloned]) {
   margin-inline-start: 0 !important;
   border-inline-start-width: 0 !important;
   padding-inline-start: 0 !important;

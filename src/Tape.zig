@@ -602,6 +602,8 @@ pub const InlineAlign = struct {
     white_space_trim: text.white_space_trim.Trim = .none,
     /// The `wrap-inside` of an inline box.
     wrap_inside: style.text_wrap.Inside = .auto,
+    /// The `box-decoration-break` of an inline box or of a block's lines.
+    decoration_break: style.columns.Decoration = .slice,
     /// The `line-clamp` of a block whose `RareLayout.Marks.is_clamped` is set.
     clamp: style.text_wrap.Clamp = .unset,
 };

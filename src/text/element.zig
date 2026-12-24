@@ -1621,6 +1621,8 @@ fn buildParagraph(
     }
     kept.lines.avoids.clearRetainingCapacity();
     if (paragraphs.has_avoids) try paragraphs.gatherAvoids(p);
+    kept.lines.clones.clearRetainingCapacity();
+    if (paragraphs.has_clones) try paragraphs.gatherClones(p);
 }
 
 /// Keeps in the content of paragraph `p` each tab of a run that a sheet
@@ -2361,9 +2363,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     // Content with a break after a solidus takes the rare path, whose
     // cutters rank it below the others, and so does a first line whose look
     // changes the metrics of its boxes, a box held by its right edge, a mark
-    // that hangs, and a box that avoids a break inside.
+    // that hangs, a box that avoids a break inside, and one whose edges every
+    // line repeats.
     kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
-    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0 or kept.lines.avoids.items.len != 0) kept.lines.is_rare = true;
+    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0 or kept.lines.avoids.items.len != 0 or kept.lines.clones.items.len != 0) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();
@@ -2642,8 +2645,10 @@ noinline fn appendMark(
     const mark = kept.marks.of(kind) orelse return true;
     // An ellipsis stands after the hyphen.
     const hang = if (line.mark.hasEllipsis()) kept.marks.ellipsis_hang else 0;
-    const beside = (if (kind == .hyphen and line.mark == .hyphen_ellipsis) kept.marks.widthOf(.ellipsis) else 0) - hang;
     const content_view = kept.shaped.content();
+    // The hyphen stands inside the boxes whose edges the line repeats.
+    const edges = if (kind == .hyphen and content_view.levels.len == 0) kept.lines.repeatedAfter(line) else 0;
+    const beside = (if (kind == .hyphen and line.mark == .hyphen_ellipsis) kept.marks.widthOf(.ellipsis) else 0) - hang + edges;
     const at = kept.corner.offset();
     const x = at.x + line.offset + if (content_view.isRightToLeft(line.first)) beside else line.stretchedWidth(content_view) - mark.width - beside;
     const pen: geometry.Point = .{ .x = x, .y = line.top + line.baseline + at.y };

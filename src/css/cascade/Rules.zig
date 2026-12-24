@@ -940,8 +940,8 @@ pub const Feature = enum {
     scrolling,
     /// A rule sets `text-overflow`, which no element hands down.
     text_overflow,
-    /// A rule sets `white-space-trim`, `wrap-inside` or `line-clamp`, which
-    /// layout reads from a `Tape.InlineAlign`.
+    /// A rule sets `white-space-trim`, `wrap-inside`, `box-decoration-break`
+    /// or `line-clamp`, which layout reads from a `Tape.InlineAlign`.
     inline_align,
     /// A rule sets `line-clamp`, which counts the lines of one formatting
     /// context.
@@ -972,7 +972,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
         } else false,
         .text_overflow => rules.sets.contains(.text_overflow),
-        .inline_align => rules.sets.contains(.white_space_trim) or rules.sets.contains(.wrap_inside) or rules.setsClamp(),
+        .inline_align => rules.sets.contains(.white_space_trim) or rules.sets.contains(.wrap_inside) or rules.sets.contains(.box_decoration_break) or rules.setsClamp(),
         .line_clamp => rules.setsClamp(),
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;

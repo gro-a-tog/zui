@@ -43,6 +43,9 @@ pub fn lookup(raw: []const u8) ?Name {
         // css-ui-4 §6.2 keeps `-webkit-user-select` as an alias of
         // `user-select`.
         if (tokenizer.eqlKeyword(raw, "-webkit-user-select")) return @fromBackingInt(@as(u16, comptime indexOf("user-select")));
+        // Every browser reads this one too, and the tests of css-break ask
+        // for it.
+        if (tokenizer.eqlKeyword(raw, "-webkit-box-decoration-break")) return @fromBackingInt(@as(u16, comptime indexOf("box-decoration-break")));
         return .vendor;
     }
     var buffer: [64]u8 = undefined;
@@ -704,6 +707,7 @@ test lookup {
     try std.testing.expectEqualStrings("padding", lookup("padding").?.text().?);
     try std.testing.expectEqualStrings("grid-template-areas", lookup("GRID-template-areas").?.text().?);
     try std.testing.expectEqualStrings("color", lookup("c\\6flor").?.text().?);
+    try std.testing.expectEqualStrings("box-decoration-break", lookup("-Webkit-box-decoration-break").?.text().?);
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
     try std.testing.expectEqual(null, lookup("colour"));

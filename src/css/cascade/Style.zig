@@ -1965,7 +1965,7 @@ pub const Records = struct {
     fn eqlInlineAlign(a: ?*const Tape.InlineAlign, b: ?*const Tape.InlineAlign) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi and x.white_space_trim == y.white_space_trim and x.wrap_inside == y.wrap_inside and x.clamp == y.clamp;
+        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi and x.white_space_trim == y.white_space_trim and x.wrap_inside == y.wrap_inside and x.decoration_break == y.decoration_break and x.clamp == y.clamp;
     }
 
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
@@ -2879,16 +2879,18 @@ noinline fn keepClipMargin(s: *const Style, bars: *const Scrollbars, records: *R
 
 /// Adds to `records`, the next ones of the element at `node`, what the
 /// `white-space-trim` of this style discards beside and inside it, its
-/// `wrap-inside` and the clamp of its lines.
+/// `wrap-inside`, its `box-decoration-break` and the clamp of its lines.
 pub noinline fn alignRecords(s: *const Style, records: *Records, arena: Allocator, node: u32) Allocator.Error!void {
     const group = s.rare(.text_wrap);
     const trim = group.white_space_trim orelse text.white_space_trim.Trim.none;
     const wrap_inside = group.wrap_inside orelse .auto;
+    const decoration_break = s.rare(.columns).box_decoration_break;
     const clamp = s.clampOf();
     var record: Tape.InlineAlign = if (records.inline_align) |found| found.* else .{ .node = node };
-    if (trim == record.white_space_trim and wrap_inside == record.wrap_inside and clamp == record.clamp) return;
+    if (trim == record.white_space_trim and wrap_inside == record.wrap_inside and decoration_break == record.decoration_break and clamp == record.clamp) return;
     record.white_space_trim = trim;
     record.wrap_inside = wrap_inside;
+    record.decoration_break = decoration_break;
     record.clamp = clamp;
     records.inline_align = try Records.copyOne(arena, record);
 }

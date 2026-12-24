@@ -796,6 +796,12 @@ pub const Lines = struct {
     /// The inline boxes inside which no line ends that has another place to
     /// end (css-text-4 §5.2).
     avoids: std.ArrayList(Avoid) = .empty,
+    /// Its inline boxes whose edges each line repeats, in the order of the
+    /// boxes.
+    clones: std.ArrayList(Clone) = .empty,
+    /// The fragments of those boxes that the string of `text-overflow` ends in
+    /// place of an edge, as indexes into `fragments`.
+    cut_clones: std.ArrayList(u32) = .empty,
     ellipsis_width: f32 = 0,
     overflow_width: f32 = 0,
     /// The room before the string of `text-overflow` beside each class of
@@ -883,6 +889,8 @@ pub const Lines = struct {
         lines.gaps.deinit(gpa);
         lines.hangs.deinit(gpa);
         lines.avoids.deinit(gpa);
+        lines.clones.deinit(gpa);
+        lines.cut_clones.deinit(gpa);
         lines.first_boxes.deinit(gpa);
         lines.float_sizes.deinit(gpa);
         lines.float_drops.deinit(gpa);
@@ -1035,7 +1043,7 @@ pub const Lines = struct {
         const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit, .start_hang = lines.start_hang };
         const hyphen: Hyphen = .of(lines, content);
         try cutWrapped(gpa, content.breaks, rooms, uses_emergency, hyphen, .{}, &lines.lines);
-        if (wrapping.style == .pretty) prettyLines(content.breaks, rooms.of(false, false), lines.lines.items);
+        if (wrapping.style == .pretty) prettyLines(content.breaks, rooms.of(false, false), hyphen, lines.lines.items);
         const intrinsic = if (wrapping.isClamped() and (limit <= 0 or std.math.isInf(limit))) lines.widestCut() else null;
         const is_clamped = lines.clamp();
         if (wrapping.style == .balance and !lines.is_unbalanced) try lines.balance(gpa, content, rooms, uses_emergency, hyphen, is_clamped);
@@ -1054,7 +1062,7 @@ pub const Lines = struct {
             is_after_break = !line.is_soft;
             const is_last = index == last;
             hyphen.mark(line, room);
-            if (!line.is_soft) holdEndSpaces(content, line, line.end, room);
+            if (!line.is_soft) holdEndSpaces(content, line, line.end, room, hyphen.clones);
             const end = line.end;
             try lines.endLine(gpa, content, line, room, is_last and (is_clamped or lines.goes_on));
             line.top = top;
@@ -1119,6 +1127,7 @@ pub const Lines = struct {
         if (spreads) line.stretch = 0;
         const first_fragment = lines.fragments.items.len;
         if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
+        if (lines.clones.items.len != 0) try lines.placeClones(gpa, content, line.*, first_fragment);
         if (spreads and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
     }
 
@@ -1304,12 +1313,12 @@ pub const Lines = struct {
     /// Ends `line` where `at` ends the content before it, and in `mark` after
     /// it.
     fn endAt(lines: *const Lines, content: Content, line: *Line, at: wrap.Break, asked: Marks.Kind) void {
-        const shows_hyphen = asked == .ellipsis and Hyphen.of(lines, content).after(at) != 0;
+        const shows_hyphen = asked == .ellipsis and Hyphen.of(lines, content).widthAt(at) != 0;
         const mark: Marks.Kind = if (shows_hyphen) .hyphen_ellipsis else asked;
         var shown = line.*;
         shown.end = at.glyph;
         line.end = if (mark == .overflow) at.glyph else contentEnd(content, shown);
-        line.width = @max(0, at.content_end - line.x) + lines.markWidth(mark);
+        line.width = @max(0, at.content_end - line.x) + lines.markWidth(mark) + if (mark == .overflow) 0 else Clone.after(lines.clones.items, at.glyph);
         line.mark = mark;
     }
 
@@ -1354,9 +1363,10 @@ pub const Lines = struct {
         const room = limit - lines.ellipsis_width;
         const hyphen: Hyphen = .of(lines, content);
         const has_hyphen = line.mark == .hyphen;
+        const edges = Clone.after(lines.clones.items, line.end);
         // A mark before the ellipsis is no longer at the line's end.
-        const width = line.width - if (has_hyphen) lines.hyphen_width else -lines.hungBy(content, line);
-        if (width + (if (has_hyphen) lines.hyphen_width else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
+        const width = line.width - edges - if (has_hyphen) lines.hyphen_width else -lines.hungBy(content, line);
+        if (width + edges + (if (has_hyphen) lines.hyphen_width else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
         for (content.breaks[from..]) |b| {
@@ -1366,7 +1376,7 @@ pub const Lines = struct {
         }
         if (kept) |found| return found;
         // A word cut at a cluster shows no hyphen.
-        var end = clusterEnd(content, line, room, false);
+        var end = clusterEnd(content, line, room - Clone.after(lines.clones.items, line.first + 1), false);
         end.mandatory = true;
         return end;
     }
@@ -1451,7 +1461,7 @@ pub const Lines = struct {
                 made = wraps.next(&cutter, band.width()).?;
             }
             const is_last = cutter.isDone();
-            if (!made.is_soft) holdEndSpaces(content, &made, made.end, band.width());
+            if (!made.is_soft) holdEndSpaces(content, &made, made.end, band.width(), wraps.hyphen.clones);
             const end = made.end;
             if (wraps.is_wrapped) try lines.endLine(gpa, content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
@@ -1543,7 +1553,7 @@ pub const Lines = struct {
             }
             const is_last = cutter.isDone();
             const end = made.end;
-            if (!made.is_soft) holdEndSpaces(content, &made, flowEnd(content, made), band.width());
+            if (!made.is_soft) holdEndSpaces(content, &made, flowEnd(content, made), band.width(), wraps.hyphen.clones);
             if (wraps.is_wrapped) try lines.endLine(gpa, content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
             const above = lines.lines.items[0 .. lines.lines.items.len - 1];
@@ -1932,7 +1942,7 @@ pub const Lines = struct {
         @memset(gaps, .{ 0, 0 });
         for (content.boxes[1..], 1..) |box, b| {
             if (!lines.is_present.items[b]) continue;
-            const part = lines.partOf(box, line, shown, is_last);
+            const part = lines.partOf(b, box, line, shown, is_last);
             if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
             if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
         }
@@ -1983,7 +1993,7 @@ pub const Lines = struct {
             if (!lines.is_present.items[b]) continue;
             next -= 1;
             const box = content.boxes[b];
-            const part = lines.partOf(box, line, shown, is_last);
+            const part = lines.partOf(b, box, line, shown, is_last);
             const left, const right = lines.extentWithin(part, line);
             if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
             if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
@@ -1996,6 +2006,63 @@ pub const Lines = struct {
             };
             lines.fragments.items[next] = .{ .box = @intCast(b), .rect = rect };
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
+        }
+    }
+
+    /// The room that the end edges take which `line` repeats at its end.
+    pub fn repeatedAfter(lines: *const Lines, line: Line) f32 {
+        return if (line.mark == .overflow) 0 else Clone.after(lines.clones.items, line.end);
+    }
+
+    /// Whether every line that box `b` reaches repeats its edges.
+    pub fn isCloned(lines: *const Lines, b: usize) bool {
+        for (lines.clones.items) |clone| {
+            if (clone.box == b) return true;
+        }
+        return false;
+    }
+
+    /// Whether fragment `f` of a box that reads in `direction` has its left
+    /// and its right edge: both where every line repeats them, or else as it is
+    /// the first or the last of its box.
+    pub fn sidesOfFragment(lines: *const Lines, f: usize, direction: bidi.Direction, is_first: bool, is_last: bool) [2]bool {
+        if (lines.clones.items.len == 0 or !lines.isCloned(lines.fragments.items[f].box)) return sidesOf(direction, is_first, is_last);
+        return sidesOf(direction, true, std.mem.findScalar(u32, lines.cut_clones.items, @intCast(f)) == null);
+    }
+
+    /// Notes which fragments of `line`, those from `first` on, the string of
+    /// `text-overflow` ends, and grows those whose boxes go on from the line
+    /// before or to the next one by the edges that the line repeats: their own
+    /// but for the margin, and those of the boxes inside them.
+    noinline fn placeClones(lines: *Lines, gpa: Allocator, content: Content, line: Line, first: usize) Allocator.Error!void {
+        if (first == 0) lines.cut_clones.clearRetainingCapacity();
+        if (line.mark == .overflow) for (lines.fragments.items[first..], first..) |fragment, f| {
+            if (content.boxes[fragment.box].end > line.end and lines.isCloned(fragment.box)) try lines.cut_clones.append(gpa, @intCast(f));
+        };
+        if (content.levels.len != 0) return;
+        // An ellipsis stands after the boxes that it ends.
+        const right_edge = line.offset + line.stretchedWidth(content) - if (line.mark.hasEllipsis()) lines.ellipsis_width else 0;
+        for (lines.fragments.items[first..]) |*fragment| {
+            const box = content.boxes[fragment.box];
+            var left = fragment.rect.x;
+            var right = left + fragment.rect.w;
+            if (box.first < line.first) {
+                left = line.offset;
+                for (lines.clones.items) |clone| {
+                    if (!clone.isOpen(line.first) or !isAround(content.boxes, clone.box, fragment.box)) continue;
+                    left += if (clone.box == fragment.box) box.margin_left else clone.start_edge;
+                }
+            }
+            if (box.end > line.end and line.mark != .overflow) {
+                right = right_edge;
+                for (lines.clones.items) |clone| {
+                    if (!clone.isOpen(line.end) or !isAround(content.boxes, clone.box, fragment.box)) continue;
+                    right -= if (clone.box == fragment.box) box.margin_right else clone.end_edge;
+                }
+            }
+            fragment.rect.x = left;
+            fragment.rect.w = @max(right - left, 0);
+            if (box.first >= line.first) lines.box_rects.items[fragment.box] = fragment.rect;
         }
     }
 
@@ -2017,12 +2084,14 @@ pub const Lines = struct {
         };
     };
 
-    /// The part of `box` on `line`, whose glyphs stand as `row_ranks` has them,
-    /// but for those from `shown` on, which take no room.
-    fn partOf(lines: *const Lines, box: Box, line: Line, shown: u32, is_last: bool) Part {
+    /// The part of `box`, the paragraph's box `b`, on `line`, whose glyphs
+    /// stand as `row_ranks` has them, but for those from `shown` on, which take
+    /// no room.
+    fn partOf(lines: *const Lines, b: usize, box: Box, line: Line, shown: u32, is_last: bool) Part {
         const starts = box.first >= line.first and (box.first < line.end or (box.first == line.end and (is_last or box.first == box.end)));
         const ends = box.end <= line.end and (box.end > line.first or box.first == box.end);
-        const has_left, const has_right = sidesOf(box.direction, starts, ends);
+        const is_cloned = lines.isCloned(b);
+        const has_left, const has_right = sidesOf(box.direction, starts or is_cloned, ends or (is_cloned and line.mark != .overflow));
         var part: Part = .{
             .left = null,
             .right = null,
@@ -2206,10 +2275,10 @@ fn cover(into: *geometry.Rect, rect: geometry.Rect) void {
 /// only as far as it does not fit, so what fits counts in the line's
 /// width, in its alignment and in a max-content size (css-text-4 §4.3.2,
 /// phase II).
-fn holdEndSpaces(content: Content, line: *Line, end: u32, room: f32) void {
+fn holdEndSpaces(content: Content, line: *Line, end: u32, room: f32, clones: []const Clone) void {
     if (end == line.first or !content.units[content.owners[end - 1]].holds_spaces) return;
     const last = content.glyphs[end - 1];
-    line.width = @max(line.width, @min(last.x + last.advance - line.x, room));
+    line.width = @max(line.width, @min(last.x + last.advance - line.x + Clone.after(clones, line.end), room));
 }
 
 /// How far the white space at the end of `line` hangs past its width.
@@ -2397,7 +2466,7 @@ const Wraps = struct {
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
         return .{
-            .is_wrapped = !wrapping.isNone() or lines.has_after_solidus or lines.hangs.items.len != 0 or lines.avoids.items.len != 0,
+            .is_wrapped = !wrapping.isNone() or lines.has_after_solidus or lines.hangs.items.len != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0,
             .uses_emergency = usesEmergency(wrapping, limit),
             .moves = wrapping.mode != .nowrap and (wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks)),
             .most = lines.mostLines(),
@@ -2453,18 +2522,32 @@ const Hyphen = struct {
     /// The marks that hang at a break in its place.
     hangs: []const hanging.Hang = &.{},
     avoids: []const Avoid = &.{},
+    clones: []const Clone = &.{},
 
     fn of(lines: *const Lines, content: Content) Hyphen {
         const hangs = lines.hangs.items;
-        if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{ .glyphs = content.glyphs, .hangs = hangs, .avoids = lines.avoids.items };
-        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs, .avoids = lines.avoids.items };
+        if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{ .glyphs = content.glyphs, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
+        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
+    }
+
+    /// The room that a line ending at `b` takes past its content: for its
+    /// hyphen, and for the edges that it repeats.
+    fn after(hyphen: Hyphen, b: wrap.Break) f32 {
+        const width = hyphen.widthAt(b);
+        return if (hyphen.clones.len == 0) width else width + Clone.after(hyphen.clones, b.glyph);
+    }
+
+    /// The pen that a line starting after `b` starts at, which leaves room for
+    /// the edges that it repeats.
+    fn startAfter(hyphen: Hyphen, b: wrap.Break) f32 {
+        return if (hyphen.clones.len == 0) b.x else b.x - Clone.before(hyphen.clones, b.glyph);
     }
 
     /// The room the hyphen takes at the end of a line that `b` ends: its
     /// width where `b` follows a soft hyphen or is a break by the
     /// patterns, and forces no break, or 0. A mark that hangs there gives
     /// its room back.
-    fn after(hyphen: Hyphen, b: wrap.Break) f32 {
+    fn widthAt(hyphen: Hyphen, b: wrap.Break) f32 {
         if (hyphen.hangs.len != 0) if (hanging.Hang.find(hyphen.hangs, b.glyph)) |hang| return -hang.width;
         if (hyphen.width == 0 or b.mandatory or b.glyph >= hyphen.glyphs.len) return 0;
         if (b.kind == .hyphen) return hyphen.width;
@@ -2506,17 +2589,51 @@ const Hyphen = struct {
     }
 
     /// Ends `line`, cut to `room`, in the hyphen where a soft hyphen or a
-    /// break by the patterns ends it, or hangs the mark at its end.
+    /// break by the patterns ends it, or hangs the mark at its end, and gives it
+    /// the end edges that it repeats.
     fn mark(hyphen: Hyphen, line: *Line, room: f32) void {
+        if (hyphen.clones.len != 0) line.width += Clone.after(hyphen.clones, line.end);
         if (hyphen.hangs.len != 0) if (hanging.Hang.find(hyphen.hangs, line.end)) |hang| {
             if (hang.is_forced or line.width > room + wrap.tolerance) line.width = @max(0, line.width - hang.width);
             return;
         };
         if (!line.is_soft or hyphen.width == 0) return;
-        const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false, .kind = if (hyphen.isPattern(line.end)) .hyphen else .soft });
+        const width = hyphen.widthAt(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false, .kind = if (hyphen.isPattern(line.end)) .hyphen else .soft });
         if (width == 0) return;
         line.mark = .hyphen;
         line.width += width;
+    }
+};
+
+/// An inline box whose start edge and end edge every line it reaches repeats,
+/// as `box-decoration-break: clone` asks (css-break-3 §5.4).
+pub const Clone = struct {
+    /// The box, as an index into the paragraph's boxes.
+    box: u32,
+    /// Its glyphs: the first, and one past the last.
+    first: u32,
+    end: u32,
+    /// The room each edge takes, margin, border and padding.
+    start_edge: f32,
+    end_edge: f32,
+
+    /// Whether a break before `glyph` is inside the box.
+    fn isOpen(clone: Clone, glyph: u32) bool {
+        return clone.first < glyph and glyph < clone.end;
+    }
+
+    /// The room that the start edges take on a line that starts at `glyph`.
+    fn before(clones: []const Clone, glyph: u32) f32 {
+        var room: f32 = 0;
+        for (clones) |clone| room += if (clone.isOpen(glyph)) clone.start_edge else 0;
+        return room;
+    }
+
+    /// The room that the end edges take on a line that ends before `glyph`.
+    fn after(clones: []const Clone, glyph: u32) f32 {
+        var room: f32 = 0;
+        for (clones) |clone| room += if (clone.isOpen(glyph)) clone.end_edge else 0;
+        return room;
     }
 };
 
@@ -2570,7 +2687,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
                 const found = breaks[at];
                 out.appendAssumeCapacity(started(first, found.glyph, x, @max(0, found.content_end - x), true));
                 first = found.glyph;
-                x = found.x;
+                x = hyphen.startAfter(found);
                 room = rooms.of(false, false);
                 candidate = null;
                 after_solidus = null;
@@ -2582,7 +2699,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
         if (b.mandatory) {
             out.appendAssumeCapacity(started(first, b.glyph, x, @max(0, b.content_end - x), false));
             first = b.glyph;
-            x = b.x;
+            x = hyphen.startAfter(b);
             room = rooms.of(false, true);
             candidate = null;
             after_solidus = null;
@@ -2600,7 +2717,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
 /// `cut_lines` with a last line that a soft break started and that holds
 /// one word given the last word of the line before it too, where the two
 /// fit `limit`, as `text-wrap-style: pretty` asks.
-fn prettyLines(breaks: []const wrap.Break, limit: f32, cut_lines: []Line) void {
+fn prettyLines(breaks: []const wrap.Break, limit: f32, hyphen: Hyphen, cut_lines: []Line) void {
     if (cut_lines.len < 2) return;
     const last = &cut_lines[cut_lines.len - 1];
     const before = &cut_lines[cut_lines.len - 2];
@@ -2622,12 +2739,13 @@ fn prettyLines(breaks: []const wrap.Break, limit: f32, cut_lines: []Line) void {
         const b = breaks[at];
         if (b.glyph <= before.first or b.mandatory) return;
         if (b.kind == .emergency or b.kind == .after_solidus) continue;
-        if (breaks[at_end].content_end - b.x > limit + wrap.tolerance) return;
+        const x = hyphen.startAfter(b);
+        if (breaks[at_end].content_end + hyphen.after(breaks[at_end]) - x > limit + wrap.tolerance) return;
         before.end = b.glyph;
         before.width = @max(0, b.content_end - before.x);
         last.first = b.glyph;
-        last.x = b.x;
-        last.width = @max(0, breaks[at_end].content_end - b.x);
+        last.x = x;
+        last.width = @max(0, breaks[at_end].content_end - x);
         return;
     }
 }
@@ -2739,7 +2857,7 @@ const Cutter = struct {
                     const end = cutter.breaks[at];
                     const line = started(cutter.first, end.glyph, cutter.x, @max(0, end.content_end - cutter.x), true);
                     cutter.first = end.glyph;
-                    cutter.x = end.x;
+                    cutter.x = hyphen.startAfter(end);
                     cutter.candidate = null;
                     cutter.after_solidus = null;
                     cutter.emergency = null;
@@ -2751,7 +2869,7 @@ const Cutter = struct {
             if (b.mandatory) {
                 const line = started(cutter.first, b.glyph, cutter.x, @max(0, b.content_end - cutter.x), false);
                 cutter.first = b.glyph;
-                cutter.x = b.x;
+                cutter.x = hyphen.startAfter(b);
                 cutter.candidate = null;
                 cutter.after_solidus = null;
                 cutter.emergency = null;
@@ -3701,6 +3819,8 @@ pub const Scratch = struct {
     cuts: std.ArrayList(text.white_space_trim.Cut) = .empty,
     /// Whether one of `alignments` ever had a `wrap-inside` of `avoid`.
     has_avoids: bool = false,
+    /// Whether one repeats its edges on every line.
+    has_clones: bool = false,
     /// Whether a paragraph ever cut its lines at another width than layout
     /// asked it for, as `Kept.flow_width` has it.
     has_flow_widths: bool = false,
@@ -4054,6 +4174,7 @@ pub const Scratch = struct {
     pub fn noteAlignment(scratch: *Scratch, record: Tape.InlineAlign) void {
         if (record.white_space_trim != text.white_space_trim.Trim.none) scratch.is_trimming = true;
         if (record.wrap_inside == .avoid) scratch.has_avoids = true;
+        if (record.decoration_break == .clone) scratch.has_clones = true;
     }
 
     /// Keeps in the lines of paragraph `p` the glyphs of each of its inline
@@ -4067,6 +4188,40 @@ pub const Scratch = struct {
         }
     }
 
+    /// Keeps in the lines of paragraph `p` its inline boxes whose edges every
+    /// line repeats, in the order of its boxes, and drops the marks that would
+    /// hang inside one. Out of line, as few do.
+    pub noinline fn gatherClones(scratch: *Scratch, p: u32) Allocator.Error!void {
+        const kept = &scratch.kept.items[p];
+        const node = scratch.declared.items[p].node;
+        for (kept.shaped.boxes.items[1..], 1..) |box, b| {
+            if (!scratch.isCloned(node + box.element)) continue;
+            try kept.lines.clones.append(scratch.gpa, .{
+                .box = @intCast(b),
+                .first = box.first,
+                .end = box.end,
+                .start_edge = if (box.direction == .right_to_left) box.margin_right + box.padding.right else box.margin_left + box.padding.left,
+                .end_edge = if (box.direction == .right_to_left) box.margin_left + box.padding.left else box.margin_right + box.padding.right,
+            });
+        }
+        // A mark hangs past no edge (css-text-3 §8.2).
+        const hangs = &kept.lines.hangs;
+        var count: usize = 0;
+        for (hangs.items) |hang| {
+            if (Clone.after(kept.lines.clones.items, hang.end) != 0) continue;
+            hangs.items[count] = hang;
+            count += 1;
+        }
+        hangs.shrinkRetainingCapacity(count);
+    }
+
+    /// Whether every line that element `node` reaches repeats its edges, as
+    /// `box-decoration-break: clone` asks.
+    pub fn isCloned(scratch: *const Scratch, node: u32) bool {
+        const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return false;
+        return scratch.alignments.items[found].decoration_break == .clone;
+    }
+
     /// The `white-space-trim` of element `node`.
     pub fn trimOf(scratch: *const Scratch, node: u32) text.white_space_trim.Trim {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .none;
@@ -4074,12 +4229,13 @@ pub const Scratch = struct {
     }
 
     /// What element `node` declared of its place on its line, its vertical
-    /// alignment, its embedding, its trim and its `wrap-inside`, as one number
-    /// for a paragraph's inputs, 0 when it declared none.
+    /// alignment, its embedding, its trim, its `wrap-inside` and its
+    /// `box-decoration-break`, as one number for a paragraph's inputs, 0 when it
+    /// declared none.
     pub fn placeOf(scratch: *const Scratch, node: u32) u32 {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return 0;
         const record = scratch.alignments.items[found];
-        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 24) | (@as(u32, @backingInt(record.wrap_inside)) << 31);
+        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16) | (@as(u32, @backingInt(record.decoration_break)) << 23) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 24) | (@as(u32, @backingInt(record.wrap_inside)) << 31);
     }
 
     /// The paragraph whose lines hold element `n` of `tape`, which is inside
@@ -4157,6 +4313,7 @@ pub const Scratch = struct {
                 .at = kept.corner.offset(),
                 .records = records,
                 .is_open = kept.isOpen(box),
+                .lines = &kept.lines,
             };
         }
         return null;
@@ -4411,6 +4568,8 @@ pub const Fragments = struct {
     /// Whether the box goes on past the last line, where a clamp cut it or a
     /// mark took its end, so that no fragment has its end edge.
     is_open: bool = false,
+    /// The lines of the paragraph.
+    lines: *const Lines,
 
     /// The record of the box's first fragment when the last paint drew the
     /// paragraph line by line, or null.
