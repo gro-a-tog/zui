@@ -485,7 +485,8 @@ pub fn sidesOf(direction: bidi.Direction, starts: bool, ends: bool) [2]bool {
 /// to its face's ascent and descent with half its line gap above and below,
 /// as to the layout bounds of an inline box of its own, since CSS 2.2
 /// §10.8 builds a line box from every font in it, as WebKitGTK does. A
-/// forced break of an inline box, which no glyph stands for, is one too.
+/// forced break of an inline box, which no glyph stands for, is one too, and
+/// so is the one that ends the line of an inline box with no glyph.
 pub const Fallback = struct {
     /// Its glyphs: the first, and one past the last. Both are the glyph
     /// after a forced break.

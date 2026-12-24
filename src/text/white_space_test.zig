@@ -976,6 +976,27 @@ test "an inline box that holds a forced break alone stands on the line the break
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 13, .h = 16 }, keptOf(&before).lines.box_rects.items[1]);
 }
 
+test "an empty inline box before a forced break stands on the line the break ends, with the boxes around it" {
+    const Case = struct { []const Item, []const struct { u32, f32 } };
+    inline for ([_]Case{
+        .{ &.{ .{ .open = "i" }, .{ .text = "a" }, .{ .open = "j" }, .close, .close, .{ .text = "\nb" } }, &.{ .{ 1, 0 }, .{ 2, 0 } } },
+        .{ &.{ .{ .open = "i" }, .{ .open = "j" }, .close, .close, .{ .text = "\nb" } }, &.{ .{ 1, 0 }, .{ 2, 0 } } },
+        .{ &.{ .{ .text = "a\n" }, .{ .open = "i" }, .close, .{ .text = "\nb" } }, &.{.{ 1, 16 }} },
+        .{ &.{ .{ .text = "a\n" }, .{ .open = "i" }, .close, .{ .text = "b" } }, &.{.{ 1, 16 }} },
+        .{ &.{ .{ .text = "a" }, .{ .open = "i" }, .close, .{ .text = "\n" } }, &.{.{ 1, 0 }} },
+    }) |case| {
+        const items, const expected = case;
+        var window = try open(items, ".p { white-space: pre }");
+        defer window.deinit();
+        const fragments = keptOf(&window).lines.fragments.items;
+        try testing.expectEqual(expected.len, fragments.len);
+        for (expected, fragments) |of, fragment| {
+            try testing.expectEqual(of[0], fragment.box);
+            try testing.expectEqual(of[1], fragment.rect.y);
+        }
+    }
+}
+
 test "the edges of an inline box that ends before a forced break leave the next line none of their room" {
     const sheet = ".p { white-space: pre } .i { padding: 0 2px 0 3px }";
     var empty = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .close, .{ .text = "\nb" } }, sheet);

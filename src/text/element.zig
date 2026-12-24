@@ -1604,7 +1604,7 @@ fn buildParagraph(
     if (firsts) |given| try typographic.sizeBoxes(system, gpa, tape, paragraphs, p, given, scale);
     shaped.boxes.items[0].end = @intCast(shaped.glyphs.items.len);
     shaped.boxes.items[0].end_x = builder.pen;
-    if (shaped.boxes.items.len > 1 and std.mem.findScalar(u8, shaped.text.items, '\n') != null) try addBreaks(own_gpa, shaped);
+    if (shaped.boxes.items.len > 1 and std.mem.findScalar(u8, shaped.text.items, '\n') != null) try addBreaks(own_gpa, shaped, edges.items);
     if (byte_levels.len != 0) {
         try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
@@ -1692,20 +1692,33 @@ noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, ta
 
 /// Keeps in `shaped` each forced break in an inline box that no character
 /// of its run comes before on its line, so that the line has the height of
-/// the box, as one with a glyph of it has (CSS 2.2 §10.8). `gpa` holds
-/// `shaped`. Out of line, as few paragraphs with inline boxes break a line.
-noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped) Allocator.Error!void {
+/// the box, as one with a glyph of it has (CSS 2.2 §10.8), and each before
+/// which one of `edges` starts a box with no glyph, so that the box stands on
+/// that line. `gpa` holds `shaped`. Out of line, as few paragraphs with inline
+/// boxes break a line.
+noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped, edges: []const inline_layout.Edge) Allocator.Error!void {
     const bytes = shaped.text.items;
     for (shaped.units.items) |unit| {
         if (unit.is_atomic or unit.box == 0) continue;
         var start: usize = unit.text_start;
         while (std.mem.findScalarPos(u8, bytes[0..unit.text_end], start, '\n')) |at| : (start = at + 1) {
-            if (at > start) continue;
-            const breaks_before = at - std.mem.trimEnd(u8, bytes[0..at], "\n").len;
-            const glyph: u32 = @intCast(std.sort.partitionPoint(text.ShapedGlyph, shaped.glyphs.items, @as(u32, @intCast(at)), startsBefore));
-            try shaped.fallbacks.append(gpa, .{ .first = glyph, .end = glyph, .is_break = true, .breaks_before = @intCast(breaks_before), .box = unit.box, .bounds = unit.bounds() });
+            if (at == start) try addBreak(gpa, shaped, at, unit.box, unit.bounds());
         }
     }
+    for (edges) |edge| {
+        if (!edge.is_start or edge.offset == bytes.len or bytes[edge.offset] != '\n') continue;
+        const box = shaped.boxes.items[edge.box];
+        // Its own bounds are those of a box on the line.
+        if (box.first == box.end) try addBreak(gpa, shaped, edge.offset, edge.box, .{ std.math.inf(f32), -std.math.inf(f32) });
+    }
+}
+
+/// Keeps in `shaped` that the forced break at byte `at` ends the line of `box`,
+/// which grows to `bounds`.
+fn addBreak(gpa: Allocator, shaped: *inline_layout.Shaped, at: usize, box: u32, bounds: [2]f32) Allocator.Error!void {
+    const breaks_before = at - std.mem.trimEnd(u8, shaped.text.items[0..at], "\n").len;
+    const glyph: u32 = @intCast(std.sort.partitionPoint(text.ShapedGlyph, shaped.glyphs.items, @as(u32, @intCast(at)), startsBefore));
+    try shaped.fallbacks.append(gpa, .{ .first = glyph, .end = glyph, .is_break = true, .breaks_before = @intCast(breaks_before), .box = box, .bounds = bounds });
 }
 
 fn startsBefore(offset: u32, glyph: text.ShapedGlyph) bool {
