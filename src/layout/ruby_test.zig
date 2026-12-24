@@ -182,6 +182,14 @@ test "a float inside an annotation stands beside the lines of the paragraph arou
     defer share.deinit();
     try testing.expectEqual(Rect{ .x = 150, .y = 0, .w = 50, .h = 40 }, clamp_test.rectOf(&share, 8));
     try expectGlyphs(&share, &.{ .{ 4, 0 }, .{ 8, 0 }, .{ 0, 8 }, .{ 8, 8 }, .{ 16, 8 }, .{ 0, 24 } });
+    // One that grows moves the lines, though their paragraph is as wide as it
+    // was.
+    var growing = try clamp_test.open(page, sheet ++ ".f { float: left; width: 10px; height: 40px } .f:hover { width: 20px }");
+    defer growing.deinit();
+    try growing.dispatch(.{ .pointer_move = .{ .x = 5, .y = 20 } });
+    try growing.frame();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 20, .h = 40 }, clamp_test.rectOf(&growing, 8));
+    try expectGlyphs(&growing, &.{ .{ 24, 0 }, .{ 28, 0 }, .{ 20, 8 }, .{ 28, 8 }, .{ 36, 8 }, .{ 20, 24 } });
 }
 
 test "text that ::after generates is an annotation too" {
