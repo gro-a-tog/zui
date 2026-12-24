@@ -2514,8 +2514,12 @@ fn Pass(
                 .least = columns.limitAcross(flexbox, .min_width, extra, inner, 0),
                 .most = columns.limitAcross(flexbox, .max_width, extra, inner, std.math.inf(f32)),
             };
-            if (isContentLimit(flexbox.min_width)) declared.least = try pass.contentLimit(.horizontal, c, flexbox.min_width, room);
-            if (isContentLimit(flexbox.max_width)) declared.most = try pass.contentLimit(.horizontal, c, flexbox.max_width, room);
+            // The pass going up noted whether any element of the tape has one.
+            if (flexible and pass.scratch.has_content_limit) {
+                @branchHint(.unlikely);
+                if (isContentLimit(flexbox.min_width)) declared.least = try pass.contentLimit(.horizontal, c, flexbox.min_width, room);
+                if (isContentLimit(flexbox.max_width)) declared.most = try pass.contentLimit(.horizontal, c, flexbox.max_width, room);
+            }
             switch (layout.width) {
                 .fit => |fit| {
                     declared.least = @max(declared.least, fit.min);
@@ -8946,6 +8950,20 @@ test "a size of content as a limit, and as a size of a flex item and a float" {
     try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = 30, .w = 70, .h = 20 }, rects[@backingInt(item)]);
 }
 
+test "a maximum width of max-content holds a table where nothing else has such a limit (css-sizing-3 §3.2)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .display = .block, .width = .{ .fixed = 300 } });
+    const table = try append(&tape, .box, root, .{ .display = .table, .width = .{ .fixed = 250 }, .max_width = .max_content });
+    const row = try append(&tape, .box, table, .{ .display = .table_row });
+    const cell = try append(&tape, .box, row, .{ .display = .table_cell });
+    _ = try append(&tape, .box, cell, fixed(60, 10));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 10 }, tape.nodes.items(.rect)[@backingInt(table)]);
+}
+
 test "an aspect ratio with auto is of the content box, and gives a block its width from its height (css-sizing-4 §5)" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
@@ -9196,13 +9214,24 @@ test "only the flex container of an item with an aspect ratio looks for one" {
     const noted = tape.layout_scratch.?.ratio_container;
     try std.testing.expect(noted.includes(@backingInt(row)));
     for ([_]Tape.Node{ root, plain }) |n| try std.testing.expect(!noted.includes(@backingInt(n)));
+}
 
-    // With such an item in a second row, both rows find theirs.
-    const other = try append(&tape, .box, try append(&tape, .box, root, narrow), square);
+test "each of two flex rows finds the aspect ratio of its item (css-flexbox-1 §9.2)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .display = .block, .width = .{ .fixed = 200 } });
+    var items: [2]Tape.Node = undefined;
+    for (&items) |*item| {
+        const row = try append(&tape, .box, root, .{ .display = .flex, .direction = .row, .align_cross = .stretch, .height = .{ .fixed = 100 } });
+        // Its row stretches it to 100 less a margin of 10% of 200.
+        item.* = try append(&tape, .box, row, .{ .aspect_ratio = 1, .min_width = .zero, .margin = .{ .top = .{ .percent = 0.1 } }, .flex = .initial });
+    }
 
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
 
-    for ([_]Tape.Node{ item, other }) |n| try std.testing.expectEqual(100, tape.nodes.items(.rect)[@backingInt(n)].w);
+    for (items, [_]f32{ 20, 120 }) |item, y| {
+        try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = y, .w = 80, .h = 80 }, tape.nodes.items(.rect)[@backingInt(item)]);
+    }
 }
 
 test "a flex item's content size suggestion goes through its aspect ratio (css-flexbox-1 §4.5)" {
