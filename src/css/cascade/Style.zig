@@ -343,13 +343,17 @@ pub const Placement = struct {
 /// What a table, a part of one or a caption reads, as the fields of
 /// `style.Box` of the same names say. A cell takes `vertical_align` for
 /// where its content sits. A field that CSS inherits is null where the
-/// element takes what the element around it hands down.
+/// element takes what the element around it hands down. As rare, and so here
+/// too, is the size that a box whose size is contained takes for its
+/// content, or null for none.
 pub const Table = struct {
     table_layout: style.TableLayout = .auto,
     border_collapse: ?style.BorderCollapse = null,
     border_spacing: ?style.BorderSpacing = null,
     caption_side: ?style.CaptionSide = null,
     empty_cells: ?style.EmptyCells = null,
+    contain_intrinsic_width: ?f32 = null,
+    contain_intrinsic_height: ?f32 = null,
     /// The columns and the breaks, which few elements set, out of line. A
     /// style that has them has `lengths` too, which every element looks for.
     columns: ?*const Columns = null,
@@ -712,6 +716,8 @@ pub const Property = enum(u8) {
     border_spacing,
     caption_side,
     empty_cells,
+    contain_intrinsic_width,
+    contain_intrinsic_height,
     text_direction,
     unicode_bidi,
     text_decoration_line,
@@ -1448,7 +1454,7 @@ pub const initial: Style = .{
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
-    .align_cross = .stretch,
+    .align_cross = .fill,
     .color = .rgb(0x000000),
     .font_size = 16,
     .font_weight = .regular,
@@ -2009,9 +2015,11 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         // Layout puts the shares of the padding into the column, which the
         // body declared without them.
         result.padding = inside(result.padding, flexbox.padding_added);
+        const contained: style.IntrinsicSize = if (records.lengths) |found| found.contained else .{};
         if (records.lengths) |found| {
             var lengths = found.*;
             lengths.inset = .{};
+            lengths.contained = .{};
             lengths.clip_margin = .{};
             try result.setLengths(arena, lengths);
             if (found.clip_margin.isSet()) try result.setClipMargin(arena, found.clip_margin);
@@ -2023,6 +2031,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .border_spacing = if (own.has_border_spacing) flexbox.border_spacing else null,
             .caption_side = if (own.has_caption_side) own.caption_side else null,
             .empty_cells = if (own.has_empty_cells) own.empty_cells else null,
+            .contain_intrinsic_width = contained.w,
+            .contain_intrinsic_height = contained.h,
         });
         if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
         if (flexbox.gap_percent != 0) {
@@ -2119,10 +2129,11 @@ fn inlineAlignOf(vertical_align: style.VerticalAlign) inline_layout.VerticalAlig
     };
 }
 
-/// A grid's gutter as a gap of a style: a length or a share.
+/// A grid's gutter as a gap of a style: a length or a share. One of zero is
+/// the negative zero that tells it from `normal`.
 fn distanceOf(length: grid.Length) style.Distance {
     return switch (length) {
-        .fixed => |pixels| .pixels(pixels),
+        .fixed => |pixels| .pixels(if (pixels == 0) -0.0 else pixels),
         .percent => |fraction| .share(fraction),
         .mixed => |mixed| .{ .px = mixed.px, .percent = mixed.percent },
         .auto, .min_content, .max_content, .fit_content => .{},
@@ -2631,14 +2642,22 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// none. Out of line, so that an element with neither keeps no room for it.
 noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
     const inset = placement.offsets();
-    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{})) return null;
+    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or std.meta.eql(s.containedSize(), style.IntrinsicSize{}))) return null;
     const result = try arena.create(style.Lengths);
     result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
-    if (s.table) |table| if (table.columns) |columns| {
-        result.columns = columns.declared(s.column_gap, s.row_gap);
-    };
+    if (s.table) |table| {
+        result.contained = s.containedSize();
+        if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
+    }
     return result;
+}
+
+/// The size of content that a box whose size is contained takes. Out of
+/// line, as few elements declare one.
+noinline fn containedSize(s: *const Style) style.IntrinsicSize {
+    const table = s.table orelse return .{};
+    return .{ .w = table.contain_intrinsic_width, .h = table.contain_intrinsic_height };
 }
 
 /// The motion path that the longhands of `transforms` give, kept in
@@ -2667,7 +2686,6 @@ pub fn nextRecords(
     current: Records,
 ) Allocator.Error!Records {
     var result: Records = .{};
-    const lines = s.rare(.grid_lines);
     const transforms = s.rare(.transforms);
     const placement = s.rare(.placement);
     var gaps = s.flexGaps();
@@ -2676,7 +2694,7 @@ pub fn nextRecords(
     if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
         gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
-    const flexbox: Tape.RareLayout = .{
+    var flexbox: Tape.RareLayout = .{
         .node = node,
         .display = s.display.box(),
         .reverse = s.reverse,
@@ -2708,8 +2726,15 @@ pub fn nextRecords(
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
-    const lengths = if (s.lengths == null and !s.hasRare(.placement)) null else try s.recordLengths(arena, placement);
-    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node })) {
+    if (s.align_content != .stretch) {
+        @branchHint(.unlikely);
+        if (!s.display.isGrid() and Tape.RareLayout.alignsLines(s.align_content, flexbox.display, s.wrap)) flexbox.has_padding_share = true;
+        flexbox.display = flexbox.display.aligned(s.align_content);
+    }
+    const lengths = if (s.lengths == null and s.table == null and !s.hasRare(.placement)) null else try s.recordLengths(arena, placement);
+    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or
+        s.align_main.isRare() or s.align_cross.isRare() or !flexbox.isPlain())
+    {
         result.flexbox = flexbox;
         if (lengths) |found| {
             result.lengths = found;
@@ -2718,28 +2743,32 @@ pub fn nextRecords(
         }
     }
 
-    var record: Tape.Grid = .{
-        .node = node,
-        .column = .{ .start = lines.grid_column_start, .end = lines.grid_column_end },
-        .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
-        .justify_self = s.justify_self,
-    };
-    if (s.display.isGrid()) {
-        const l = s.gridLonghands();
-        const template = l.template();
-        record.subgrid = l.subgrid();
-        const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
-        record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.internTemplate(gpa, template);
+    // Most elements are no grid and name no line or area of one.
+    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto) {
+        const lines = s.rare(.grid_lines);
+        var record: Tape.Grid = .{
+            .node = node,
+            .column = .{ .start = lines.grid_column_start, .end = lines.grid_column_end },
+            .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
+            .justify_self = s.justify_self,
+        };
+        if (s.display.isGrid()) {
+            const l = s.gridLonghands();
+            const template = l.template();
+            record.subgrid = l.subgrid();
+            const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
+            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.internTemplate(gpa, template);
+        }
+        if (current.grid) |held| {
+            record.role = held.role;
+            record.layout = held.layout;
+            record.first = held.first;
+            record.last = held.last;
+        }
+        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or
+            record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
+        if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
     }
-    if (current.grid) |held| {
-        record.role = held.role;
-        record.layout = held.layout;
-        record.first = held.first;
-        record.last = held.last;
-    }
-    const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or
-        record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
-    if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
 
     const has_box = s.display != .contents;
     const used = classes.overflowOf(s.overflow_x, s.overflow_y);
@@ -3738,8 +3767,34 @@ const SheetList = struct {
     }
 };
 
+const SheetClips = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SheetClips, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .classes = &.{.named("row")} });
+        defer ui.close(root);
+        inline for (.{ "clip", "hide" }) |name| {
+            const item = ui.open(.{ .id = .named(name), .classes = &.{.named(name)} });
+            defer ui.close(item);
+            ui.close(ui.open(.{ .classes = &.{.named("wide")} }));
+        }
+    }
+};
+
+const Harness = @import("../../testing/Harness.zig");
+
+test "an item with overflow: clip keeps its automatic minimum size, and one that hides its content has none (css-overflow-3 §3.1, css-flexbox-1 §4.5)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const window = try harness.openWindow(SheetClips, .{}, .{
+        .size = .{ .w = 100, .h = 100 },
+        .sheet = ".row { display: flex; flex-direction: row; width: 50px } .clip { overflow: clip; flex-shrink: 1 } .hide { overflow: hidden; flex-shrink: 1 } .wide { width: 80px; height: 10px; flex-shrink: 0 }",
+    });
+    try testing.expectEqual(80, (try window.find(.{ .id = .named("clip") })).rect.w);
+    try testing.expectEqual(0, (try window.find(.{ .id = .named("hide") })).rect.w);
+}
+
 test "a sheet's overflow makes a scroll container that the wheel scrolls, and its cursor shapes the pointer over it" {
-    const Harness = @import("../../testing/Harness.zig");
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const window = try harness.openWindow(SheetList, .{}, .{

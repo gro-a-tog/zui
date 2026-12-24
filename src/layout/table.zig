@@ -8,6 +8,7 @@ const std = @import("std");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const css_alignment = @import("alignment.zig");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -184,10 +185,6 @@ pub const Cell = struct {
     /// between its `min_width` and `max_width`.
     min: f32 = 0,
     max: f32 = 0,
-    /// Filled in by the caller before `measure`: how much wider than its
-    /// widest line the size of its content is, which rounds up to a device
-    /// pixel.
-    overrun: f32 = 0,
     /// Filled in by the caller before `sizeRows`: the height of its border
     /// box at its width, with its content at the top, and how far its
     /// baseline is below its top, or null where it has no baseline.
@@ -1699,9 +1696,6 @@ pub const Scratch = struct {
     tables: std.ArrayList(Table) = .empty,
     /// How many of `tables` the tape being laid out has.
     count: u32 = 0,
-    /// Filled in by the caller once it places the table that is the root of
-    /// the tape: its width, before that rounds to device pixels.
-    root_width: f32 = 0,
     /// Each element's place in the tables, on a tape that has a table.
     places: std.ArrayList(Place) = .empty,
     /// The rare layout record of each element of the tape that paint reads, as
@@ -2852,6 +2846,13 @@ fn addCell(gpa: Allocator, table: *Table, places: []Place, handed: []const inher
     _ = try table.addCell(gpa, .{});
 }
 
+/// Where the `align-content` of a cell puts its content, which wins over its
+/// `vertical-align` (css-align-3 §5.1.1).
+fn contentAlign(alignment: style.AlignContent) VerticalAlign {
+    const share = css_alignment.ofBlocks(alignment).fits;
+    return if (share == 0) .top else if (share == 1) .bottom else .middle;
+}
+
 /// The cell element `c` declares, which takes `handed` of what CSS
 /// inherits.
 fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
@@ -2883,7 +2884,7 @@ fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
         .min_width = min_width,
         .max_width = max_width,
         .height = height,
-        .vertical_align = own.vertical_align,
+        .vertical_align = if (own.align_content == .stretch) own.vertical_align else contentAlign(own.align_content),
         .border = source.borderOf(c),
         .insets = insets,
         .padding = .{
@@ -3474,6 +3475,35 @@ test "a cell spans the columns and rows it says, captions go outside the table b
     try expectRect(driver, .named("under"), .{ .y = 66, .w = 130, .h = 8 });
 }
 
+const Aligned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Aligned, ui: *Ui, _: Props) !void {
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row, .height = .{ .fixed = 60 } });
+        defer ui.close(row);
+        inline for (.{ "normal", "center", "end" }, .{ .stretch, .center_auto, .flow_end_auto }) |name, alignment| {
+            const cell = ui.open(.{ .display = .table_cell, .vertical_align = .top, .align_content = alignment });
+            defer ui.close(cell);
+            fixedBox(ui, .named(name), 20, 10);
+        }
+        const cell = ui.open(.{ .display = .table_cell, .height = .{ .fixed = 40 }, .vertical_align = .middle });
+        defer ui.close(cell);
+        fixedBox(ui, .named("declared"), 20, 10);
+    }
+};
+
+test "the align-content of a cell wins over its vertical-align, and a height the cell declares leaves its content room (css-align-3 5.1.1, CSS 2.2 17.5.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Aligned, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try expectRect(driver, .named("normal"), .{ .w = 20, .h = 10 });
+    try expectRect(driver, .named("center"), .{ .x = 20, .y = 25, .w = 20, .h = 10 });
+    try expectRect(driver, .named("end"), .{ .x = 40, .y = 50, .w = 20, .h = 10 });
+    try expectRect(driver, .named("declared"), .{ .x = 60, .y = 25, .w = 20, .h = 10 });
+}
+
 test "in the collapsing model a cell holds the half of each border after its line, and the table the half before (§17.6.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
@@ -3704,6 +3734,17 @@ test "a table out of flow takes no more room than its containing block has, wher
     // Its three floats take 120, and it has 180 before the right edge of the
     // containing block.
     try expectRect(driver, .named("table"), .{ .w = 100, .h = 20 });
+}
+
+test "a table out of flow gets the row and the cell that its content lacks (CSS 2.2 §17.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Boxes(&.{.{ .box = .{ .display = .block, .position = .relative, .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 } }, .inside = &.{.{
+        .box = .{ .id = .named("table"), .display = .table, .position = .absolute, .inset = &.{ .right = .{ .fixed = 0 }, .top = .{ .fixed = 10 } } },
+        .inside = &.{blockOf("content", 30, 20)},
+    }} }}), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("table"), .{ .x = 70, .y = 10, .w = 30, .h = 20 });
+    try expectRect(driver, .named("content"), .{ .x = 70, .y = 10, .w = 30, .h = 20 });
 }
 
 test "a percent inset of a group of rows is of the height that its table declares (CSS 2.2 §9.3.2, §10.5)" {

@@ -187,9 +187,16 @@ test "an inline box on a line that holds nothing stands at the top of the line, 
 }
 
 test "a flow root holds the float of a paragraph whose lines hold nothing (CSS 2.2 §10.6.7)" {
-    var window = try open(&.{ .{ .open = "f" }, .close }, ".p { display: flow-root } .f { float: left; width: 30px; height: 40px }");
+    const items: []const Item = &.{ .{ .open = "f" }, .close };
+    const sheet = ".p { white-space: normal } .f { float: left; width: 30px; height: 40px }";
+    var window = try open(items, sheet ++ ".p { overflow: hidden }");
     defer window.deinit();
     try testing.expectEqual(40, rectOf(&window, 1).h);
+    // The root of the page holds that of a paragraph that is none.
+    var plain = try open(items, sheet);
+    defer plain.deinit();
+    try testing.expectEqual(0, rectOf(&plain, 1).h);
+    try testing.expectEqual(40, rectOf(&plain, 0).h);
 }
 
 test "an atomic inline out of flow takes no room on the line, and stands where the pen was (CSS 2.2 §9.7)" {
@@ -200,7 +207,7 @@ test "an atomic inline out of flow takes no room on the line, and stands where t
     try testing.expectEqual(16, rectOf(&window, 4).x);
 }
 
-test "a box out of flow that stands by its right edge has its lines end there, past what rounding added to its width (CSS 2.2 §10.3.7)" {
+test "a box out of flow that stands by its right edge has its lines end there, where its exact width puts them (CSS 2.2 §10.3.7)" {
     const Held = struct {
         pub const Props = struct {};
 
@@ -213,7 +220,7 @@ test "a box out of flow that stands by its right edge has its lines end there, p
             ui.write("bbb", .{});
         }
     };
-    // The letters are 24.75 wide, and the box 25.
+    // The letters are 24.75 wide, and the box is drawn 25.
     const sheet = ".p { width: 100px } .o { position: absolute; font-size: 16.5px; direction: rtl";
     inline for (.{ .{ " } .p { direction: rtl }", 75, 0.25 }, .{ "; right: 700px }", 75, 0.25 }, .{ " }", 0, 0 } }) |case| {
         var window: Window = try .init(testing.allocator, testing.io, Held, .{}, .{ .sheet = sheet ++ case[0], .size = .{ .w = 800, .h = 600 } });
@@ -222,7 +229,7 @@ test "a box out of flow that stands by its right edge has its lines end there, p
         const inner = window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[1];
         try testing.expectEqual(25, rectOf(&window, 3).w);
         try testing.expectEqual(case[1], rectOf(&window, 3).x);
-        try testing.expectEqual(case[2], inner.lines.positions.items[0].x);
+        try testing.expectEqual(case[2], inner.corner.offset().x + inner.lines.positions.items[0].x);
     }
 }
 
@@ -332,7 +339,7 @@ test "a line may break before and after an atomic inline beside any character bu
     try expectLines(&joined, &.{box ++ "\u{2060}bb"});
 }
 
-test "the lines of a block are cut at its exact width, and align within its whole pixels" {
+test "the lines of a block are cut at its exact width, and align within it" {
     const words: []const Item = &.{.{ .text = "aaa bb" }};
     // The words are 48 wide, and the box from 0 to 47.6 is drawn to 48.
     var narrow = try open(words, ".outer { width: 47.6px } .p { white-space: normal }");
@@ -345,7 +352,7 @@ test "the lines of a block are cut at its exact width, and align within its whol
     inline for (.{ "", "; white-space: normal" }) |rest| {
         var right = try open(words, ".outer { width: 100.4px } .p { text-align: right" ++ rest ++ " }");
         defer right.deinit();
-        try testing.expectEqual(100 - 48, penOf(&right, 0).x);
+        try testing.expectApproxEqAbs(100.4 - 48, penOf(&right, 0).x, 0.001);
     }
 }
 
@@ -367,6 +374,40 @@ test "the lines of an item that a flex container stretches are cut at the exact 
     defer window.deinit();
     try window.frame();
     try expectLines(&window, &.{ "aaa ", "bb" });
+}
+
+test "a view as wide as its lines holds them whole, whether or not it has a grid" {
+    const Label = struct {
+        pub const Props = struct { has_grid: bool };
+
+        const template: @import("../layout/grid.zig").Template = .{ .columns = &.{.{ .track = .auto }} };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .grid = if (props.has_grid) &template else null });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("aaa bb", .{});
+        }
+    };
+    const Row = struct {
+        pub const Props = struct { has_grid: bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            _ = ui.mount(Label, .{ .has_grid = props.has_grid }, .{ .id = .named("label") });
+        }
+    };
+    inline for (.{ false, true }) |has_grid| {
+        // The words are 48.3 wide, which the slot of the view is drawn 48 or
+        // 49 wide for.
+        var window: Window = try .init(testing.allocator, testing.io, Row, .{ .has_grid = has_grid }, .{ .sheet = ".p { font-size: 16px; white-space: normal; letter-spacing: 0.05px }" });
+        defer window.deinit();
+        try window.frame();
+        const kept = &window.core.views.items(.tape)[Core.root + 1].paragraphScratch().?.kept.items[0];
+        try testing.expectEqual(1, kept.lines.lines.items.len);
+    }
 }
 
 test "a plain text is cut at the exact width of its block, and not at its whole pixels" {
@@ -607,10 +648,16 @@ test "a float after a forced break stands on the line that the break starts (CSS
 }
 
 test "a line that holds a float alone after a forced break has no height (CSS 2.2 §9.4.2)" {
-    var window = try open(&.{ .{ .text = "a\n" }, .{ .open = "f" }, .close }, ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }");
+    const items: []const Item = &.{ .{ .text = "a\n" }, .{ .open = "f" }, .close };
+    const sheet = ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }";
+    var window = try open(items, sheet);
     defer window.deinit();
     try testing.expectEqual(16, rectOf(&window, 4).y);
-    try testing.expectEqual(20, rectOf(&window, 1).h);
+    try testing.expectEqual(16, rectOf(&window, 1).h);
+    // A paragraph that starts a context of its own holds the float.
+    var held = try open(items, sheet ++ ".p { overflow: hidden }");
+    defer held.deinit();
+    try testing.expectEqual(20, rectOf(&held, 1).h);
 }
 
 test "the lines after a paragraph that loses its float take the room it had" {

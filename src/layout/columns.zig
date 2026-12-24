@@ -135,6 +135,8 @@ pub const Scratch = struct {
     margins: std.ArrayList(style.Margin) = .empty,
     /// Whether the passes that run now lay a tape with columns out.
     is_running: bool = false,
+    /// The device pixels of a logical one in the space they lay out in.
+    scale: f32 = 1,
     /// Whether the cut found another height for a container than the passes
     /// took, so that they have to run again, which they do not after the last
     /// round.
@@ -223,6 +225,18 @@ pub const Scratch = struct {
         return scratch.all()[role.container].fit(start, inner);
     }
 
+    /// `roomIn` in the pass down, where the edges of the content box stand on
+    /// device pixels. The columns are as wide as the pass across made them,
+    /// since fewer of them may fit the box a part of a pixel narrower.
+    pub fn roomDown(scratch: *Scratch, record: *const Tape.RareLayout, start: f32, inner: f32) f32 {
+        const role = scratch.roleOf(record);
+        if (role.container == none) return inner;
+        const container = &scratch.all()[role.container];
+        if (@abs(inner - container.inner) * scratch.scale >= 1) return container.fit(start, inner);
+        container.start = start;
+        return container.width;
+    }
+
     /// Where the element of `record` starts and the width it has to fill,
     /// where it spans columns: the content box of their container.
     pub fn spanIn(scratch: *const Scratch, record: *const Tape.RareLayout) ?struct { start: f32, inner: f32 } {
@@ -276,6 +290,11 @@ pub const Scratch = struct {
             if (container.key == key) return container;
         }
         return null;
+    }
+
+    /// Whether the paragraph with `key` has columns of its own.
+    pub fn hasLines(scratch: *Scratch, key: Tape.Key) bool {
+        return scratch.paragraphOf(key) != null;
     }
 
     /// The width that the lines of the paragraph with `key` have, whose

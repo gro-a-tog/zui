@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Items smaller than their content where their line is (css-flexbox-1 §9.4),
+   shares of a size that fits (css-sizing-3 §5.2.1), a table that shrinks to its
+   columns, and items that clip and hide what they hold (§4.5). */
+.page { flex-direction: row; flex-wrap: wrap; gap: 24px 40px; padding: 20px; width: 400px }
+.line { width: 60px; height: 40px; background: #cbd5e1; align-items: stretch }
+.item { border: 4px solid #0f766e; background: #5eead480 }
+.wide { width: 90px; height: 12px; background: #f59e0b80 }
+.fit { background: #cbd5e1; padding: 5px }
+.half { width: 50%; background: #0f766e }
+.thick { width: 80px; height: 20px; background: #f59e0b80 }
+.row { flex-direction: row; width: 60px; background: #cbd5e1 }
+.table { display: table; flex-basis: 40px; flex-shrink: 1; background: #fecaca }
+.tr { display: table-row }
+.td { display: table-cell; padding: 3px }
+.clip { overflow: clip; flex-shrink: 1; background: #bbf7d0 }
+.hide { overflow: hidden; flex-shrink: 1; background: #ddd6fe }
+</style>
+<div class="page">
+  <div class="line">
+    <div class="item">
+      <div class="wide"></div>
+    </div>
+  </div>
+  <div class="fit">
+    <div class="half">
+      <div class="thick"></div>
+    </div>
+  </div>
+  <div class="row">
+    <div class="table">
+      <div class="tr">
+        <div class="td">
+          <div class="thick"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="row">
+    <div class="clip">
+      <div class="thick"></div>
+    </div>
+    <div class="hide">
+      <div class="thick"></div>
+    </div>
+  </div>
+</div>
