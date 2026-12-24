@@ -2925,6 +2925,7 @@ css/CSS2/selectors/descendent-selector-009.xht
 css/CSS2/selectors/descendent-selector-010.xht
 css/CSS2/selectors/descendent-selector-011.xht
 css/CSS2/selectors/first-child-selector-001.xht
+css/CSS2/selectors/first-child-selector-002.xht
 css/CSS2/selectors/first-child-selector-003.xht
 css/CSS2/selectors/first-letter-001.xht
 css/CSS2/selectors/first-letter-abspos.html
@@ -3326,6 +3327,7 @@ css/CSS2/selectors/selectors-002.xht
 css/CSS2/selectors/selectors-parsing-001.xht
 css/CSS2/selectors/sibling-selector-001.xht
 css/CSS2/selectors/sibling-selector-002.xht
+css/CSS2/selectors/sibling-selector-003.xht
 css/CSS2/selectors/type-selector-001.xht
 css/CSS2/selectors/universal-selector-001.xht
 css/CSS2/selectors/universal-selector-002.xht
@@ -12794,6 +12796,7 @@ css/selectors/is-default-ns-001.html
 css/selectors/is-where-pseudo-elements.html
 css/selectors/not-default-ns-001.html
 css/selectors/not-links.html
+css/selectors/nth-child-and-nth-last-child.html
 css/selectors/nth-child-of-attribute.html
 css/selectors/nth-child-of-classname-002.html
 css/selectors/nth-child-of-classname.html
@@ -12803,9 +12806,11 @@ css/selectors/nth-child-of-complex-selector.html
 css/selectors/nth-child-of-compound-selector.html
 css/selectors/nth-child-of-has.html
 css/selectors/nth-child-of-nesting.html
+css/selectors/nth-child-of-no-space-after-of.html
 css/selectors/nth-child-of-not.html
 css/selectors/nth-child-of-nth-child.html
 css/selectors/nth-child-of-pseudo.html
+css/selectors/nth-child-of-tagname.html
 css/selectors/nth-child-of-universal-selector.html
 css/selectors/nth-child-specificity-1.html
 css/selectors/nth-child-specificity-2.html
@@ -12815,8 +12820,10 @@ css/selectors/nth-last-child-of-classname.html
 css/selectors/nth-last-child-of-complex-selector.html
 css/selectors/nth-last-child-of-compound-selector.html
 css/selectors/nth-last-child-of-nesting.html
+css/selectors/nth-last-child-of-no-space-after-of.html
 css/selectors/nth-last-child-of-style-sharing-1.html
 css/selectors/nth-last-child-of-style-sharing-2.html
+css/selectors/nth-last-child-of-tagname.html
 css/selectors/nth-last-child-specificity-1.html
 css/selectors/nth-last-child-specificity-2.html
 css/selectors/nth-last-child-specificity-3.html
