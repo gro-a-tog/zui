@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* border-radius with percentages and with two radii for a corner
+   (css-borders-4 §3.1): an ellipse, a border of four widths, corners from
+   their longhands, a shadow with a spread, a clip and an outline. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 14px; gap: 14px 20px; width: 400px }
+.tile { width: 100px; height: 72px; background: #1d4ed8 }
+.ellipse { border-radius: 50% }
+.slash { border-radius: 40px 10px / 12px 30px }
+.border { border: solid #7c2d12; border-width: 4px 12px 8px 20px; border-radius: 30% 50% / 60% 40%; background: #fde68a }
+.corners { border-top-left-radius: 50% 100%; border-bottom-right-radius: 60px 20px; background: #16a34a }
+.shadow { border-radius: 40% / 50%; box-shadow: 4px 6px 0 3px #94a3b8 }
+.blur { border-radius: 50% 50% 10% 10% / 90% 90% 10% 10%; box-shadow: 0 4px 12px #0f172a }
+.clip { border: 6px solid #0f172a; border-radius: 50% / 30%; overflow: hidden; background: #e2e8f0 }
+.clip .inside { width: 60px; height: 60px; background: #ef4444 }
+.outline { border-radius: 60px / 20px; outline: 3px solid #db2777; outline-offset: 3px }
+.pill { border-radius: 100px / 100%; background: linear-gradient(90deg, #0ea5e9, #7c3aed) }
+</style>
+<div class="page">
+  <div class="tile ellipse"><div class="inside"></div></div>
+  <div class="tile slash"><div class="inside"></div></div>
+  <div class="tile border"><div class="inside"></div></div>
+  <div class="tile corners"><div class="inside"></div></div>
+  <div class="tile shadow"><div class="inside"></div></div>
+  <div class="tile blur"><div class="inside"></div></div>
+  <div class="tile clip"><div class="inside"></div></div>
+  <div class="tile outline"><div class="inside"></div></div>
+  <div class="tile pill"><div class="inside"></div></div>
+</div>

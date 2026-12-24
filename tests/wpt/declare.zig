@@ -524,8 +524,10 @@ fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allo
         const is_open = (std.mem.eql(u8, name, "details") or std.mem.eql(u8, name, "dialog")) and document.attribute(node, "open") != null;
         if (is_open) box.states.insert(.open);
         if (std.mem.eql(u8, name, "td") or std.mem.eql(u8, name, "th")) {
-            box.column_span = span(document.attribute(node, "colspan"), 1000);
-            box.row_span = span(document.attribute(node, "rowspan"), 65534);
+            box.column_span = span(document.attribute(node, "colspan"), 1, 1000);
+            // A `rowspan` of 0 reaches the last row of the group, which the
+            // table cuts a longer span at.
+            box.row_span = span(document.attribute(node, "rowspan"), 65534, 65534);
         }
     }
     return box;
@@ -572,11 +574,12 @@ fn firstStrong(document: *const Document, node: Document.Index) ?zui.text.bidi.D
     return null;
 }
 
-/// The value of a `colspan` or `rowspan` attribute, as HTML §4.9.11 reads it.
-fn span(value: ?[]const u8, max: u16) u16 {
+/// The value of a `colspan` or `rowspan` attribute, as HTML §4.9.11 reads it,
+/// where 0 stands for `zero`.
+fn span(value: ?[]const u8, zero: u16, max: u16) u16 {
     const text = std.mem.trim(u8, value orelse return 1, " \t\n\r\x0c");
     const parsed = std.fmt.parseInt(u16, text, 10) catch return 1;
-    return std.math.clamp(parsed, 1, max);
+    return if (parsed == 0) zero else @min(parsed, max);
 }
 
 /// What `node` displays as by its tag and its `style` attribute, before the

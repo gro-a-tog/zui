@@ -78,8 +78,8 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
-/// Whether a value measures the element's own font with `cap`, `ch` or
-/// `lh`, or the root's with `rch`, so that the cascade computes the
+/// Whether a value measures the element's own font with `ex`, `cap`, `ch` or
+/// `lh`, or the root's with `rex` or `rch`, so that the cascade computes the
 /// element's font family and weight before its other values.
 has_font_metrics: bool = false,
 /// Whether the cascade may give a width or a height a value written as
@@ -112,7 +112,10 @@ record_rules: std.bit_set.Dynamic = .{},
 starting_rules: std.bit_set.Dynamic = .{},
 /// Whether a layer's image that a declaration sets may be a picture named
 /// by `url()`, which a restyle then asks the window's store to load: one
-/// that a value names, or any that waits for its element.
+/// that a value names, or any that waits for its element. Also set for a
+/// sheet that sets a contour, a blend mode, `isolation` or
+/// `background-attachment`, for which the restyle marks the view's tape by
+/// `Tape.markStepped`.
 has_pictures: bool = false,
 /// Whether a declaration sets a side that follows `direction`, which
 /// `Application.flow` marks, so that the cascade tracks each element's
@@ -167,6 +170,9 @@ painted: std.ArrayList([]const style.Background) = .empty,
 /// The groups of images that styles composed, each once, which point at
 /// lists of `painted` and `moving`.
 images: std.ArrayList(*const style.Images) = .empty,
+/// The radii of the corners that are more than one length, which a corner
+/// of `Style.radius` names by a number below zero (`internRadius`).
+corner_radii: Radii = .empty,
 /// The layers of elements whose layers change after the first ones they
 /// painted, each element's in a pair of lists of its own.
 moving: MovingLayers = .{},
@@ -492,9 +498,10 @@ pub const Need = enum {
     font,
     /// The metrics of the root's font.
     root,
-    /// What a font's size and line height do not tell of it: the height of
-    /// its capitals and the advance of its "0", for `cap`, `ch`, `rcap` and
-    /// `rch`, which also need `font` or `root`.
+    /// What a font's size and line height do not tell of it: its x-height,
+    /// the height of its capitals and the advance of its "0", for `ex`,
+    /// `cap`, `ch`, `rex`, `rcap` and `rch`, which also need `font` or
+    /// `root`.
     glyph_metrics,
     /// The size of the window.
     viewport,
@@ -509,15 +516,11 @@ pub const Needs = std.EnumSet(Need);
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
 /// resolves, a system color, `light-dark()`, `var()` and `if()`, and the
-/// window that a `media()` test of `if()` reads.
+/// window that a `media()` test of `if()` reads. A shadow, an outline or a
+/// column rule that names no color takes the element's.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
-    // `column-gap: normal` is the font size of the container, and a rule of
-    // no color takes that of its text.
-    var needs: Needs = switch (property) {
-        .column_em => .initOne(.font),
-        .column_ink => .initOne(.color),
-        else => .empty,
-    };
+    // `column-gap: normal` is the font size of the container.
+    var needs: Needs = if (takesOwnColor(property)) .initOne(.color) else if (property == .column_em) .initOne(.font) else .empty;
     for (tokens) |token| {
         const raw = token.loc.slice(source);
         switch (token.tag) {
@@ -530,7 +533,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     else => .viewport,
                 });
                 switch (unit) {
-                    .cap, .ch, .rcap, .rch => needs.insert(.glyph_metrics),
+                    .ex, .cap, .ch, .rex, .rcap, .rch => needs.insert(.glyph_metrics),
                     else => {},
                 }
             },
@@ -555,6 +558,15 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
         }
     }
     return needs;
+}
+
+/// Whether a value of `property` that names no color is drawn in the
+/// element's own color.
+pub fn takesOwnColor(property: Style.Property) bool {
+    return switch (property) {
+        .shadow, .more_shadows, .outline_color, .column_ink => true,
+        else => false,
+    };
 }
 
 /// The system color that the keyword `raw` names in a value of
@@ -757,8 +769,10 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     sheet.errors = rules.sheet.errors;
     if (diagnostics) |d| d.* = rules.sheet.diagnose();
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
-    rules.has_pictures = hasPictures(rules.values, rules.contextual);
+    rules.corner_radii = builder.corner_radii;
+    builder.corner_radii = .empty;
     for (rules.applications) |application| rules.sets.insert(application.property);
+    rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.background_attachment) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
@@ -955,6 +969,9 @@ pub const Feature = enum {
     /// or `hyphenate-character`, which each element puts into the spacing of
     /// its texts with the language of its `lang`.
     hyphenation,
+    /// A rule gives a corner a radius that takes a share of the box, or may
+    /// once its value is known, which `Style.nextDecor` puts in a contour.
+    corner_radii,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -978,6 +995,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
         .hyphenation => hyphenation.isUsedBy(rules),
+        .corner_radii => rules.setsRadii(),
     });
     return features;
 }
@@ -1157,8 +1175,8 @@ pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
 }
 
 /// Whether a contextual value, or a custom property a `var()` may take,
-/// holds `cap`, `ch` or `lh`, which measure the element's own font, or
-/// `rch`, which measures the root's.
+/// holds `ex`, `cap`, `ch` or `lh`, which measure the element's own font, or
+/// `rex` or `rch`, which measure the root's.
 fn measuresFonts(rules: *const Rules) bool {
     const sheet = &rules.sheet;
     for (rules.contextual) |contextual| {
@@ -1238,7 +1256,7 @@ fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
         switch (unit) {
-            .cap, .ch, .rch, .lh => return true,
+            .ex, .cap, .ch, .rex, .rch, .lh => return true,
             else => {},
         }
     }
@@ -1265,9 +1283,9 @@ fn noteFlow(rules: *Rules) bool {
 fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool {
     for (values) |value| switch (value) {
         .images => |images| for (images) |image| {
-            if (image == .url) return true;
+            if (image.namesPicture()) return true;
         },
-        .image => |image| if (image == .url) return true,
+        .image => |image| if (image.namesPicture()) return true,
         else => {},
     };
     for (contextual) |value| switch (value.property) {
@@ -1306,6 +1324,7 @@ inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.painted.deinit(gpa);
     for (rules.images.items) |group| gpa.destroy(group);
     rules.images.deinit(gpa);
+    rules.corner_radii.deinit(gpa);
     rules.moving.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
     gpa.free(rules.ranks);
@@ -1361,13 +1380,74 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
 /// place, since a motion writes a mask's next layers in place.
 pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocator.Error!*const style.Images {
     for (rules.images.items) |kept| {
-        if (kept.mask.ptr == group.mask.ptr and kept.mask.len == group.mask.len and Style.eqlDeep(kept.border, group.border) and Style.eqlDeep(kept.mask_border, group.mask_border)) return kept;
+        // A motion writes its next layers over the last in one list, so
+        // equal lists apart are two.
+        if (kept.mask.ptr == group.mask.ptr and kept.mask.len == group.mask.len and Style.eqlDeep(kept.*, group)) return kept;
     }
     try rules.images.ensureUnusedCapacity(gpa, 1);
     const made = try gpa.create(style.Images);
     made.* = group;
     rules.images.appendAssumeCapacity(made);
     return made;
+}
+
+/// The radii that `internRadius` gave a number, in the order of the numbers.
+pub const Radii = std.ArrayList(style.paint.Contour.Radius);
+
+/// `value`, which `named` gives `property`, with each corner of a radius
+/// that is more than one length as the number of its radii in `radii`: one
+/// below zero, which the same radii asked for again share.
+pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, named: classes.Compiled.Named, value: Style.Value) Allocator.Error!Style.Value {
+    const given = named.longhands.corner_radii orelse return value;
+    const corner: usize = switch (property) {
+        .radius => {
+            var corners = value.corners;
+            inline for (.{ &corners.top_left, &corners.top_right, &corners.bottom_right, &corners.bottom_left }, given) |length, radius| {
+                if (radius) |held| length.* = try numberOf(radii, gpa, held);
+            }
+            return .{ .corners = corners };
+        },
+        .radius_top_left => 0,
+        .radius_top_right => 1,
+        .radius_bottom_right => 2,
+        .radius_bottom_left => 3,
+        else => return value,
+    };
+    return if (given[corner]) |held| .{ .length = try numberOf(radii, gpa, held) } else value;
+}
+
+fn numberOf(radii: *Radii, gpa: Allocator, radius: style.paint.Contour.Radius) Allocator.Error!f32 {
+    const index = for (radii.items, 0..) |held, i| {
+        if (std.meta.eql(held, radius)) break i;
+    } else radii.items.len;
+    if (index == radii.items.len) try radii.append(gpa, radius);
+    return -@as(f32, @floatFromInt(index + 1));
+}
+
+/// The radii that the corner `corner` of a style's radius names.
+pub fn radiusOf(rules: *const Rules, corner: f32) style.paint.Contour.Radius {
+    return rules.corner_radii.items[@as(usize, @trunc(-corner)) - 1];
+}
+
+/// Whether a declaration gives an element a `style.paint.Contour`, or may
+/// once its value is known.
+fn setsContour(rules: *const Rules) bool {
+    if (rules.setsRadii()) return true;
+    for ([_]Style.Property{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape, .border_shape }) |property| {
+        if (rules.sets.contains(property)) return true;
+    }
+    return false;
+}
+
+/// Whether a declaration gives a corner more than one length for a radius,
+/// or may once its value is known.
+fn setsRadii(rules: *const Rules) bool {
+    if (rules.corner_radii.items.len != 0) return true;
+    for (rules.contextual) |contextual| switch (contextual.property) {
+        .radius, .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => return true,
+        else => {},
+    };
+    return false;
 }
 
 /// `layers` as a list that lives while the sheet stands, which the same
@@ -1637,6 +1717,7 @@ const Builder = struct {
     runs: []Sheet.Range = &.{},
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
+    corner_radii: Radii = .empty,
     scaled: std.ArrayList(query.Units.Scaled) = .empty,
     scaled_rules: std.bit_set.Dynamic = .{},
     /// The plan of each argument of each `min()` and `max()` of container
@@ -1681,6 +1762,7 @@ const Builder = struct {
     }
 
     fn deinitOutput(b: *Builder) void {
+        b.corner_radii.deinit(b.gpa);
         b.gpa.free(b.layers);
         b.wide.deinit(b.gpa);
         b.gpa.free(b.ranks);
@@ -2274,8 +2356,8 @@ const Builder = struct {
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
                     for (longhands) |property| {
-                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
-                            try b.add(property, declaration.important, order, value);
+                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or value == .sized_transform or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
+                            try b.add(property, declaration.important, order, try internRadius(&b.corner_radii, b.gpa, property, named, value));
                             applied = true;
                             continue;
                         };
@@ -2390,6 +2472,7 @@ const Builder = struct {
     fn readScaled(compiled: classes.Compiled, reasons: []const ?Skipped.Reason, plan_of: ScaledPlan, property: Style.Property) ?query.Units.Scaled {
         if (reasons[plan_of.base] != null) return null;
         const base = valueOf(property, compiled.classes[plan_of.base]) orelse return null;
+        if (compiled.classes[plan_of.base].longhands.corner_radii != null) return null;
         var probes: [4]?Style.Value = @splat(null);
         for (plan_of.probes, &probes) |probe, *slot| {
             const class = probe orelse continue;
@@ -2667,6 +2750,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .gradient => .{ .gradient = box.gradient orelse return null },
         // A box holds its further shadows behind a pointer, and a style as a list.
         .more_shadows => .of([]const style.Shadow, if (box.more_shadows orelse return null) |shadows| shadows.list else &.{}),
+        .transform => if (named.longhands.sized_transform) |sized| .{ .sized_transform = sized } else .{ .matrix = box.transform orelse return null },
+        inline .transform_origin, .perspective_origin => |tag| .{ .pivot = .init(@field(box, @tagName(tag)) orelse return null, @field(classes.lengthsOf(box), @tagName(tag))) },
         .border_widths => .{ .edges = box.border.widths orelse return null },
         .border_color => .{ .color = box.border.color orelse return null },
         // `currentcolor` in `color` is the inherited color, which a class

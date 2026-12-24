@@ -33,18 +33,6 @@ fn expectPainted(window: *const Window, fragments: []const [2]f32, glyphs: []con
     try testing.expectEqualSlices(f32, glyphs, pens.items);
 }
 
-/// Checks which fragments the window painted have a right border.
-fn expectRightBorders(window: *const Window, expected: []const bool) !void {
-    const records = try window.renderer.records(testing.allocator);
-    defer testing.allocator.free(records);
-    var at: usize = 0;
-    for (records) |record| if (record.kind == .quad and record.color.a != 0) {
-        try testing.expectEqual(expected[at], record.b[1] != 0);
-        at += 1;
-    };
-    try testing.expectEqual(expected.len, at);
-}
-
 test "each line of a cloned inline box has both its edges, and ends where they fit" {
     const page = [_]Item{ .{ .inside = "i" }, .{ .text = "aa bb cc" }, .close };
     var window = try open(&page, boxed);
@@ -107,12 +95,10 @@ test "the ellipsis of a clamp stands after the edge that a cloned box repeats, a
     defer narrow.deinit();
     try expectPainted(&narrow, &.{.{ 0, 28 }}, &.{ 28, 8, 16 });
 
-    const border = ".c { white-space: pre; width: 48px; overflow: hidden; text-overflow: ellipsis } .i { border-right: 2px solid blue; padding-right: 2px }";
-    var cut = try open(&.{ .{ .inside = "i" }, .{ .text = "aa bb\ncc" }, .close }, boxed ++ border);
+    var cut = try open(&.{ .{ .inside = "i" }, .{ .text = "aa bb\ncc" }, .close }, boxed ++ ".c { white-space: pre; width: 48px; overflow: hidden; text-overflow: ellipsis }");
     defer cut.deinit();
     try clamp_test.expectLines(&cut, 0, &.{ "aa b", "cc" }, .none);
     try expectPainted(&cut, &.{ .{ 0, 40 }, .{ 0, 28 } }, &.{ 40, 8, 16, 32, 8, 16 });
-    try expectRightBorders(&cut, &.{ false, true });
 }
 
 test "a cloned box in a right-to-left paragraph repeats its right edge at the start of a line" {

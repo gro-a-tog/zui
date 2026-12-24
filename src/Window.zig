@@ -40,6 +40,7 @@ const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const fonts = @import("css/fonts.zig");
 const Scene = @import("scene.zig").Scene;
+const layers = @import("scene/layers.zig");
 const stale_views = @import("debug/stale.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
@@ -502,14 +503,14 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
-    // A nested view that placed a `fixed` element against the window lays
-    // out again, whatever space its slot gives it, and so do the views on
-    // the way to it, whose layout reaches it.
+    // A nested view that placed a `fixed` element or a background layer
+    // against the window lays out again, whatever space its slot gives it,
+    // and so do the views on the way to it, whose layout reaches it.
     const views = core.views.slice();
     for (views.items(.tape), 0..) |*tape, index| {
         // A row with no view has an empty tape.
         const positions = tape.positionScratch() orelse continue;
-        if (positions.viewport == null or tape.nodes.len == 0) continue;
+        if ((positions.viewport == null and !positions.has_fixed_layer) or tape.nodes.len == 0) continue;
         var at: u32 = @intCast(index);
         while (!views.items(.dirty)[at].layout) : (at = views.items(.parent)[at]) {
             views.items(.dirty)[at].layout = true;
@@ -1759,7 +1760,24 @@ noinline fn tendImages(core: *Self, system: anytype, index: u32) @TypeOf(system.
         core.nameImages();
         try store.forgetUnnamed(core.gpa, &system.atlas);
     }
+    if (store.wants.is_rescaled) try core.loadChosen(system, index);
     if (store.wants.is_starved) try core.makeRoomForImages(system, index);
+}
+
+/// Asks for the picture that each `image-set()` of view `index` takes at the
+/// window's new scale, and paints the view again, since a store with no wake
+/// queue has it at once.
+fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
+    core.scene.images.wants.is_rescaled = false;
+    const tape = core.tapeOf(index);
+    for (tape.decors.items) |decor| {
+        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, decor.effect, core.views.items(.key)[index]);
+    }
+    const segments = core.views.items(.segment);
+    if (core.scene.has_damage) core.keepDrawn(segments[index]);
+    try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
+    if (core.scene.has_damage) try core.notePainted(segments[index]);
+    core.stats.segments_painted += 1;
 }
 
 /// Gives back the room in the atlas of every picture that no view draws, and
@@ -1954,16 +1972,18 @@ fn countsUploads(comptime Renderer: type) bool {
 /// What `font` measures on `system`, a pointer to a `text.System`, for
 /// each pixel of its size, read at a size so large that no metric rounds, or
 /// null when the text stack cannot match the font, which leaves a sheet's
-/// `cap`, `ch` and `lh` to wait as they did.
+/// `cap` and `lh` to wait and its `ex` and `ch` at half the size.
 fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
     const px = 2048;
     const metrics = system.fontMetrics(gpa, font, px) catch return null;
+    const x_height = system.xHeight(gpa, font, px) catch return null;
     const cap_height = system.capHeight(gpa, font, px) catch return null;
     const zero_advance = system.zeroAdvance(gpa, font, px) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = px * system.text_scale;
     return .{
+        .x_height = x_height / size,
         .cap_height = cap_height / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,

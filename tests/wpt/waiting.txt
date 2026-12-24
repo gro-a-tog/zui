@@ -1,8 +1,5 @@
 # Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes and takes its line out of here.
 
-# Waits for the mask of an inline box broken across lines to be sliced the same way (css-break-3 §5.4).
-css/css-masking/mask-image/mask-image-inline-sliced-1.html
-
 # Waits for `-webkit-text-fill-color` of the Compatibility Standard.
 css/css-backgrounds/background-gradient-interpolation-002.html
 
@@ -91,9 +88,6 @@ css/css-text/line-breaking/line-breaking-atomic-017.html
 # Waits for justification between characters to turn off optional ligatures, as letter spacing does.
 css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 
-# Waits for an element whose transform is inside a transformed element to draw through both: zui draws this table, inside a transformed div, with no transform at all. The owner parked it on 2026-12-16, when the paint of a paragraph in a view with a plane landed: until then the table's text sat a pixel below its line, which made the picture differ from the untransformed table of the mismatch reference, and that alone passed the test.
-css/css-transforms/transform-table-003.html
-
 # Wait for `display: grid-lanes` (css-grid-3), which zui draws as blocks. Each passed while the grid or the aligned block of its reference was drawn as wrongly.
 css/css-grid/grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-002.html
 css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-001.html
@@ -112,7 +106,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-a
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-nested-subgrid-inherited-tracks-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-nested-subgrid-inherited-tracks-003.html
 
-# Waits for `clip-path: border-box` and `corner-shape` (css-masking-1, css-borders-4).
+# Waits for `clip-path: border-box` (css-masking-1).
 css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
 
 # Waits for the marker of a transformed list item to stand where that of any other does.
@@ -125,12 +119,10 @@ css/filter-effects/filter-outsets-clipped-by-document-edge.html
 css/css-lists/li-value-reversed-007a.html
 css/css-lists/li-value-reversed-007b.html
 
-# Waits for the cells of a table that hold only text to stand in a row and not below each other.
+# Waits for a table to give no `border-spacing` to a column that no cell reaches and whose width is a percentage or zero (css-tables-3 §3.8).
 css/css-tables/col-definite-size-001.html
 css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
-css/css-values/calc-width-table-auto-1.html
-css/css-values/calc-width-table-fixed-1.html
 
 # Waits for `column-rule` and `row-rule` in the gaps of a grid (css-gaps-1): a subgrid now takes the gaps of its grid.
 css/css-gaps/grid/subgrid/subgrid-gap-decorations-001.html
@@ -149,9 +141,6 @@ css/css-break/table/repeated-section/background-001.tentative.html
 # Waits for vertical writing modes (css-writing-modes-4).
 css/css-multicol/column-fill-balance-orthog-block-001.html
 
-# Waits for the cells of its reference's table, which hold only text, to stand in a row and not below each other.
-css/css-multicol/multicol-fill-000.xht
-
 # Waits for `display: layout()` (css-layout-api-1), without which the box makes no columns.
 css/css-multicol/with-custom-layout-on-same-element.https.html
 
@@ -169,3 +158,13 @@ css/css-text/text-transform/text-transform-upperlower-006.html
 
 # Waits for a darkened letter to carry its weight on both sides of its stems. FreeType's auto-hinter widens each stem on its right side alone, by about a third of a pixel for this font at 20 pixels, so the last letter of a line that reads right to left and ends at the edge of its box leaves a trace of ink in the pixel column past it.
 css/css-overflow/text-overflow-string-005.html
+
+# Wait for `font-family: monospace` alone to take a size of 13 pixels, as browsers have it: the row of cells is 806 pixels wide here, and only the reference may break its lines. Each passed while a cell that holds only text stood below the one before it, in the reference too.
+css/CSS2/tables/table-anonymous-objects-081.xht
+css/CSS2/tables/table-anonymous-objects-082.xht
+css/CSS2/tables/table-anonymous-objects-083.xht
+css/CSS2/tables/table-anonymous-objects-084.xht
+
+# Wait for an inline table in a cell to give the cell its least width (css-sizing-3 §5.1): zui takes its largest there, so the first column is 8 pixels too wide. Each passed while a cell that holds only text stood below the one before it, in the reference too.
+css/CSS2/tables/table-anonymous-objects-091.xht
+css/CSS2/tables/table-anonymous-objects-092.xht
