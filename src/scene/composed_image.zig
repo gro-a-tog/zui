@@ -103,7 +103,7 @@ pub const Placement = struct {
                 const rect = placement.moved(placement.first, column, row);
                 const cut = placement.cutAt(column, row) orelse continue;
                 const shown = layers.intersect(rect, cut) orelse continue;
-                const group: Group = try .open(gpa, records, pictures, .{ .box = shown, .radii = .{}, .filter = filter, .has_mask = true, .reach = reach, .source = filter_reach.grown(rect, reach) });
+                const group: Group = try .open(gpa, records, pictures, .{ .box = shown, .radii = .{}, .filter = filter, .has_mask = true, .reach = reach, .source = filter_reach.grown(rect, style.Filter.innerReachOf(filter, pictures.target.filters)) });
                 const run: ?u32 = if (takes_runs) try filter_reach.open(pictures.target, gpa, segment, rect, reach) else null;
                 const whole: Placement = .{ .first = rect, .own = placement.own, .painted = rect };
                 _ = try whole.append(gpa, records, pictures, image, found);

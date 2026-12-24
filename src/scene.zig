@@ -1547,8 +1547,8 @@ pub const Group = struct {
     /// Whether the records of a mask follow those of its element.
     has_mask: bool = false,
     /// How far its filter reaches past what it reads, for a group whose
-    /// records are in a run that `filter_reach.open` opened, and what the filter
-    /// draws before the clip path and the mask cut it.
+    /// records are in a run that `filter_reach.open` opened, and a rectangle
+    /// that holds all it reads, what it draws and reads again too.
     reach: f32 = 0,
     source: Rect = .{},
     /// What the group draws but for its 3D contexts, whose boxes the sort
@@ -4923,9 +4923,8 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const records = &segment.records;
     const open, var bounds = boundsOfGroup(tape, segment, group, n);
     const effect = decor.effect;
-    const reach = style.Filter.reachOf(effect.filter, scene.filters);
-    bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
-    scene.effects.items[index].groups.items[group].source = bounds;
+    scene.effects.items[index].groups.items[group].source = filter_reach.grown(bounds, style.Filter.innerReachOf(effect.filter, scene.filters));
+    bounds = filter_reach.grown(bounds, style.Filter.reachOf(effect.filter, scene.filters));
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
     // A clip path paints nothing outside its shape, nor does a mask outside
     // the border box unless a layer of it paints past it.

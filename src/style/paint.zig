@@ -994,6 +994,26 @@ pub const Filter = union(enum) {
         return total;
     }
 
+    /// How far past what they filter `filters` draw what they read again:
+    /// `reachOf` without the last step that spreads, after which each filter
+    /// reads a pixel alone.
+    pub fn innerReachOf(filters: []const Filter, elements: []const FilterElement) f32 {
+        var total: f32 = 0;
+        var inner: f32 = 0;
+        for (filters) |filter| {
+            const own = switch (filter) {
+                .blur => 0,
+                // A shadow moves before it blurs.
+                .drop_shadow => |cast| if (cast.blur == 0) 0 else @max(@abs(cast.offset.x), @abs(cast.offset.y)),
+                .url => |id| if (FilterElement.find(elements, id)) |element| innerReachOf(element.primitives, &.{}) else 0,
+                else => continue,
+            };
+            inner = total + own;
+            total += filter.reach(elements);
+        }
+        return inner;
+    }
+
     /// Whether `filters` may draw past what they filter.
     pub fn spreads(filters: []const Filter) bool {
         for (filters) |filter| switch (filter) {
@@ -1120,6 +1140,22 @@ test "a filter reaches past what it filters by three deviations of its blur" {
     try std.testing.expectEqual(12, (Filter{ .blur = 4 }).reach(&.{}));
     try std.testing.expectEqual(11, (Filter{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -5 }, .blur = 2 } }).reach(&.{}));
     try std.testing.expectEqual(0, (Filter{ .sepia = 1 }).reach(&.{}));
+}
+
+test "what filters read again reaches no further than their last step that spreads begins (filter-effects-1 §FilterProperty)" {
+    const cast: Filter = .{ .drop_shadow = .{ .offset = .{ .x = -5, .y = 4 }, .color = .rgb(0x000000) } };
+    var blurred = cast;
+    blurred.drop_shadow.blur = 2;
+    const named: FilterElement = .{ .id = "soft", .primitives = &.{ .{ .blur = 1 }, blurred } };
+    for ([_]struct { []const Filter, f32 }{
+        .{ &.{}, 0 },
+        .{ &.{ .{ .brightness = 2 }, .{ .blur = 2 }, .{ .invert = 1 } }, 0 },
+        .{ &.{cast}, 0 },
+        .{ &.{blurred}, 5 },
+        .{ &.{ .{ .blur = 2 }, cast, .{ .sepia = 1 } }, 6 },
+        .{ &.{ blurred, .{ .blur = 1 } }, 11 },
+        .{ &.{ .{ .blur = 2 }, .{ .url = "soft" } }, 14 },
+    }) |case| try std.testing.expectEqual(case[1], Filter.innerReachOf(case[0], &.{named}));
 }
 
 test "a url() reaches as far as the primitives of the filter element it names, and one that names none draws nothing" {

@@ -304,6 +304,41 @@ test "filters whose elements a clip or the window's edge cuts match the software
     }
 }
 
+/// A box with a filter that is as wide as the window, from its top.
+const Filling = struct {
+    pub const Props = struct { filter: []const style.Filter, height: f32 };
+
+    const corner: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
+
+    pub fn render(_: *Filling, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .position = .absolute, .inset = &corner, .height = .{ .fixed = props.height }, .background = blue, .filter = props.filter }));
+    }
+};
+
+test "the layers are as large as what a filter reads, which ends at the window for an element that does" {
+    const size: zui.geometry.Size = .{ .w = 120, .h = 80 };
+    for ([_]struct { Filling.Props, [2]u32 }{
+        .{ .{ .filter = &blur, .height = 80 }, .{ 120, 80 } },
+        .{ .{ .filter = &sharp_shadow, .height = 80 }, .{ 120, 80 } },
+        // The blur reads 9 pixels past the bottom of the window.
+        .{ .{ .filter = &blur, .height = 200 }, .{ 120, 89 } },
+        // The second blur reads what the first draws around the box.
+        .{ .{ .filter = &(blur ++ frost), .height = 80 }, .{ 138, 98 } },
+    }, 0..) |case, i| {
+        errdefer std.log.err("case {d}", .{i});
+        var window: zui.testing.Window = try .init(gpa, testing.io, Filling, case[0], .{ .size = size });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        try vulkan.draw(&window.core.scene);
+        try vulkan.waitIdle();
+        try testing.expectEqual(case[1], vulkan.effects.sizeOf(.first));
+    }
+}
+
 test "a filter element of a blur and a color matrix joins droplets as the software renderer does, to within the matrix's slope of a step" {
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();
