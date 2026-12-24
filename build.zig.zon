@@ -2,7 +2,7 @@
     .name = .zui,
     .version = "0.0.0",
     .fingerprint = 0xc00160db3c1a7c28, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.18.0-dev.2031+82a9aa7f7",
+    .minimum_zig_version = "0.18.0-dev.2015+515fccac4",
     .dependencies = .{
         .glslang_zig = .{
             .url = "git+https://github.com/gro-a-tog/glslang_zig#aaf4380f66a57646792fd85ebfa31cf67241d5fc",
