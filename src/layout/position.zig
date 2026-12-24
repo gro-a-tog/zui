@@ -5056,3 +5056,30 @@ test "an aspect ratio gives a box out of flow its height between its insets, unl
     try testing.expectEqual(Rect{ .x = 10, .w = 150, .h = 100 }, (try driver.find(.{ .id = .named("high") })).rect);
     try testing.expectEqual(Rect{ .x = 10, .w = 80, .h = 40 }, (try driver.find(.{ .id = .named("held") })).rect);
 }
+
+/// A relative inline box that holds an absolute box, which holds another as
+/// large as its containing block.
+const OutOfLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutOfLine, ui: *Ui, _: Props) !void {
+        const paragraph = ui.openParagraph(.{ .display = .block, .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        const span = ui.open(.{ .display = .@"inline", .position = .relative });
+        defer ui.close(span);
+        {
+            const out = ui.open(.{ .id = .named("out"), .display = .block, .position = .absolute, .width = .{ .fixed = 50 }, .height = .{ .fixed = 80 }, .background = red });
+            defer ui.close(out);
+            declare(ui, .{ .id = .named("inside"), .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(0), .bottom = fixed(0) }, .background = blue });
+        }
+        ui.write("aa", .{ .size = 20, .line_height = 20 });
+    }
+};
+
+test "a box out of flow in an inline box is a containing block by its own box, not by its place on the line (css-position-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(OutOfLine, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try testing.expectEqual(Rect{ .w = 50, .h = 80 }, (try driver.find(.{ .id = .named("out") })).rect);
+    try testing.expectEqual(Rect{ .w = 50, .h = 80 }, (try driver.find(.{ .id = .named("inside") })).rect);
+}

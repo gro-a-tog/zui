@@ -3672,6 +3672,8 @@ pub const Scratch = struct {
         const element = n - paragraph;
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
             if (box.element != element) continue;
+            // The empty box where a box out of flow would have stood.
+            if (isOutOfFlow(tape, n)) return null;
             const records: []const u32 = if (kept.line_paint == .done) kept.fragment_records.items else &.{};
             return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph, .at = kept.corner.offset(), .records = records };
         }

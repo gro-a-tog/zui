@@ -1198,6 +1198,33 @@ test "a box that is broken across columns is hit on its fragments and not betwee
     try testing.expectEqual(null, keyAt(core, 50, 70));
 }
 
+/// An inline box in two columns 100 wide and 60 tall, which holds an absolute
+/// box that takes clicks, 40 by 50.
+const OutInColumns = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutInColumns, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Columned.lengths });
+        defer ui.close(page);
+        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        const span = ui.open(.{ .display = .@"inline", .position = .relative });
+        defer ui.close(span);
+        ui.close(ui.open(.{ .id = .named("out"), .display = .block, .position = .absolute, .width = .{ .fixed = 40 }, .height = .{ .fixed = 50 }, .clickable = true }));
+        ui.write("aa", .{ .size = 20, .line_height = 20 });
+    }
+};
+
+test "a box out of flow in an inline box is hit on all of it in a tape with columns" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(OutInColumns, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const key = (try w.find(.{ .id = .named("out") })).key;
+    const core = &w.window.core;
+    try testing.expectEqual(key, keyAt(core, 35, 45));
+    try testing.expectEqual(null, keyAt(core, 45, 45));
+}
+
 test "a turned box that is broken is hit where each of its fragments shows (css-break-3 §5.4.1)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
