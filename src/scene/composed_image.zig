@@ -45,7 +45,7 @@ pub const Placement = struct {
         if (found == .composed) return placement.appendComposed(gpa, records, pictures, image.composed);
         var prepared: layers.Prepared = undefined;
         const tile: geometry.Size = .{ .w = placement.first.w, .h = placement.first.h };
-        if (!try prepared.init(gpa, records, pictures, image, found, tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
+        if (!try prepared.init(gpa, records, pictures, image, found.slot(), tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
         var drawn: ?Rect = null;
         for (0..placement.rows) |row| {
             for (0..placement.columns) |column| {

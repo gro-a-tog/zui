@@ -217,18 +217,15 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     return appendTiles(false, gpa, records, pictures, layer, area, painted, radii);
 }
 
-/// `appendPlaced` for an image made of others. Out of line, since what it
-/// hands `composed_image.zig` would cost every layer registers.
-noinline fn appendComposed(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
-    return appendTiles(true, gpa, records, pictures, layer, area, painted, radii);
-}
-
-inline fn appendTiles(comptime is_composed: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+/// `appendPlaced`, for an image made of others with `is_composed`. A copy of
+/// its own hands `composed_image.zig` what it places, since that would cost
+/// every other layer registers.
+fn appendTiles(comptime is_composed: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
     const image, const found = find(pictures, layer.image);
     if (found == .missing) return null;
-    if (!is_composed and found == .composed) return appendComposed(gpa, records, pictures, layer, area, painted, radii);
+    if (!is_composed and found == .composed) return @call(.never_inline, appendTiles, .{ true, gpa, records, pictures, layer, area, painted, radii });
     var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
     if (layer.repeat_x == .round or layer.repeat_y == .round) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
     if (!(tile.w > 0 and tile.h > 0)) return null;
@@ -254,7 +251,7 @@ inline fn appendTiles(comptime is_composed: bool, gpa: Allocator, records: *std.
         return placement.append(gpa, records, pictures, image, found);
     }
     var prepared: Prepared = undefined;
-    if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
+    if (!try prepared.init(gpa, records, pictures, image, found.slot(), tile, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
     for (0..down.count) |row| {
         for (0..across.count) |column| {
@@ -321,6 +318,11 @@ pub const Found = union(enum) {
             .gradient, .missing => null,
         };
     }
+
+    /// The picture's slot, or null for anything else.
+    pub fn slot(found: Found) ?u32 {
+        return if (found == .picture) found.picture.index else null;
+    }
 };
 
 /// The image that `named` stands for in the window of `pictures`, never a set,
@@ -382,34 +384,29 @@ pub const Prepared = struct {
     /// The size a gradient is drawn at before it is stretched to its tile.
     own: geometry.Size,
 
-    /// Makes `image`, found as `found`, ready for `count` tiles `tile`
-    /// large, with room in `records` for them. A gradient is drawn `own`
-    /// large and stretched to the tile, as a border image stretches its
-    /// slices (css-images-3 §sizing). False when the picture has no level
-    /// that fits the atlas, and for an image made of others, which
-    /// `composed_image.zig` draws.
-    pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, found: Found, tile: geometry.Size, own: geometry.Size, count: usize) Allocator.Error!bool {
+    /// Makes `image`, the picture in `slot` or a gradient with none, ready
+    /// for `count` tiles `tile` large, with room in `records` for them. A
+    /// gradient is drawn `own` large and stretched to the tile, as a border
+    /// image stretches its slices (css-images-3 §sizing). False when the
+    /// picture has no level that fits the atlas.
+    pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, slot: ?u32, tile: geometry.Size, own: geometry.Size, count: usize) Allocator.Error!bool {
         prepared.image = image;
         prepared.is_expanded = false;
         prepared.own = own;
-        switch (found) {
-            .missing, .composed => return false,
-            .picture => |picture| {
-                prepared.is_nearest = pictures.isNearest();
-                const scale = pictures.target.scale;
-                prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target, records) orelse return false;
-                const columns, const rows = prepared.level.tileCounts();
-                try records.ensureTotalCapacity(gpa, records.items.len + count * columns * rows);
-            },
-            .gradient => {
-                if (Expanded.isNeeded(image)) {
-                    prepared.expanded.fill(image, .{ .x = 0, .y = 0, .w = own.w, .h = own.h });
-                    prepared.is_expanded = true;
-                }
-                const stops = if (prepared.is_expanded) prepared.expanded.len else stopsOf(image).len;
-                try records.ensureTotalCapacity(gpa, records.items.len + count * @max(stops, 2));
-            },
+        if (slot) |index| {
+            prepared.is_nearest = pictures.isNearest();
+            const scale = pictures.target.scale;
+            prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, index, tile.w * scale, tile.h * scale, pictures.target, records) orelse return false;
+            const columns, const rows = prepared.level.tileCounts();
+            try records.ensureTotalCapacity(gpa, records.items.len + count * columns * rows);
+            return true;
         }
+        if (Expanded.isNeeded(image)) {
+            prepared.expanded.fill(image, .{ .x = 0, .y = 0, .w = own.w, .h = own.h });
+            prepared.is_expanded = true;
+        }
+        const stops = if (prepared.is_expanded) prepared.expanded.len else stopsOf(image).len;
+        try records.ensureTotalCapacity(gpa, records.items.len + count * @max(stops, 2));
         return true;
     }
 
