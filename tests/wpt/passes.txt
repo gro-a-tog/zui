@@ -3335,6 +3335,17 @@ css/CSS2/selectors/universal-selector-005.xht
 css/CSS2/stacking-context/opacity-affects-block-in-inline.html
 css/CSS2/stacking-context/zindex-affects-block-in-inline.html
 css/CSS2/syntax/at-charset-001.xht
+css/CSS2/syntax/at-charset-002.xht
+css/CSS2/syntax/at-charset-003.xht
+css/CSS2/syntax/at-charset-004.xht
+css/CSS2/syntax/at-charset-005.xht
+css/CSS2/syntax/at-charset-006.xht
+css/CSS2/syntax/at-charset-007.xht
+css/CSS2/syntax/at-charset-008.xht
+css/CSS2/syntax/at-charset-009.xht
+css/CSS2/syntax/at-charset-010.xht
+css/CSS2/syntax/at-charset-011.xht
+css/CSS2/syntax/at-charset-012.xht
 css/CSS2/syntax/at-charset-014.xht
 css/CSS2/syntax/at-charset-015.xht
 css/CSS2/syntax/at-charset-016.xht
@@ -3342,7 +3353,9 @@ css/CSS2/syntax/at-charset-019.xht
 css/CSS2/syntax/at-charset-020.xht
 css/CSS2/syntax/at-charset-021.xht
 css/CSS2/syntax/at-charset-024.xht
+css/CSS2/syntax/at-charset-025.xht
 css/CSS2/syntax/at-charset-026.xht
+css/CSS2/syntax/at-charset-027.xht
 css/CSS2/syntax/at-charset-028.xht
 css/CSS2/syntax/at-charset-029.xht
 css/CSS2/syntax/at-charset-030.xht
@@ -3366,6 +3379,7 @@ css/CSS2/syntax/at-charset-049.xht
 css/CSS2/syntax/at-charset-050.xht
 css/CSS2/syntax/at-charset-051.xht
 css/CSS2/syntax/at-charset-052.xht
+css/CSS2/syntax/at-charset-053.xht
 css/CSS2/syntax/at-charset-054.xht
 css/CSS2/syntax/at-charset-055.xht
 css/CSS2/syntax/at-charset-056.xht
