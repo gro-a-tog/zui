@@ -2999,15 +2999,22 @@ pub fn hasTableSteps(tape: *const Tape) bool {
 }
 
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
-/// 2.2 Appendix E, by `plan`: an element floats, a negative margin pulls a
-/// block, a paragraph reaches out of its box, or a block over the collapsed
-/// borders around it, or a cell cuts what it holds. A tape with neither a
-/// float nor a block container pays three tests.
+/// 2.2 Appendix E, by `plan`: as `isLayeredInFlow` says, or a block reaches
+/// over the collapsed borders around it, or a cell cuts what it holds.
 pub fn isLayered(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    if (scratch.has_tables and isTableLayered(scratch)) return true;
+    return isLayeredInFlow(tape);
+}
+
+/// `isLayered` for a tape without a list of transforms, which has no table: an
+/// element floats, a negative margin pulls a block, or a paragraph reaches out
+/// of its box. A tape with neither a float nor a block container pays three
+/// tests.
+pub fn isLayeredInFlow(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats != null and hasFloat(tape)) return true;
     if (!scratch.has_block) return false;
-    if (scratch.has_tables and isTableLayered(scratch)) return true;
     if (scratch.may_overlap and hasPulledBlock(tape)) return true;
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
 }

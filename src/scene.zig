@@ -2032,10 +2032,10 @@ fn isHiding(tape: *const Tape) bool {
 /// float or an `order`: what takes a tape with no list of transforms out of
 /// the walk that `paint` inlines. A tape with no rare layout record pays what
 /// it paid for `isHiding` alone.
-inline fn isReordered(tape: *const Tape) bool {
+fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
-    return scratch.block.hidden.items.len != 0 or position.isLayered(tape) or position.isOrdered(tape);
+    return scratch.block.hidden.items.len != 0 or position.isLayeredInFlow(tape) or position.isOrdered(tape);
 }
 
 /// `paint` for a tape that `isReordered` takes out of the walk that `paint`
@@ -2049,7 +2049,7 @@ noinline fn paintReordered(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    if (position.isLayered(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.isLayeredInFlow(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
 }
 
@@ -2745,7 +2745,19 @@ fn paintStacked(
     // The 3D record of the innermost plane open, whose segment the steps
     // write to.
     var inner_plane: u32 = Tape.Transform.none;
-    for (steps) |step| {
+    // Such a tape opens no group, so that an `own` step only paints.
+    const is_bare = !planes and !curves and !broken and tape.decors.items.len == 0;
+    var at: usize = 0;
+    while (at < steps.len) {
+        if (is_bare and steps[at].kind == .own) {
+            const run = try paintOwnRun(scene, gpa, system, frame, tape, out, segments, steps[at..]);
+            at += run.len;
+            low = @min(low, run.low);
+            high = @max(high, run.high);
+            continue;
+        }
+        const step = steps[at];
+        at += 1;
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
             open_groups -= 1;
             if (planes) if (groups[open_groups].is_held) {
@@ -3405,6 +3417,34 @@ pub fn paintOwn(
     if (!showsLook(look)) return null;
     segment.records.appendAssumeCapacity(lookQuad(look, rect));
     return rect;
+}
+
+/// What `paintOwnRun` painted: how many steps, and the corners of a rectangle
+/// that holds what they drew, inside out for nothing.
+const OwnRun = struct { len: usize, low: @Vector(2, f32), high: @Vector(2, f32) };
+
+/// Paints the `own` steps that `steps` starts with, as `paintOwn` paints each.
+/// Out of line, so that nothing else `paintStacked` holds takes a register in
+/// its loop.
+noinline fn paintOwnRun(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    segments: []const u32,
+    steps: []const position.Step,
+) @TypeOf(system.*).Error!OwnRun {
+    var low: @Vector(2, f32) = @splat(std.math.inf(f32));
+    var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
+    const len = for (steps, 0..) |step, i| {
+        if (step.kind != .own) break i;
+        const rect = try @call(.always_inline, paintOwn, .{ true, scene, gpa, system, frame, tape, segment, segments, step.index, step.alpha }) orelse continue;
+        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+    } else steps.len;
+    return .{ .len = len, .low = low, .high = high };
 }
 
 /// Whether an element of `look` shows its background or a border.
