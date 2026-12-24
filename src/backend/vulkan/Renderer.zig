@@ -305,7 +305,8 @@ const PushConstants = extern struct {
     /// Multiplies the alpha of every record.
     opacity: f32,
     /// For a run of a 3D context, where its map starts in the frame's
-    /// buffer of planes, and how many half-planes follow. For a flat draw,
+    /// buffer of planes, and how many half-planes follow. The map names the
+    /// curves of the rounded clips that cut the run. For a flat draw,
     /// where the curves of the rounded clips that cut it start there, and
     /// how many there are, which are zero where none cuts.
     plane: u32 = 0,
@@ -1356,10 +1357,23 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.placement_curves.items) |curve| {
         snapshot.placement_cuts.appendAssumeCapacity(if (curve == scene.Curve.none) .{} else chains.items[curve]);
     }
+    for (snapshot.contexts.items) |context| {
+        const cuts = snapshot.cutsOf(drawn.items.items[context.item].placement);
+        if (cuts.len != 0) nameCurves(vectors.items, snapshot.runs.items[context.first_run..context.end_run], cuts);
+    }
     if (frame.plan.draws.items.len != 0) try renderer.placeGroupCurves(frame, drawn);
     const bytes = std.mem.sliceAsBytes(vectors.items);
     try renderer.ensureCapacity(&frame.planes, bytes.len, .storage);
     @memcpy(frame.planes.bytes[0..bytes.len], bytes);
+}
+
+/// Writes into the map of each of `runs` in `vectors` where the curves that
+/// cut the run start and how many there are, as `shaders/record.vert` says.
+fn nameCurves(vectors: [][4]f32, runs: []const Snapshot.PlaneDraw, cuts: Snapshot.Cuts) void {
+    for (runs) |run| {
+        vectors[run.plane][3] = @floatFromInt(cuts.first);
+        vectors[run.plane + 1][3] = @floatFromInt(cuts.len);
+    }
 }
 
 /// Appends to `vectors` what the traced edge of `curve` cuts out of each
@@ -1414,7 +1428,8 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
     // chain.
     var last: struct { owner: u32 = Effects.none, curve: u32 = scene.Curve.none, cuts: Snapshot.Cuts = .{} } = .{};
     for (plan.runs.items) |run| {
-        if (run.part != .records and run.part != .mask) {
+        const is_context = run.part == .context or run.part == .mask_context;
+        if (run.part != .records and run.part != .mask and run.part != .video and !is_context) {
             snapshot.run_cuts.appendAssumeCapacity(.{});
             continue;
         }
@@ -1424,6 +1439,7 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
             last = .{ .owner = run.owner, .curve = curve, .cuts = try renderer.appendCurveChain(drawn, curve, drawn.curveOf(items[group.open_item].placement), group) };
         }
         snapshot.run_cuts.appendAssumeCapacity(last.cuts);
+        if (is_context and last.cuts.len != 0) nameCurves(renderer.plane_vectors.items, snapshot.runs.items[run.first..run.end], last.cuts);
     }
 }
 
@@ -1457,6 +1473,7 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
         .instance = renderer.context.instance,
         .device = renderer.device,
         .sampler = renderer.sampler,
+        .records = &renderer.pipeline,
         .target_format = renderer.target.format(),
         .queue_lock = &renderer.context.queue_lock,
         .image_failures = renderer.image_failures,
@@ -2635,6 +2652,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         }
         if (run.part == .video) {
             if (run.first == Video.none) continue;
+            const cuts = drawn.runCutsOf(run_index);
             Video.record(renderer.video.pipeline, commands, &frame.video, run.first, .{
                 .size = layer_size,
                 .offset = .{
@@ -2643,6 +2661,11 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                 },
                 .scale = drawn.scale,
                 .opacity = placement.opacity,
+                .records = &renderer.pipeline,
+                .set = frame.set,
+                .first_curve = cuts.first,
+                .curve_count = cuts.len,
+                .scissor = shown,
             });
             commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
             continue;
@@ -2801,7 +2824,19 @@ fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     const reach: scene.PixelRect = .of(context.box, drawn.scale, size);
     if (!reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) return;
     if (context.video != Video.none) {
-        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{ .size = size, .offset = constants.offset, .scale = constants.scale, .opacity = constants.opacity });
+        const placement = drawn.placements.items[drawn.items.items[context.item].placement];
+        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{
+            .size = size,
+            .offset = constants.offset,
+            .scale = constants.scale,
+            .opacity = constants.opacity,
+            .records = &renderer.pipeline,
+            .set = frame.set,
+            .first_curve = constants.plane,
+            .curve_count = constants.half_planes,
+            // The item shows, so the two meet.
+            .scissor = meetArea(scissor(placement.clip, drawn.scale, size).?, area).?,
+        });
         commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
         commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         return;

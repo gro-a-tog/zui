@@ -11,12 +11,15 @@ const Core = @import("../../Window.zig");
 const tree = @import("../tree.zig");
 const text = @import("../../text.zig");
 const fonts = @import("../fonts.zig");
+const Emphasis = @import("Emphasis.zig");
 const Wrapping = @import("Wrapping.zig");
 const text_spacing = style.text_spacing;
 const Spacing = @This();
 
-letter_spacing: ?f32 = null,
+letter_spacing: ?style.Distance = null,
 word_spacing: ?style.Distance = null,
+text_autospace: ?text.autospace.Autospace = null,
+text_autospace_size: ?f32 = null,
 text_indent: ?text_spacing.Indent = null,
 tab_size: ?text_spacing.TabSize = null,
 text_transform: ?text_spacing.Transform = null,
@@ -38,6 +41,8 @@ text_box_trim: ?text_spacing.TextBox.Trim = null,
 text_box_edge: ?text_spacing.TextBox.Edge = null,
 /// How the texts wrap, or null while the element sets none of it.
 text_wrap: ?*const Wrapping = null,
+/// The emphasis marks of the texts, or null while the element sets none of it.
+emphasis: ?*const Emphasis = null,
 
 /// Each property at its initial value: `normal` spacing, no indent, tabs
 /// of eight spaces, no transform, the family a text has by default, an
@@ -58,8 +63,10 @@ pub fn of(whole: style.TextSpacing) Spacing {
     const variant = whole.variant;
     const features = variant.features;
     return .{
-        .letter_spacing = whole.letter_spacing,
+        .letter_spacing = whole.letterSpacing(),
         .word_spacing = whole.word_spacing,
+        .text_autospace = whole.autospace,
+        .text_autospace_size = whole.autospace_size,
         .text_indent = whole.text_indent,
         .tab_size = whole.tab_size,
         .text_transform = whole.text_transform,
@@ -88,6 +95,8 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_language_override = variant.language_override,
         .text_box_trim = .{ .start = whole.text_box.trims_start, .end = whole.text_box.trims_end },
         .text_box_edge = .{ .over = whole.text_box.over, .under = whole.text_box.under },
+        // `Styles.attachSpacing` sets any other.
+        .emphasis = &Emphasis.initial,
     };
 }
 
@@ -107,9 +116,13 @@ pub fn isSpacing(spacing: Spacing) bool {
 /// the spacing and of the variant it sets, and what `inherited` holds of
 /// the rest.
 pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
+    const letter = spacing.letter_spacing orelse inherited.letterSpacing();
     return .{
-        .letter_spacing = spacing.letter_spacing orelse inherited.letter_spacing,
+        .letter_spacing = letter.px,
+        .letter_share = letter.percent,
         .word_spacing = spacing.word_spacing orelse inherited.word_spacing,
+        .autospace = spacing.text_autospace orelse inherited.autospace,
+        .autospace_size = spacing.text_autospace_size orelse inherited.autospace_size,
         .text_indent = spacing.text_indent orelse inherited.text_indent,
         .tab_size = spacing.tab_size orelse inherited.tab_size,
         .text_transform = spacing.text_transform orelse inherited.text_transform,
@@ -120,6 +133,9 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         // own.
         .hyphenation = inherited.hyphenation,
         .text_box = spacing.textBoxOver(inherited.text_box),
+        // `Styles.spacingOf` puts the group's over it.
+        .emphasis = inherited.emphasis,
+        .overflow_strings = if (spacing.text_wrap) |group| group.text_overflow_strings else null,
     };
 }
 
@@ -210,7 +226,7 @@ pub fn languageOf(core: *const Core, element: tree.Element) text_spacing.Languag
 
 test over {
     const inherited: style.TextSpacing = .{ .letter_spacing = 2, .text_transform = .{ .case = .uppercase } };
-    const own: Spacing = .{ .letter_spacing = 0, .tab_size = .{ .amount = 4 } };
+    const own: Spacing = .{ .letter_spacing = .{}, .tab_size = .{ .amount = 4 } };
     try std.testing.expectEqual(style.TextSpacing{
         .letter_spacing = 0,
         .tab_size = .{ .amount = 4 },

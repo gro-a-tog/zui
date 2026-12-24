@@ -1,13 +1,15 @@
 //! The parts of an inline box that lines cut and that paints more than its
 //! color and its border: css-break-3 §5.4 draws such a box whole, as if its
 //! fragments stood one after another on a single line, and shows of it on
-//! each line the part that the line cuts.
+//! each line the part that the line cuts. A box that `box-decoration-break`
+//! clones paints each fragment as a whole box.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
 const position = @import("../layout/position.zig");
+const block_fragments = @import("fragments.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
@@ -23,6 +25,26 @@ pub const Piece = struct {
     band: Rect,
     /// The fragment's own rectangle.
     rect: Rect,
+    /// Whether the box starts and whether it ends on this fragment.
+    is_first: bool,
+    is_last: bool,
+
+    /// `look`, the box's, with no border and no round corners at an edge
+    /// where a line cut the fragment.
+    pub fn slice(piece: Piece, look: Tape.Paint) Tape.Paint {
+        var cut = look;
+        if (!piece.is_first) {
+            cut.border_widths.left = 0;
+            cut.radius.top_left = 0;
+            cut.radius.bottom_left = 0;
+        }
+        if (!piece.is_last) {
+            cut.border_widths.right = 0;
+            cut.radius.top_right = 0;
+            cut.radius.bottom_right = 0;
+        }
+        return cut;
+    }
 };
 
 /// How far a band reaches past an edge that it leaves open: past any shadow,
@@ -40,6 +62,7 @@ pub const Iterator = struct {
     length: f32,
     passed: f32 = 0,
     index: usize = 0,
+    is_cloned: bool,
 
     pub fn next(it: *Iterator) ?Piece {
         const all = it.fragments.all;
@@ -47,13 +70,24 @@ pub const Iterator = struct {
         if (it.index == all.len) return null;
         const rect = it.rectOf(it.index);
         it.index += 1;
+        if (it.is_cloned) return .{
+            .whole = rect,
+            .band = .{ .x = rect.x - far, .y = rect.y - far, .w = far + rect.w + far, .h = far + rect.h + far },
+            .rect = rect,
+            .is_first = true,
+            .is_last = true,
+        };
         defer it.passed += rect.w;
-        const before: f32 = if (it.passed == 0) far else 0;
-        const after: f32 = if (it.passed + rect.w >= it.length) far else 0;
+        const is_first = it.passed == 0;
+        const is_last = it.passed + rect.w >= it.length;
+        const before: f32 = if (is_first) far else 0;
+        const after: f32 = if (is_last) far else 0;
         return .{
             .whole = .{ .x = rect.x - it.passed, .y = rect.y, .w = it.length, .h = rect.h },
             .band = .{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far },
             .rect = rect,
+            .is_first = is_first,
+            .is_last = is_last,
         };
     }
 
@@ -71,7 +105,7 @@ pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     if (fragments.count() < 2) return null;
     const box = tape.nodes.items(.rect)[fragments.paragraph];
     const padding = tape.nodes.items(.layout)[fragments.paragraph].padding;
-    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0 };
+    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0, .is_cloned = block_fragments.isCloned(tape, n) };
     for (fragments.all, 0..) |fragment, i| {
         if (fragment.box == fragments.box) it.length += it.rectOf(i).w;
     }
@@ -92,18 +126,32 @@ pub noinline fn hasBroken(tape: *const Tape) bool {
 /// Paints the decor of element `n`, the box whose fragments `it` gives, by
 /// `painter.paint` with the element's rectangle at each piece in turn, in a
 /// run that shows the piece's band. Without `has_runs`, `segment` takes no
-/// run, and each fragment paints as a box of its own. The looks that the
-/// pieces add to `Segment.effect_looks` follow one another. Returns a
-/// rectangle that holds what they draw, or null.
+/// run, and each fragment paints as a box of its own with the edges that
+/// `Piece.slice` leaves it. The looks that the pieces add to
+/// `Segment.effect_looks` follow one another. Leaves room for the elements
+/// after `n`, and returns a rectangle that holds what the pieces draw, or
+/// null.
 pub fn paint(gpa: Allocator, tape: *Tape, segment: *Segment, n: u32, given: Iterator, has_runs: bool, painter: anytype) !?Rect {
     var it = given;
     const rect = &tape.nodes.items(.rect)[n];
-    const first = rect.*;
-    defer rect.* = first;
+    const look = &tape.nodes.items(.paint)[n];
+    const padding = &tape.nodes.items(.layout)[n].padding;
+    const first, const whole_look, const insets = .{ rect.*, look.*, padding.* };
+    defer rect.*, look.*, padding.* = .{ first, whole_look, insets };
+    // For the two records that a decor appends with no look at the room.
+    const room = 2 + tape.nodes.len - n + tape.decors.items.len;
     var drawn: ?Rect = null;
     var last_look: ?usize = null;
     while (it.next()) |piece| {
         rect.* = if (has_runs) piece.whole else piece.rect;
+        if (!has_runs) {
+            look.* = piece.slice(whole_look);
+            if (!piece.is_first) padding.left = 0;
+            padding.right = if (piece.is_last) insets.right else 0;
+        }
+        // Not `ensureUnusedCapacity`, for the reason `scene.paintInlineText`
+        // gives.
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
         const looks = segment.effect_looks.items.len;
         const run = segment.clips.items.len;
         if (has_runs) try openBand(gpa, segment, piece.band);

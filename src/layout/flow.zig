@@ -20,6 +20,10 @@ pub const Waiting = struct {
     /// box, by the last `Walk.probe`.
     top: f32 = 0,
     content: f32 = 0,
+    /// Where its left border edge goes once it has a place, and whether that
+    /// is between the device pixels of the place it was laid out in.
+    x: f32 = 0,
+    is_between: bool = false,
 };
 
 /// Where the `clear` of a box puts its top border edge (CSS 2.2 §9.5.2).

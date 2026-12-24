@@ -52,11 +52,33 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "script.html", .bytes = box("<link rel=match href=match-ref.html><script>document.body.remove()</script>", "100", "green") },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
+    .{ .name = "underlined.html", .bytes = "<!DOCTYPE html><link rel=match href=underlined-ref.html><body><span style='text-decoration: underline'>a<div>b</div></span>" },
+    .{ .name = "underlined-ref.html", .bytes = "<!DOCTYPE html><body><div><u>a</u></div><div><u>b</u></div>" },
     .{ .name = "unknown.html", .bytes = "<!DOCTYPE html><link rel=match href=unknown-ref.html><style>x-row { display: flex }</style><body><x-row>" ++ two_squares ++ "</x-row>" },
     .{ .name = "unknown-ref.html", .bytes = "<!DOCTYPE html><body><div style='display: flex'>" ++ two_squares ++ "</div>" },
     .{ .name = "stacked.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><body><div style='position: relative; z-index: 1; width: 50px; height: 50px; background: red'></div><span style='position: relative; z-index: 2; top: -50px'>" ++ square ++ "</span>" },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "split.html", .bytes = "<!DOCTYPE html><link rel=match href=split-ref.html>" ++ edged ++ "<style>span { padding: 0 20px 0 50px }</style><body><span>" ++ square ++ "</span>" },
+    .{ .name = "split-ref.html", .bytes = "<!DOCTYPE html>" ++ edged ++ "<body><div><span style='padding-left: 50px'></span></div>" ++ square ++ "<div><span style='padding-right: 20px'></span></div>" },
+    .{ .name = "indented.html", .bytes = "<!DOCTYPE html><link rel=match href=indented-ref.html><style>body { text-indent: 50px } b::before { content: ''; display: block } b { display: block; font-weight: 400 }</style><body>a<div>b</div>c<b>d</b>" },
+    .{ .name = "indented-ref.html", .bytes = "<!DOCTYPE html><body><div style='padding-left: 50px'>a<div>b</div></div><div>c</div><div>d</div>" },
+    .{ .name = "each-line.html", .bytes = "<!DOCTYPE html><link rel=match href=each-line-ref.html><body><div style='text-indent: 50px each-line'>a<div style='text-indent: 0'>b</div>c</div>" },
+    .{ .name = "each-line-ref.html", .bytes = "<!DOCTYPE html><body><div style='padding-left: 50px'>a</div><div>b</div><div style='padding-left: 50px'>c</div>" },
+    .{ .name = "clear.html", .bytes = "<!DOCTYPE html><link rel=match href=clear-ref.html><style>body > b { float: left; width: 50px; height: 50px; background: green }</style><body><b></b><br clear=all><b></b>x<br clear=left>y" },
+    .{ .name = "clear-ref.html", .bytes = "<!DOCTYPE html><style>div { height: 50px; margin-left: 50px } p { margin: 0 } b { position: absolute; left: 8px; top: 8px; width: 50px; height: 100px; background: green }</style><body><b></b><div></div><div>x</div><p>y</p>" },
+    .{ .name = "clear-all.html", .bytes = "<!DOCTYPE html><link rel=match href=clear-all-ref.html><style>body > * { clear: both } b { float: right }</style><body><p>a</p><b>b</b> <i>c</i>" },
+    .{ .name = "clear-all-ref.html", .bytes = "<!DOCTYPE html><style>b { float: right }</style><body><p>a</p><b>b</b> <i>c</i>" },
+    .{ .name = "space.html", .bytes = "<!DOCTYPE html><link rel=match href=space-ref.html><style>div { font: 50px/50px serif; width: 50px; white-space: pre; background: green }</style><body><div> </div>" },
+    .{ .name = "space-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "auto.html", .bytes = "<!DOCTYPE html><link rel=match href=auto-ref.html>" ++ hebrew ++ "<body><div dir=auto>\u{5d0}<b></b></div>" },
+    .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
 };
+
+/// The style of a green inline box.
+const edged = "<style>span { font: 50px/50px serif; background: green }</style>";
+
+/// The style of a line of a letter no one sees and a green square after it.
+const hebrew = "<style>div { font: 50px/50px serif; width: 200px; color: transparent } b { display: inline-block; width: 50px; height: 50px; background: green }</style>";
 
 /// Two blocks of 50 by 50 pixels, one after the other.
 const two_squares = square ++ square;
@@ -105,6 +127,54 @@ test "a reference's own reference must hold too" {
 
 test "an inline box that holds blocks is broken around them, and they stack in the block around it (CSS 2.2 §9.2.1.1)" {
     const outcome = try runPage("broken.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "an inline box broken around a block has its start edge before the block and its end edge after it (CSS 2.2 §9.2.1.1)" {
+    const outcome = try runPage("split.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "the lines of an inline box broken around a block cross the text of the block too (css-text-decor-4 §2)" {
+    const outcome = try runPage("underlined.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "an indent moves the first line of a block, and no line after a block in it (css-text-3 §7.1)" {
+    const outcome = try runPage("indented.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "an indent of each line moves the line after a block too (css-text-3 §7.1)" {
+    const outcome = try runPage("each-line.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a rule for every child of a block gives the paragraph around its loose lines no clearance (CSS 2.2 §9.2.1.1)" {
+    const outcome = try runPage("clear-all.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "the line after a br that clears goes below the floats before it, which stay children of the block (CSS 2.2 §9.5.2)" {
+    const outcome = try runPage("clear.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "white space that a sheet preserves is content of its block" {
+    const outcome = try runPage("space.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "dir=auto takes the direction of the first strong character (HTML §3.2.6.4)" {
+    const outcome = try runPage("auto.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }

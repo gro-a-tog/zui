@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const attached_layers = @import("attached_layers.zig");
 const border_image = @import("border_image.zig");
 const contour = @import("contour.zig");
 const geometry = @import("../geometry.zig");
@@ -133,7 +134,7 @@ pub const Painter = struct {
         const record = try cut(painter.target, painter.gpa, painter.index, painter.corners, insets, offset, is_outside);
         try painter.segment.clips.ensureUnusedCapacity(painter.gpa, 1);
         try painter.segment.stacking.sources.ensureUnusedCapacity(painter.gpa, 1);
-        try painter.segment.records.ensureUnusedCapacity(painter.gpa, 1);
+        try painter.segment.records.ensureTotalCapacity(painter.gpa, painter.segment.records.items.len + 1);
         scene.openRun(painter.segment, .{}, scene.everywhere);
         painter.segment.stacking.sources.appendAssumeCapacity(position.none);
         painter.segment.records.appendAssumeCapacity(record);
@@ -227,7 +228,7 @@ pub const Painter = struct {
 
     fn sidesOf(painter: *Painter, base: Edges, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!void {
         const records = &painter.segment.records;
-        try records.ensureUnusedCapacity(painter.gpa, 4);
+        try records.ensureTotalCapacity(painter.gpa, records.items.len + 4);
         appendRing(records, painter.boxIn(base), widths, effect, color, painter.corners);
         painter.reach(painter.boxIn(base));
     }
@@ -328,22 +329,23 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     // A border shape may reach out of the border box.
     if (!std.meta.eql(corners.rect, element.rect)) boxes.border_clip = scene.hull(boxes.border_clip, corners.rect);
     const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
-    const pictures: layers.Pictures = .of(target, &system.atlas, effect.images);
+    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .images = effect.images };
     const backgrounds = effect.backgrounds;
     if (element.has_look or element.look.background.a != 0 or element.decor.gradient != null) {
-        const clip: style.paint.BoxEdge = if (backgrounds.len != 0) backgrounds[backgrounds.len - 1].clip else .border_box;
+        const clip: style.paint.BoxEdge = if (backgrounds.len != 0) attached_layers.colorBox(tape, @intCast(n), backgrounds[backgrounds.len - 1]) else .border_box;
         const run = try painter.open(edgeOf(clip, widths, content, bleed), .{}, false);
         painted.quad = @intCast(segment.records.items.len);
         try painter.append(quad.record(filledBox(element.rect, corners, element.decor.gradient), look, element.decor.gradient));
         painter.close(run);
     }
     if (backgrounds.len != 0) switch (scene.LayerPaint.of(backgrounds)) {
-        .plain => {
+        .plain, .attached => {
+            const attached: attached_layers.Element = .{ .target = target, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes };
             var i = backgrounds.len;
             while (i > 0) {
                 i -= 1;
-                const run = try painter.open(edgeOf(backgrounds[i].clip, widths, content, bleed), .{}, false);
-                if (try layers.appendLayer(gpa, &segment.records, pictures, boxes, backgrounds[i])) |rect| painter.reach(rect);
+                const run = try painter.open(edgeOf(attached_layers.colorBox(tape, @intCast(n), backgrounds[i]), widths, content, bleed), .{}, false);
+                if (try attached_layers.appendLayer(gpa, attached, backgrounds[i])) |rect| painter.reach(rect);
                 painter.close(run);
             }
         },

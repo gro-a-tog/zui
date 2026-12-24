@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const animation = @import("../../animation.zig");
+const attached_layers = @import("../../scene/attached_layers.zig");
 const layers = @import("../../scene/layers.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Index = @import("../match/Index.zig");
@@ -276,6 +277,14 @@ pub const View = struct {
         view.targets.deinit(gpa);
         view.followers.deinit(gpa);
         view.declared.deinit(gpa);
+    }
+
+    /// The `text-align` of the element around element `node` of `tape`, the
+    /// view's tape, as far as `aligns` follows any.
+    fn alignAround(view: *const View, tape: *const Tape, node: u32) inline_layout.TextAlign {
+        if (view.aligns.items.len <= node) return .start;
+        const parent = tape.nodes.items(.parent)[node];
+        return if (parent == node) view.handed_align else view.aligns.items[parent];
     }
 
     /// Makes the list of this restyle that of the restyle before, and
@@ -1629,6 +1638,15 @@ fn isNodeFree(records: Style.Records) bool {
     return records.grid == null and records.transform == null and records.clip == null and records.position == null and records.inline_align == null;
 }
 
+/// Notes in `records` of element `node` whether it reads from right to left,
+/// by its own direction or by `inherited`, and gives one that does a rare
+/// layout record.
+fn noteDirection(records: *Style.Records, node: u32, inherited: bidi.Direction) void {
+    const is_rtl = (records.handed.direction.unwrap() orelse inherited) == .right_to_left;
+    if (is_rtl and records.flexbox == null) records.flexbox = .{ .node = node };
+    if (records.flexbox) |*record| record.is_rtl = is_rtl;
+}
+
 /// The size a container at `node` of view `row` is queried at: its content
 /// box when its view is laid out, and else what its record held at the
 /// restyle before.
@@ -1883,7 +1901,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         // What the cascade aligned the element to, when a rule names it.
         var own_align: ?inline_layout.TextAlign = null;
         const generated: ?Tape.Generated = if (generates) Tape.generatedOf(nodes, node) else null;
-        if (entries.len != 0 or was_saved or takes_align or generated != null) {
+        const outer_direction: ?bidi.Direction = if (!tracks_direction) null else if (parent == node) view.handed_direction else view.directions.items[parent];
+        const is_in_rtl = tracks_direction and outer_direction.? == .right_to_left;
+        if (entries.len != 0 or was_saved or takes_align or generated != null or is_in_rtl) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
             const found = tape.decorOf(node);
@@ -1910,7 +1930,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 break :shared slot;
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
-                if (tracks_direction) styles.outer_direction = if (parent == node) view.handed_direction else view.directions.items[parent];
+                if (outer_direction) |direction| styles.outer_direction = direction;
                 break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
             };
             const is_styled = entries.len != 0 or generated != null;
@@ -1947,7 +1967,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 });
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, outer_direction, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -2050,12 +2070,18 @@ noinline fn followFirsts(
 /// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
 /// the picture within limits loses its limits, which the tape does not keep.
 fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
-    if (picture.state != .ready or picture.width == 0 or picture.height == 0) return;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
     // `isLeft` keeps it in line on the path every element takes.
     const is_width_set = !std.meta.eql(computed.width, Style.agent.width);
     const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
+    // A picture with no size gives no ratio. The store's state says nothing
+    // here, since a video's slot has a size and never counts as ready.
+    if (picture.width == 0 or picture.height == 0) {
+        if (!is_width_set) computed.width = layout.width;
+        if (!is_height_set) computed.height = layout.height;
+        return;
+    }
     box.width = if (is_width_set) computed.width else if (left.width) .auto else layout.width;
     box.height = if (is_height_set) computed.height else if (left.height) .auto else layout.height;
     box.padding = computed.padding;
@@ -2237,11 +2263,12 @@ fn styleGenerated(
 noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared);
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
     const item: tree.Element = .{ .view = element.view, .node = parent };
-    const marker = styles.counters.markerOf(styles, core, item, slot.applicable.items);
+    const marker = styles.counters.markerOf(styles, core, item);
     if (made.content == .normal) {
-        if (marker.marker == .style and marker.marker.style == .none) return made;
+        if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
         made.use = .{ .marker = marker.marker };
     }
     slot.styled.computed.display = switch (marker.position) {
@@ -2712,6 +2739,8 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     try attach(&declared_style, styles.rare.allocator(), attached);
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
+    const tracks_align = view.aligns.items.len > node;
+    const outer_align = view.alignAround(tape, node);
 
     const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
     const entries = opened.entries;
@@ -2748,11 +2777,10 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
-        const tracks_align = view.aligns.items.len > node;
         const tracks_direction = view.directions.items.len > node;
         var asked: Own = undefined;
         if (tracks_align or tracks_direction or !fields.eql(.empty)) {
-            asked = .init(fields, if (!tracks_align) .start else if (parent == node) view.handed_align else view.aligns.items[parent]);
+            asked = .init(fields, outer_align);
             if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
             up.own = &asked;
         }
@@ -2764,7 +2792,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleTree(core, row);
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
-        if (view.aligns.items.len > node and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
+        if (tracks_align and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
     } else {
         styled = .{ .computed = declared_style };
     }
@@ -2789,8 +2817,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_visibility = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
+        const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
+        var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
+        if (styles.rules.features.contains(.white_space_trim)) try styled.computed.trimRecords(&next_records, styles.rare.allocator(), node);
+        if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -3014,6 +3045,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
     try declared.setRare(arena, .text_spacing, .of(spacing.*));
     try declared.setRare(arena, .text_wrap, .of(spacing.wrapping));
+    if (spacing.emphasis) |emphasis| try declared.setRare(arena, .emphasis, .of(emphasis));
 }
 
 /// What the element `element` hands down over its parent's group `outer`:
@@ -3119,6 +3151,14 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     }
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
     made.text_box = group.scope(made.text_box, element.node);
+    if (group.emphasis) |own| {
+        const emphasis = own.over(if (made.emphasis) |inherited| inherited.* else .{});
+        made.emphasis = if (std.meta.eql(emphasis, .{})) null else kept: {
+            const kept = try arena.create(style.Emphasis);
+            kept.* = emphasis;
+            break :kept kept;
+        };
+    }
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }
@@ -3435,10 +3475,10 @@ pub const Parent = struct {
 
 /// The metrics of a font of `size` and `line_height`, 0 for what its
 /// metrics give, with the fallbacks of css-values-4 §font-relative-lengths
-/// for what the cascade cannot know of a font: an x-height of half an em
-/// and a "水" an em wide. `proportions` gives the cap height, the advance
-/// of "0" and the `normal` line height; without them `cap` and a `normal`
-/// `lh` wait, and a "0" is half an em wide.
+/// for what the cascade cannot know of a font: a "水" an em wide.
+/// `proportions` gives the x-height, the cap height, the advance of "0" and
+/// the `normal` line height; without them `cap` and a `normal` `lh` wait,
+/// and the x-height and a "0" are half an em.
 fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css_values.Font {
     const distance = style.line_height.of(line_height, size);
     const font = proportions orelse return .{
@@ -3450,7 +3490,7 @@ fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css
     };
     return .{
         .size = size,
-        .x_height = size / 2,
+        .x_height = font.x_height * size,
         .cap_height = font.cap_height * size,
         .zero_advance = font.zero_advance * size,
         .water_advance = size,
@@ -3793,10 +3833,9 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.RareLayout.Contain,
+    outer_direction: ?bidi.Direction,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
-    // Which copy of the restyle calls it, as `restyleView` says.
-    _ = extended;
     const declared_style = &shared.declared;
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -3804,9 +3843,17 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
+    // Most elements paint as the body declared, whose decor then stays where
+    // it is: a copy of it costs more than the rest of the comparison.
+    const own_decor: ?*const Tape.Decor = if (declared.decor) |*own| own else null;
+    const has_radii = extended and computed.hasRadii(rules);
+    var made: Tape.Decor = undefined;
+    const next_decor = if (!has_radii and declared_style.paintsAs(computed)) own_decor else next: {
+        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
+        break :next &made;
+    };
 
-    const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
+    const decor: ?*const Tape.Decor = if (found) |index| &tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
     // what the element declared, and what changes it restyles it.
     const current: Style.Records = if (is_fresh) declared.records else .of(tape, node);
@@ -3821,13 +3868,15 @@ fn put(
         if (reused.flexbox) |*record| record.node = node;
         break :reused reused;
     } else next: {
-        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
+        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current, view.alignAround(tape, node));
         if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
-    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
-    const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
+    if (extended and rules.features.contains(.white_space_trim)) try computed.trimRecords(&next_records, arena, node);
+    if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
+    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
+    const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     if (is_restyled) view.insertSavedAssumeCapacity(view.saved.items.len, declared);
@@ -3836,11 +3885,11 @@ fn put(
     paint.* = next_paint;
     if (next_decor) |record| {
         if (found) |index| {
-            tape.decors.items[index] = record;
+            tape.decors.items[index] = record.*;
         } else {
             // The decors stay in declaration order, which paint walks them in.
             const at = std.sort.lowerBound(Tape.Decor, tape.decors.items, node, orderDecor);
-            tape.decors.insertAssumeCapacity(at, record);
+            tape.decors.insertAssumeCapacity(at, record.*);
         }
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
@@ -3875,10 +3924,16 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, current_color);
+    const own_decor: ?*const Tape.Decor = if (declared.decor) |*own| own else null;
+    const has_radii = computed.hasRadii(rules);
+    var made: Tape.Decor = undefined;
+    const next_decor = if (!has_radii and declared_style.paintsAs(computed)) own_decor else next: {
+        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared.decor, current_color);
+        break :next &made;
+    };
 
-    const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
-    const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
+    const decor: ?*const Tape.Decor = if (found) |index| &tape.decors.items[index] else null;
+    const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor);
     if (is_restyled and saved_at == null) {
         try view.ensureUnusedSaved(gpa, declared);
         view.insertSavedAssumeCapacity(std.sort.lowerBound(Kept, view.saved.items, node, orderSaved), declared);
@@ -3887,15 +3942,15 @@ fn putAlone(
     }
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     const is_moved = !std.meta.eql(next_layout, layout.*);
-    if (!is_moved and std.meta.eql(next_paint, paint.*) and eqlDecor(decor, next_decor)) return .none;
+    if (!is_moved and std.meta.eql(next_paint, paint.*) and Style.eqlDecor(decor, next_decor)) return .none;
     layout.* = next_layout;
     paint.* = next_paint;
     if (next_decor) |record| {
         if (found) |index| {
-            tape.decors.items[index] = record;
+            tape.decors.items[index] = record.*;
         } else {
             const at = std.sort.lowerBound(Tape.Decor, tape.decors.items, node, orderDecor);
-            tape.decors.insertAssumeCapacity(at, record);
+            tape.decors.insertAssumeCapacity(at, record.*);
         }
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
@@ -3906,22 +3961,15 @@ fn putAlone(
 /// Asks the window's store for each picture that the layers and the mask
 /// the sheet gave element `node` of view `row` name by `url()`, which
 /// starts to load one the store has not, and to run the view again when one
-/// arrives, as a body's own layers ask.
-fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
+/// arrives, as a body's own layers ask. Out of line, as few sheets name one.
+noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
     const tape = &core.views.items(.tape)[row];
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
     if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal) return;
     const has_contour = if (effect.images) |group| group.contour != null else false;
-    if (has_contour or effect.blend != .normal) try tape.markRoundClip(core.gpa);
+    if (has_contour or effect.blend != .normal or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
-}
-
-/// Whether two decors, or none, paint the same. It takes them by value: by
-/// pointer, `put` kept both in memory, which cost 0.4% of the benchmark's
-/// sheet scenes.
-fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
-    return Style.eqlDecor(&a, &b);
 }
 
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
@@ -4330,9 +4378,35 @@ noinline fn resolveFrom(
                 at = below.value;
                 if (rank.isBelow(Rules.Rank.attached) and !isLeftWith(declared, parent, property)) return null;
             },
+            .match_parent => return if (parent.isRoot()) initialOf(property, color) else matchParent(property, parent),
             else => return value,
         }
     }
+}
+
+/// The alignment that `match-parent` gives `property`: the parent's, with
+/// `start` and `end` as the sides the parent's direction puts them on
+/// (css-text-3 §6.1). An `auto` of `text-align-last` is where the parent's
+/// last lines go.
+noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
+    const own: *const Own = parent.own orelse &.{};
+    const is_rtl = own.direction == .right_to_left;
+    const all = own.text_align.physical(is_rtl);
+    if (property == .text_align) return .of(inline_layout.TextAlign, all);
+    const last = if (parent.core.groups.spacings) |table| table.get(parent.around.spacing).wrapping.align_last else .auto;
+    const start: text_wrap.AlignLast = if (is_rtl) .right else .left;
+    const end: text_wrap.AlignLast = if (is_rtl) .left else .right;
+    return .of(?text_wrap.AlignLast, switch (last) {
+        .auto => switch (all) {
+            .center => .center,
+            .right => .right,
+            .left => .left,
+            .justify, .start, .end => start,
+        },
+        .start => start,
+        .end => end,
+        .left, .right, .center, .justify => last,
+    });
 }
 
 /// The rank that every declaration of the user agent origin is below and

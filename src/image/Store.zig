@@ -949,13 +949,15 @@ const Showing = enum {
 /// segment that holds none.
 fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, target: *scene.Scene) Showing {
     var showing: Showing = .unnamed;
+    const own: []const Atlas.ImageCell = if (picture.is_resident and picture.atlas_generation == atlas.generation) picture.tiles else &.{};
     var listed: usize = 0;
     while (listed < playback.segments.items.len) {
         const segment = playback.segments.items[listed];
         var is_named = false;
         const records: []const scene.Record = if (segment < target.segments.items.len) target.segments.items[segment].records.items else &.{};
-        for (records, 0..) |record, n| {
-            if (record.kind != .image or !isOf(picture, atlas, record)) continue;
+        for (records, 0..) |*record, n| {
+            if (record.kind != .image) continue;
+            if (!holds(own, record) and !isOfMip(picture, atlas, record)) continue;
             is_named = true;
             if (!target.has_damage or segment >= target.drawn.items.len) {
                 showing = .shown;
@@ -976,17 +978,16 @@ fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, 
     return showing;
 }
 
-/// Whether `record`, an image record, draws texels of `picture`: its source
-/// lies in a cell that a level of the picture has in `atlas`.
-fn isOf(picture: *const Picture, atlas: *const Atlas, record: scene.Record) bool {
-    if (picture.is_resident and picture.atlas_generation == atlas.generation and holds(picture.tiles, record)) return true;
+/// Whether `record`, an image record, draws texels of a smaller level of
+/// `picture`: its source lies in a cell that the level has in `atlas`.
+fn isOfMip(picture: *const Picture, atlas: *const Atlas, record: *const scene.Record) bool {
     for (picture.mips.items) |mip| {
         if (mip.is_resident and mip.atlas_generation == atlas.generation and holds(mip.tiles, record)) return true;
     }
     return false;
 }
 
-fn holds(tiles: []const Atlas.ImageCell, record: scene.Record) bool {
+fn holds(tiles: []const Atlas.ImageCell, record: *const scene.Record) bool {
     const x: u32 = record.a[0];
     const y: u32 = record.a[1];
     const w: u32 = record.a[2];

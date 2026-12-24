@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 12px; font-family: Inter; font-size: 16px }
+.line { width: 200px; line-height: 28px }
+.graded { background-image: linear-gradient(#fde68a, #fca5a5) }
+.edged { background: #dbeafe; border-top: 2px solid #1d4ed8; border-bottom: 2px solid #dc2626 }
+.framed { background: #dcfce7; border: 2px solid #15803d; border-right-color: #dc2626; padding: 0 4px }
+.capped { background: #fde68a; text-box: trim-both cap alphabetic }
+.padded { background: #dbeafe; text-box: trim-both cap alphabetic; padding: 3px }
+</style>
+<div class="column">
+<p class="line">A line and <span class="graded">a graded stretch that goes on</span> after it</p>
+<p class="line">A line and <span class="edged">an edged stretch that goes on</span> after it</p>
+<p class="line">A line and <span class="framed">a framed stretch that goes on</span> after it</p>
+<p class="line"><span class="capped">HEIGHT</span> of the capitals, <span class="padded">PADDED</span></p>
+</div>

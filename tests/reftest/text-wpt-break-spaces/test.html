@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 8px; font-family: Inter; font-size: 18px }
+.line { width: 150px; background: #e2e8f0 }
+.break { white-space: break-spaces }
+.hang { white-space: pre-wrap }
+.right { text-align: right }
+.tab { white-space: pre; tab-size: 8 }
+.look { background: #bfdbfe }
+</style>
+<div class="column">
+<p class="line break">Spaces          that take room</p>
+<p class="line hang right">Spaces          that hang at the end</p>
+<p class="line break right">One<span class="look">   </span>two   </p>
+<p class="line tab">a	b<span class="look">c	d</span></p>
+</div>

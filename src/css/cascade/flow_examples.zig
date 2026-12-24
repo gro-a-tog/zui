@@ -248,6 +248,51 @@ test "the static position of a box among lines is before the forced break after 
     }
 }
 
+test "a box at inline level among blocks, out of flow, starts where the text-align of the block around it puts a box of no width (CSS 2.2 §10.3.7, css-text-3 §7.1)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const block = ui.open(.{ .classes = examples.classes(&.{"block"}) });
+            defer ui.close(block);
+            const node = ui.open(.{ .id = .named("part"), .classes = examples.classes(&.{"part"}), .clickable = true });
+            defer ui.close(node);
+            // Not a leaf, which another function places.
+            ui.close(ui.open(.{}));
+        }
+    };
+    const plain =
+        \\.block { display: block; box-sizing: content-box; width: 100px; height: 20px; padding: 5px }
+        \\.part { display: inline-block; position: absolute; width: 8px; height: 8px; text-align: end }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, f32 }{
+        .{ "", 5 },
+        .{ ".block { text-align: center }", 55 },
+        .{ ".block { text-align: end }", 105 },
+        .{ ".block { text-align: justify }", 5 },
+        .{ ".block { text-align: center } .part { display: block }", 5 },
+        .{ ".block { direction: rtl }", 97 },
+        .{ ".block { direction: rtl; text-align: center }", 47 },
+        .{ ".block { direction: rtl; text-align: left }", -3 },
+        .{ ".block { text-align: center } .part:hover { width: 10px }", 55 },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        try testing.expectEqual(case[1], examples.rect(&window, .named("part")).x);
+        if (std.mem.find(u8, case[0], ":hover") == null) continue;
+        try window.dispatch(.{ .pointer_move = .{ .x = 58, .y = 8 } });
+        try window.frame();
+        const rect = examples.rect(&window, .named("part"));
+        try testing.expectEqual(.{ 55, 10 }, .{ rect.x, rect.w });
+    }
+}
+
 test "an absolute box takes the inline blocks of its lines wherever it stands in its view (CSS 2.2 §9.2.4)" {
     const Page = struct {
         pub const Props = struct { before: usize };

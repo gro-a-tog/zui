@@ -107,6 +107,26 @@ const Frosted = struct {
     }
 };
 
+/// Two sheets rounded by 16 that each clip a child scaled past its edges,
+/// which draws through a plane. The second child is inside a group, whose
+/// sheet has a clip of its own.
+const Scaled = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Scaled, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 10, .direction = .row, .backgrounds = &stripes });
+        defer ui.close(root);
+        const sheet = ui.open(.{ .width = .{ .fixed = 60 }, .height = .fill, .clip = true, .radius = .all(16), .background = ink });
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = amber, .transform = .scaling(.{ .x = 1.5, .y = 1.5, .z = 1 }) }));
+        ui.close(sheet);
+        const group = ui.open(.{ .width = .{ .fixed = 60 }, .height = .fill, .padding = .all(5), .background = red, .filter = &faint });
+        defer ui.close(group);
+        const inner = ui.open(.{ .width = .fill, .height = .fill, .clip = true, .radius = .{ .top_left = 20, .bottom_right = 12 }, .background = ink });
+        defer ui.close(inner);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = paper, .transform = .scaling(.{ .x = 1.5, .y = 1.5, .z = 1 }) }));
+    }
+};
+
 /// Boxes whose corners a contour gives: one with shadows, a border, an
 /// outline and a clip, one with a border of gaps inside a group, and an
 /// ellipse with a double border.
@@ -266,6 +286,23 @@ test "a backdrop filter inside a rounded clip is cut by its curve, as the softwa
         failed = failed or difference.isFailure();
     }
     try finish(report.written(), "round-clip-frosted-vs-software.txt", failed);
+}
+
+test "a rounded clip cuts what a transform draws through a plane, as the software renderer cuts it" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Scaled, .{}, .{ .size = .{ .w = 150, .h = 80 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "scaled-scale-{d}", .{scale}), null, &report.writer);
+        failed = failed or difference.isFailure();
+    }
+    try finish(report.written(), "round-clip-scaled-vs-software.txt", failed);
 }
 
 test "rounded clips and groups nested in each other cut as the software renderer cuts them" {

@@ -615,8 +615,9 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         }
     }
     // A rounded clip cuts what it holds by its curves, as in `record.frag`.
-    const cuts = in.cuts.*;
-    if (!is_projective and cuts[1] != 0) pixel.* *= vec4(clipCoverage(cuts, .{ frag_coord.*[0], frag_coord.*[1] }));
+    var curves = in.cuts.*;
+    if (is_projective) curves = .{ @intFromFloat(planes.data[curves[0] - 3][3]), @intFromFloat(planes.data[curves[0] - 2][3]) };
+    if (curves[1] != 0) pixel.* *= vec4(clipCoverage(curves, .{ frag_coord.*[0], frag_coord.*[1] }));
 }
 
 /// How far `from` is from the line of a corner of a traced edge, the
@@ -664,13 +665,13 @@ fn tracedCoverage(box: Vec4, head: Vec4, from_center: Vec2) f32 {
 }
 
 /// How much of the pixel centered on `p` the curves of the rounded clips
-/// that cut a flat record let through, the `cuts[1]` curves from `cuts[0]`
+/// that cut a record let through, the `curves[1]` curves from `curves[0]`
 /// in `planes`, as `record.frag`'s `clipCoverage` measures them.
-fn clipCoverage(cuts: @Vector(2, u32), p: Vec2) f32 {
+fn clipCoverage(curves: @Vector(2, u32), p: Vec2) f32 {
     var share: f32 = 1.0;
     var index: u32 = 0;
-    while (index < cuts[1]) : (index += 1) {
-        const at = cuts[0] + 3 * index;
+    while (index < curves[1]) : (index += 1) {
+        const at = curves[0] + 3 * index;
         const box = planes.data[at];
         const rx = planes.data[at + 1];
         const ry = planes.data[at + 2];

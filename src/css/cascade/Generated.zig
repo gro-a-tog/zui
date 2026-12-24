@@ -598,10 +598,12 @@ const Planner = struct {
             .after => &planner.plan.after,
             .marker => &planner.plan.marker,
         };
-        if (box.* == null) box.* = .{};
         const run = planner.generated.runs[planner.index.entries[filing.entry].rule];
         for (planner.generated.declarations[run.start..run.end]) |declaration| {
             const room = planner.generated.roomOf(declaration.content, planner.declared) orelse continue;
+            // A rule that sets no `content`, as a reset of every box does,
+            // makes none.
+            if (box.* == null) box.* = .{};
             if (filing.generated == .marker) planner.marker_room = @max(planner.marker_room, room);
             const longest: usize = if (box.*.?.text) |held| held.len else 0;
             if (room > longest) {
@@ -682,6 +684,24 @@ test "a text written after a child whose ::after box holds a text keeps its own 
     while (child < nodes.items(.end)[outer]) : (child = nodes.items(.end)[child]) last = child;
     try testing.expectEqual(Tape.Kind.text, nodes.items(.kind)[last]);
     try testing.expectEqualStrings("after", tape.textBytes(tape.texts.items[nodes.items(.payload)[last]]));
+}
+
+test "an ::after box stays inside its element, whose child has a ::before box and no other" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{"closed"}) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"opened"}) } },
+        } },
+        .{ .box = .{ .id = .named("next") } },
+    } };
+    var window = try examples.open(&root,
+        \\.closed::after { content: "]" }
+        \\.opened::before { content: "[" }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("]", shownBy(&window, .named("outer"), .after));
+    const nodes = window.core.views.items(.tape)[0].nodes.slice();
+    try testing.expectEqual(examples.find(&window, .named("next")), nodes.items(.end)[examples.find(&window, .named("outer"))]);
+    try testing.expectEqual(nodes.len, nodes.items(.end)[0]);
 }
 
 /// The text of the box `which` of the element named `id` of the root view.

@@ -28,9 +28,11 @@ pub const Constants = extern struct {
     /// Where the picture draws, in device pixels: x, y, width, height.
     rect: [4]f32,
     /// The target's size in device pixels.
-    target: [2]f32,
-    /// The quarter turns clockwise that show the stored picture upright.
-    turns: f32,
+    target: Size,
+    /// Where the curves of the rounded clips that cut the picture start in
+    /// the frame's buffer of planes.
+    curves: u32,
+    how: How,
     /// How opaque the picture draws, from 0 to 1.
     alpha: f32,
     /// The part of the video the rectangle shows: left, top, right and
@@ -47,6 +49,17 @@ pub const Constants = extern struct {
     from_blue: [4]f32,
     from_red: [4]f32,
     offset: [4]f32,
+
+    pub const Size = bitpack struct(u32) { width: u16, height: u16 };
+
+    pub const How = bitpack struct(u32) {
+        /// The quarter turns clockwise that show the stored picture upright.
+        turns: u2,
+        /// Whether the picture is stored as red, green, blue and alpha.
+        is_rgba: bool,
+        /// How many curves cut the picture.
+        curves: u29,
+    };
 };
 
 comptime {
@@ -69,6 +82,8 @@ pub const Pipeline = struct {
         /// SPIR-V, which the build embeds.
         vertex: []align(4) const u8,
         fragment: []align(4) const u8,
+        /// The pipeline of the records, whose sets hold the curves.
+        records: *const vk.Pipeline,
         /// The format of the image the pipeline draws into.
         target_format: vk.Format,
         /// How many sets `allocateSet` can hand out at once.
@@ -94,10 +109,11 @@ pub const Pipeline = struct {
         errdefer c.vkDestroyDescriptorSetLayout(device.handle, set_layout, null);
 
         const push_range: c.VkPushConstantRange = .{ .stageFlags = stages, .size = @sizeOf(Constants) };
+        const set_layouts = [_]c.VkDescriptorSetLayout{ set_layout, options.records.set_layout };
         const layout_info: c.VkPipelineLayoutCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-            .setLayoutCount = 1,
-            .pSetLayouts = &set_layout,
+            .setLayoutCount = set_layouts.len,
+            .pSetLayouts = &set_layouts,
             .pushConstantRangeCount = 1,
             .pPushConstantRanges = &push_range,
         };
@@ -251,11 +267,13 @@ pub const Pipeline = struct {
     }
 
     /// Draws the picture whose planes `set` names as `constants` say, inside
-    /// the scissor that is set. The pipeline the caller had bound is bound
-    /// no more.
-    pub fn draw(pipeline: Pipeline, commands: vk.CommandBuffer, set: Set, constants: *const Constants) void {
+    /// the scissor that is set, and cut by the curves in the buffer of set
+    /// `curves` of `records`. The pipeline the caller had bound is bound no
+    /// more.
+    pub fn draw(pipeline: Pipeline, commands: vk.CommandBuffer, set: Set, records: *const vk.Pipeline, curves: u32, constants: *const Constants) void {
         c.vkCmdBindPipeline(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
-        c.vkCmdBindDescriptorSets(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1, &set.handle, 0, null);
+        const sets = [_]c.VkDescriptorSet{ set.handle, records.sets[curves] };
+        c.vkCmdBindDescriptorSets(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, sets.len, &sets, 0, null);
         c.vkCmdPushConstants(commands.handle, pipeline.layout, stages, 0, @sizeOf(Constants), constants);
         c.vkCmdDraw(commands.handle, 4, 1, 0, 0);
     }

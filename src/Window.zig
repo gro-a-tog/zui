@@ -502,14 +502,14 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
-    // A nested view that placed a `fixed` element against the window lays
-    // out again, whatever space its slot gives it, and so do the views on
-    // the way to it, whose layout reaches it.
+    // A nested view that placed a `fixed` element or a background layer
+    // against the window lays out again, whatever space its slot gives it,
+    // and so do the views on the way to it, whose layout reaches it.
     const views = core.views.slice();
     for (views.items(.tape), 0..) |*tape, index| {
         // A row with no view has an empty tape.
         const positions = tape.positionScratch() orelse continue;
-        if (positions.viewport == null or tape.nodes.len == 0) continue;
+        if ((positions.viewport == null and !positions.has_fixed_layer) or tape.nodes.len == 0) continue;
         var at: u32 = @intCast(index);
         while (!views.items(.dirty)[at].layout) : (at = views.items(.parent)[at]) {
             views.items(.dirty)[at].layout = true;
@@ -742,7 +742,9 @@ pub const AfterPaint = bitpack struct(u8) {
     /// on a snap position after a layout and after a scroll that told
     /// nothing of itself.
     has_snaps: bool = false,
-    unused: u1 = 0,
+    /// A body asked for the focus to go to an element that the last render
+    /// did not have, which `focus.finishRequest` finds.
+    has_focus_request: bool = false,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -764,6 +766,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
     if (core.after_paint.has_snaps) scroll.resnap(core, core.stats.layouts != 0);
     if (core.after_paint.has_bars) try scrollbar.place(core);
     if (core.after_paint.has_selection) try text_selection.finish(core, system);
+    if (core.after_paint.has_focus_request) focus.finishRequest(core);
 }
 
 /// Runs the bodies that paint marked, and lays out and paints again,
@@ -870,7 +873,7 @@ pub fn needsFrame(core: *const Self) bool {
 noinline fn keepScene(core: *Self, patched: u32) ?bool {
     core.has_kept = false;
     // `is_stale` is still as the events and the last frame left it.
-    if (patched != 0 or core.hasWork()) return null;
+    if (patched != 0 or core.hasWork() or core.after_paint.has_focus_request) return null;
     core.takePending();
     return core.stats.records_patched != 0;
 }
@@ -1948,17 +1951,20 @@ fn countsUploads(comptime Renderer: type) bool {
 }
 
 /// What `font` measures on `system`, a pointer to a `text.System`, for
-/// each pixel of its size, read at a size of 100 pixels, or null when the
-/// text stack cannot match the font, which leaves a sheet's `cap`, `ch`
-/// and `lh` to wait as they did.
+/// each pixel of its size, read at a size so large that no metric rounds, or
+/// null when the text stack cannot match the font, which leaves a sheet's
+/// `cap` and `lh` to wait and its `ex` and `ch` at half the size.
 fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
-    const metrics = system.fontMetrics(gpa, font, 100) catch return null;
-    const cap_height = system.capHeight(gpa, font, 100) catch return null;
-    const zero_advance = system.zeroAdvance(gpa, font, 100) catch return null;
+    const px = 2048;
+    const metrics = system.fontMetrics(gpa, font, px) catch return null;
+    const x_height = system.xHeight(gpa, font, px) catch return null;
+    const cap_height = system.capHeight(gpa, font, px) catch return null;
+    const zero_advance = system.zeroAdvance(gpa, font, px) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
-    const size = 100 * system.text_scale;
+    const size = px * system.text_scale;
     return .{
+        .x_height = x_height / size,
         .cap_height = cap_height / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,

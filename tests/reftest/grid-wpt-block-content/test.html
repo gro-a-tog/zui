@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The align-content of block containers and table cells (css-align-3
+   §5.1.1): it moves blocks, text, floats and the static position of a box
+   out of flow as one box, starts at the top where the content does not fit
+   unless it is unsafe, keeps margins inside, and moves the baseline of an
+   inline-block. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 14px; padding: 14px; width: 400px }
+.block { display: block; position: relative; width: 60px; height: 70px; background: #e2e8f0 }
+.small { height: 20px; margin: 5px 0 }
+.center { align-content: center }
+.end { align-content: end }
+.last { align-content: last baseline }
+.around { align-content: space-around }
+.unsafe { align-content: unsafe center }
+.item { display: block; height: 14px; margin: 6px; background: #0d9488 }
+.tall { display: block; height: 36px; margin: 0 20px; background: #7c3aed80 }
+.side { float: left; width: 16px; height: 30px; background: #be123c }
+.out { position: absolute; width: 12px; height: 12px; background: #ea580c }
+.words { width: 90px; height: 70px; line-height: 18px; background: #bae6fd }
+.fitted { height: auto; background: #cbd5e1 }
+.table { display: table; background: #cbd5e1 }
+.line { display: table-row }
+.cell { display: table-cell; height: 60px; padding: 2px }
+.dot { display: block; width: 16px; height: 16px; background: #1e293b }
+.text { width: 200px; background: #f1f5f9 }
+.low { align-content: end }
+.within { display: inline-block; width: 40px; height: 50px; align-content: center; background: #fde68a }
+</style>
+<div class="page">
+  <div class="block center"><div class="item"></div><div class="item"></div></div>
+  <div class="block end"><div class="item"></div><div class="item"></div></div>
+  <div class="block around"><div class="item"></div></div>
+  <div class="block last"><div class="item"></div></div>
+  <div class="block small center"><div class="tall"></div></div>
+  <div class="block small unsafe"><div class="tall"></div></div>
+  <div class="block small end"><div class="tall"></div></div>
+  <div class="block end"><div class="side"></div><div class="item"></div></div>
+  <div class="block center"><div class="out"></div><div class="tall"></div><div class="out"></div></div>
+  <div class="block end"><div class="out"></div></div>
+  <div class="block fitted center"><div class="item"></div></div>
+  <p class="words center">Two lines of text</p>
+  <div class="table"><div class="line"><div class="cell"><div class="dot"></div></div><div class="cell center"><div class="dot"></div></div><div class="cell end"><div class="dot"></div></div></div></div>
+  <p class="text">On <span class="within">a</span> line <span class="within low">b</span></p>
+</div>

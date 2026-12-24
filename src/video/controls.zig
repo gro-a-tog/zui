@@ -256,14 +256,14 @@ pub const Seen = struct {
 
 /// Declares the picture of `player` with its controls, in a slot that
 /// `box` sizes, as `Ui.videoPlayer` says.
-pub fn declarePlayer(ui: *Ui, player: *Player, box: style.Box, options: Options) void {
-    _ = ui.mount(View, .{ .player = player, .options = options, .has_picture = true, .seen = .of(player) }, box);
+pub fn declarePlayer(ui: *Ui, player: *Player, box: style.Box, options: Options) Ui.Node {
+    return ui.mount(View, .{ .player = player, .options = options, .has_picture = true, .seen = .of(player) }, box);
 }
 
 /// Declares the controls of `player`, in a slot that `box` sizes, as
 /// `Ui.videoControls` says.
-pub fn declare(ui: *Ui, player: *Player, box: style.Box, options: Options) void {
-    _ = ui.mount(View, .{ .player = player, .options = options, .has_picture = false, .seen = .of(player) }, box);
+pub fn declare(ui: *Ui, player: *Player, box: style.Box, options: Options) Ui.Node {
+    return ui.mount(View, .{ .player = player, .options = options, .has_picture = false, .seen = .of(player) }, box);
 }
 
 /// Room for a class and every state.

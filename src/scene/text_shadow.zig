@@ -337,7 +337,7 @@ fn blurOf(deviation: f32) []const style.Filter {
 
 /// The index of `segment` among the scene's segments, or null for one a
 /// plane holds, which has no effect groups.
-fn segmentIndex(target: *const scene.Scene, segment: *const scene.Segment) ?u32 {
+pub fn segmentIndex(target: *const scene.Scene, segment: *const scene.Segment) ?u32 {
     const all = target.segments.items;
     const start = @intFromPtr(all.ptr);
     const at = @intFromPtr(segment);

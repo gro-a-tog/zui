@@ -42,13 +42,12 @@ test "a clip of one axis leaves the corners of what it clips (css-overflow-3 §c
         .{ .box = .{ .classes = classes(&.{ "corner", "scroller" }) } },
     } };
     var window = try examples.open(&root,
-        \\.corner { border-radius: 50% }
+        \\.corner { width: 40px; height: 20px; border-radius: 50% }
         \\.one { overflow-x: clip }
         \\.both { overflow: clip }
         \\.scroller { overflow-y: hidden }
     );
     defer window.deinit();
-    try testing.expect(!contourAt(&window, 1).?.cuts_content);
-    try testing.expect(contourAt(&window, 2).?.cuts_content);
-    try testing.expect(contourAt(&window, 3).?.cuts_content);
+    const clips = window.core.views.items(.tape)[0].clips.items;
+    for (clips, [3]bool{ false, true, true }) |clip, is_round| try testing.expectEqual(is_round, clip.is_round);
 }

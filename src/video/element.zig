@@ -44,8 +44,8 @@ pub fn paint(
     // Room for the record, and back for the elements after this one.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + (nodes.len - n) + tape.decors.items.len);
     if (segmentOf(target, segment)) |at| try table.noteDrawn(gpa, index, at, @intCast(segment.records.items.len));
-    const radii = cornersAt(shown, content, contentRadii(nodes.items(.paint)[n].radius, insets));
-    segment.records.appendAssumeCapacity(.video(index, shown, .{
+    const radii = cornersIn(shown, content, contentRadii(nodes.items(.paint)[n].radius, insets));
+    const record: scene.Record = .video(index, shown, .{
         part(shown.x - placed.x, placed.w),
         part(shown.y - placed.y, placed.h),
         part(shown.x + shown.w - placed.x, placed.w),
@@ -55,7 +55,9 @@ pub fn paint(
         scene.Record.fixed(radii.top_right),
         scene.Record.fixed(radii.bottom_right),
         scene.Record.fixed(radii.bottom_left),
-    }));
+    });
+    const is_round = radii.top_left > 0 or radii.top_right > 0 or radii.bottom_right > 0 or radii.bottom_left > 0;
+    segment.records.appendAssumeCapacity(if (is_round) record.videoCutBy(content) else record);
     return shown;
 }
 
@@ -88,19 +90,32 @@ fn contentRadii(radii: geometry.Corners, insets: geometry.Edges) geometry.Corner
     };
 }
 
-/// The corners of `box`, with `radii`, that `shown`, the video cut to it,
-/// shares: those keep their radius, and the others are square.
-fn cornersAt(shown: Rect, box: Rect, radii: geometry.Corners) geometry.Corners {
-    const left = shown.x <= box.x + 0.01;
-    const top = shown.y <= box.y + 0.01;
-    const right = shown.x + shown.w >= box.x + box.w - 0.01;
-    const bottom = shown.y + shown.h >= box.y + box.h - 0.01;
+/// The corners of `box`, with `radii`, whose curve can cut `shown`, the
+/// video cut to it (css-images-3 §object-fit clips what overflows to the
+/// content box, and css-backgrounds-3 §corner-clipping rounds that). A curve
+/// ends within its radius of the corner, and the corners `shown` starts
+/// farther from are square.
+fn cornersIn(shown: Rect, box: Rect, radii: geometry.Corners) geometry.Corners {
+    const left = shown.x - box.x;
+    const top = shown.y - box.y;
+    const right = box.x + box.w - shown.x - shown.w;
+    const bottom = box.y + box.h - shown.y - shown.h;
     return .{
-        .top_left = if (top and left) radii.top_left else 0,
-        .top_right = if (top and right) radii.top_right else 0,
-        .bottom_right = if (bottom and right) radii.bottom_right else 0,
-        .bottom_left = if (bottom and left) radii.bottom_left else 0,
+        .top_left = if (left < radii.top_left and top < radii.top_left) radii.top_left else 0,
+        .top_right = if (right < radii.top_right and top < radii.top_right) radii.top_right else 0,
+        .bottom_right = if (right < radii.bottom_right and bottom < radii.bottom_right) radii.bottom_right else 0,
+        .bottom_left = if (left < radii.bottom_left and bottom < radii.bottom_left) radii.bottom_left else 0,
     };
+}
+
+test cornersIn {
+    const box: Rect = .{ .x = 10, .y = 10, .w = 100, .h = 80 };
+    const radii: geometry.Corners = .{ .top_left = 30, .top_right = 20, .bottom_right = 8, .bottom_left = 0 };
+    try std.testing.expectEqual(radii, cornersIn(box, box, radii));
+    // A picture that leaves 20 above and below it is clear of the curves
+    // that end there or before.
+    const low: Rect = .{ .x = 10, .y = 30, .w = 100, .h = 40 };
+    try std.testing.expectEqual(geometry.Corners{ .top_left = 30 }, cornersIn(low, box, radii));
 }
 
 test part {

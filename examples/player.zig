@@ -134,7 +134,7 @@ const Screen = struct {
         // sheet colors and pads it.
         const page = ui.open(.{ .classes = &.{.named("page")}, .width = .fill, .height = .fill });
         defer ui.close(page);
-        ui.videoPlayer(player, .{ .id = .named("film"), .width = .fill, .height = .fill }, if (props.steps) .{ .glide_under = .zero } else .{});
+        _ = ui.videoPlayer(player, .{ .id = .named("film"), .width = .fill, .height = .fill }, if (props.steps) .{ .glide_under = .zero } else .{});
         if (ui.mode != .render) return;
         self.runs += 1;
         const percent: u32 = @intFromFloat(@round(player.volume() * 100));

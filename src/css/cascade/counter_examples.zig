@@ -299,6 +299,26 @@ test "`::marker` takes its own content, color and font size, over what its list 
     try testing.expectEqual(Color.rgb(0x000000), examples.textColor(&window, .named("one")));
 }
 
+test "a marker takes the properties of its text alone, and stands where its item's list-style-position says (css-lists-3 §3.1.1)" {
+    const root: Element = .{ .children = &.{item("one", &.{"li"})} };
+    var window = try examples.open(&root,
+        \\.li { display: list-item; list-style: decimal inside }
+        \\.li::marker { padding: 4px; margin-left: 9px; opacity: 0.5; letter-spacing: 2px; text-shadow: 1px 1px #000000; list-style: square outside }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    const marker = boxOf(core, Core.root, examples.find(&window, .named("one")), .marker).?;
+    const made = styleAt(core, Core.root, marker);
+    try testing.expectEqual(.@"inline", made.display);
+    try testing.expectEqual(0, made.padding.left);
+    try testing.expectEqual(1, made.opacity);
+    const tape = &core.views.items(.tape)[Core.root];
+    try testing.expectEqual(1, tape.text_shadows.?.around(tape, marker).shadows.len);
+    try testing.expectEqualStrings("1. ", shown(&window, .named("one"), .marker));
+    // Two characters and a space of 7 each, with 2 after each of them.
+    try testing.expectEqual(3 * (7 + 2), tape.nodes.items(.rect)[marker].w);
+}
+
 /// A list in two views: the first holds `count` items and a button that
 /// adds one, the second three, and each counts its renders.
 const Lists = struct {
@@ -522,6 +542,28 @@ test "an outside marker hangs before its item's first line and takes no room on 
     const words = boxOf(core, Core.root, block, .marker).? + 2;
     try testing.expectEqual(.text, nodes.items(.kind)[words]);
     try testing.expectApproxEqAbs(rects[block].y, rects[words].y, 1);
+}
+
+test "an outside marker stands as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
+    // The marker "1. " is 22.5 wide, so it starts between two device pixels.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Items, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.list { padding-left: 40px }
+        \\.li { display: list-item; list-style-type: decimal; font-size: 15px }
+        \\
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var starts: [2]f32 = @splat(std.math.inf(f32));
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        for (&starts, [_]Tape.Id{ .named("outside"), .named("block") }) |*start, name| {
+            const area = examples.rect(&window, name);
+            if (record.rect.y >= area.y and record.rect.y < area.y + area.h) start.* = @min(start.*, record.rect.x);
+        }
+    }
+    try testing.expectEqual(starts[0], starts[1]);
 }
 
 /// A paragraph with an inline block of text in it, beside an element out

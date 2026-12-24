@@ -16,9 +16,9 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
 pub fn declare(ui: *zui.Ui) void {
     const column = ui.open(.{ .classes = classes(&.{"column"}) });
     defer ui.close(column);
-    line(ui, "thick", "An underline a fifth of a cap thick");
+    line(ui, "thick", "An underline a quarter of a cap thick");
     line(ui, "lowered", "An underline a quarter of a line below");
-    line(ui, "struck", "A line through a tenth of a cap, in 20px");
+    line(ui, "struck", "A line through an eighth cap, in 20px");
     ui.close(ui.open(.{ .classes = classes(&.{"bar"}) }));
     ui.close(ui.open(.{ .classes = classes(&.{"root-bar"}) }));
 }

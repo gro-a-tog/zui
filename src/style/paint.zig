@@ -553,9 +553,6 @@ pub const Contour = struct {
     /// §corner-shape-value: `round`, `square`, `bevel`, `scoop`, `notch`,
     /// `squircle` or a number between.
     shapes: [4]f32 = @splat(round),
-    /// Whether the corners cut what the element clips, which those of one
-    /// that clips a single axis do not (css-overflow-3 §corner-clipping).
-    cuts_content: bool = true,
     /// `border-shape`, which gives the element its edge in place of its
     /// corners.
     border_shape: ?*const BorderShape = null,

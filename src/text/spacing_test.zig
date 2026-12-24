@@ -56,13 +56,104 @@ test "a text with letter spacing wraps where the spaced text reaches the edge" {
     try testing.expectEqual(32, textRect(&spaced).h);
 }
 
-test "word spacing goes on each space, in pixels and as a share of the space" {
+test "word and letter spacing go on in pixels and as a share of the font size" {
     var pixels = try open(Spaced(200, "a b c", .{ .word_spacing = .pixels(5) }, false));
     defer pixels.deinit();
     try testing.expectEqual(5 * 8 + 2 * 5, textRect(&pixels).w);
     var share = try open(Spaced(200, "a b", .{ .word_spacing = .share(0.5) }, false));
     defer share.deinit();
-    try testing.expectEqual(3 * 8 + 4, textRect(&share).w);
+    try testing.expectEqual(3 * 8 + 8, textRect(&share).w);
+    var letters = try open(Spaced(200, "abc", .{ .letter_spacing = 1, .letter_share = 0.25 }, false));
+    defer letters.deinit();
+    try testing.expectEqual(3 * (8 + 1 + 4), textRect(&letters).w);
+}
+
+/// The room of `text-autospace` in the tests, half of an ideograph's 8.
+const autospaced: style.TextSpacing = .{ .autospace = .normal, .autospace_size = 0.5 };
+
+test "an ideograph takes room beside a letter or a digit, which a line that ends there leaves out (css-text-4 §8.4)" {
+    var row = try open(Spaced(200, "国a1国", autospaced, false));
+    defer row.deinit();
+    try testing.expectEqual(4 * 8 + 2 * 4, textRect(&row).w);
+    // A space between them is room enough, unless the room replaces it.
+    var apart = try open(Spaced(200, "国 a", autospaced, false));
+    defer apart.deinit();
+    try testing.expectEqual(3 * 8, textRect(&apart).w);
+    const replacing: style.TextSpacing = .{ .autospace = .{ .alpha = true, .replaces = true }, .autospace_size = 0.5 };
+    var replaced = try open(Spaced(200, "国 a1国", replacing, false));
+    defer replaced.deinit();
+    try testing.expectEqual(4 * 8 + 4, textRect(&replaced).w);
+
+    var fits = try open(Spaced(28, "国国a", autospaced, true));
+    defer fits.deinit();
+    try testing.expectEqual(16, textRect(&fits).h);
+    var wrapped = try open(Spaced(27, "国国a", autospaced, true));
+    defer wrapped.deinit();
+    const corners = try glyphCorners(&wrapped);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{ .{ 0, 0 }, .{ 8, 0 }, .{ 0, 16 } }, corners);
+}
+
+test "the room beside an ideograph crosses the edge of an inline box, and stays beside it in a line of two directions (css-text-4 §8.4.2)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .{ .fixed = 100 }, .direction = .column });
+            defer ui.close(root);
+            {
+                const p = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(p);
+                ui.styleText(.{ .size = 16, .spacing = &autospaced });
+                ui.write("国", .{});
+                const box = ui.open(.{});
+                ui.styleText(.{ .size = 16, .spacing = &.{ .autospace = .none } });
+                ui.write("a国", .{});
+                ui.close(box);
+                ui.write("1", .{});
+            }
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.styleText(.{ .size = 16, .spacing = &autospaced });
+            ui.write("אב国", .{});
+        }
+    };
+    var window = try open(Page);
+    defer window.deinit();
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{
+        .{ 0, 0 },  .{ 12, 0 }, .{ 20, 0 },  .{ 32, 0 },
+        .{ 8, 16 }, .{ 0, 16 }, .{ 20, 16 },
+    }, corners);
+}
+
+test "the string of text-overflow takes the room of an ideograph beside a letter" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        const spacing: style.TextSpacing = .{
+            .autospace = .normal,
+            .autospace_size = 0.5,
+            .overflow_strings = &.{ .left = .clip, .right = .of("国") },
+            .wrapping = .{ .overflow = .strings },
+        };
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .{ .fixed = 36 } });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.styleText(.{ .size = 16, .spacing = &spacing });
+            ui.write("aaaaaaaa", .{});
+        }
+    };
+    var window = try open(Page);
+    defer window.deinit();
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    // Three letters, the room of 4 and the string fill the 36.
+    try testing.expectEqualSlices([2]f32, &.{ .{ 0, 0 }, .{ 8, 0 }, .{ 16, 0 }, .{ 28, 0 } }, corners);
 }
 
 test "a tab advances to the next stop of its tab size" {
@@ -157,11 +248,25 @@ test "a hanging indent moves every line but the first, and each-line the first a
     try testing.expectEqualSlices([2]f32, &.{ .{ 8, 0 }, .{ 16, 0 }, .{ 8, 16 }, .{ 16, 16 } }, lines);
 }
 
-test "an indent longer than any window puts its line's glyphs out of sight, at the closest pen zui holds (css-values-4 §5)" {
+test "an indent longer than any window puts its line's glyphs out of sight, and leaves the texts beside it in place" {
     // A sheet's `text-indent: -1000000000000em` at 16 pixels, and as far
     // the other way.
     inline for (.{ -1.6e13, 1.6e13 }) |length| {
-        var window = try open(Indented(.{ .length = .pixels(length) }, "aaa"));
+        const Page = struct {
+            pub const Props = struct {};
+
+            pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+                const root = ui.open(.{ .width = .{ .fixed = 100 }, .direction = .column });
+                defer ui.close(root);
+                ui.styleText(.{ .size = 16 });
+                ui.write("b", .{});
+                const p = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(p);
+                ui.styleText(.{ .size = 16, .spacing = &.{ .text_indent = .{ .length = .pixels(length) } } });
+                ui.write("aaa", .{});
+            }
+        };
+        var window = try open(Page);
         defer window.deinit();
         // The paragraph makes a record of each glyph, far along the side
         // the indent moves it to.
@@ -172,6 +277,12 @@ test "an indent longer than any window puts its line's glyphs out of sight, at t
             try testing.expect(@abs(record.rect.x) > 1e8);
             try testing.expect(std.math.sign(record.rect.x) == std.math.sign(@as(f32, length)));
         }
+        // The box around both keeps its near edge, and so does what the view
+        // draws, which a window cuts away where it is out of sight.
+        const root = tape.nodes.items(.rect)[0];
+        try testing.expectEqual(Rect{ .w = 100, .h = 32 }, root);
+        const bounds = window.core.scene.segments.items[0].bounds;
+        try testing.expect(bounds.x <= 0 and bounds.x + bounds.w >= 100);
     }
 }
 

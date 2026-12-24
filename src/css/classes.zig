@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const css_alignment = @import("../layout/alignment.zig");
 const grid = @import("../layout/grid.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
@@ -26,6 +27,8 @@ const scrollbar = @import("../scrollbar.zig");
 const scrolling = @import("../scroll.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const fonts = @import("fonts.zig");
+const Index = @import("match/Index.zig");
+const EmphasisTint = @import("cascade/Emphasis.zig").Tint;
 const text_wrap = style.text_wrap;
 const Color = geometry.Color;
 const Token = tokenizer.Token;
@@ -212,7 +215,7 @@ pub const Class = struct {
 /// (css-flexbox-1 §flex-direction-property, §align-items-property,
 /// §flex-shrink-property, css-sizing-3 §box-sizing), which a class gives a
 /// property whose `var()` fails.
-const initial_box: style.Box = .{ .direction = .row, .align_cross = .stretch, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
+const initial_box: style.Box = .{ .direction = .row, .align_cross = .fill, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
 
 /// The initial value of longhand `name`, or null for one that keeps no
 /// value of its own here, such as a grid's template, which the class then
@@ -233,6 +236,8 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .text_decoration_style => .solid,
         .text_decoration_color => @as(?Color, null),
         .text_decoration_thickness => .auto,
+        .contain_intrinsic_width, .contain_intrinsic_height => @as(?f32, null),
+        .text_decoration_inset => .zero,
         else => null,
     };
 }
@@ -607,6 +612,7 @@ pub const Longhands = struct {
     text_decoration_style: ?style.text_decoration.LineStyle = null,
     text_decoration_color: ??Color = null,
     text_decoration_thickness: ?style.text_decoration.Thickness = null,
+    text_decoration_inset: ?style.text_decoration.Inset = null,
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
@@ -620,8 +626,11 @@ pub const Longhands = struct {
     /// (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1). No field of
     /// the box holds them, and `style.TextSpacing` holds them whole, so the
     /// cascade composes them, as it composes a decoration.
-    letter_spacing: ?f32 = null,
+    letter_spacing: ?style.Distance = null,
     word_spacing: ?style.Distance = null,
+    /// css-text-4's `text-autospace` (§8.4) and `text-autospace-size` (§8.5).
+    text_autospace: ?text.autospace.Autospace = null,
+    text_autospace_size: ?f32 = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -670,7 +679,13 @@ pub const Longhands = struct {
     text_align_last: ?text_wrap.AlignLast = null,
     text_justify: ?text_wrap.Justify = null,
     text_overflow: ?text_wrap.Overflow = null,
+    text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
     line_clamp: ?text_wrap.Clamp = null,
+    white_space_trim: ?text.white_space_trim.Trim = null,
+    text_emphasis_style: ?*const text.emphasis.Mark = null,
+    text_emphasis_color: ?EmphasisTint = null,
+    text_emphasis_position: ?text.emphasis.Position = null,
+    text_emphasis_skip: ?text.emphasis.Skip = null,
     box_orient: ?BoxOrient = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
@@ -702,6 +717,11 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
+    /// `contain-intrinsic-width` and `contain-intrinsic-height`, each null
+    /// in it for `none`, which layout reads where `contain` leaves the
+    /// content out.
+    contain_intrinsic_width: ??f32 = null,
+    contain_intrinsic_height: ??f32 = null,
     /// css-overflow-4's `overflow-clip-margin` (§3.2), by side. No field of
     /// the box holds it: the cascade writes it beside the element's clip.
     overflow_clip_margin_top: ?style.ClipMargin.Side = null,
@@ -753,18 +773,20 @@ pub const Longhands = struct {
     pub const Name = std.meta.FieldEnum(Longhands);
 
     /// The longhands of a decoration, which no class composes.
-    pub const of_decoration = [_]Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness, .text_underline_offset, .text_underline_position, .text_decoration_skip_ink };
+    pub const of_decoration = [_]Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness, .text_decoration_inset, .text_underline_offset, .text_underline_position, .text_decoration_skip_ink };
 
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
     pub const of_spacing = [_]Name{
-        .letter_spacing,    .word_spacing,            .text_indent,             .tab_size,              .text_transform,
-        .font_family,       .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
-        .font_variant_caps, .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
-        .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
-        .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,     .font_language_override,  .box_orient,
+        .letter_spacing,      .word_spacing,            .text_indent,             .tab_size,              .text_transform,
+        .font_family,         .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
+        .font_variant_caps,   .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
+        .font_synthesis,      .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
+        .text_wrap_style,     .overflow_wrap,           .word_break,              .line_break,            .hyphens,
+        .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
+        .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
+        .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
+        .box_orient,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -772,7 +794,7 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter } ++ of_clip_margin;
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
     /// The sides of `overflow-clip-margin`.
     pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
     /// The longhands of scrolling, which the cascade gives the window and
@@ -992,28 +1014,15 @@ pub fn contourOf(l: Longhands) ?style.paint.Contour {
         },
         .border_shape = l.border_shape orelse null,
     };
-    return withClip(contour, l.overflow_x orelse .visible, l.overflow_y orelse .visible);
-}
-
-/// `contour` for an element of these overflows, or null where it says no
-/// more than `Box.radius`. A clip of one axis keeps the corners of what it
-/// clips (css-overflow-3 §corner-clipping).
-pub fn withClip(contour: style.paint.Contour, overflow_x: Overflow, overflow_y: Overflow) ?style.paint.Contour {
-    if (std.meta.eql(contour, style.paint.Contour{})) return null;
-    var held = contour;
-    held.cuts_content = switch (overflow_x) {
-        .clip => overflow_y != .visible,
-        .visible => overflow_y != .clip,
-        else => true,
-    };
-    return held;
+    return if (std.meta.eql(contour, style.paint.Contour{})) null else contour;
 }
 
 /// `layers` less each layer of `none` that changes nothing, moved to its
 /// front: a layer of `none` draws nothing, and only the bottom one counts,
 /// since the background color takes its clip (css-backgrounds-3
 /// §background-color). That one stays unless it is the only layer left and
-/// clips to the border box, where the color goes with no layer.
+/// clips to the border box, where the color goes with no layer, which a
+/// `local` one does only in an element that scrolls nothing.
 fn withoutBlankLayers(layers: []style.Background) []style.Background {
     if (layers.len == 0) return layers;
     const bottom = layers[layers.len - 1];
@@ -1023,7 +1032,7 @@ fn withoutBlankLayers(layers: []style.Background) []style.Background {
         layers[kept] = layer;
         kept += 1;
     }
-    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box) return layers[0..0];
+    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box and bottom.attachment != .local) return layers[0..0];
     layers[kept] = bottom;
     return layers[0 .. kept + 1];
 }
@@ -1058,11 +1067,17 @@ pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
     return each;
 }
 
-/// A grid's gutter from a gap: its share of the content box where it has
-/// one and no length, else its length, since a grid's gutter is one or the
-/// other.
+/// Whether `gap` is `normal`, which `Values.gapLength` tells from a length of
+/// zero by its sign.
+fn isNormalGap(gap: style.Distance) bool {
+    return gap.percent == 0 and @as(u32, @bitCast(gap.px)) == 0;
+}
+
+/// A grid's gutter from a gap: its length, its share of the content box, or
+/// both, and `auto` for `normal`.
 fn gridGap(gap: style.Distance) grid.Length {
-    return if (gap.percent != 0 and gap.px == 0) .{ .percent = gap.percent } else .{ .fixed = gap.px };
+    if (gap.percent == 0) return if (isNormalGap(gap)) .auto else .{ .fixed = gap.px };
+    return if (gap.px == 0) .{ .percent = gap.percent } else .{ .mixed = .{ .percent = gap.percent, .px = gap.px } };
 }
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
@@ -2126,8 +2141,12 @@ const Builder = struct {
                     setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_color"), @as(?Color, parts.color), at);
                 },
             }
-        } else if (eql(u8, property, "text-align")) {
-            entry.class.line.text_align = values.keyword(inline_layout.TextAlign, &.{
+        } else if (eql(u8, property, "text-align") or eql(u8, property, "text-align-all")) {
+            // `justify-all` sets the longhand of the last line too, which
+            // each other value resets (css-text-3 §6.1).
+            const is_all = eql(u8, property, "text-align") and values.isKeyword("justify-all");
+            if (is_all) setLonghand(entry, .text_align_last, .justify, values.declaration);
+            entry.class.line.text_align = if (is_all) .justify else values.keyword(inline_layout.TextAlign, &.{
                 .{ "start", .start }, .{ "left", .left },     .{ "end", .end },
                 .{ "right", .right }, .{ "center", .center }, .{ "justify", .justify },
             }) orelse return false;
@@ -2492,7 +2511,7 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values);
+        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values) orelse b.applyEmphasis(entry, property, values);
     }
 
     /// Reads `text-shadow`, as css-text-decor-3 §4.1 writes it, into its
@@ -2517,6 +2536,68 @@ const Builder = struct {
             if (!values.isDelim(',')) return false;
         }
         setLonghand(entry, .text_shadow, @as(?[]const TextShadow, b.keep(TextShadow, read[0..len]) orelse return false), at);
+        return true;
+    }
+
+    /// Reads `text-overflow` into its longhands: the value as a line takes it,
+    /// and the strings of one that names any. Returns null for another
+    /// property, and false when zui cannot read the value.
+    fn applyTextOverflow(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        if (!std.mem.eql(u8, property, "text-overflow")) return null;
+        const at = values.declaration;
+        const sides = values.textOverflow() orelse return false;
+        const Sides = text_wrap.text_overflow.Sides;
+        const left = sides.left.kind;
+        const right = sides.right.kind;
+        if (left == .string or right == .string) {
+            setLonghand(entry, .text_overflow_strings, b.keepOne(Sides, sides) orelse return false, at);
+            setLonghand(entry, .text_overflow, .strings, at);
+        } else if (left == right) {
+            setLonghand(entry, .text_overflow, if (left == .ellipsis) .ellipsis else .clip, at);
+        } else {
+            setLonghand(entry, .text_overflow, if (left == .ellipsis) .ellipsis_left else .ellipsis_right, at);
+        }
+        return true;
+    }
+
+    /// Reads `text-emphasis` and its longhands, `text-emphasis-position` and
+    /// `text-emphasis-skip` (css-text-decor-4 §3) into the longhands. Returns
+    /// null when `property` is none of them, and false when zui cannot read the
+    /// value.
+    fn applyEmphasis(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "text-emphasis")) {
+            var mark: ?text.emphasis.Mark = null;
+            var tint: ?EmphasisTint = null;
+            while (!values.isEnd()) {
+                if (mark == null) if (values.emphasisMark()) |read| {
+                    mark = read;
+                    continue;
+                };
+                if (tint != null) return false;
+                tint = values.emphasisTint() orelse return false;
+            }
+            if (mark == null and tint == null) return false;
+            setLonghand(entry, .text_emphasis_style, b.keepOne(text.emphasis.Mark, mark orelse .none) orelse return false, at);
+            setLonghand(entry, .text_emphasis_color, tint orelse .{}, at);
+            return true;
+        }
+        if (eql(u8, property, "text-emphasis-style")) {
+            const mark = values.emphasisMark() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_emphasis_style, b.keepOne(text.emphasis.Mark, mark) orelse return false, at);
+        } else if (eql(u8, property, "text-emphasis-color")) {
+            const tint = values.emphasisTint() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_emphasis_color, tint, at);
+        } else if (eql(u8, property, "text-emphasis-position")) {
+            const position = values.emphasisPosition() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_emphasis_position, position, at);
+        } else if (eql(u8, property, "text-emphasis-skip")) {
+            setLonghand(entry, .text_emphasis_skip, values.emphasisSkip() orelse return false, at);
+        } else return null;
         return true;
     }
 
@@ -2565,12 +2646,15 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_color, if (values.isKeyword("currentcolor")) null else values.color() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-thickness")) {
             setLonghand(entry, .text_decoration_thickness, values.decorationThickness() orelse return false, at);
-        } else if (eql(u8, property, "text-underline-offset")) {
-            const offset: style.text_decoration.Offset = if (values.isKeyword("auto")) .auto else offset: {
-                const distance = values.lengthPercentage() orelse return false;
-                break :offset if (distance.percent != 0) .{ .percent = distance.percent } else .{ .length = distance.px };
+        } else if (eql(u8, property, "text-decoration-inset")) {
+            const inset: style.text_decoration.Inset = if (values.isKeyword("auto")) .auto else inset: {
+                const start = values.mixedDistance() orelse return false;
+                const end = if (values.isEnd()) start else values.mixedDistance() orelse return false;
+                break :inset .{ .ends = .{ .start = start, .end = end } };
             };
-            setLonghand(entry, .text_underline_offset, offset, at);
+            setLonghand(entry, .text_decoration_inset, inset, at);
+        } else if (eql(u8, property, "text-underline-offset")) {
+            setLonghand(entry, .text_underline_offset, values.underlineOffset() orelse return false, at);
         } else if (eql(u8, property, "text-underline-position")) {
             setLonghand(entry, .text_underline_position, values.underlinePosition() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-skip-ink")) {
@@ -2702,9 +2786,15 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "letter-spacing")) {
-            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) 0 else values.signedLength() orelse return false, at);
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
         } else if (eql(u8, property, "word-spacing")) {
-            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
+        } else if (eql(u8, property, "text-autospace")) {
+            setLonghand(entry, .text_autospace, values.textAutospace() orelse return false, at);
+        } else if (eql(u8, property, "text-autospace-size")) {
+            const size = values.number() orelse return false;
+            if (size < 0) return false;
+            setLonghand(entry, .text_autospace_size, size, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -2759,9 +2849,12 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "white-space")) {
-            const collapse: text_wrap.Collapse, const mode: text_wrap.Mode = values.whiteSpace() orelse return false;
+            const collapse: text_wrap.Collapse, const mode: text_wrap.Mode, const trim: text.white_space_trim.Trim = values.whiteSpace() orelse return false;
             setLonghand(entry, .white_space_collapse, collapse, at);
             setLonghand(entry, .text_wrap_mode, mode, at);
+            setLonghand(entry, .white_space_trim, trim, at);
+        } else if (eql(u8, property, "white-space-trim")) {
+            setLonghand(entry, .white_space_trim, values.whiteSpaceTrim() orelse return false, at);
         } else if (eql(u8, property, "white-space-collapse")) {
             setLonghand(entry, .white_space_collapse, values.keyword(text_wrap.Collapse, &collapse_names) orelse return false, at);
         } else if (eql(u8, property, "text-wrap-mode")) {
@@ -2815,8 +2908,6 @@ const Builder = struct {
                 .{ "auto", .auto },                       .{ "none", .none },                  .{ "inter-word", .inter_word },
                 .{ "inter-character", .inter_character }, .{ "distribute", .inter_character },
             }) orelse return false, at);
-        } else if (eql(u8, property, "text-overflow")) {
-            setLonghand(entry, .text_overflow, values.textOverflow() orelse return false, at);
         } else if (eql(u8, property, "line-clamp")) {
             var clamp = values.lineClamp(true) orelse return false;
             if (!values.isEnd()) {
@@ -3033,7 +3124,7 @@ const Builder = struct {
             },
             .order => box.order = values.integer() orelse return false,
             .@"flex-grow", .@"flex-shrink" => {
-                const weight = values.number() orelse return false;
+                const weight = values.flexFactor() orelse return false;
                 if (property == .@"flex-grow") setLonghand(entry, .flex_grow, weight, at) else setLonghand(entry, .flex_shrink, weight, at);
             },
             .@"flex-basis" => setLonghand(entry, .flex_basis, values.flexBasis() orelse return false, at),
@@ -3127,6 +3218,14 @@ const Builder = struct {
                 const ratio = values.aspectRatio() orelse return false;
                 box.aspect_ratio = ratio.ratio;
                 entry.lengths.is_ratio_auto = ratio.is_auto and ratio.ratio != 0;
+            },
+            .@"contain-intrinsic-width" => setLonghand(entry, .contain_intrinsic_width, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-height" => setLonghand(entry, .contain_intrinsic_height, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-size" => {
+                const width = values.containIntrinsic() orelse return false;
+                const height = if (values.isEnd()) width else values.containIntrinsic() orelse return false;
+                setLonghand(entry, .contain_intrinsic_width, width, at);
+                setLonghand(entry, .contain_intrinsic_height, height, at);
             },
             .@"box-sizing" => box.box_sizing = values.keyword(style.BoxSizing, &.{ .{ "border-box", .border_box }, .{ "content-box", .content_box } }) orelse return false,
             .@"grid-template-columns" => setLonghand(entry, .grid_template_columns, values.tracks(.{ .subgrid = true }) orelse return false, at),
@@ -3404,7 +3503,7 @@ const Builder = struct {
         }
         // css-backgrounds-3 §background-image: no image is one layer of
         // `none`, whose clip still clips the color.
-        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null) blank_images else null;
+        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null or l.background_attachment != null) blank_images else null;
         if (background_images) |images| {
             var layers: [16]style.Background = undefined;
             const made = layersOf(&layers, backgroundLists(images, l));
@@ -3718,6 +3817,9 @@ const Layout = enum {
     @"max-width",
     @"max-height",
     @"aspect-ratio",
+    @"contain-intrinsic-width",
+    @"contain-intrinsic-height",
+    @"contain-intrinsic-size",
     @"box-sizing",
     @"grid-template-columns",
     @"grid-template-rows",
@@ -3826,6 +3928,9 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .@"max-width" => &.{.max_width},
         .@"min-height" => &.{.min_height},
         .@"max-height" => &.{.max_height},
+        .@"contain-intrinsic-width" => &.{.contain_intrinsic_width},
+        .@"contain-intrinsic-height" => &.{.contain_intrinsic_height},
+        .@"contain-intrinsic-size" => &.{ .contain_intrinsic_width, .contain_intrinsic_height },
         .@"grid-template-columns" => &.{.grid_template_columns},
         .@"grid-template-rows" => &.{.grid_template_rows},
         .@"grid-template-areas" => &.{.grid_template_areas},
@@ -3955,6 +4060,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
     .{ "text-decoration-color", &[_]Longhands.Name{.text_decoration_color} },
     .{ "text-decoration-thickness", &[_]Longhands.Name{.text_decoration_thickness} },
+    .{ "text-decoration-inset", &[_]Longhands.Name{.text_decoration_inset} },
     .{ "text-underline-offset", &[_]Longhands.Name{.text_underline_offset} },
     .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
@@ -4092,6 +4198,8 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
 const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
     .{ "letter-spacing", &[_]Longhands.Name{.letter_spacing} },
     .{ "word-spacing", &[_]Longhands.Name{.word_spacing} },
+    .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
+    .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
@@ -4115,7 +4223,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-box", &[_]Longhands.Name{ .text_box_trim, .text_box_edge } },
     .{ "text-box-trim", &[_]Longhands.Name{.text_box_trim} },
     .{ "text-box-edge", &[_]Longhands.Name{.text_box_edge} },
-    .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode } },
+    .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode, .white_space_trim } },
+    .{ "white-space-trim", &[_]Longhands.Name{.white_space_trim} },
     .{ "white-space-collapse", &[_]Longhands.Name{.white_space_collapse} },
     .{ "text-wrap", &[_]Longhands.Name{ .text_wrap_mode, .text_wrap_style } },
     .{ "text-wrap-mode", &[_]Longhands.Name{.text_wrap_mode} },
@@ -4124,9 +4233,15 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "word-break", &[_]Longhands.Name{.word_break} },
     .{ "line-break", &[_]Longhands.Name{.line_break} },
     .{ "hyphens", &[_]Longhands.Name{.hyphens} },
+    .{ "text-align", &[_]Longhands.Name{.text_align_last} },
     .{ "text-align-last", &[_]Longhands.Name{.text_align_last} },
     .{ "text-justify", &[_]Longhands.Name{.text_justify} },
-    .{ "text-overflow", &[_]Longhands.Name{.text_overflow} },
+    .{ "text-overflow", &[_]Longhands.Name{ .text_overflow, .text_overflow_strings } },
+    .{ "text-emphasis", &[_]Longhands.Name{ .text_emphasis_style, .text_emphasis_color } },
+    .{ "text-emphasis-style", &[_]Longhands.Name{.text_emphasis_style} },
+    .{ "text-emphasis-color", &[_]Longhands.Name{.text_emphasis_color} },
+    .{ "text-emphasis-position", &[_]Longhands.Name{.text_emphasis_position} },
+    .{ "text-emphasis-skip", &[_]Longhands.Name{.text_emphasis_skip} },
     .{ "line-clamp", &[_]Longhands.Name{.line_clamp} },
     .{ "-webkit-line-clamp", &[_]Longhands.Name{.line_clamp} },
     .{ "-webkit-box-orient", &[_]Longhands.Name{.box_orient} },
@@ -4272,56 +4387,83 @@ fn otherEdge(line: grid.Line) grid.Line {
 /// The value of `flex-direction`.
 const FlexDirection = struct { direction: style.Direction, reverse: bool };
 
-/// A keyword of CSS Box Alignment, as the alignment properties take them
-/// (css-align-3 §typedef-self-position and its kin). zui writes left to
-/// right, so `left` is `start`.
-const Alignment = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
+/// The keywords of CSS Box Alignment, as the alignment properties take them
+/// (css-align-3 §typedef-self-position and its kin).
+const AlignKeyword = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
 
-/// What `align-items` gives a flex container and a grid container. A grid
-/// aligns no baselines and takes the fallback alignment of one.
+/// A keyword of an alignment, and the overflow keyword before it. A
+/// position alone is `unsafe`, as browsers have it (css-align-3 §4.4), but
+/// for the content of a block container.
+const Alignment = struct {
+    keyword: AlignKeyword,
+    overflow: enum { auto, safe, unsafe } = .auto,
+
+    /// `safe` or `unsafe` by the overflow keyword.
+    fn pick(alignment: Alignment, comptime T: type, safe: T, unsafe: T) T {
+        return if (alignment.overflow == .safe) safe else unsafe;
+    }
+
+    /// The `align-content` of lines and of blocks by the overflow keyword.
+    fn pickContent(alignment: Alignment, safe: style.AlignContent, unsafe: style.AlignContent, auto: style.AlignContent) style.AlignContent {
+        return switch (alignment.overflow) {
+            .auto => auto,
+            .safe => safe,
+            .unsafe => unsafe,
+        };
+    }
+};
+
+/// What `align-items` gives a flex container and a grid container.
 fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: grid.SelfAlignment } {
-    return switch (alignment) {
-        .normal => .{ .flex = .stretch, .grid = .normal },
-        .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .flex_start, .self_start => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .self_end => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
-        .baseline => .{ .flex = .baseline, .grid = .baseline },
-        .last_baseline => .{ .flex = .last_baseline, .grid = .last_baseline },
-        else => null,
+    const own = alignSelf(alignment) orelse return null;
+    return switch (alignment.keyword) {
+        .auto => null,
+        .normal => .{ .flex = .fill, .grid = .normal },
+        else => .{ .flex = own.over(.start), .grid = css_alignment.inGrid(own) },
     };
 }
 
-/// What `justify-items` gives a grid container.
+/// What `justify-items` gives a grid container. A baseline takes its
+/// fallback (css-align-3 §4.2), since zui sets no text on its side.
 fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .normal,
         .stretch => .stretch,
-        .start, .flex_start, .self_start, .left, .baseline => .start,
-        .end, .flex_end, .self_end, .right, .last_baseline => .end,
-        .center => .center,
-        else => null,
+        .start, .flex_start => .start,
+        .end, .flex_end => alignment.pick(grid.SelfAlignment, .end_safe, .end),
+        .center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
+        .self_start => alignment.pick(grid.SelfAlignment, .self_start, .self_start_unsafe),
+        .self_end => alignment.pick(grid.SelfAlignment, .self_end, .self_end_unsafe),
+        .left => alignment.pick(grid.SelfAlignment, .left, .left_unsafe),
+        .right => alignment.pick(grid.SelfAlignment, .right, .right_unsafe),
+        .baseline => .start,
+        .last_baseline => .end,
+        .auto, .space_between, .space_around, .space_evenly => null,
     };
 }
 
 /// What `align-self` gives an item. `normal` stretches, as it does in a
 /// flex and a grid container.
 fn alignSelf(alignment: Alignment) ?style.AlignSelf {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .auto => .auto,
-        .normal, .stretch => .stretch,
-        .start, .flex_start, .self_start => .start,
-        .end, .flex_end, .self_end => .end,
-        .center => .center,
+        .normal, .stretch => .fill,
+        .start => .flow_start,
+        .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
+        .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
+        .flex_end => alignment.pick(style.AlignSelf, .end, .end_unsafe),
+        .center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
+        .self_start => alignment.pick(style.AlignSelf, .self_start, .self_start_unsafe),
+        .self_end => alignment.pick(style.AlignSelf, .self_end, .self_end_unsafe),
         .baseline => .baseline,
         .last_baseline => .last_baseline,
-        else => null,
+        .left, .right, .space_between, .space_around, .space_evenly => null,
     };
 }
 
 /// What `justify-self` gives a grid item.
 fn justifySelf(alignment: Alignment) ?grid.SelfAlignment {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .auto => .auto,
         else => justifyItems(alignment),
     };
@@ -4330,33 +4472,40 @@ fn justifySelf(alignment: Alignment) ?grid.SelfAlignment {
 /// What `justify-content` gives a flex container and a grid container. A
 /// flex container's `normal` and `stretch` are `flex-start`.
 fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: grid.ContentAlignment } {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .{ .flex = .start, .grid = .normal },
         .stretch => .{ .flex = .start, .grid = .stretch },
-        .start, .flex_start, .left => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .right => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
+        .start => .{ .flex = .flow_start, .grid = .start },
+        .flex_start => .{ .flex = alignment.pick(style.AlignMain, .start_safe, .start), .grid = .start },
+        .left => .{ .flex = alignment.pick(style.AlignMain, .left, .left_unsafe), .grid = alignment.pick(grid.ContentAlignment, .left, .left_unsafe) },
+        .right => .{ .flex = alignment.pick(style.AlignMain, .right, .right_unsafe), .grid = alignment.pick(grid.ContentAlignment, .right, .right_unsafe) },
+        .end => .{ .flex = alignment.pick(style.AlignMain, .flow_end, .flow_end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pick(style.AlignMain, .end, .end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .center => .{ .flex = alignment.pick(style.AlignMain, .center, .center_unsafe), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        else => null,
+        .auto, .self_start, .self_end, .baseline, .last_baseline => null,
     };
 }
 
 /// What `align-content` gives a flex container and a grid container. A
 /// flex container's `normal` is `stretch`, and a baseline takes its
-/// fallback, `start`.
+/// fallback, `start` or `safe end` (css-align-3 §5.2).
 fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: grid.ContentAlignment } {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .{ .flex = .stretch, .grid = .normal },
         .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .flex_start, .baseline => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .last_baseline => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
+        .start, .baseline => .{ .flex = .flow_start, .grid = .start },
+        .last_baseline => .{ .flex = .flow_end, .grid = .end_safe },
+        .flex_start => .{ .flex = alignment.pick(style.AlignContent, .start_safe, .start), .grid = .start },
+        .end => .{ .flex = alignment.pickContent(.flow_end, .flow_end_unsafe, .flow_end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pickContent(.end, .end_unsafe, .end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .center => .{ .flex = alignment.pickContent(.center, .center_unsafe, .center_auto), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        else => null,
+        .auto, .self_start, .self_end, .left, .right => null,
     };
 }
 
@@ -4613,15 +4762,21 @@ const Values = struct {
 
     /// A calculation of lengths and a percentage that the token just read
     /// starts, as the sum of a length and a fraction that layout resolves,
-    /// which it reads past. Null, with nothing read past the token, for any
-    /// other value and for a sum with no percentage in it.
+    /// which it reads past. A percentage of nothing counts, since a size with
+    /// one waits for its basis too (css-sizing-3 §5.2.1). Null, with nothing
+    /// read past the token, for any other value and for a sum with no
+    /// percentage in it.
     fn calcSum(v: *Values) ?css_values.LengthPercentage {
         var reader = v.readerAt(v.index - 1);
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
-        const sum = value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null;
-        if (sum.fraction == 0) return null;
+        const parsed = nodes[0..@min(table.len, nodes.len)];
+        const sum = value.lengthPercentage(parsed, .{ .font = v.font }) orelse return null;
+        const has_percentage = for (parsed) |node| {
+            if (node.tag == .value and node.value.unit == .percent) break true;
+        } else false;
+        if (!has_percentage) return null;
         v.index = @intCast(reader.index);
         return sum;
     }
@@ -4765,16 +4920,15 @@ const Values = struct {
         const basis: ?f64 = if (v.font) |font| font.size else null;
         const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .percentages = .dimension, .min = 0 };
         const numeric = v.numericOf(accepts, basis) orelse return null;
-        switch (numeric.unit) {
-            .percent => {
-                v.context = true;
-                return null;
-            },
-            // `line-height: 0` is a number, a line of no height, which the
-            // smallest number that is not 0 stands for, since 0 is `normal`.
-            .number => return style.line_height.times(@max(@as(f32, @floatCast(numeric.value)), std.math.floatTrueMin(f32))),
-            else => return @floatCast(numeric.value),
+        if (numeric.unit == .percent) {
+            v.context = true;
+            return null;
         }
+        // A line of no height is a number whatever its unit, the smallest
+        // that is not 0, since 0 is `normal`.
+        const height: f32 = @floatCast(numeric.value);
+        if (height == 0) return style.line_height.times(std.math.floatTrueMin(f32));
+        return if (numeric.unit == .number) style.line_height.times(height) else height;
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,
@@ -4894,11 +5048,14 @@ const Values = struct {
         return result;
     }
 
+    /// Which numbers a property takes.
+    const Sign = enum { any, non_negative };
+
     /// A length or a percentage, or a calculation that mixes the two, as a
     /// `T` that holds either and the length that a percentage adds, as
     /// css-values-4 §10.9 computes `calc(50% - 20px)`. A sum is clamped to
     /// what the property allows once layout resolves it (§10.12).
-    fn mixed(v: *Values, comptime T: type, sign: enum { any, non_negative }) ?style.Mixed(T) {
+    fn mixed(v: *Values, comptime T: type, sign: Sign) ?style.Mixed(T) {
         _ = v.next() orelse return null;
         if (v.calcSum()) |sum| return .{ .length = .{ .percent = @floatCast(sum.fraction) }, .offset = @floatCast(sum.length) };
         const accepts: css_values.Accepts = if (sign == .any) .length_percentage else css_values.Accepts.length_percentage.nonNegative();
@@ -4910,7 +5067,11 @@ const Values = struct {
     /// A length or a percentage, or a calculation that mixes the two, as
     /// `style.Distance` holds one.
     fn mixedDistance(v: *Values) ?style.Distance {
-        const read = v.mixed(style.Length, .any) orelse return null;
+        return v.signedDistance(.any);
+    }
+
+    fn signedDistance(v: *Values, sign: Sign) ?style.Distance {
+        const read = v.mixed(style.Length, sign) orelse return null;
         return switch (read.length) {
             .fixed => |px| .pixels(px),
             .percent => |share| .{ .px = read.offset, .percent = share },
@@ -5099,17 +5260,89 @@ const Values = struct {
         return null;
     }
 
-    /// A value of `text-overflow`: one of `clip` and `ellipsis`, for a line's
-    /// end edge, or two, for its line-left edge and then its line-right edge,
-    /// of which two alike are the one (css-overflow-4 §4.1). Null for anything
-    /// after them too, so that a declaration of more sets nothing.
-    fn textOverflow(v: *Values) ?text_wrap.Overflow {
-        const names = [_]struct { []const u8, text_wrap.Overflow }{ .{ "clip", .clip }, .{ "ellipsis", .ellipsis } };
-        const left = v.keyword(text_wrap.Overflow, &names) orelse return null;
-        const right = v.maybeKeyword(text_wrap.Overflow, &names) orelse left;
-        if (!v.isEnd()) return null;
-        if (left == right) return left;
-        return if (left == .ellipsis) .ellipsis_left else .ellipsis_right;
+    /// A value of `text-overflow`: one of `clip`, `ellipsis` and a string, for a
+    /// line's end edge, which gives two sides alike, or two, for its line-left
+    /// edge and then its line-right edge (css-overflow-4 §4.1). Null for
+    /// anything after them too, so that a declaration of more sets nothing.
+    fn textOverflow(v: *Values) ?text_wrap.text_overflow.Sides {
+        const left = v.overflowSide() orelse return null;
+        const right = v.overflowSide() orelse left;
+        return if (v.isEnd()) .{ .left = left, .right = right } else null;
+    }
+
+    fn overflowSide(v: *Values) ?text_wrap.text_overflow.Side {
+        const token = v.peek() orelse return null;
+        if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "clip", .clip }, .{ "ellipsis", .ellipsis } });
+        var room: [256]u8 = undefined;
+        return .of(v.stringOf(token, &room));
+    }
+
+    /// The characters of the string `token`, the next one, which it passes over,
+    /// written into `room`: as many as it has room for.
+    fn stringOf(v: *Values, token: Token, room: []u8) []const u8 {
+        v.index += 1;
+        var decoded: std.ArrayList(u8) = .initBuffer(room);
+        Index.decodeValue(.failing, &decoded, v.textOf(token)) catch {};
+        return decoded.items;
+    }
+
+    /// A value of `text-emphasis-style`: `none`, a string, or a shape, a fill or
+    /// both (css-text-decor-4 §3.1). A fill alone fills a circle, as the shape is
+    /// in a horizontal line.
+    fn emphasisMark(v: *Values) ?text.emphasis.Mark {
+        const Mark = text.emphasis.Mark;
+        const fills = [_]struct { []const u8, Mark.Fill }{ .{ "filled", .filled }, .{ "open", .open } };
+        const token = v.peek() orelse return null;
+        if (token.tag == .string) {
+            var room: [256]u8 = undefined;
+            return .of(v.stringOf(token, &room));
+        }
+        if (v.maybeKeyword(Mark, &.{.{ "none", .none }})) |none| return none;
+        var fill = v.maybeKeyword(Mark.Fill, &fills);
+        const shape = v.maybeKeyword(Mark.Shape, &.{
+            .{ "dot", .dot },           .{ "circle", .circle }, .{ "double-circle", .double_circle },
+            .{ "triangle", .triangle }, .{ "sesame", .sesame },
+        });
+        if (fill == null) fill = v.maybeKeyword(Mark.Fill, &fills);
+        if (fill == null and shape == null) return null;
+        return .ofShape(shape orelse .circle, fill orelse .filled);
+    }
+
+    fn emphasisTint(v: *Values) ?EmphasisTint {
+        if (v.maybeKeyword(EmphasisTint, &.{.{ "currentcolor", .{} }})) |current| return current;
+        return .{ .color = v.color() orelse return null };
+    }
+
+    /// A value of `text-emphasis-position`: `auto`, or `over` or `under` with
+    /// `right` or `left`, or `right` when it is left out (§3.4).
+    fn emphasisPosition(v: *Values) ?text.emphasis.Position {
+        const Position = text.emphasis.Position;
+        const Vertical = @FieldType(Position, "vertical");
+        const sides = [_]struct { []const u8, text.emphasis.Side }{ .{ "over", .over }, .{ "under", .under } };
+        const verticals = [_]struct { []const u8, Vertical }{ .{ "right", .right }, .{ "left", .left } };
+        if (v.isKeyword("auto")) return .{ .side = .auto };
+        const before = v.maybeKeyword(Vertical, &verticals);
+        const side = v.maybeKeyword(text.emphasis.Side, &sides) orelse return null;
+        return .{ .side = side, .vertical = before orelse v.maybeKeyword(Vertical, &verticals) orelse .right };
+    }
+
+    /// A value of `text-emphasis-skip`: one or more of its keywords, each once
+    /// (§3.5).
+    fn emphasisSkip(v: *Values) ?text.emphasis.Skip {
+        const Field = enum { spaces, punctuation, symbols, narrow };
+        var skip: text.emphasis.Skip = .{ .spaces = false, .punctuation = false };
+        while (!v.isEnd()) {
+            const field = v.maybeKeyword(Field, &.{
+                .{ "spaces", .spaces }, .{ "punctuation", .punctuation }, .{ "symbols", .symbols }, .{ "narrow", .narrow },
+            }) orelse return null;
+            switch (field) {
+                inline else => |tag| {
+                    if (@field(skip, @tagName(tag))) return null;
+                    @field(skip, @tagName(tag)) = true;
+                },
+            }
+        }
+        return if (std.meta.eql(skip, .{ .spaces = false, .punctuation = false })) null else skip;
     }
 
     /// A value of `scrollbar-color`: `auto`, which leaves both colors to
@@ -5270,9 +5503,19 @@ const Values = struct {
     fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
-        const distance = v.lengthPercentage() orelse return null;
-        if (distance.px < 0 or distance.percent < 0) return null;
-        return if (distance.percent != 0) .{ .percent = distance.percent } else .{ .length = distance.px };
+        return decorationLength(style.text_decoration.Thickness, v.signedDistance(.non_negative) orelse return null);
+    }
+
+    /// A `text-underline-offset`: `auto`, or a length or a percentage of the
+    /// font size (css-text-decor-4 §2.8).
+    fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
+        if (v.isKeyword("auto")) return .auto;
+        return decorationLength(style.text_decoration.Offset, v.mixedDistance() orelse return null);
+    }
+
+    fn decorationLength(comptime T: type, distance: style.Distance) T {
+        if (distance.percent == 0) return .{ .length = distance.px };
+        return if (distance.px == 0) .{ .percent = distance.percent } else .{ .sum = distance };
     }
 
     /// A `text-underline-position` in a horizontal writing mode: `auto`,
@@ -5409,6 +5652,35 @@ const Values = struct {
         return v.mixedDistance();
     }
 
+    /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
+    /// takes for `normal`, or `no-autospace`, each alone, or the places that
+    /// take room with `insert` or `replace`, each at most once in any order.
+    fn textAutospace(v: *Values) ?text.autospace.Autospace {
+        if (v.isKeyword("no-autospace")) return if (v.isEnd()) .none else null;
+        if (v.isKeyword("normal") or v.isKeyword("auto")) return if (v.isEnd()) .normal else null;
+        const Keyword = enum { alpha, numeric, punctuation, insert, replace };
+        const keywords: []const struct { []const u8, Keyword } = &.{
+            .{ "ideograph-alpha", .alpha },   .{ "ideograph-numeric", .numeric },
+            .{ "punctuation", .punctuation }, .{ "insert", .insert },
+            .{ "replace", .replace },
+        };
+        var read: std.EnumSet(Keyword) = .empty;
+        while (!v.isEnd()) {
+            const found = v.maybeKeyword(Keyword, keywords) orelse return null;
+            if (read.contains(found)) return null;
+            read.insert(found);
+        }
+        if (read.contains(.insert) and read.contains(.replace)) return null;
+        const has_place = read.contains(.alpha) or read.contains(.numeric) or read.contains(.punctuation);
+        var autospace: text.autospace.Autospace = if (has_place) .{
+            .alpha = read.contains(.alpha),
+            .numeric = read.contains(.numeric),
+            .punctuation = read.contains(.punctuation),
+        } else .normal;
+        autospace.replaces = read.contains(.replace);
+        return autospace;
+    }
+
     /// A `text-indent`: a length or a percentage, with `hanging` and
     /// `each-line` before or after it, each at most once (css-text-3
     /// §9.1).
@@ -5457,19 +5729,19 @@ const Values = struct {
     }
 
     /// A value of `white-space`: one of its five keywords as css-text-4 §4.2
-    /// maps them, or `<white-space-collapse> || <text-wrap-mode>`, each at its
-    /// initial value where it is left out. zui trims nothing, so a value that
-    /// names `white-space-trim` does not read.
-    fn whiteSpace(v: *Values) ?struct { text_wrap.Collapse, text_wrap.Mode } {
+    /// maps them, or `<white-space-collapse> || <text-wrap-mode> ||
+    /// <white-space-trim>`, each at its initial value where it is left out.
+    fn whiteSpace(v: *Values) ?struct { text_wrap.Collapse, text_wrap.Mode, text.white_space_trim.Trim } {
         const Pair = struct { text_wrap.Collapse, text_wrap.Mode };
         if (v.maybeKeyword(Pair, &.{
             .{ "normal", .{ .collapse, .wrap } },
             .{ "pre", .{ .preserve, .nowrap } },
             .{ "pre-wrap", .{ .preserve, .wrap } },
             .{ "pre-line", .{ .preserve_breaks, .wrap } },
-        })) |pair| return pair;
+        })) |pair| return .{ pair[0], pair[1], .none };
         var collapse: ?text_wrap.Collapse = null;
         var mode: ?text_wrap.Mode = null;
+        var trim: text.white_space_trim.Trim = .none;
         while (!v.isEnd()) {
             if (collapse == null) if (v.maybeKeyword(text_wrap.Collapse, &Builder.collapse_names)) |found| {
                 collapse = found;
@@ -5479,10 +5751,35 @@ const Values = struct {
                 mode = found;
                 continue;
             };
-            return null;
+            if (trim != text.white_space_trim.Trim.none) return null;
+            trim = v.trims();
+            if (trim == text.white_space_trim.Trim.none) return null;
         }
-        if (collapse == null and mode == null) return null;
-        return .{ collapse orelse .collapse, mode orelse .wrap };
+        if (collapse == null and mode == null and trim == text.white_space_trim.Trim.none) return null;
+        return .{ collapse orelse .collapse, mode orelse .wrap, trim };
+    }
+
+    /// A value of `white-space-trim`: `none`, or its other keywords, each at
+    /// most once and in any order (css-text-4 §4.2).
+    fn whiteSpaceTrim(v: *Values) ?text.white_space_trim.Trim {
+        if (v.isKeyword("none")) return .none;
+        const read = v.trims();
+        return if (read == text.white_space_trim.Trim.none or !v.isEnd()) null else read;
+    }
+
+    /// The keywords of `white-space-trim` that come next, or none of them.
+    fn trims(v: *Values) text.white_space_trim.Trim {
+        var read: text.white_space_trim.Trim = .none;
+        while (!v.isEnd()) {
+            if (!read.before and v.isKeyword("discard-before")) {
+                read.before = true;
+            } else if (!read.after and v.isKeyword("discard-after")) {
+                read.after = true;
+            } else if (!read.inner and v.isKeyword("discard-inner")) {
+                read.inner = true;
+            } else break;
+        }
+        return read;
     }
 
     /// A value of `line-clamp`, `-webkit-line-clamp` or `max-lines`:
@@ -5502,11 +5799,11 @@ const Values = struct {
         return .{ .amount = @floatCast(numeric.value), .is_length = numeric.unit != .number };
     }
 
-    /// A `text-transform`: `none`, or a case and `full-width`, each at most
-    /// once and in either order (css-text-3 §2.1). zui reads no
-    /// `full-size-kana` and no `math-auto`.
+    /// A `text-transform`: `none`, `math-auto`, or a case, `full-width` and
+    /// `full-size-kana`, each at most once and in any order (css-text-4 §2.1).
     fn textTransform(v: *Values) ?style.text_spacing.Transform {
         if (v.isKeyword("none")) return .{};
+        if (v.isKeyword("math-auto")) return .{ .math_auto = true };
         var read: style.text_spacing.Transform = .{};
         while (!v.isEnd()) {
             if (read.case == .none) if (v.maybeKeyword(style.text_spacing.Case, &.{
@@ -5515,8 +5812,11 @@ const Values = struct {
                 read.case = case;
                 continue;
             };
-            if (read.full_width or !v.isKeyword("full-width")) return null;
-            read.full_width = true;
+            if (!read.full_width and v.isKeyword("full-width")) {
+                read.full_width = true;
+            } else if (!read.full_size_kana and v.isKeyword("full-size-kana")) {
+                read.full_size_kana = true;
+            } else return null;
         }
         return if (read.isNone()) null else read;
     }
@@ -6943,6 +7243,7 @@ const Values = struct {
             .contents => .contents,
             .none => .none,
             .flow => .block,
+            .math => .@"inline",
             inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
         };
         const inner = v.next() orelse return null;
@@ -6951,7 +7252,7 @@ const Values = struct {
         if (first == .@"inline" or second == .@"inline") {
             const inside = if (first == .@"inline") second else first;
             return switch (inside) {
-                .flow => .@"inline",
+                .flow, .math => .@"inline",
                 .flow_root => .inline_block,
                 .flex => .inline_flex,
                 .grid => .inline_grid,
@@ -6962,7 +7263,7 @@ const Values = struct {
         const inside = if (first == .block) second else if (second == .block) first else return null;
         return switch (inside) {
             .flex => .flex,
-            .flow, .block => .block,
+            .flow, .block, .math => .block,
             .flow_root => .flow_root,
             .grid => .grid,
             .table => .table,
@@ -7031,6 +7332,9 @@ const Values = struct {
         table_column,
         table_cell,
         table_caption,
+        /// On an element that is none of MathML's, `flow` (mathml-core
+        /// §2.1).
+        math,
     };
 
     /// A value of `border-spacing`: one length for both directions, or the
@@ -7074,6 +7378,13 @@ const Values = struct {
         return v.mixed(style.Basis, .non_negative);
     }
 
+    /// A flex factor, held where the sum of the factors of a line and the
+    /// product of a factor and a size stay finite, so that an infinite one
+    /// takes all of the space.
+    fn flexFactor(v: *Values) ?f32 {
+        return @min(v.number() orelse return null, 1e20);
+    }
+
     /// A value of the `flex` shorthand, with what it leaves out as
     /// css-flexbox-1 §flex-common gives it: a factor left out is 1 and a
     /// basis left out is 0. A bare zero after the factors is the basis.
@@ -7086,18 +7397,15 @@ const Values = struct {
         // Whether the token before was the grow factor, which a shrink
         // factor must follow.
         var after_grow = false;
-        while (v.peek()) |token| {
-            if (token.tag == .number and !(grow != null and shrink != null)) {
-                if (grow == null) {
-                    grow = v.number() orelse return null;
-                    after_grow = true;
+        while (!v.isEnd()) {
+            if (grow == null or after_grow) {
+                const start = v.index;
+                if (v.flexFactor()) |factor| {
+                    if (after_grow) shrink = factor else grow = factor;
+                    after_grow = !after_grow;
                     continue;
                 }
-                if (after_grow) {
-                    shrink = v.number() orelse return null;
-                    after_grow = false;
-                    continue;
-                }
+                v.index = start;
             }
             if (found_basis != null) return null;
             found_basis = v.flexBasis() orelse return null;
@@ -7108,23 +7416,29 @@ const Values = struct {
     }
 
     /// A gap: `normal`, which is none, or a length or a percentage that is not
-    /// negative. A gap written as zero is the negative zero, by which
+    /// negative, or a calculation of both, which layout clamps. A gap
+    /// written as zero is the negative zero, by which
     /// `style.columns.isNormal` tells it from `normal`.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
-        const gap = v.mixedDistance() orelse return null;
-        if (gap.px == 0 and gap.percent == 0) return .{ .px = -0.0 };
-        return if (gap.px < 0 or gap.percent < 0) null else gap;
+        const gap = v.signedDistance(.non_negative) orelse return null;
+        return if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap;
     }
 
-    /// One keyword of CSS Box Alignment, `first baseline` and `last
-    /// baseline` included.
+    /// One value of CSS Box Alignment: a keyword, `first baseline`, `last
+    /// baseline`, or a position after `safe` or `unsafe`.
     fn alignment(v: *Values) ?Alignment {
-        if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .baseline else null;
-        if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .last_baseline else null;
+        if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .{ .keyword = .baseline } else null;
+        if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .{ .keyword = .last_baseline } else null;
+        const is_safe = v.isKeyword("safe");
+        const is_unsafe = !is_safe and v.isKeyword("unsafe");
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
-        return keywordEnum(Alignment, v.textOf(token));
+        const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
+        return switch (found) {
+            .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
+            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+        };
     }
 
     /// A margin: `auto`, or a length or a percentage of either sign, or a
@@ -7187,6 +7501,16 @@ const Values = struct {
             has_ratio = true;
         }
         return if (parts == 0) null else .{ .ratio = ratio, .is_auto = is_auto };
+    }
+
+    /// A value of `contain-intrinsic-width`: a length, or null in it for
+    /// `none`, after an `auto` that adds the size remembered from when the
+    /// content was not skipped (css-sizing-4 §5), which zui never skips.
+    fn containIntrinsic(v: *Values) ??f32 {
+        _ = v.isKeyword("auto");
+        if (v.isKeyword("none")) return @as(?f32, null);
+        const extent = v.length() orelse return null;
+        return if (extent < 0) null else extent;
     }
 
     fn overflow(v: *Values) ?Overflow {
@@ -7818,7 +8142,7 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .line_gap = 4,
             .direction = .row,
             .reverse = false,
-            .align_cross = .center,
+            .align_cross = .center_unsafe,
             .align_main = .space_between,
             .background = .rgb(0x1e2a3b),
             .border = .{ .widths = .all(1), .color = .rgba(0xffffff80) },
@@ -8422,6 +8746,7 @@ test "a calculation of a length and a percentage is a size of both, and one that
     const app = comptime sheet(
         \\.a { width: calc(500px + 50%); height: calc(100% - 10px) } .b { width: calc(10px + 5px) } .c { width: calc(50% + 0px) }
         \\.d { width: calc((25% - 4px) * 2) } .e { width: min(50%, 20px) }
+        \\.f { height: calc(40px + 0%) }
     );
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("a").box.width);
     try std.testing.expectEqual(500, lengthsOf(app.class("a").box).width);
@@ -8433,6 +8758,9 @@ test "a calculation of a length and a percentage is a size of both, and one that
     try std.testing.expectEqual(0, lengthsOf(app.class("c").box).width);
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("d").box.width);
     try std.testing.expectEqual(-8, lengthsOf(app.class("d").box).width);
+    // A share of nothing keeps the size waiting for its basis.
+    try expectSome(style.Sizing, .{ .percent = 0 }, app.class("f").box.height);
+    try std.testing.expectEqual(40, lengthsOf(app.class("f").box).height);
     // A later percent takes away what the sum added, in a class and on a
     // box.
     try std.testing.expectEqual(0, lengthsOf(app.class("a").with(app.class("c")).box).width);
@@ -8618,6 +8946,26 @@ test "a percentage gap is a share of the content box, along the direction and be
     try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.column_gap);
 }
 
+test "a sum of a share and a negative length is a gap, and an infinite flex factor is finite (css-values-4 §10.12, css-flexbox-1 §9.7)" {
+    const app = comptime sheet(
+        \\.row { display: flex; gap: calc(10% - 8px) }
+        \\.least { display: flex; gap: calc(-8px) }
+        \\.whole { flex: calc(infinity) 0 0px }
+        \\.shrink { flex-shrink: calc(infinity) }
+        \\.sums { flex: calc(1 + 1) calc(3) calc(10% + 4px) }
+    );
+    try expectReasons(app, &.{});
+    const row = app.class("row").box;
+    try expectSome(f32, -8, row.gap);
+    try expectSome(f16, 0.1, row.gap_percent);
+    try expectSome(f32, -8, row.line_gap);
+    try expectSome(f16, 0.1, row.line_gap_percent);
+    try expectSome(f32, 0, app.class("least").box.gap);
+    try std.testing.expectEqual(1e20, app.class("whole").box.flex.?.grow);
+    try std.testing.expectEqual(1e20, app.class("shrink").box.flex.?.shrink);
+    try std.testing.expectEqual(style.Flex{ .grow = 2, .shrink = 3, .basis = .{ .percent = 0.1 } }, app.class("sums").box.flex.?);
+}
+
 test "display maps each box zui lays out, the inline kinds among them and a list item, and lists an inline list item" {
     const app = comptime sheet(
         \\.a { display: flex } .b { display: block } .c { display: flow-root } .d { display: contents }
@@ -8626,17 +8974,18 @@ test "display maps each box zui lays out, the inline kinds among them and a list
         \\.m { display: block; display: grid } .n { display: grid; display: block }
         \\.o { display: inline-flex } .p { display: inline flow-root } .q { display: flex inline } .r { display: inline table }
         \\.s { display: inline-grid } .t { display: inline flow } .u { display: flow list-item block } .v { display: inline list-item }
+        \\.w { display: math } .x { display: block math }
     );
-    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block };
-    inline for (expected, "abcdefghijklopqrstu") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .@"inline", .block };
+    inline for (expected, "abcdefghijklopqrstuwx") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("s").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("s").box.grid.?.?.*);
     // `grid` is a flex box with a template, and a later display takes the
     // template away from a class under it.
     try expectSome(style.Display, .flex, app.class("m").box.display);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("m").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("m").box.grid.?.?.*);
     try std.testing.expectEqual(@as(?*const grid.Template, null), app.class("n").box.grid.?);
 }
 
@@ -8667,7 +9016,7 @@ test "order and the alignment of one item, of the lines and of the content" {
     );
     const a = app.class("a").box;
     try expectSome(i32, -2, a.order);
-    try expectSome(style.AlignSelf, .end, a.align_self);
+    try expectSome(style.AlignSelf, .end_unsafe, a.align_self);
     try expectSome(grid.SelfAlignment, .center, a.justify_self);
     try expectSome(style.AlignContent, .space_around, a.align_content);
     try expectSome(style.AlignMain, .space_evenly, a.align_main);
@@ -8675,22 +9024,43 @@ test "order and the alignment of one item, of the lines and of the content" {
     // `normal` is what each container makes of it: a flex container
     // stretches its items and lines and starts its content.
     const b = app.class("b").box;
-    try expectSome(style.AlignSelf, .stretch, b.align_self);
-    try expectSome(grid.SelfAlignment, .start, b.justify_self);
+    try expectSome(style.AlignSelf, .fill, b.align_self);
+    try expectSome(grid.SelfAlignment, .left_unsafe, b.justify_self);
     try expectSome(style.AlignContent, .stretch, b.align_content);
     try expectSome(style.AlignMain, .start, b.align_main);
-    try expectSome(style.AlignCross, .stretch, b.align_cross);
+    try expectSome(style.AlignCross, .fill, b.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.normal, app.classes[1].longhands.grid_align_items.?);
     try std.testing.expectEqual(grid.ContentAlignment.normal, app.classes[1].longhands.grid_justify_content.?);
     const c = app.class("c").box;
-    try expectSome(style.AlignSelf, .start, c.align_self);
+    try expectSome(style.AlignSelf, .flow_start, c.align_self);
     try expectSome(grid.SelfAlignment, .end, c.justify_self);
-    try expectSome(style.AlignCross, .center, c.align_cross);
+    try expectSome(style.AlignCross, .center_unsafe, c.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
-    try expectSome(style.AlignContent, .end, c.align_content);
+    try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
     // An order that is not an integer, and a distribution of one item.
     try expectReasons(app, &.{ .value, .value });
+}
+
+test "an overflow keyword before a position (css-align-3 4.4)" {
+    const app = comptime sheet(
+        \\.a { align-self: safe center; justify-self: safe end; align-content: safe flex-end; justify-content: safe right; align-items: unsafe self-end }
+        \\.b { justify-content: safe flex-start; align-items: safe start; align-self: safe self-start }
+        \\.c { align-self: safe stretch; justify-content: safe space-between; align-items: safe }
+    );
+    const a = app.class("a").box;
+    try expectSome(style.AlignSelf, .center, a.align_self);
+    try expectSome(grid.SelfAlignment, .end_safe, a.justify_self);
+    try expectSome(style.AlignContent, .end, a.align_content);
+    try expectSome(style.AlignMain, .right, a.align_main);
+    try expectSome(style.AlignCross, .self_end_unsafe, a.align_cross);
+    try std.testing.expectEqual(grid.ContentAlignment.right, app.classes[0].longhands.grid_justify_content.?);
+    const b = app.class("b").box;
+    try expectSome(style.AlignMain, .start_safe, b.align_main);
+    try expectSome(style.AlignCross, .flow_start, b.align_cross);
+    try expectSome(style.AlignSelf, .self_start, b.align_self);
+    // The keyword stands before a position alone.
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "gap and its longhands follow the class's direction" {
@@ -8899,6 +9269,26 @@ test "a grid's templates, auto tracks and gutters compose into its template" {
     try expectReasons(app, &.{});
 }
 
+test "a grid tells normal from a gap of zero, and keeps a length beside a share (css-align-3 §8.1, css-grid-2 §9)" {
+    const app = comptime sheet(
+        \\.normal { display: grid }
+        \\.zero { display: grid; gap: 0 }
+        \\.share { display: grid; gap: 10% }
+        \\.mixed { display: grid; gap: calc(10% + 5px) }
+    );
+    const expected = [_]struct { []const u8, grid.Length }{
+        .{ "normal", .auto },
+        .{ "zero", .zero },
+        .{ "share", .{ .percent = 0.1 } },
+        .{ "mixed", .{ .mixed = .{ .percent = 0.1, .px = 5 } } },
+    };
+    inline for (expected) |case| {
+        const template = app.class(case[0]).box.grid.?.?;
+        try std.testing.expectEqual(case[1], template.column_gap);
+        try std.testing.expectEqual(case[1], template.row_gap);
+    }
+}
+
 test "grid-template and grid set what their longhands set" {
     const app = comptime sheet(
         \\.long { display: grid; grid-template-rows: [top] 30px [mid] auto [bottom]; grid-template-columns: 1fr 2fr; grid-template-areas: "a b" "c d" }
@@ -8913,7 +9303,7 @@ test "grid-template and grid set what their longhands set" {
     const split = app.class("split").box.grid.?.?;
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .track = .fixed(10) }, .{ .track = .fixed(20) } }, split.rows);
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{.{ .track = .fr(1) }}, split.columns);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("none").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("none").box.grid.?.?.*);
     const whole = app.class("whole").box.grid.?.?;
     try std.testing.expectEqual(grid.Flow.column, whole.flow);
     try std.testing.expect(whole.is_dense);
@@ -8954,7 +9344,7 @@ test "a grid's longhands wait for a class that makes a grid" {
     try expectReasons(app, &.{ .context, .context, .context });
     // What a flex container reads of the alignment applies, and the grid's
     // part waits in the longhands.
-    try expectSome(style.AlignCross, .center, app.class("items").box.align_cross);
+    try expectSome(style.AlignCross, .center_unsafe, app.class("items").box.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.grid_align_items.?);
 }
 

@@ -309,7 +309,7 @@ fn hashFont(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// Hashes what `hashFont` leaves out, which two fonts of one size and line
 /// height may differ in (`Rules.Need.glyph_metrics`).
 fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
-    for ([_]?f64{ font.cap_height, font.zero_advance }) |metric| {
+    for ([_]?f64{ font.x_height, font.cap_height, font.zero_advance }) |metric| {
         const known = metric orelse -1;
         hasher.update(std.mem.asBytes(&known));
     }
@@ -495,12 +495,13 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
 /// or a mask, an image's stops, a clip path or a list of filters. Such a
 /// value keeps its class, since the tape points into it.
 fn holdsLists(value: Style.Value) bool {
+    @setEvalBranchQuota(10_000);
     return switch (value) {
         inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),
     };
 }
 
-test "a value in cap or ch is kept apart for fonts of one size and line height whose glyphs differ" {
+test "a value in ex, cap or ch is kept apart for fonts of one size and line height whose glyphs differ" {
     const viewport: css_values.Viewport = .init(.{ .width = 800, .height = 600 });
     const serif: Context = .{
         .font = .{ .size = 20, .cap_height = 13, .zero_advance = 10, .line_height = 23 },
@@ -516,7 +517,10 @@ test "a value in cap or ch is kept apart for fonts of one size and line height w
     var tall = serif;
     tall.font.cap_height = 14;
     try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, tall, .regular));
-    // `em` reads neither, and is kept once for both.
+    var short = serif;
+    short.font.x_height = 9;
+    try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, short, .regular));
+    // `em` reads none, and is kept once for all.
     const em: Rules.Needs = .initOne(.font);
     try std.testing.expectEqual(digestOf("", &.{}, em, serif, .regular), digestOf("", &.{}, em, mono, .regular));
 }

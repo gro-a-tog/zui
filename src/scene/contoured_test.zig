@@ -106,6 +106,11 @@ test "a contour cuts beside and around an element with a plane of its own" {
     try expectPixels(".box { background: blue; border-radius: 50%; transform: rotateY(180deg) }", &.{ .{ 4, 4, white }, .{ 7, 7, blue }, .{ 20, 1, blue } });
 }
 
+test "a contour cuts its own element and nothing after it in a square clip around both" {
+    const sheet = ".root { overflow: hidden } .box { background: blue; border-radius: 20px; corner-shape: bevel } .child { position: relative; left: 45px; background: lime }";
+    try expectPixels(sheet, &.{ .{ 2, 2, white }, .{ 20, 20, blue }, .{ 50, 2, lime }, .{ 50, 20, lime } });
+}
+
 test "a radius that is more than one length inherits, goes through var(), and gives a corner back" {
     try expectPixels(".box { border-radius: 50% } .child { background: blue; border-radius: inherit }", &.{ .{ 4, 4, white }, .{ 7, 7, blue } });
     try expectPixels(".root { --r: 50% } .box { background: blue; border-radius: var(--r) }", &.{ .{ 4, 4, white }, .{ 7, 7, blue } });

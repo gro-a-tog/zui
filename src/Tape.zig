@@ -13,6 +13,7 @@ const icon = @import("icon.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
+const grid_area = @import("layout/grid_area.zig");
 const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const css_columns = @import("layout/columns.zig");
@@ -226,6 +227,9 @@ pub const Grid = struct {
     layout: u32 = 0,
     first: u32 = 0,
     last: u32 = 0,
+    /// Written by layout: the first of the boxes out of flow with an area in
+    /// its grid, as an index into the `areas` of its scratch, or `none`.
+    outs: u32 = none,
 
     pub const Role = enum(u2) { item, root, subgrid };
 
@@ -272,16 +276,22 @@ pub const RareLayout = struct {
     contain: Contain = .none,
     float: style.Float = .none,
     clear: style.Clear = .none,
+    /// Whether its lines, its row and its columns run from right to left,
+    /// which a style sheet's `direction` says.
+    is_rtl: bool = false,
     /// What its lengths hold past their fields, as an index into the `lengths`
     /// of `LayoutScratch`, or `none`. In line they made every record 80 bytes
     /// larger, which every restyle copied and compared.
     lengths: u32 = none,
-    /// Whether its padding has a share of its containing block's width in
-    /// its lengths, which layout asks of every record.
+    /// Whether layout adds to its padding: the share of its containing
+    /// block's width in its lengths, or what `align_content` moves the
+    /// lines of a text by, which may be one where `alignsLines` says so.
     has_padding_share: bool = false,
     /// Whether a clamp counts its lines, so that its floats make it no taller
     /// (css-overflow-4 §line-clamp-containers).
     is_clamped: bool = false,
+    /// Written by layout: whether a paragraph has a float on its lines.
+    holds_float: bool = false,
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
@@ -320,6 +330,39 @@ pub const RareLayout = struct {
         scroll_container,
     };
 
+    /// Whether every field but `node` has its default, as `std.meta.eql`
+    /// compares them.
+    pub fn isPlain(record: *const RareLayout) bool {
+        const plain: RareLayout = comptime .{ .node = none };
+        inline for (@typeInfo(RareLayout).@"struct".field_names) |name| {
+            if (comptime std.mem.eql(u8, name, "node")) continue;
+            if (!isDefault(&@field(record, name), @field(plain, name))) return false;
+        }
+        return true;
+    }
+
+    /// Whether `value` equals `default`. Known at compile time, a default
+    /// makes each field one test against a constant, where `std.meta.eql`
+    /// first puts both sides in memory.
+    inline fn isDefault(value: anytype, comptime default: @TypeOf(value.*)) bool {
+        switch (@typeInfo(@TypeOf(default))) {
+            .@"struct" => |info| if (info.layout != .@"bitpack") {
+                inline for (info.field_names) |name| {
+                    if (!isDefault(&@field(value, name), @field(default, name))) return false;
+                }
+                return true;
+            },
+            else => {},
+        }
+        return std.meta.eql(value.*, default);
+    }
+
+    /// Whether an element whose `align_content` is `alignment` may be a text
+    /// or a paragraph whose lines it moves, and no container that wraps.
+    pub inline fn alignsLines(alignment: style.AlignContent, display: style.Display, wrap: style.FlexWrap) bool {
+        return alignment != .stretch and (wrap == .nowrap or display.isBlock());
+    }
+
     /// What `contain` keeps inside an element (css-contain-2 §3), and which
     /// margins of its children `margin-trim` cuts at its own edges (css-box-4
     /// §margin-trim).
@@ -350,6 +393,12 @@ pub const RareLayout = struct {
             inline_size,
             size,
         };
+
+        /// Whether it gives the element a formatting context of its own,
+        /// which size containment alone does not.
+        pub fn isIndependent(contain: Contain) bool {
+            return contain.layout or contain.paint or contain.context;
+        }
     };
 
     /// Whether the children of a block container with this record, which
@@ -365,7 +414,7 @@ pub const RareLayout = struct {
     pub inline fn init(node: u32, box: style.Box) RareLayout {
         return .{
             .node = node,
-            .display = box.display,
+            .display = box.display.aligned(box.align_content),
             .reverse = box.reverse,
             .wrap = box.wrap,
             .line_gap = box.line_gap,
@@ -382,7 +431,7 @@ pub const RareLayout = struct {
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
-            .has_padding_share = if (box.lengths) |lengths| lengths.hasPaddingShare() else false,
+            .has_padding_share = (if (box.lengths) |lengths| lengths.hasPaddingShare() else false) or alignsLines(box.align_content, box.display, box.wrap),
             .context = if (box.clip) .scroll_container else .around,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,
@@ -481,6 +530,8 @@ pub const Text = struct {
     /// rows are cut over what the text declared, which stays in `declared`. An
     /// ellipsis keeps the side the text declared, since no CSS value names one.
     /// Not for the anchor of a paragraph, whose lines the paragraph cuts.
+    /// Asserts that `wrapping` leaves no strings of `text-overflow` to choose
+    /// from, as `TextSpacing.wrappingAtEnd` gives it.
     pub fn wrapAs(run: *Text, wrapping: style.text_wrap.Wrapping) void {
         run.unwrap();
         if (wrapping.mode == .auto and wrapping.overflow == .unset and !wrapping.clamp.is_set) return;
@@ -498,7 +549,7 @@ pub const Text = struct {
             .ellipsis => if (run.overflow == .visible) {
                 run.overflow = .ellipsis;
             },
-            .ellipsis_left, .ellipsis_right => unreachable,
+            .ellipsis_left, .ellipsis_right, .strings => unreachable,
         }
         if (declared.is_clamped) {
             run.max_lines = wrapping.clamp.lines;
@@ -585,6 +636,9 @@ pub const InlineAlign = struct {
     /// The embedding or isolate an inline box opens, as CSS's
     /// `unicode-bidi` does on an inline box.
     unicode_bidi: text.bidi.UnicodeBidi = .normal,
+    /// The `white-space-trim` of an inline box, an atomic inline or a
+    /// paragraph.
+    white_space_trim: text.white_space_trim.Trim = .none,
 };
 
 /// The `max_lines` of a paragraph's anchor. No text asks for that many
@@ -882,6 +936,9 @@ pub const Position = struct {
     position: style.Position,
     inset: style.Inset,
     z_index: ?i32,
+    /// The alignment of the lines around it, which its static position
+    /// follows where it is inline-level in a block container.
+    text_align: inline_layout.TextAlign = .start,
 
     /// What `box` declares for the element at `node`.
     pub inline fn init(node: u32, box: style.Box) Position {
@@ -1154,6 +1211,8 @@ pub const Clip = struct {
         kind: enum(u2) {
             /// Its element's padding edge.
             padding,
+            /// The box around its table and the captions of the table.
+            table,
             /// Where its element's `style.Lengths.clip_margin` says.
             margin,
             /// It cuts everything inside it away.
@@ -1714,12 +1773,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
 /// `Clip.isInCurve` for a clip that cuts along a curve. Out of line, as most
 /// clips have square corners.
 noinline fn isInCurveOf(tape: *const Tape, clip: *const Clip, point: geometry.Point) bool {
-    var shape = @import("scene.zig").ClipShape.of(tape, clip);
-    if (tape.contourOf(clip.node)) |declared| {
-        const edge: contour.Edge = .init(shape.rect, declared, shape.radii, shape.widths, tape.nodes.items(.layout)[clip.node].padding);
-        shape.radii = edge.plainOf(shape.rect, shape.widths) orelse return edge.corners.holds(edge.widths, point);
-    }
-    return shape.curve().holds(point);
+    return @import("scene.zig").ClipShape.of(tape, clip).holds(point);
 }
 
 /// The corners that element `n` declares past its radii, or null.
@@ -1850,6 +1904,9 @@ pub const LayoutScratch = struct {
     grid_items: std.ArrayList(grid.Item) = .empty,
     grid_nodes: std.ArrayList(u32) = .empty,
     grid_subgrids: std.ArrayList(grid.Subgrid) = .empty,
+    /// Written by layout: the areas of the boxes out of flow whose containing
+    /// block a grid container makes.
+    grid_areas: grid_area.Scratch = .{},
     /// Scratch of layout: a grid with no items, which sizes the tracks of a
     /// container whose size is contained.
     bare_grid: grid.Layout = .empty,
@@ -1883,10 +1940,10 @@ pub const LayoutScratch = struct {
     /// limit that is a size of content, so that a flex container looks
     /// for maxima to note only on a tape that has one.
     has_content_limit: bool = false,
-    /// Written by layout: whether an element measured in this layout
-    /// takes a size from its aspect ratio, so that a flex container looks
-    /// for the sizes a ratio gives its items only on a tape that has one.
-    has_ratio: bool = false,
+    /// Written by layout: which flex container has an item whose main size
+    /// its aspect ratio has a say in, so that no other looks for the sizes a
+    /// ratio gives its items.
+    ratio_container: OneOrSeveral = .none,
     /// Written by layout: whether an element measured in this layout has a
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
@@ -1895,25 +1952,34 @@ pub const LayoutScratch = struct {
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
     /// looks only on a tape that has one.
     has_natural_width: bool = false,
-    /// Whether a rare layout record lays its content out in columns.
-    has_columns: bool = false,
-    /// Written by layout: 1 while the passes lay a tape with columns out, and
-    /// 0 otherwise.
-    columns_running: u32 = 0,
+    /// Whether a rare layout record lays its content out in columns, and
+    /// whether the passes lay the tape out now, which layout writes.
+    columns_use: ColumnsUse = .none,
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
-    /// Written by layout: whether `parents` holds the parents of the tape
-    /// being laid out, which it does once the tape has a block container.
-    has_parents: bool = false,
-    /// Written by layout: each element's parent, where `has_parents` says so.
-    /// Past the layout that wrote it, it names memory the tape may have moved.
+    /// Written by layout: what each column that wraps and each of its items
+    /// has across before its edges move to device pixels, by its element.
+    wrapped: std.ArrayList(Wrapped) = .empty,
+    /// Written by layout: whether `block.entries` holds an entry for each
+    /// element of the tape being laid out, which it does once the tape has a
+    /// block container.
+    has_block_entries: bool = false,
+    /// Written by layout: each element's parent. Past the layout that wrote
+    /// it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
+    /// Written by layout: the height of the space being laid out in, which a
+    /// share of the first element's containing block is of.
+    room_height: f32 = std.math.inf(f32),
     /// Written by the positioned layout: the width a share of the root's
     /// padding is of while it lays out an element out of flow (CSS 2.2 §8.4),
     /// or null where it is the space's width. Kept here, not in `layout.Space`,
     /// which every view's layout fills.
     padding_basis: ?f32 = null,
+    /// Written by layout: the width of the root of the tape that it laid out
+    /// last, before the root's edges moved to device pixels, where the root
+    /// has a record.
+    root_width: f32 = 0,
     /// Written by layout: whether an element of the last layout has an
     /// `order`, which paint follows too.
     is_ordered: bool = false,
@@ -1931,6 +1997,9 @@ pub const LayoutScratch = struct {
     /// which from then on paints and hit tests the tape in the order of its
     /// stacking contexts, as `markRoundClip` says.
     has_round_clip: bool = false,
+    /// Whether paint takes the tape through the steps of `position.plan`
+    /// whatever it positions, as `markStepped` says.
+    is_stepped: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -1943,14 +2012,43 @@ pub const LayoutScratch = struct {
     /// A flex item and its largest main size.
     pub const ContentMaximum = struct { node: u32, size: f32 };
 
+    /// Which element of a tape something holds for: none, one, or several,
+    /// which it does not tell apart from all of them.
+    pub const OneOrSeveral = enum(u32) {
+        none = std.math.maxInt(u32),
+        several = std.math.maxInt(u32) - 1,
+        _,
+
+        /// Adds element `n`.
+        pub fn add(held: *OneOrSeveral, n: u32) void {
+            const added: OneOrSeveral = @fromBackingInt(@intCast(n));
+            if (held.* != added) held.* = if (held.* == .none) added else .several;
+        }
+
+        /// Whether it may hold for element `n`, as it does for one added.
+        pub fn includes(held: OneOrSeveral, n: usize) bool {
+            return held == .several or @backingInt(held) == n;
+        }
+    };
+
+    /// What a tape does with columns. A number, so that layout asks for grids
+    /// and columns in one test.
+    pub const ColumnsUse = enum(u32) { none, declared, running };
+
     /// The rare layout record of a picture, and what it and its element
     /// declared.
     pub const NaturalWidth = struct { record: u32, width: style.Sizing, height: style.Sizing, min_height: style.Length, max_height: style.Length };
+
+    /// What an element has across before its edges move to device pixels: its
+    /// width as an item of a column that wraps, and where its content box
+    /// starts and how wide it is as such a column.
+    pub const Wrapped = struct { width: f32, start: f32, inner: f32 };
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
         scratch.natural_widths.deinit(gpa);
+        scratch.wrapped.deinit(gpa);
         scratch.corners.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
@@ -1960,6 +2058,7 @@ pub const LayoutScratch = struct {
         scratch.grid_items.deinit(gpa);
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
+        scratch.grid_areas.deinit(gpa);
         scratch.bare_grid.deinit(gpa);
         scratch.block.deinit(gpa);
         if (scratch.position) |positions| {
@@ -2036,7 +2135,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
-        scratch.has_columns = false;
+        scratch.columns_use = .none;
     }
     // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
@@ -2068,14 +2167,14 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
 noinline fn markColumns(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator.Error!void {
     if (record.display == .block) record.display = .flow_root;
     try tape.markTable(gpa);
-    tape.layout_scratch.?.has_columns = true;
+    tape.layout_scratch.?.columns_use = .declared;
 }
 
 /// What layout and paint keep for the columns of the tape, or null for a
 /// tape that has none.
 pub fn columnScratch(tape: *const Tape) ?*css_columns.Scratch {
     const scratch = tape.layout_scratch orelse return null;
-    if (!scratch.has_columns or tape.rare_layouts.items.len == 0) return null;
+    if (scratch.columns_use == .none or tape.rare_layouts.items.len == 0) return null;
     return scratch.columns;
 }
 
@@ -2125,19 +2224,32 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 
 /// Gives a tape one of whose clips rounds its padding edge a list of
 /// transforms, as `markTable` does, and sets `LayoutScratch.has_round_clip`,
-/// so that paint and the hit test take the tape out of the common walk. A
-/// tape with an element whose corners are a `style.paint.Contour` is marked
-/// too, since its paint cuts by curves as well, and one with an element
-/// that blends or isolates, whose stacking context draws into a texture.
-/// Out of line, as it runs once for a tape.
+/// so that paint and the hit test take the tape out of the common walk. Out
+/// of line, as it runs once for a tape.
 pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);
     tape.layout_scratch.?.has_round_clip = true;
 }
 
-/// Whether a clip of `tape` rounded its padding edge in a paint, or an
-/// element of it declares a contour, as `markRoundClip` says.
+/// `markRoundClip` for a tape that paints an element in the steps of
+/// `position.plan` whether or not it positions one: one with an element that
+/// has a `style.paint.Contour`, that lines cut or that has a layer attached
+/// to something else, which takes runs of its own, or with one that blends
+/// or isolates, whose stacking context draws into a texture.
+pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.markRoundClip(gpa);
+    tape.layout_scratch.?.is_stepped = true;
+}
+
+/// Whether `markStepped` marked the tape.
+pub fn isStepped(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.is_stepped;
+}
+
+/// Whether a clip of `tape` rounded its padding edge in a paint, or
+/// `markStepped` marked the tape.
 pub fn hasRoundClip(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return scratch.has_round_clip;
@@ -2192,6 +2304,7 @@ pub fn appendParagraph(tape: *Tape, gpa: Allocator, record: Paragraph) Allocator
 /// Keeps the vertical alignment an element inside a paragraph declared.
 pub fn appendInlineAlign(tape: *Tape, gpa: Allocator, record: InlineAlign) Allocator.Error!void {
     const paragraphs = try tape.ensureParagraphScratch(gpa);
+    if (record.white_space_trim != text.white_space_trim.Trim.none) paragraphs.is_trimming = true;
     const alignments = &paragraphs.alignments;
     // A second alignment for the same element goes over the first.
     if (alignments.items.len != 0 and alignments.items[alignments.items.len - 1].node == record.node) {
@@ -3020,6 +3133,23 @@ test "a field that changes a box's record is one whose predicate keeps the recor
         }
     }
     try std.testing.expectEqual(0, misses);
+}
+
+test "RareLayout.isPlain: a record is plain until a field but its node changes" {
+    const plain: RareLayout = .{ .node = 3 };
+    try std.testing.expect(plain.isPlain());
+    const info = @typeInfo(RareLayout).@"struct";
+    @setEvalBranchQuota(100_000);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime std.mem.eql(u8, name, "node")) continue;
+        if (comptime otherValue(Field, @field(plain, name))) |value| {
+            var changed = plain;
+            @field(changed, name) = value;
+            try std.testing.expect(!changed.isPlain());
+        }
+    }
+    try std.testing.expect(!(RareLayout{ .node = 3, .max_width = .{ .fixed = 40 } }).isPlain());
+    try std.testing.expect(!(RareLayout{ .node = 3, .margin = .{ .left = .auto } }).isPlain());
 }
 
 test "a wrapping goes over what a text declared and comes off again" {
