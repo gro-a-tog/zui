@@ -11,6 +11,7 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const geometry = @import("../../geometry.zig");
+const ComposedImage = @import("../../style.zig").paint.ComposedImage;
 const Resolver = @import("Resolver.zig");
 const Customs = @import("Customs.zig");
 const Rules = @import("Rules.zig");
@@ -661,8 +662,16 @@ const Fill = struct {
         }
     }
 
+    /// `copy` of an image made of others. Out of line, as `copyPlain` is.
+    noinline fn copyComposed(filler: *Fill, value: *const ComposedImage) Allocator.Error!*const ComposedImage {
+        const out = try filler.arena.create(ComposedImage);
+        out.* = try filler.copy(value.*);
+        return out;
+    }
+
     fn copy(filler: *Fill, value: anytype) Allocator.Error!@TypeOf(value) {
         const T = @TypeOf(value);
+        if (T == *const ComposedImage) return filler.copyComposed(value);
         if (T == Color or T == f32 or T == i32) {
             const l = filler.leaf;
             filler.leaf += 1;

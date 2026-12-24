@@ -11,6 +11,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const filter_reach = @import("filter_reach.zig");
 const layers = @import("layers.zig");
+const ComposedImage = style.paint.ComposedImage;
 const Image = style.paint.Image;
 const Pictures = layers.Pictures;
 const Rect = geometry.Rect;
@@ -36,11 +37,12 @@ pub const Placement = struct {
     /// The part of the first tile that shows, where that is not all of it.
     slice: ?Rect = null,
 
-    /// Appends the records of `image`, found as `found`, to `records`, those
-    /// of the segment that `pictures` names, and returns a rectangle that
-    /// holds what they draw, or null when they draw nothing.
+    /// Appends the records of `image`, found as `found`, to `records`, and
+    /// returns a rectangle that holds what they draw, or null when they draw
+    /// nothing. The records are those of a segment of the target, where the
+    /// image is made of others.
     pub fn append(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: layers.Found) Allocator.Error!?Rect {
-        if (found == .composed) return placement.appendComposed(gpa, records, pictures, image);
+        if (found == .composed) return placement.appendComposed(gpa, records, pictures, image.composed);
         var prepared: layers.Prepared = undefined;
         const tile: geometry.Size = .{ .w = placement.first.w, .h = placement.first.h };
         if (!try prepared.init(gpa, records, pictures, image, found, tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
@@ -54,8 +56,8 @@ pub const Placement = struct {
         return drawn;
     }
 
-    fn appendComposed(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image) Allocator.Error!?Rect {
-        switch (image) {
+    fn appendComposed(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, composed: *const ComposedImage) Allocator.Error!?Rect {
+        switch (composed.*) {
             .filter => |filtered| {
                 const inner, const found = layers.find(pictures, filtered.image);
                 if (found == .missing) return null;
@@ -82,7 +84,7 @@ pub const Placement = struct {
                 try all.close(gpa, records, drawn);
                 return drawn;
             },
-            .none, .linear, .radial, .conic, .picture, .url, .set, .fallback => unreachable,
+            .fallback => unreachable,
         }
     }
 
@@ -90,8 +92,11 @@ pub const Placement = struct {
     /// to what shows of it, since a filter that reaches past what it reads
     /// draws nothing past the image it is part of.
     fn appendSpread(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: layers.Found, filter: []const style.Filter, reach: f32) Allocator.Error!?Rect {
-        const segment = &pictures.target.segments.items[pictures.segment];
-        const takes_runs = pictures.takesRuns();
+        const index = indexOf(pictures.target, records);
+        const segment = &pictures.target.segments.items[index];
+        // A tape whose image has a filter that reaches is one that
+        // `Tape.markStepped` marked, whose paint may open runs.
+        const takes_runs = !isSpatial(pictures.target, index);
         var drawn: ?Rect = null;
         for (0..placement.rows) |row| {
             for (0..placement.columns) |column| {
@@ -134,8 +139,9 @@ pub const Placement = struct {
 /// `layers.find` for an image made of others. Of a `cross-fade()`, the size
 /// is the mean of those its images have, each weighted by its share
 /// (css-images-4 §cross-fade-function).
-pub fn find(pictures: Pictures, image: Image) struct { Image, layers.Found } {
-    switch (image) {
+pub fn find(pictures: Pictures, composed: *const ComposedImage) struct { Image, layers.Found } {
+    const image: Image = .{ .composed = composed };
+    switch (composed.*) {
         .filter => |filtered| {
             const found = layers.find(pictures, filtered.image)[1];
             return .{ image, if (found == .missing) .missing else .{ .composed = found.size() } };
@@ -156,13 +162,28 @@ pub fn find(pictures: Pictures, image: Image) struct { Image, layers.Found } {
             if (!has_any) return .{ image, .missing };
             return .{ image, .{ .composed = if (total > 0) .{ .w = size.w / total, .h = size.h / total } else null } };
         },
-        .fallback => |backed| {
+        .fallback => |*backed| {
             const inner, const found = layers.find(pictures, backed.image);
             if (found != .missing) return .{ inner, found };
             return .{ .{ .linear = .{ .stops = &backed.color } }, .gradient };
         },
-        .none, .linear, .radial, .conic, .picture, .url, .set => unreachable,
     }
+}
+
+/// The index of the segment of `target` that holds `records`.
+fn indexOf(target: *const scene.Scene, records: *const std.ArrayList(Record)) u32 {
+    for (target.segments.items, 0..) |*segment, index| {
+        if (&segment.records == records) return @intCast(index);
+    }
+    unreachable;
+}
+
+/// Whether segment `index` holds a view's planes, which take no run.
+fn isSpatial(target: *const scene.Scene, index: u32) bool {
+    for (target.spatial.items) |spatial| {
+        if (spatial.segment == index) return true;
+    }
+    return false;
 }
 
 /// An effect group open among the records of a segment.
@@ -172,8 +193,9 @@ const Group = struct {
 
     fn open(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, group: scene.Group) Allocator.Error!Group {
         const target = pictures.target;
-        if (target.effects.items.len <= pictures.segment) try scene.growEffects(target, gpa, pictures.segment);
-        const groups = &target.effects.items[pictures.segment].groups;
+        const segment = indexOf(target, records);
+        if (target.effects.items.len <= segment) try scene.growEffects(target, gpa, segment);
+        const groups = &target.effects.items[segment].groups;
         try groups.append(gpa, group);
         const index: u32 = @intCast(groups.items.len - 1);
         try records.append(gpa, .group(index, group.box, .open));

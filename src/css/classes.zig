@@ -6064,6 +6064,11 @@ const Values = struct {
         return .{ .linear = .{ .stops = v.builder.keep(style.Stop, &.{.{ .color = fill }}) orelse return null } };
     }
 
+    /// The image that `made` makes of others, kept.
+    fn composed(v: *Values, made: style.paint.ComposedImage) ?style.paint.Image {
+        return .{ .composed = v.builder.keepOne(style.paint.ComposedImage, made) orelse return null };
+    }
+
     /// What an `image()` holds, up to its closing parenthesis: a picture by its
     /// URL, a color, or both (css-images-4 §image-notation).
     fn plainImage(v: *Values) ?style.paint.Image {
@@ -6077,7 +6082,7 @@ const Values = struct {
         const fill = v.color() orelse return null;
         if (!v.isClose()) return null;
         const named = picture orelse return v.solid(fill);
-        return .{ .fallback = v.builder.keepOne(style.paint.FallbackImage, .{ .image = named, .color = .{.{ .color = fill }} }) orelse return null };
+        return v.composed(.{ .fallback = .{ .image = named, .color = .{.{ .color = fill }} } });
     }
 
     /// The image and the filters of a `filter()`, up to its closing
@@ -6089,7 +6094,7 @@ const Values = struct {
         const functions = v.filters(&read) orelse return null;
         if (functions.len == 0 or !v.isClose()) return null;
         const filter = v.builder.keep(style.Filter, functions) orelse return null;
-        return .{ .filter = v.builder.keepOne(style.paint.FilteredImage, .{ .image = filtered, .filter = filter }) orelse return null };
+        return v.composed(.{ .filter = .{ .image = filtered, .filter = filter } });
     }
 
     /// The images and the colors of a `cross-fade()`, up to its closing
@@ -6122,7 +6127,7 @@ const Values = struct {
             const share = if (has_share) faded.share() / @max(given, 1) else @max(1 - given, 0) / missing;
             faded.* = .of(faded.image, share);
         }
-        return .{ .cross_fade = v.builder.keep(style.paint.FadedImage, read[0..len]) orelse return null };
+        return v.composed(.{ .cross_fade = v.builder.keep(style.paint.FadedImage, read[0..len]) orelse return null });
     }
 
     fn isAtShare(v: *Values) bool {

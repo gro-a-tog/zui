@@ -142,22 +142,8 @@ fn inset(rect: Rect, by: geometry.Edges) Rect {
 pub const Pictures = struct {
     target: *scene.Scene,
     atlas: *Atlas,
-    /// The element's tape, and the index of the segment it is painted into.
-    tape: *const Tape,
-    segment: u32,
     /// The group of the element, which says how it draws them.
     images: ?*const style.Images = null,
-
-    /// Whether the segment takes a run here. The segment of a view's planes
-    /// takes none, where css-transforms-1 §transform-rendering has a `fixed`
-    /// layer scroll.
-    pub fn takesRuns(pictures: Pictures) bool {
-        if (!pictures.tape.isStepped()) return false;
-        for (pictures.target.spatial.items) |spatial| {
-            if (spatial.segment == pictures.segment) return false;
-        }
-        return true;
-    }
 
     fn isNearest(pictures: Pictures) bool {
         const group = pictures.images orelse return false;
@@ -204,15 +190,17 @@ fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Ta
     const index = switch (image.resolved(target.scale).image) {
         .picture => |picture| store.find(picture) orelse return,
         .url => |url| try store.named(gpa, io, wake, url, turn),
-        .filter => |filtered| {
-            if (style.Filter.spreads(filtered.filter)) try tape.markStepped(gpa);
-            return waitFor(target, gpa, io, wake, tape, filtered.image, turn, key);
+        .composed => |composed| switch (composed.*) {
+            .filter => |filtered| {
+                if (style.Filter.spreads(filtered.filter)) try tape.markStepped(gpa);
+                return waitFor(target, gpa, io, wake, tape, filtered.image, turn, key);
+            },
+            .cross_fade => |faded| {
+                for (faded) |one| try waitFor(target, gpa, io, wake, tape, one.image, turn, key);
+                return;
+            },
+            .fallback => |backed| return waitFor(target, gpa, io, wake, tape, backed.image, turn, key),
         },
-        .cross_fade => |faded| {
-            for (faded) |one| try waitFor(target, gpa, io, wake, tape, one.image, turn, key);
-            return;
-        },
-        .fallback => |backed| return waitFor(target, gpa, io, wake, tape, backed.image, turn, key),
         .none, .linear, .radial, .conic, .set => return,
     };
     if (store.at(index).state == .loading) try store.wait(gpa, index, key);
@@ -241,7 +229,10 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
     var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
     if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, found, area, painted, position, &tile, &across, &down);
-    if (found == .composed) {
+
+    var prepared: Prepared = undefined;
+    if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) {
+        if (found != .composed) return null;
         const placement: composed_image.Placement = .{
             .first = .{ .x = across.first, .y = down.first, .w = tile.w, .h = tile.h },
             .step = .{ .w = across.step, .h = down.step },
@@ -253,9 +244,6 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
         };
         return placement.append(gpa, records, pictures, image, found);
     }
-
-    var prepared: Prepared = undefined;
-    if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
     for (0..down.count) |row| {
         for (0..across.count) |column| {
@@ -329,7 +317,7 @@ pub const Found = union(enum) {
 pub inline fn find(pictures: Pictures, named: style.paint.Image) struct { style.paint.Image, Found } {
     return switch (named) {
         .none, .linear, .radial, .conic => .{ named, .gradient },
-        .picture, .url, .set, .filter, .cross_fade, .fallback => findPicture(pictures, named),
+        .picture, .url, .set, .composed => findPicture(pictures, named),
     };
 }
 
@@ -345,9 +333,9 @@ noinline fn findPicture(pictures: Pictures, named: style.paint.Image) struct { s
             return .{ chosen.image, .missing };
         },
         .none => return .{ chosen.image, if (named == .set) .missing else .gradient },
-        .filter, .cross_fade, .fallback => {
+        .composed => |composed| {
             if (!(chosen.resolution > 0)) return .{ chosen.image, .missing };
-            const image, var found = composed_image.find(pictures, chosen.image);
+            const image, var found = composed_image.find(pictures, composed);
             switch (found) {
                 .picture => |*picture| {
                     picture.width /= chosen.resolution;
@@ -387,14 +375,14 @@ pub const Prepared = struct {
     /// large, with room in `records` for them. A gradient is drawn `own`
     /// large and stretched to the tile, as a border image stretches its
     /// slices (css-images-3 §sizing). False when the picture has no level
-    /// that fits the atlas.
+    /// that fits the atlas, and for an image made of others, which
+    /// `composed_image.zig` draws.
     pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, found: Found, tile: geometry.Size, own: geometry.Size, count: usize) Allocator.Error!bool {
         prepared.image = image;
         prepared.is_expanded = false;
         prepared.own = own;
         switch (found) {
-            .missing => return false,
-            .composed => unreachable,
+            .missing, .composed => return false,
             .picture => |picture| {
                 prepared.is_nearest = pictures.isNearest();
                 const scale = pictures.target.scale;
@@ -481,8 +469,8 @@ fn coarsened(length: f32, pixel: f32) f32 {
 
 /// The tile of `layer` with each side that `round` repeats scaled to fit
 /// `area`. An `auto` side beside one keeps the tile's ratio
-/// (css-backgrounds-3 §2.9).
-fn roundedTile(layer: Background, tile: geometry.Size, area: geometry.Size) geometry.Size {
+/// (css-backgrounds-3 §2.9). Out of line, as few layers round.
+noinline fn roundedTile(layer: Background, tile: geometry.Size, area: geometry.Size) geometry.Size {
     var fitted = tile;
     if (layer.repeat_x == .round) fitted.w = rounded(area.w, tile.w);
     if (layer.repeat_y == .round) fitted.h = rounded(area.h, tile.h);
@@ -627,7 +615,7 @@ fn stopsOf(image: style.paint.Image) []const style.Stop {
         .linear => |g| g.stops,
         .radial => |g| g.stops,
         .conic => |g| g.stops,
-        .none, .picture, .url, .set, .filter, .cross_fade, .fallback => &.{},
+        .none, .picture, .url, .set, .composed => &.{},
     };
 }
 
@@ -775,7 +763,7 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
             angle = g.from + first * 360;
             turn_stretch = stretch[1] / stretch[0];
         },
-        .none, .picture, .url, .set, .filter, .cross_fade, .fallback => unreachable,
+        .none, .picture, .url, .set, .composed => unreachable,
     }
     const first, const period = periodOf(placed, repeating);
     const ramp: RampOf = .{ .shape = shape, .repeating = repeating, .origin = origin, .size = size, .angle = angle, .first = first, .period = period };
@@ -933,7 +921,7 @@ const Expanded = struct {
             .linear => |g| g.interpolation.space,
             .radial => |g| g.interpolation.space,
             .conic => |g| g.interpolation.space,
-            .none, .picture, .url, .set, .filter, .cross_fade, .fallback => return false,
+            .none, .picture, .url, .set, .composed => return false,
         };
         if (space != .srgb) return true;
         for (stopsOf(image)) |stop| {
@@ -953,7 +941,7 @@ const Expanded = struct {
             },
             .radial => |g| .{ g.interpolation, radiiOf(g, centerOf(g.center, tile.w, tile.h), .{ .x = 0, .y = 0, .w = tile.w, .h = tile.h })[0] },
             .conic => |g| .{ g.interpolation, 360 },
-            .none, .picture, .url, .set, .filter, .cross_fade, .fallback => unreachable,
+            .none, .picture, .url, .set, .composed => unreachable,
         };
         var positions: [max_stops]f32 = undefined;
         const placed = place(stops, basis, &positions);
@@ -1277,7 +1265,7 @@ test "a layer tiles its whole box however small its tiles are" {
     const stops = [_]style.Stop{ .{ .color = .rgb(0x008000) }, .{ .color = .rgb(0x008000) } };
     const image: style.paint.Image = .{ .linear = .{ .stops = &stops } };
     const boxes: Boxes = .of(.{ .x = 0, .y = 0, .w = 400, .h = 300 }, .{}, .{}, .{});
-    const pictures: Pictures = .{ .target = &target, .atlas = undefined, .tape = undefined, .segment = 0 };
+    const pictures: Pictures = .{ .target = &target, .atlas = undefined };
     // Tiles of 4 by 4, more than 64 across and down, and tiles of a fifth
     // of a pixel, each drawn as one of a whole pixel.
     for ([_]f32{ 4, 0.2 }, [_]usize{ 100 * 75, 400 * 300 / 4 }) |length, count| {
@@ -1321,7 +1309,7 @@ fn rampColorAt(records: []const Record, t: f32) [4]f32 {
 fn gradientRecords(records: *std.ArrayList(Record), image: style.paint.Image) !void {
     var target: scene.Scene = .{};
     const box: Rect = .{ .x = 0, .y = 0, .w = 100, .h = 10 };
-    _ = try appendLayer(testing.allocator, records, .{ .target = &target, .atlas = undefined, .tape = undefined, .segment = 0 }, .of(box, .{}, .{}, .{}), .{ .image = image });
+    _ = try appendLayer(testing.allocator, records, .{ .target = &target, .atlas = undefined }, .of(box, .{}, .{}, .{}), .{ .image = image });
 }
 
 test "a tile smaller than the curve over it is cut by the box's curve, not rounded as one quad" {

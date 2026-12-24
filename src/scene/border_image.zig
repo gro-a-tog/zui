@@ -225,7 +225,7 @@ test "a conic gradient in a slice turns with it, by how much more the slice stre
     const stops = [_]style.Stop{ .{ .color = .rgb(0xff0000) }, .{ .color = .rgb(0x0000ff) } };
     const image: BorderImage = .{ .source = .{ .conic = .{ .stops = &stops } }, .slice = @splat(.pixels(20)), .fill = true };
     const boxes: layers.Boxes = .of(.{ .x = 0, .y = 0, .w = 120, .h = 80 }, .{}, .all(10), .all(10));
-    _ = try append(gpa, &records, .{ .target = &target, .atlas = undefined, .tape = undefined, .segment = 0 }, boxes, image);
+    _ = try append(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, image);
 
     // The first of each region's ramps, row by row.
     var stretches: [9]f32 = undefined;

@@ -4073,7 +4073,7 @@ fn appendEffect(
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
     quad.is_blended = layer_paint != .plain and mixes(effect.backgrounds);
     if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
-    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .tape = tape, .segment = index, .images = effect.images };
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .images = effect.images };
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
     if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
     const has_border = quad.showsBorder(look);
@@ -4939,7 +4939,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
         bounds = intersect(bounds, reached);
     }
     try records.ensureTotalCapacity(gpa, records.items.len + 2 + nodes.len - n + tape.decors.items.len);
-    if (mask) |images| try appendMask(scene, gpa, system, tape, segment, index, group, n, has_runs, images, bounds);
+    if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, n, has_runs, images, bounds);
     records.appendAssumeCapacity(.group(group, rect, .close));
     records.items[open].rect = bounds;
     const closed = &scene.effects.items[index].groups.items[group];
@@ -4977,11 +4977,11 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, group: u32, n: usiz
 }
 
 /// Appends the layers of the mask of an effect group, `group` of element
-/// `n` in segment `index`, each after the mask record that begins it, from the last layer up
+/// `n`, each after the mask record that begins it, from the last layer up
 /// to the first and the border of the mask over them, as css-masking-1
 /// §the-mask composites them, and leaves room for the close. `bounds` is
 /// what the group draws, where a layer of `no-clip` paints.
-noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32, group: u32, n: u32, has_runs: bool, images: *const style.Images, bounds: Rect) Allocator.Error!void {
+noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, group: u32, n: u32, has_runs: bool, images: *const style.Images, bounds: Rect) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
     const records = &segment.records;
@@ -4990,7 +4990,7 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     if (images.mask_border) |border| is_folded = is_folded or border.mode == .luminance;
     const room = 1 + nodes.len - n + tape.decors.items.len;
     const pieces = inline_fragments.iterate(tape, n, scene.scale);
-    var painter: MaskPainter = .{ .gpa = gpa, .tape = tape, .records = records, .n = n, .pictures = .{ .target = scene, .atlas = &system.atlas, .tape = tape, .segment = index, .images = images }, .bounds = bounds, .image = undefined };
+    var painter: MaskPainter = .{ .gpa = gpa, .tape = tape, .records = records, .n = n, .pictures = .{ .target = scene, .atlas = &system.atlas, .images = images }, .bounds = bounds, .image = undefined };
     var i = images.mask.len;
     while (i > 0) {
         i -= 1;
