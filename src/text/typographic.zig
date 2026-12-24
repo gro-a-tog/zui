@@ -838,10 +838,9 @@ pub noinline fn paintRun(
     if (firsts.letter) |letter| {
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
             // The box covers whole pixels, as that of a float of text does.
-            const rect = typographic.letter_rect;
-            const left = @floor(rect.x);
+            const rect = element.snapped(typographic.letter_rect, scale, kept.corner.offset());
             out.appendAssumeCapacity(.quad(.{
-                .rect = .{ .x = origin.x + left / scale, .y = origin.y + rect.y / scale, .w = @ceil(rect.x + rect.w - left) / scale, .h = rect.h / scale },
+                .rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .w = rect.w, .h = rect.h },
                 .background = faded(letter.background, letter.opacity),
                 .border_color = faded(letter.border_color, letter.opacity),
                 .border_widths = letter.border_widths,

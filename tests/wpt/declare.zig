@@ -624,6 +624,7 @@ const anonymous: style.Box = (style.Box{}).with(.{
     .border = .{ .widths = .{} },
     .background = .transparent,
     .float = .none,
+    .clear = .none,
     .position = .static,
 });
 
@@ -996,11 +997,20 @@ const Walk = struct {
     }
 
     /// Declares the children of flex or grid container `node`: each element an
-    /// item, and each text that is not white space an anonymous paragraph.
+    /// item, and an anonymous paragraph around each run of texts that is not
+    /// white space alone, which an element that makes no box does not end
+    /// (css-flexbox-1 §4).
     fn items(walk: *Walk, node: Document.Index) void {
+        var run_start: ?Document.Index = null;
+        var run_has_text = false;
         var children = walk.document.children(node);
         while (children.next()) |child| {
-            if (walk.document.kind(child) == .element) {
+            const is_text = walk.document.kind(child) == .text;
+            const makes_box = !is_text and walk.plan.displays[child].outer != .none and !walk.isHidden(child);
+            if (makes_box) {
+                if (run_start) |start| walk.itemRun(start, child, run_has_text);
+                run_start = null;
+                run_has_text = false;
                 if (walk.plan.displays[child].outer == .contents) {
                     // Its children are items of `node` too.
                     const opened = walk.open(child);
@@ -1009,11 +1019,25 @@ const Walk = struct {
                 } else walk.block(child);
                 continue;
             }
-            const text = walk.document.text(child);
-            if (isSpace(text)) continue;
+            if (run_start == null) run_start = child;
+            if (is_text and !isSpace(walk.document.text(child))) run_has_text = true;
+        }
+        if (run_start) |start| walk.itemRun(start, walk.document.end(node), run_has_text);
+    }
+
+    /// Declares the siblings from `start` up to `stop`, none of which makes a
+    /// box of its own in a flex or grid container: as one anonymous paragraph
+    /// where the run `has_text` to show, and otherwise each element alone.
+    fn itemRun(walk: *Walk, start: Document.Index, stop: Document.Index, has_text: bool) void {
+        var child = start;
+        if (has_text) {
             const opened = walk.ui.openParagraph(anonymous, .{});
             defer walk.ui.closeParagraph(opened);
-            walk.ui.write(text, .{});
+            while (child < stop) : (child = walk.document.end(child)) walk.inlineItem(child);
+            return;
+        }
+        while (child < stop) : (child = walk.document.end(child)) {
+            if (walk.document.kind(child) == .element) walk.block(child);
         }
     }
 

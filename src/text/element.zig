@@ -663,7 +663,9 @@ noinline fn findStyled(
     frame: u32,
 ) @TypeOf(system.*).Error!void {
     const distance = style_line_height.of(run.line_height, run.size);
-    const line_height: ?f32 = if (distance > 0) distance * scale else null;
+    // A line's key tells apart line heights a 64th of a pixel apart, of
+    // which 0 is the font's own.
+    const line_height: ?f32 = if (distance > 0) @max(distance * scale, 1.0 / 64.0) else null;
     if (run.spacing == .none) {
         run.unwrap();
         run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, run.bidi);
@@ -914,7 +916,7 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         const paragraphs = tape.paragraphScratch() orelse return 0;
         const p = paragraphs.paragraphOfAnchor(index) orelse return 0;
         const kept = &paragraphs.kept.items[p];
-        const limit = paragraphs.takeWidth(p, width, scale);
+        const limit = kept.limitFor(width * scale);
         if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
             try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
@@ -957,7 +959,7 @@ fn measureParagraph(
 ) @TypeOf(system.*).Error!geometry.Size {
     const paragraphs = tape.paragraphScratch() orelse return .{};
     const p = paragraphs.paragraphOfAnchor(index) orelse return .{};
-    const limit = if (width) |logical| paragraphs.takeWidth(p, logical, scale) else std.math.inf(f32);
+    const limit = if (width) |logical| paragraphs.kept.items[p].limitFor(logical * scale) else std.math.inf(f32);
     // A clamp of a block around the paragraph counts the lines of the
     // texts before it, which a paragraph with no width has not.
     const clamped: Clamped = if (tape.texts.items[index].spacing != .none)
@@ -1480,17 +1482,18 @@ fn buildParagraph(
                         continue;
                     },
                 }
-                const shown = boxRun(tape, n);
-                var made: inline_layout.Box = if (shown) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 // A box out of flow is a block container of its own, which
                 // takes no room on the line (CSS 2.2 sections 9.6 and
-                // 10.1): the line keeps the empty box where it would have
-                // stood, and what is inside it is no run of this paragraph.
+                // 10.1): the line keeps an empty box where it would have
+                // stood, as tall as the box around it, and what is inside it
+                // is no run of this paragraph.
                 const is_out = inline_layout.isOutOfFlow(tape, n);
+                const shown = if (is_out) null else boxRun(tape, n);
+                var made: inline_layout.Box = if (shown) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 const margin: [2]f32 = if (is_out) .{ 0, 0 } else horizontalMargins(tape, n);
                 made.element = n - first;
                 made.parent = box;
-                made.vertical_align = paragraphs.alignmentOf(n);
+                made.vertical_align = if (is_out) .baseline else paragraphs.alignmentOf(n);
                 made.padding = if (is_out) .{} else scaled(layouts[n].padding, scale);
                 if (shown) |run| {
                     if (run.spacing != .none) try trimBox(system, gpa, tape, run, n, scale, &made);
@@ -1529,6 +1532,7 @@ fn buildParagraph(
     }
     try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
     if (paragraphs.has_rubies) ruby.dropForcedBreaks(shaped, paragraphs.unbroken.items);
+    if (tape.spacings != null) trimLastSpace(tape, shaped, edges.items, first);
     if (kept.lines.rubies.items.len != 0) try ruby.wrapBases(own_gpa, tape, declared, kept, edges);
     if (firsts) |given| try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
     try resolveLevels(tape, paragraphs, p);
@@ -1817,6 +1821,21 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
         try transform.appendAfter(gpa, &shaped.text, flowingEnd(shaped), bytes, value.text_transform);
     }
     unit.text_end = @intCast(shaped.text.items.len);
+}
+
+/// Takes the collapsible space at the end of the last run from the text of
+/// `shaped`, whose first element is `first`, before a font can kern the
+/// letter ahead of it (css-text-3 §4.1.2). An edge of a box after the space
+/// goes where the text then ends.
+noinline fn trimLastSpace(tape: *const Tape, shaped: *inline_layout.Shaped, edges: []inline_layout.Edge, first: u32) void {
+    if (shaped.units.items.len == 0) return;
+    const last = &shaped.units.items[shaped.units.items.len - 1];
+    if (last.is_atomic) return;
+    const run = tape.texts.items[tape.nodes.items(.payload)[first + last.element]];
+    if (run.spacing == .none) return;
+    white_space.trimEnd(&shaped.text, last.text_start, tape.spacings.?.get(run.spacing).wrapping.collapse);
+    last.text_end = @intCast(shaped.text.items.len);
+    for (edges) |*edge| edge.offset = @min(edge.offset, last.text_end);
 }
 
 /// Where the text of `shaped` ends before the floats that stand just ahead of
@@ -2414,11 +2433,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.lines.has_ideographs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
     // Content with a break after a solidus takes the rare path, whose
     // cutters rank it below the others, and so does a first line whose look
-    // changes the metrics of its boxes, a box held by its right edge, a mark
-    // that hangs, a box that avoids a break inside, and one whose edges every
-    // line repeats.
+    // changes the metrics of its boxes, a mark that hangs, a box that avoids a
+    // break inside, and one whose edges every line repeats.
     kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
-    if (kept.lines.has_after_solidus or kept.lines.is_held_right or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0 or kept.lines.avoids.items.len != 0 or kept.lines.clones.items.len != 0) kept.lines.is_rare = true;
+    if (kept.lines.has_after_solidus or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0 or kept.lines.avoids.items.len != 0 or kept.lines.clones.items.len != 0) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();
