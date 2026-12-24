@@ -23,8 +23,9 @@ const Background = style.Background;
 /// ends at its last stop read.
 pub const max_stops = 64;
 
-/// The most tiles of one layer along each axis.
-pub const max_tiles = 64;
+/// The most tiles of one layer. A layer of more draws its image larger,
+/// so that this many fill its box.
+const max_tiles = 1 << 16;
 
 /// An element's three boxes, in its segment's coordinates, and the radii
 /// of the outer one.
@@ -136,10 +137,22 @@ fn inset(rect: Rect, by: geometry.Edges) Rect {
     };
 }
 
-/// Where paint finds the pictures a layer names.
+/// Where paint finds the pictures a layer names, and how it draws them.
 pub const Pictures = struct {
     target: *scene.Scene,
     atlas: *Atlas,
+    /// The group of the element, which says how it draws them.
+    images: ?*const style.Images = null,
+
+    fn isNearest(pictures: Pictures) bool {
+        const group = pictures.images orelse return false;
+        return group.rendering.isNearest();
+    }
+
+    fn turn(pictures: Pictures) Store.Turn {
+        const group = pictures.images orelse return .from_image;
+        return group.turn;
+    }
 };
 
 /// Appends the records of `layers` to `records`, the last layer first, as
@@ -157,21 +170,24 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: Picture
     return drawn;
 }
 
-/// Asks `store` to tell the view with `key` when each loading picture that
-/// `effect`'s layers or mask names arrives. A picture a sheet names by `url()`
-/// starts to load here the first time, off the frame when `wake` is given.
-pub fn waitForPictures(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
-    for (effect.backgrounds) |layer| try waitFor(store, gpa, io, wake, layer.image, key);
+/// Asks the store of `target` to tell the view with `key` when each loading
+/// picture that `effect`'s layers or mask names arrives. A picture a sheet
+/// names by `url()` starts to load here the first time, off the frame when
+/// `wake` is given, and of a set the one that the window's scale takes.
+pub fn waitForPictures(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
+    const turn: Store.Turn = if (effect.images) |group| group.turn else .from_image;
+    for (effect.backgrounds) |layer| try waitFor(target, gpa, io, wake, layer.image, turn, key);
     const images = effect.images orelse return;
-    for (images.mask) |layer| try waitFor(store, gpa, io, wake, layer.image, key);
-    if (images.border) |border| try waitFor(store, gpa, io, wake, border.source, key);
-    if (images.mask_border) |border| try waitFor(store, gpa, io, wake, border.source, key);
+    for (images.mask) |layer| try waitFor(target, gpa, io, wake, layer.image, turn, key);
+    if (images.border) |border| try waitFor(target, gpa, io, wake, border.source, turn, key);
+    if (images.mask_border) |border| try waitFor(target, gpa, io, wake, border.source, turn, key);
 }
 
-fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, image: style.paint.Image, key: Tape.Key) Allocator.Error!void {
-    const index = switch (image) {
+fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, image: style.paint.Image, turn: Store.Turn, key: Tape.Key) Allocator.Error!void {
+    const store = &target.images;
+    const index = switch (image.resolved(target.scale).image) {
         .picture => |picture| store.find(picture) orelse return,
-        .url => |url| try store.named(gpa, io, wake, url),
+        .url => |url| try store.named(gpa, io, wake, url, turn),
         else => return,
     };
     if (store.at(index).state == .loading) try store.wait(gpa, index, key);
@@ -187,7 +203,7 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
 pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
-    const found = pictureOf(pictures, layer.image);
+    const image, const found = find(pictures, layer.image);
     if (found == .missing) return null;
     var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
     if (layer.repeat_x == .round) tile.w = rounded(area.w, tile.w);
@@ -198,11 +214,12 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
         .x = area.x + layer.position.x.resolve(area.w - tile.w),
         .y = area.y + layer.position.y.resolve(area.h - tile.h),
     };
-    const across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
-    const down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+    var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
+    var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+    if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, found, area, painted, position, &tile, &across, &down);
 
     var prepared: Prepared = undefined;
-    if (!try prepared.init(gpa, records, pictures, layer.image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
+    if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
     for (0..down.count) |row| {
         for (0..across.count) |column| {
@@ -220,12 +237,42 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     return drawn;
 }
 
-/// The picture an image names, found in the store of `pictures`: none for
-/// a gradient, and missing for a picture that is not ready, which draws
-/// nothing.
+/// Draws the tiles of a layer larger where fewer show the same or
+/// `max_tiles` are too few. Out of line, as most layers draw one tile.
+noinline fn spreadTiles(pictures: Pictures, layer: Background, found: Found, area: Rect, painted: Rect, placed: geometry.Point, tile: *geometry.Size, across: *Tiles, down: *Tiles) void {
+    var position = placed;
+    if (found == .picture) {
+        // A picture of one column of texels looks the same however often it
+        // repeats across, and so does one of one row down.
+        const texels = pictures.target.images.at(found.picture.index);
+        if (texels.width == 1 and layer.repeat_x == .repeat) {
+            position.x = painted.x;
+            tile.w = painted.w;
+        }
+        if (texels.height == 1 and layer.repeat_y == .repeat) {
+            position.y = painted.y;
+            tile.h = painted.h;
+        }
+    }
+    const pixel = 1 / pictures.target.scale;
+    if (layer.repeat_x == .repeat) tile.w = coarsened(tile.w, pixel);
+    if (layer.repeat_y == .repeat) tile.h = coarsened(tile.h, pixel);
+    across.* = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
+    down.* = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+    const count = @as(u64, across.count) * down.count;
+    if (count <= max_tiles) return;
+    const factor = @ceil(@sqrt(@as(f32, @floatFromInt(count)) / max_tiles));
+    tile.* = .{ .w = tile.w * factor, .h = tile.h * factor };
+    across.* = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
+    down.* = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+}
+
+/// What an image draws from the store of `pictures`: none for a gradient, and
+/// missing for a picture that is not ready, which draws nothing.
 pub const Found = union(enum) {
     gradient,
     missing,
+    /// The picture's slot, and its own size in logical pixels.
     picture: struct { index: u32, width: f32, height: f32 },
 
     /// The picture's own size, or null for a gradient, which has none.
@@ -237,16 +284,36 @@ pub const Found = union(enum) {
     }
 };
 
-pub fn pictureOf(pictures: Pictures, image: style.paint.Image) Found {
+/// The image that `named` stands for in the window of `pictures`, never a set,
+/// and what it draws. Inlined for a gradient, which stands for itself.
+pub inline fn find(pictures: Pictures, named: style.paint.Image) struct { style.paint.Image, Found } {
+    return switch (named) {
+        .none, .linear, .radial, .conic => .{ named, .gradient },
+        .picture, .url, .set => findPicture(pictures, named),
+    };
+}
+
+/// `find` for a picture or a set of images.
+noinline fn findPicture(pictures: Pictures, named: style.paint.Image) struct { style.paint.Image, Found } {
+    const chosen = named.resolved(pictures.target.scale);
     const store = &pictures.target.images;
-    const index = switch (image) {
+    const index = switch (chosen.image) {
         .picture => |handle| store.find(handle),
-        .url => |url| store.findNamed(url),
-        else => return .gradient,
-    } orelse return .missing;
+        .url => |url| store.findNamed(url, pictures.turn()) orelse {
+            // The scale of the window changed since its set was declared.
+            if (named == .set) store.wants.is_rescaled = true;
+            return .{ chosen.image, .missing };
+        },
+        .none => return .{ chosen.image, if (named == .set) .missing else .gradient },
+        else => return .{ chosen.image, if (chosen.resolution > 0) .gradient else .missing },
+    } orelse return .{ chosen.image, .missing };
     const picture = store.at(index);
-    if (picture.state != .ready) return .missing;
-    return .{ .picture = .{ .index = index, .width = @floatFromInt(picture.width), .height = @floatFromInt(picture.height) } };
+    if (picture.state != .ready or !(chosen.resolution > 0)) return .{ chosen.image, .missing };
+    return .{ chosen.image, .{ .picture = .{
+        .index = index,
+        .width = @as(f32, @floatFromInt(picture.width)) / chosen.resolution,
+        .height = @as(f32, @floatFromInt(picture.height)) / chosen.resolution,
+    } } };
 }
 
 /// An image made ready to draw in tiles of one size: a picture uploaded at
@@ -257,6 +324,7 @@ pub const Prepared = struct {
     level: Store.Level,
     expanded: Expanded,
     is_expanded: bool,
+    is_nearest: bool,
     /// The size a gradient is drawn at before it is stretched to its tile.
     own: geometry.Size,
 
@@ -272,6 +340,7 @@ pub const Prepared = struct {
         switch (found) {
             .missing => return false,
             .picture => |picture| {
+                prepared.is_nearest = pictures.isNearest();
                 const scale = pictures.target.scale;
                 prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target, records) orelse return false;
                 const columns, const rows = prepared.level.tileCounts();
@@ -296,7 +365,11 @@ pub const Prepared = struct {
     pub fn appendTile(prepared: *const Prepared, gpa: Allocator, records: *std.ArrayList(Record), rect: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
         const shown = intersect(rect, painted) orelse return null;
         switch (prepared.image) {
-            .picture, .url => appendPicture(records, prepared.level, rect, shown, painted, radii),
+            .picture, .url => {
+                const first = records.items.len;
+                appendPicture(records, prepared.level, rect, shown, painted, radii);
+                if (prepared.is_nearest) scene.sampleNearest(records.items[first..]);
+            },
             else => {
                 var pieces: [4]Piece = undefined;
                 try appendGradient(gpa, records, prepared.image, rect, prepared.own, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null);
@@ -344,6 +417,12 @@ pub fn tileSize(size: style.paint.LayerSize, intrinsic: ?geometry.Size, area: ge
     };
 }
 
+/// The least whole multiple of `length` that is a device pixel or longer:
+/// tiles smaller than a pixel show no more than their colors.
+fn coarsened(length: f32, pixel: f32) f32 {
+    return if (length < pixel) length * @ceil(pixel / length) else length;
+}
+
 /// A tile's length made to fit a whole number of times into `area`, as
 /// `round` scales it.
 fn rounded(area: f32, length: f32) f32 {
@@ -365,8 +444,12 @@ pub fn tilesAlong(repeat: style.paint.Repeat, start: f32, length: f32, position:
         .space => {
             const fits = @floor(length / tile);
             if (fits < 2) return .{ .first = position, .step = tile, .count = 1 };
-            const gap = (length - fits * tile) / (fits - 1);
-            return .{ .first = start, .step = tile + gap, .count = @min(@as(u32, @trunc(fits)), max_tiles) };
+            // The tiles go on at the same gaps to the ends of the box they
+            // paint in.
+            const step = tile + (length - fits * tile) / (fits - 1);
+            const first = start - @ceil((start - paint_start) / step) * step;
+            const count = @ceil((paint_start + paint_length - first) / step);
+            return .{ .first = first, .step = step, .count = @trunc(std.math.clamp(count, 0, max_tiles)) };
         },
         .repeat, .round => {
             const back = @ceil((position - paint_start) / tile);
@@ -475,7 +558,7 @@ fn stopsOf(image: style.paint.Image) []const style.Stop {
         .linear => |g| g.stops,
         .radial => |g| g.stops,
         .conic => |g| g.stops,
-        .none, .picture, .url => &.{},
+        .none, .picture, .url, .set => &.{},
     };
 }
 
@@ -490,7 +573,8 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
     var known: [max_stops]bool = undefined;
     for (stops[0..n], placed, known[0..n]) |stop, *at, *is_known| {
         is_known.* = stop.at != null;
-        at.* = if (stop.at) |d| d.px / @max(basis, 1e-6) + d.percent else 0;
+        // A `calc()` may make a place infinite, which no mix could reach.
+        at.* = if (stop.at) |d| std.math.clamp(d.px / @max(basis, 1e-6) + d.percent, -1e9, 1e9) else 0;
     }
     if (n == 0) return placed;
     if (!known[0]) {
@@ -583,6 +667,12 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
             const first, const period = periodOf(placed, repeating);
             origin = .{ .x = tile.x + c.x * stretch[0], .y = tile.y + c.y * stretch[1] };
             size = .{ radii_xy[0] * stretch[0] * period, radii_xy[1] * stretch[1] * period };
+            // The far corner of a tile may lie further out than a record's
+            // range reaches, in radii.
+            if (!repeating and placed[placed.len - 1] > max_range) {
+                const reach = std.math.hypot(@max(c.x, own.w - c.x) / radii_xy[0], @max(c.y, own.h - c.y) / radii_xy[1]);
+                return appendFar(records, pieces, origin, size, @max(1, reach / max_range), placed, stops, expansion);
+            }
             angle = if (repeating) first / period - @floor(first / period) else 0;
         },
         .conic => |g| {
@@ -595,19 +685,36 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
             angle = g.from + first * 360;
             turn_stretch = stretch[1] / stretch[0];
         },
-        .none, .picture, .url => unreachable,
+        .none, .picture, .url, .set => unreachable,
     }
     const first, const period = periodOf(placed, repeating);
     const ramp: RampOf = .{ .shape = shape, .repeating = repeating, .origin = origin, .size = size, .angle = angle, .first = first, .period = period };
     const start = records.items.len;
-    if (expansion) |found| {
-        ramp.append(records, pieces, found.at[0..found.len], found.colors[0..found.len]);
+    if (repeating and !isLong(placed)) {
+        // Stops at one place repeat as the last one's color
+        // (css-images-4 §repeating-gradients).
+        ramp.append(false, records, pieces, placed[placed.len - 1 ..], stops[placed.len - 1 ..][0..1]);
+    } else if (expansion) |found| {
+        ramp.append(false, records, pieces, found.at[0..found.len], found.colors[0..found.len]);
     } else {
-        ramp.append(records, pieces, placed, stops);
+        ramp.append(false, records, pieces, placed, stops);
     }
     if (turn_stretch != 1) for (records.items[start..]) |*record| {
         record.* = record.stretched(turn_stretch);
     };
+}
+
+/// Appends the ramps of a radial gradient that does not repeat and has stops
+/// further out than a record's range reaches: each record is `unit` times as
+/// large as the gradient, whose center is at `origin` and whose radii are
+/// `size`. Out of line, as few gradients are.
+noinline fn appendFar(records: *std.ArrayList(Record), pieces: []const Piece, origin: geometry.Point, size: [2]f32, unit: f32, placed: []const f32, stops: []const style.Stop, expansion: ?*const Expanded) void {
+    const ramp: RampOf = .{ .shape = .radial, .repeating = false, .origin = origin, .size = .{ size[0] * unit, size[1] * unit }, .angle = 0, .first = 0, .period = unit };
+    if (expansion) |found| {
+        ramp.append(true, records, pieces, found.at[0..found.len], found.colors[0..found.len]);
+    } else {
+        ramp.append(true, records, pieces, placed, stops);
+    }
 }
 
 /// The parts of every ramp of one tile of a gradient: its shape, where it
@@ -625,8 +732,8 @@ const RampOf = struct {
     /// Appends the ramps between each two of the stops at `placed`, whose
     /// colors are `colors`, a slice of `style.Stop` or of colors, to each
     /// of `pieces`. A repeating gradient's places are taken into its
-    /// period.
-    fn append(ramp: RampOf, records: *std.ArrayList(Record), pieces: []const Piece, placed: []const f32, colors: anytype) void {
+    /// period, and so are those of one that `is_far`, as `appendFar` says.
+    fn append(ramp: RampOf, comptime is_far: bool, records: *std.ArrayList(Record), pieces: []const Piece, placed: []const f32, colors: anytype) void {
         for (pieces) |piece| {
             const relative: geometry.Point = .{ .x = ramp.origin.x - piece.rect.x, .y = ramp.origin.y - piece.rect.y };
             if (placed.len == 1) {
@@ -637,7 +744,7 @@ const RampOf = struct {
                     .origin = relative,
                     .size = ramp.size,
                     .angle = ramp.angle,
-                    .range = .{ ramp.at(placed[0]), ramp.at(placed[0]) },
+                    .range = .{ ramp.at(is_far, placed[0]), ramp.at(is_far, placed[0]) },
                     .from = colorOf(colors[0]),
                     .to = colorOf(colors[0]),
                     .cut = piece.cut,
@@ -650,6 +757,8 @@ const RampOf = struct {
                 const extends_after = i == last and !ramp.repeating;
                 // A span between two stops at one place draws nothing.
                 if (placed[i + 1] <= placed[i] and !extends_before and !extends_after) continue;
+                const whole: Span = .{ .range = .{ ramp.at(is_far, placed[i]), ramp.at(is_far, placed[i + 1]) }, .from = colorOf(colors[i]), .to = colorOf(colors[i + 1]) };
+                const span = if (whole.range[0] >= -max_range and whole.range[1] <= max_range) whole else whole.held();
                 records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
                     .shape = ramp.shape,
                     .repeating = ramp.repeating,
@@ -658,19 +767,43 @@ const RampOf = struct {
                     .origin = relative,
                     .size = ramp.size,
                     .angle = ramp.angle,
-                    .range = .{ clampRange(ramp.at(placed[i])), clampRange(ramp.at(placed[i + 1])) },
-                    .from = colorOf(colors[i]),
-                    .to = colorOf(colors[i + 1]),
+                    .range = span.range,
+                    .from = span.from,
+                    .to = span.to,
                     .cut = piece.cut,
                 }));
             }
         }
     }
 
-    /// A stop's place in the ramp's period, for a repeating gradient.
-    fn at(ramp: RampOf, placed: f32) f32 {
-        return if (ramp.repeating) (placed - ramp.first) / ramp.period else placed;
+    /// A stop's place in the ramp's period, for a gradient that has one.
+    fn at(ramp: RampOf, comptime is_far: bool, placed: f32) f32 {
+        return if (is_far or ramp.repeating) (placed - ramp.first) / ramp.period else placed;
     }
+
+    /// What lies between two stops: its places, and the colors there.
+    const Span = struct {
+        range: [2]f32,
+        from: geometry.Color,
+        to: geometry.Color,
+
+        /// The part of the span that a record's range holds. Out of line, as
+        /// most stops lie near their gradient's line.
+        noinline fn held(span: Span) Span {
+            const range: [2]f32 = .{ clampRange(span.range[0]), clampRange(span.range[1]) };
+            return .{
+                .range = range,
+                .from = if (range[0] == span.range[0]) span.from else span.colorAt(range[0]),
+                .to = if (range[1] == span.range[1]) span.to else span.colorAt(range[1]),
+            };
+        }
+
+        fn colorAt(span: Span, place_at: f32) geometry.Color {
+            const share = (@as(f64, place_at) - span.range[0]) / (@as(f64, span.range[1]) - span.range[0]);
+            const mix: Expanded.Mix = .{ .from = .fromColor(span.from), .to = .fromColor(span.to), .method = .{ .space = .srgb }, .hint = null };
+            return mix.at(@floatCast(std.math.clamp(share, 0, 1)));
+        }
+    };
 
     fn colorOf(item: anytype) geometry.Color {
         return if (@TypeOf(item) == style.Stop) item.color else item;
@@ -696,25 +829,25 @@ const Expanded = struct {
 
     /// The most stops one gradient expands to, which `fill` keeps to by
     /// halving each span fewer times when there are many.
-    const max_expanded = 256;
+    const max_expanded = 512;
     /// How many times a span is halved at most.
-    const max_depth = 6;
+    const max_depth = 8;
     /// How far a ramp's straight line may stray from the curve, in steps of
     /// 255 in a channel.
     const tolerance = 0.5;
 
     /// Whether the gradient needs its stops expanded: it mixes in another
-    /// space than sRGB, or it has a hint.
+    /// space than sRGB, or it has a hint or a color eight bits do not hold.
     fn isNeeded(image: style.paint.Image) bool {
         const space = switch (image) {
             .linear => |g| g.interpolation.space,
             .radial => |g| g.interpolation.space,
             .conic => |g| g.interpolation.space,
-            .none, .picture, .url => return false,
+            .none, .picture, .url, .set => return false,
         };
         if (space != .srgb) return true;
         for (stopsOf(image)) |stop| {
-            if (stop.is_hint) return true;
+            if (stop.is_hint or stop.exact != null) return true;
         }
         return false;
     }
@@ -730,7 +863,7 @@ const Expanded = struct {
             },
             .radial => |g| .{ g.interpolation, radiiOf(g, .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) }, tile)[0] },
             .conic => |g| .{ g.interpolation, 360 },
-            .none, .picture, .url => unreachable,
+            .none, .picture, .url, .set => unreachable,
         };
         var positions: [max_stops]f32 = undefined;
         const placed = place(stops, basis, &positions);
@@ -748,10 +881,17 @@ const Expanded = struct {
                 continue;
             }
             if (previous) |p| if (at > placed[p]) {
-                const mix: Mix = .{ .from = .fromColor(stops[p].color), .to = .fromColor(stop.color), .method = method, .hint = if (hint) |h| (h - placed[p]) / (at - placed[p]) else null };
+                const mix: Mix = .{ .from = absoluteOf(stops[p]), .to = absoluteOf(stop), .method = method, .hint = if (hint) |h| (h - placed[p]) / (at - placed[p]) else null };
+                // A missing component takes its neighbor's on each side, so
+                // such a stop has a color of its own in each span.
+                if (stops[p].exact != null) expanded.addTurn(mix.at(0), placed[p]);
                 expanded.between(mix, placed[p], at, depth);
+                expanded.add(if (stop.exact != null) mix.at(1) else stop.color, at);
+                previous = i;
+                hint = null;
+                continue;
             };
-            expanded.add(stop.color, at);
+            expanded.add(quantize(clipped(absoluteOf(stop))), at);
             previous = i;
             hint = null;
         }
@@ -800,6 +940,11 @@ const Expanded = struct {
         expanded.halve(mix, start, end, middle, color, high, c1, depth - 1);
     }
 
+    /// Puts a stop at the place of the last one, unless that has its color.
+    fn addTurn(expanded: *Expanded, color: geometry.Color, at: f32) void {
+        if (!std.meta.eql(expanded.colors[expanded.len - 1], color)) expanded.add(color, at);
+    }
+
     fn add(expanded: *Expanded, color: geometry.Color, at: f32) void {
         if (expanded.len == max_expanded) return;
         expanded.colors[expanded.len] = color;
@@ -813,6 +958,20 @@ const Expanded = struct {
     fn premultiply(color: geometry.Color) Premultiplied {
         const alpha: f32 = @as(f32, @floatFromInt(color.a)) / 255;
         return .{ @as(f32, @floatFromInt(color.r)) / 255 * alpha, @as(f32, @floatFromInt(color.g)) / 255 * alpha, @as(f32, @floatFromInt(color.b)) / 255 * alpha, alpha };
+    }
+
+    /// `color` cut into sRGB's gamut a channel at a time, with its alpha
+    /// multiplied in.
+    fn clipped(color: css_color.Absolute) Premultiplied {
+        const srgb = color.convert(.srgb);
+        const alpha: f32 = @floatCast(std.math.clamp(color.alpha, 0, 1));
+        const channel = struct {
+            fn of(v: f64) f32 {
+                return @floatCast(std.math.clamp(v, 0, 1));
+            }
+        }.of;
+        const c = srgb.components;
+        return .{ channel(c[0]) * alpha, channel(c[1]) * alpha, channel(c[2]) * alpha, alpha };
     }
 
     /// The nearest color of 8 bits a channel to `color`.
@@ -835,20 +994,10 @@ const Expanded = struct {
         /// Where a hint stands, as a share of the span, or null.
         hint: ?f32,
 
-        /// The color at `u` of the span, mixed in the method's space and
-        /// cut into sRGB's gamut a channel at a time, with its alpha
-        /// multiplied in.
+        /// The color at `u` of the span, mixed in the method's space, as
+        /// `clipped` has it.
         fn exact(mix: Mix, u: f32) Premultiplied {
-            const mixed = css_color.interpolate(mix.from, mix.to, mix.method, mix.weight(u));
-            const srgb = mixed.convert(.srgb);
-            const alpha: f32 = @floatCast(std.math.clamp(mixed.alpha, 0, 1));
-            const channel = struct {
-                fn of(v: f64) f32 {
-                    return @floatCast(std.math.clamp(v, 0, 1));
-                }
-            }.of;
-            const c = srgb.components;
-            return .{ channel(c[0]) * alpha, channel(c[1]) * alpha, channel(c[2]) * alpha, alpha };
+            return clipped(css_color.interpolate(mix.from, mix.to, mix.method, mix.weight(u)));
         }
 
         fn at(mix: Mix, u: f32) geometry.Color {
@@ -867,6 +1016,17 @@ const Expanded = struct {
     };
 };
 
+/// The color of `stop` as `css_color.interpolate` takes it.
+fn absoluteOf(stop: style.Stop) css_color.Absolute {
+    const exact = stop.exact orelse return .fromColor(stop.color);
+    return .{
+        .space = spaceOf(exact.space),
+        .components = .{ exact.components[0], exact.components[1], exact.components[2] },
+        .alpha = exact.alpha,
+        .missing = exact.missing,
+    };
+}
+
 /// The color space of css/color.zig that a gradient's space names.
 fn spaceOf(space: style.paint.ColorSpace) css_color.Space {
     return switch (space) {
@@ -875,17 +1035,24 @@ fn spaceOf(space: style.paint.ColorSpace) css_color.Space {
 }
 
 /// Where a repeating gradient's period starts and how long it is, or 0 and
-/// 1 for one that does not repeat or whose stops are all at one place.
+/// 1 for one that does not repeat.
 fn periodOf(placed: []const f32, repeating: bool) [2]f32 {
     if (!repeating or placed.len < 2) return .{ 0, 1 };
-    const period = placed[placed.len - 1] - placed[0];
-    if (!(period > 1e-4)) return .{ 0, 1 };
-    return .{ placed[0], period };
+    if (!isLong(placed)) return .{ 0, 1 };
+    return .{ placed[0], placed[placed.len - 1] - placed[0] };
 }
+
+/// Whether the stops of a repeating gradient are far enough apart to repeat.
+fn isLong(placed: []const f32) bool {
+    return placed[placed.len - 1] - placed[0] > 1e-4;
+}
+
+/// The farthest place a ramp record's range holds.
+const max_range = 7.99;
 
 /// A stop's place as a ramp record holds it.
 fn clampRange(t: f32) f32 {
-    return std.math.clamp(t, -7.99, 7.99);
+    return std.math.clamp(t, -max_range, max_range);
 }
 
 /// The radii of a radial gradient's ending shape, across and down, as
@@ -1003,6 +1170,26 @@ test place {
     }, 200, &out));
 }
 
+test "a layer tiles its whole box however small its tiles are" {
+    const gpa = testing.allocator;
+    var target: scene.Scene = .{};
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(gpa);
+    const stops = [_]style.Stop{ .{ .color = .rgb(0x008000) }, .{ .color = .rgb(0x008000) } };
+    const image: style.paint.Image = .{ .linear = .{ .stops = &stops } };
+    const boxes: Boxes = .of(.{ .x = 0, .y = 0, .w = 400, .h = 300 }, .{}, .{}, .{});
+    const pictures: Pictures = .{ .target = &target, .atlas = undefined };
+    // Tiles of 4 by 4, more than 64 across and down, and tiles of a fifth
+    // of a pixel, each drawn as one of a whole pixel.
+    for ([_]f32{ 4, 0.2 }, [_]usize{ 100 * 75, 400 * 300 / 4 }) |length, count| {
+        records.clearRetainingCapacity();
+        const layer: Background = .{ .image = image, .size = .{ .size = .{ .width = .{ .length = .pixels(length) }, .height = .{ .length = .pixels(length) } } } };
+        const drawn = (try appendLayer(gpa, &records, pictures, boxes, layer)).?;
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 400, .h = 300 }, drawn);
+        try testing.expectEqual(count, records.items.len);
+    }
+}
+
 test tilesAlong {
     // A layer that repeats starts a whole number of tiles before its
     // position, at or before the box it paints in.
@@ -1010,6 +1197,9 @@ test tilesAlong {
     // `space` puts whole tiles at both ends with the space between them.
     try testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 3 }, tilesAlong(.space, 0, 100, 0, 30, 0, 100));
     try testing.expectEqual(Tiles{ .first = 30, .step = 20, .count = 1 }, tilesAlong(.no_repeat, 0, 100, 30, 20, 0, 100));
+    // Tiles that spread out go on under a border at the same gaps.
+    const under = tilesAlong(.space, 35, 65, 35, 30, 0, 135);
+    try std.testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 4 }, under);
 }
 
 /// The color the ramps of `records`, a gradient drawn across one tile from
@@ -1054,6 +1244,24 @@ test "a tile smaller than the curve over it is cut by the box's curve, not round
     try testing.expectEqual(1, whole.len);
     try testing.expectEqual(null, whole[0].cut);
     try testing.expectEqual(30, whole[0].radii.top_left);
+}
+
+test "past two stops at one place a gradient has the color of the second (css-images-3 §3.4.1)" {
+    const red: geometry.Color = .rgb(0xff0000);
+    const lime: geometry.Color = .rgb(0x00ff00);
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(testing.allocator);
+    for ([_]f32{ -0.5, 0, 0.5, 1, 20 }) |at| {
+        records.clearRetainingCapacity();
+        const stops = [_]style.Stop{ .{ .color = red, .at = .share(at) }, .{ .color = lime, .at = .share(at) } };
+        try gradientRecords(&records, .{ .linear = .{ .angle = 90, .stops = &stops } });
+        const ramp = records.items[records.items.len - 1].rampOf();
+        try testing.expect(ramp.extends_before and ramp.extends_after);
+        // The record's range ends before a place 20 lines out, where the
+        // whole box still has the first color.
+        try testing.expectEqual(red, ramp.from);
+        try testing.expectEqual(if (at < 8) lime else red, ramp.to);
+    }
 }
 
 test "a gradient in oklch mixes its colors in Oklch, round the hue the shorter way, and one in sRGB straight" {

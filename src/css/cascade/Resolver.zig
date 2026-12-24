@@ -215,7 +215,8 @@ pub fn trim(resolver: *Resolver) void {
 /// `bolder` and `lighter` step from. The weight is not a field of `context`,
 /// which `resolve` copies whole: a byte more there cost seventeen
 /// instructions a copy in the benchmark's gradients scene.
-pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
+/// `radii` is the list of `rules` that the number of a corner names.
+pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Rules.Radii, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
     const contextual = rules.contextual[index];
     const sheet = &rules.sheet;
     const declaration = sheet.declarations[contextual.declaration];
@@ -242,7 +243,7 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
     if (needs.contains(.siblings)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.siblings));
     if (resolver.memo.get(key)) |outcome| return outcome;
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
-    const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context, weight);
+    const outcome = try resolver.read(gpa, sheet, radii, source, contextual, tokens, needs.contains(.customs), context, weight);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
 }
@@ -393,7 +394,7 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
 /// value the property does not take invalid at computed-value time.
-fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();
@@ -424,7 +425,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
         } else false;
         return if (is_unmapped_value) invalid else .skip;
     };
-    if (!holdsLists(value)) return .{ .value = value };
+    if (!holdsLists(value)) return .{ .value = try Rules.internRadius(radii, gpa, contextual.property, compiled.classes[0], value) };
     // The tape will point into the class's lists, which stay while the
     // sheet does.
     try resolver.kept.ensureUnusedCapacity(gpa, 1);
@@ -448,14 +449,11 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
-    switch (contextual.property) {
-        .column_em => try writer.print("font-size: {d}px; ", .{context.font.size}),
-        .column_ink => {
-            try writer.writeAll("color: ");
-            try writeColor(writer, context.color);
-            try writer.writeAll("; ");
-        },
-        else => {},
+    if (contextual.property == .column_em) try writer.print("font-size: {d}px; ", .{context.font.size});
+    if (Rules.takesOwnColor(contextual.property)) {
+        try writer.writeAll("color: ");
+        try writeColor(writer, context.color);
+        try writer.writeAll("; ");
     }
     try writer.print("{s}: ", .{sheet.propertyName(declaration)});
     if (!try writeValue(writer, source, contextual.property, tokens, context, place, weight)) return false;
@@ -604,7 +602,7 @@ fn holdsLists(value: Style.Value) bool {
     };
 }
 
-test "a value in cap or ch is kept apart for fonts of one size and line height whose glyphs differ" {
+test "a value in ex, cap or ch is kept apart for fonts of one size and line height whose glyphs differ" {
     const viewport: css_values.Viewport = .init(.{ .width = 800, .height = 600 });
     const serif: Context = .{
         .font = .{ .size = 20, .cap_height = 13, .zero_advance = 10, .line_height = 23 },
@@ -620,7 +618,10 @@ test "a value in cap or ch is kept apart for fonts of one size and line height w
     var tall = serif;
     tall.font.cap_height = 14;
     try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, tall, .regular));
-    // `em` reads neither, and is kept once for both.
+    var short = serif;
+    short.font.x_height = 9;
+    try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, short, .regular));
+    // `em` reads none, and is kept once for all.
     const em: Rules.Needs = .initOne(.font);
     try std.testing.expectEqual(digestOf("", &.{}, em, serif, .regular), digestOf("", &.{}, em, mono, .regular));
 }

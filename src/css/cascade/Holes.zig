@@ -286,6 +286,8 @@ const Prober = struct {
         var compiled = try classes.compile(prober.gpa, &parsed);
         defer compiled.deinit(prober.gpa);
         const value = Resolver.valueOf(compiled, prober.contextual.property) orelse return null;
+        // A radius that is more than one length is no number to fit.
+        if (compiled.classes[0].longhands.corner_radii != null) return null;
         if (value.isKeyword()) return null;
         var scan: Scan = .{ .gpa = prober.arena };
         switch (value) {
@@ -677,10 +679,12 @@ fn Fill(comptime caller: Caller) type {
         fn copy(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
             const T = @TypeOf(value);
             if (T == Color or T == f32 or T == i32) {
-                const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
                 const l = filler.leaf;
                 filler.leaf += 1;
                 const compiled = filler.compiled orelse return value;
+                // Most leaves have no move.
+                if (filler.cursor == compiled.moves.len or compiled.moves[filler.cursor].leaf != l) return value;
+                const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
                 const leaf = compiled.leafAt(l, was, filler.values, &filler.cursor);
                 return if (T == Color) leaf.color else if (T == f32) leaf.number else leaf.integer;
             }

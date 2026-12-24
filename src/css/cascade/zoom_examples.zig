@@ -6,6 +6,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
+const Style = @import("Style.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
 const classes = examples.classes;
@@ -66,6 +67,27 @@ test "zoom reaches the lengths inside a calculation, a track and a list, and lea
     try testing.expectEqual(0.25, window.core.groups.spacingOf(examples.inherited(&window, .named("first")).spacing).autospace_size);
     const decorations = window.core.views.items(.tape)[Core.root].decorations.?.entries.items;
     try testing.expectEqual(style.Distance{ .px = 4, .percent = 0.1 }, decorations[0].declared.thickness.sum);
+}
+
+test "zoom multiplies the lengths of a corner, a border shape, a transform and its origin, and no share of the box" {
+    var window = try open(&.{ .children = &.{ box("twice", &.{box("asks", &.{})}), box("plain", &.{}) } },
+        \\.twice { zoom: 2; border-radius: 4px calc(50% + 3px); border-shape: circle(10px at 2px 50%); transform: translate(50%, 4px) translateX(3px); transform-origin: 10px 25% 3px }
+        \\.asks { border-radius: inherit }
+        \\.plain { border-radius: 8px calc(50% + 6px); border-shape: circle(20px at 4px 50%); transform: translate(50%, 8px) translateX(6px); transform-origin: 20px 25% 6px }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[0];
+    const twice = tape.contourOf(1).?;
+    const plain = tape.contourOf(3).?;
+    try testing.expectEqual(plain.radii, twice.radii);
+    try testing.expectEqual(plain.radii, tape.contourOf(2).?.radii);
+    try testing.expectEqual(plain.shapes, twice.shapes);
+    try testing.expectEqual(8, computed(&window, .named("twice")).radius.top_left);
+    try testing.expect(Style.eqlDeep(plain.border_shape.?.*, twice.border_shape.?.*));
+    const turned = computed(&window, .named("twice")).rare(.transforms);
+    const other = computed(&window, .named("plain")).rare(.transforms);
+    try testing.expectEqual(other.transform_origin, turned.transform_origin);
+    try testing.expect(Style.eqlDeep(other.sized_transform.?.*, turned.sized_transform.?.*));
 }
 
 test "zoom multiplies the lengths of columns, and gives none to an element that has none" {

@@ -46,10 +46,11 @@ pub const Kept = struct {
     fn eqlLists(a: Style.Value, b: Style.Value) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         switch (a) {
-            inline .clip_path, .offset_path, .image_group => |shape, tag| {
+            inline .clip_path, .offset_path, .image_group, .border_shape => |shape, tag| {
                 const other = @field(b, @tagName(tag)) orelse return shape == null;
                 return Style.eqlDeep((shape orelse return false).*, other.*);
             },
+            .sized_transform => |sized| return Style.eqlDeep(sized.*, b.sized_transform.*),
             else => return Style.eqlDeep(a, b),
         }
     }
@@ -91,7 +92,7 @@ pub noinline fn apply(rules: *const Rules, parent: *Styles.Parent, computed: *St
     }
     // What the element took from its parent lies in the arena of the
     // restyle, so it is kept even where the two zooms cancel out.
-    if (around != 1 or own != 1) try scaleStyle(parent.arena, computed, around * own);
+    if (around != 1 or own != 1) try scaleStyle(parent, computed, around * own);
     if (parent.styles) |styles| if (around != 1 or own != 1) try keepLists(&styles.resolver.zoomed, parent, computed);
 }
 
@@ -102,7 +103,7 @@ fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Er
         const value = computed.get(property);
         const holds_list = value.calculation() != null or switch (value) {
             inline else => |held| if (comptime holdsLength(@TypeOf(held)) and hasPointer(@TypeOf(held))) switch (@typeInfo(@TypeOf(held))) {
-                .pointer => held.len != 0,
+                .pointer => |pointer| pointer.size == .one or held.len != 0,
                 .optional => held != null,
                 else => true,
             } else false,
@@ -176,10 +177,12 @@ fn ownOf(styles: *Styles, core: *const Core, element: tree.Element) f32 {
     };
 }
 
-/// Multiplies each length of `computed` by `factor`: a percentage, a number
-/// and what the element inherits stay. Lists that hold a length are written
-/// anew into `arena`.
-pub noinline fn scaleStyle(arena: Allocator, computed: *Style, factor: f32) Allocator.Error!void {
+/// Multiplies each length of `computed`, a style of the element that
+/// `parent` describes, by `factor`: a percentage, a number and what the
+/// element inherits stay. Lists that hold a length are written anew into the
+/// arena of `parent`.
+pub noinline fn scaleStyle(parent: *Styles.Parent, computed: *Style, factor: f32) Allocator.Error!void {
+    const arena = parent.arena;
     for (std.enums.values(Style.Property)) |property| {
         // The field holds the sides, which `property` is one of.
         if (property.whole() != null) continue;
@@ -190,6 +193,7 @@ pub noinline fn scaleStyle(arena: Allocator, computed: *Style, factor: f32) Allo
             // A line height below 0 is a number.
             .length => |length| if (isLength(property) and !(property == .line_height and length < 0)) .{ .length = length * factor } else continue,
             .distance => |distance| if (isLength(property)) .{ .distance = (distance orelse continue) * factor } else continue,
+            .corners => |corners| .{ .corners = try scaleRadius(parent, corners, factor) },
             inline else => |held, tag| if (comptime holdsLength(@TypeOf(held)))
                 @unionInit(Style.Value, @tagName(tag), try scale(@TypeOf(held), arena, held, factor))
             else
@@ -197,6 +201,22 @@ pub noinline fn scaleStyle(arena: Allocator, computed: *Style, factor: f32) Allo
         };
         try computed.set(arena, property, scaled);
     }
+}
+
+/// `radius` with the lengths of each corner times `factor`, those of a
+/// corner that `Rules.internRadius` numbered among them.
+fn scaleRadius(parent: *Styles.Parent, radius: geometry.Corners, factor: f32) Allocator.Error!geometry.Corners {
+    var scaled = radius;
+    inline for (@typeInfo(geometry.Corners).@"struct".field_names) |name| {
+        const corner = &@field(scaled, name);
+        if (corner.* >= 0) {
+            corner.* *= factor;
+        } else if (parent.styles) |styles| {
+            const held = try scale(style.paint.Contour.Radius, parent.arena, styles.rules.radiusOf(corner.*), factor);
+            corner.* = try Rules.numberOf(&styles.rules.corner_radii, parent.core.gpa, held);
+        }
+    }
+    return scaled;
 }
 
 /// Multiplies each length of `keyframe` by `factor`, as `scaleStyle` does
@@ -213,6 +233,7 @@ pub fn scaleKeyframe(arena: Allocator, keyframe: *style.Keyframe, factor: f32) A
 fn isLength(property: Style.Property) bool {
     return switch (property) {
         .opacity, .flex_grow, .flex_shrink, .aspect_ratio, .zoom, .text_autospace_size => false,
+        .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => false,
         else => true,
     };
 }
@@ -306,7 +327,10 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.y.px *= factor;
             scaled.z *= factor;
         },
-        style.Origin => scaled.z *= factor,
+        style.Pivot => {
+            scaled.at = try scale(style.paint.Position, arena, value.at, factor);
+            scaled.z *= factor;
+        },
         style.text_decoration.Thickness, style.text_decoration.Offset => switch (scaled) {
             .length => |*length| length.* *= factor,
             .sum => |*sum| sum.px *= factor,

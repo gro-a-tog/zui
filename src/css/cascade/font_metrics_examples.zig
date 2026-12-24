@@ -73,6 +73,23 @@ test "an element's ex and ic measure its own font, and only ic has the window me
     try testing.expectEqual(20, examples.rect(&window, .named("mono")).w);
 }
 
+test "an element's ex measures its own font, and rex the root's" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = classes(&.{"mono"}) } },
+        .{ .box = .{ .classes = classes(&.{"root"}) } },
+    } };
+    var window = try open(&root,
+        \\.mono { font-family: monospace; border-left: 2ex solid }
+        \\.root { font-family: monospace; width: 2rex }
+    );
+    defer window.deinit();
+    const styles = window.core.styles.?;
+    try testing.expect(styles.rules.has_font_metrics);
+    try testing.expectEqual(1, styles.fonts.list.items.len);
+    try testing.expectEqual(text.Font{ .family = .mono }, styles.fonts.list.items[0].font);
+    try testing.expectEqual(0.5, styles.fonts.list.items[0].proportions.?.x_height);
+}
+
 test "a sheet that measures no font with cap or lh resolves no font early" {
     const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"em"}) } }} };
     var window = try open(&root, ".em { width: 2em; font-family: monospace }");

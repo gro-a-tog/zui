@@ -219,6 +219,9 @@ pub const Table = struct {
     /// with the spacing around and between its columns.
     min: f32 = 0,
     max: f32 = 0,
+    /// Written by the caller of `measure`: the least width the captions
+    /// take, with their margins.
+    caption_min: f32 = 0,
     /// Written by `sizeRows`: the height of the grid, with its spacing.
     height: f32 = 0,
     /// The columns the grid has, once `finish` ran.
@@ -270,6 +273,7 @@ pub const Table = struct {
         table.used = .{};
         table.min = 0;
         table.max = 0;
+        table.caption_min = 0;
         table.height = 0;
         table.column_count = 0;
         table.collapsed_rows = 0;
@@ -491,6 +495,16 @@ pub const Table = struct {
         table.used = used;
     }
 
+    /// The widest border on column line `x` in any row.
+    fn outermost(table: *const Table, x: u32) Edge {
+        var widest: Edge = .{};
+        for (0..table.rows.items.len) |r| {
+            const edge = table.edgeDown(r, x);
+            if (edge.isShown() and edge.side.width > widest.side.width) widest = edge;
+        }
+        return widest;
+    }
+
     /// The border chosen for row line `y` over column `c`: the cells above
     /// and below, their rows, their row groups where the line bounds one,
     /// the column, its group and the table at the table's top and bottom.
@@ -578,6 +592,17 @@ pub const Table = struct {
     pub fn measure(table: *Table) void {
         if (table.options.layout == .fixed) table.measureFixed() else table.measureAuto();
         if (table.collapsed_columns != 0) table.measureCollapsed();
+    }
+
+    /// The least width of the table's border box, whose edges take `around`.
+    pub fn leastWidth(table: *const Table, around: f32) f32 {
+        return @max(table.min + around, table.caption_min);
+    }
+
+    /// The width that the table's border box takes where there is room for
+    /// every cell on one line, with `around` as in `leastWidth`.
+    pub fn mostWidth(table: *const Table, around: f32) f32 {
+        return @max(table.max + around, table.caption_min);
     }
 
     /// `measure` for automatic layout.
@@ -1694,9 +1719,10 @@ pub const Scratch = struct {
     /// The substitutes of a collapsing table and its cells, and its collapsed
     /// borders. A cell paints its background over its border box, under the
     /// halves of its borders, as WebKit's `RenderTableCell::paintBoxDecorations`
-    /// does. Each edge's border covers the joints at its ends as far as the
-    /// borders across them reach, and at a joint the one that ranks first
-    /// paints last.
+    /// does, but a cell with no border at a side of the table leaves out what
+    /// the borders of other rows take there. Each edge's border covers the
+    /// joints at its ends as far as the borders across them reach, and at a
+    /// joint the one that ranks first paints last.
     fn collapsedSubstitutes(scratch: *Scratch, table: *const Table, rects: []const geometry.Rect) Allocator.Error!void {
         const gpa = scratch.gpa;
         const scale = table.options.scale;
@@ -1718,9 +1744,18 @@ pub const Scratch = struct {
             last = if (last == none) cell.node else @max(last, cell.node);
         }
         const first: u32 = @intCast(scratch.segments.items.len);
+        const leading = table.outermost(0);
+        const trailing = table.outermost(count);
         for (table.cells.items) |cell| {
             if (cell.node == none) continue;
-            try scratch.substitutes.append(gpa, .{ .node = cell.node, .kind = .background, .rect = rects[cell.node] });
+            var rect = rects[cell.node];
+            if (cell.column == 0 and !table.edgeDown(cell.row, 0).isShown()) {
+                const taken = @min(halfAfter(leading, scale), rect.w);
+                rect.x += taken;
+                rect.w -= taken;
+            }
+            if (cell.column + cell.columns == count and !table.edgeDown(cell.row, count).isShown()) rect.w = @max(rect.w - halfBefore(trailing, scale), 0);
+            try scratch.substitutes.append(gpa, .{ .node = cell.node, .kind = .background, .rect = rect });
         }
         for (0..rows + 1) |y| {
             for (0..count) |c| {
@@ -1881,6 +1916,24 @@ pub const Source = struct {
         };
     }
 
+    /// `widthOf` of cell or column `n`, where a width that adds a length to a
+    /// percent is `auto`, as css-tables-3 §computing-column-measures has it.
+    fn columnWidthOf(source: Source, n: usize) Width {
+        if (source.layouts[n].width == .percent) if (source.lengthsOf(n)) |lengths| {
+            if (lengths.width != 0) return .auto;
+        };
+        return source.widthOf(n);
+    }
+
+    /// What the lengths of element `n` hold past the fields of its record,
+    /// or null for nothing.
+    fn lengthsOf(source: Source, n: usize) ?*const style.Lengths {
+        const record = source.rareLayoutOf(n) orelse return null;
+        if (record.lengths == Tape.RareLayout.none) return null;
+        const scratch = (source.tape orelse return null).layout_scratch orelse return null;
+        return &scratch.lengths.items[record.lengths];
+    }
+
     fn heightOf(source: Source, n: usize) ?f32 {
         return switch (source.layouts[n].height) {
             .fixed => |length| length + extraOf(source, n, .vertical),
@@ -2006,9 +2059,10 @@ fn markBlocks(places: []Place, source: *const Source) void {
 /// at least one, so that CSS makes a table around them. Only a block
 /// container does, a part that `markBlocks` made a block among them: the
 /// children of a flex or a grid container are its items, whose `display`
-/// CSS makes a block's (css-display-3 §2.7).
+/// CSS makes a block's (css-display-3 §2.7). So does a row or a group out
+/// of place, which is what a cell that CSS makes holds.
 fn isHost(source: *const Source, places: []const Place, n: usize) bool {
-    if (!source.displayOf(n).isBlockContainer() and places[n].role != .block) return false;
+    if (!source.displayOf(n).isBlockContainer() and places[n].role != .block and places[n].role != .content) return false;
     var children: Children = .init(source, n);
     var has_part = false;
     while (children.next()) |c| {
@@ -2123,7 +2177,21 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
 }
 
 fn columnOf(source: Source, n: usize) Column {
-    return .{ .node = @intCast(n), .width = source.widthOf(n), .border = source.borderOf(n), .is_collapsed = source.isCollapsed(n) };
+    var width = source.columnWidthOf(n);
+    // The limits that are lengths bound a column's width, and a minimum
+    // alone is one (css-tables-3 §computing-column-measures).
+    if (source.rareLayoutOf(n)) |own| {
+        const least: f32 = if (own.min_width == .fixed) own.min_width.fixed else 0;
+        const most: f32 = if (own.max_width == .fixed) own.max_width.fixed else std.math.inf(f32);
+        switch (width) {
+            .fixed => |length| width = .{ .fixed = @max(@min(length, most), least) },
+            .auto => if (least > 0) {
+                width = .{ .fixed = least };
+            },
+            .percent => {},
+        }
+    }
+    return .{ .node = @intCast(n), .width = width, .border = source.borderOf(n), .is_collapsed = source.isCollapsed(n) };
 }
 
 fn spanOf(source: Source, n: usize) u32 {
@@ -2204,7 +2272,7 @@ fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
         .node = c,
         .rows = @max(own.row_span, 1),
         .columns = @max(own.column_span, 1),
-        .width = source.widthOf(c),
+        .width = source.columnWidthOf(c),
         .height = source.heightOf(c),
         .vertical_align = if (own.align_content == .stretch) own.vertical_align else contentAlign(own.align_content),
         .border = source.borderOf(c),
@@ -2601,6 +2669,151 @@ test "CSS makes the rows, groups, cells and table that stray parts lack (CSS 2.2
     try expectRect(driver, .named("r2"), .{ .x = 5, .y = 40, .w = 70, .h = 10 });
 }
 
+const TextCells = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TextCells, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        inline for (.{ "one", "two" }) |name| {
+            const cell = ui.openParagraph(.{ .id = .named(name), .display = .table_cell, .width = .{ .fixed = 40 } }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write(name, .{});
+        }
+    }
+};
+
+const WordyCells = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *WordyCells, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        for (0..2) |i| {
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            const cell = ui.openParagraph(.{ .id = .index(i), .display = .table_cell }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write("Filler Text", .{});
+        }
+        const line = ui.openParagraph(.{ .id = .named("line") }, .{});
+        defer ui.closeParagraph(line);
+        ui.write("Filler Text", .{});
+    }
+};
+
+test "a table is as wide as the one line of a cell that is a paragraph (CSS 2.2 §17.5.2.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(WordyCells, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const cell = (try driver.find(.{ .id = .index(1) })).rect;
+    const line = (try driver.find(.{ .id = .named("line") })).rect;
+    try testing.expectEqual(line.h, cell.h);
+}
+
+test "a cell that is a paragraph takes a column of its own (css-tables-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextCells, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const one = (try driver.find(.{ .id = .named("one") })).rect;
+    const two = (try driver.find(.{ .id = .named("two") })).rect;
+    try testing.expectEqual(one.x + one.w, two.x);
+    try testing.expectEqual(one.y, two.y);
+}
+
+/// A collapsing table whose second row has a border of `width` over its one
+/// cell, a paragraph.
+const TextUnderLine = struct {
+    pub const Props = struct { width: f32 };
+
+    pub fn render(_: *TextUnderLine, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .border_collapse = .collapse });
+        defer ui.close(table);
+        for ([_]f32{ 0, props.width }) |width| {
+            const row = ui.open(.{ .display = .table_row, .border = .{ .widths = .{ .top = width }, .color = .rgb(0xff0000) } });
+            defer ui.close(row);
+            const cell = ui.openParagraph(.{ .id = .index(@intFromBool(width != 0)), .display = .table_cell, .padding = .all(3) }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write("one", .{});
+        }
+    }
+};
+
+test "the text of a cell stands under the half of a collapsed border that lies in the cell (CSS 2.2 §17.6.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextUnderLine, .{ .width = 8 }, .{ .size = .{ .w = 300, .h = 200 } });
+    const cell = try driver.find(.{ .id = .index(1) });
+    const nodes = driver.window.core.views.items(.tape)[0].nodes;
+    const n = std.mem.findScalar(Tape.Key, nodes.items(.key), cell.key).?;
+    // Each layout starts from the padding that the body declared.
+    for (0..3) |_| {
+        try testing.expectEqual(3 + 4, nodes.items(.layout)[n].padding.top);
+        driver.window.invalidate();
+        try driver.window.frame();
+    }
+}
+
+/// A table 200 pixels wide with a caption of words over and one under a
+/// cell of a fixed size.
+const TextCaptions = struct {
+    pub const Props = struct { cell_width: f32 = 200 };
+
+    pub fn render(_: *TextCaptions, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
+        defer ui.close(root);
+        const table = ui.open(.{ .id = .named("table"), .display = .table });
+        defer ui.close(table);
+        inline for (.{ .{ "over", style.CaptionSide.top }, .{ "under", style.CaptionSide.bottom } }) |caption| {
+            const name, const side = caption;
+            const words = ui.openParagraph(.{ .id = .named(name), .display = .table_caption, .caption_side = side, .padding = .all(3) }, .{});
+            defer ui.closeParagraph(words);
+            ui.write(name, .{});
+        }
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .id = .named("cell"), .display = .table_cell, .width = .{ .fixed = props.cell_width }, .height = .{ .fixed = 50 } }));
+    }
+};
+
+test "a caption that is a paragraph goes over the table box or under it, as wide as it (CSS 2.2 §17.4)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextCaptions, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const over = (try driver.find(.{ .id = .named("over") })).rect;
+    const cell = (try driver.find(.{ .id = .named("cell") })).rect;
+    const under = (try driver.find(.{ .id = .named("under") })).rect;
+    try testing.expectEqual(0, over.y);
+    try testing.expect(over.h > 6);
+    try testing.expectEqual(200, over.w);
+    try testing.expectEqual(over.h, cell.y);
+    try testing.expectEqual(cell.y + cell.h, under.y);
+    try testing.expectEqual(200, under.w);
+}
+
+test "a table is no narrower than the longest word of its captions (css-tables-3 §computing-the-table-width)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const wide = try harness.openWindow(TextCaptions, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const line = (try wide.find(.{ .id = .named("under") })).rect.h;
+    const driver = try harness.openWindow(TextCaptions, .{ .cell_width = 10 }, .{ .size = .{ .w = 300, .h = 200 } });
+    const over = (try driver.find(.{ .id = .named("over") })).rect;
+    const under = (try driver.find(.{ .id = .named("under") })).rect;
+    const cell = (try driver.find(.{ .id = .named("cell") })).rect;
+    try testing.expect(under.w > 20 and under.w < 200);
+    try testing.expectEqual(under.w, over.w);
+    try testing.expectEqual(under.w, cell.w);
+    try testing.expectEqual(line, under.h);
+}
+
 const Spans = struct {
     pub const Props = struct {
         layout: style.TableLayout = .auto,
@@ -2797,6 +3010,94 @@ test "a collapsing table paints each edge's border once, the wider over the narr
         try testing.expectEqual(want.color, record.color);
         try testing.expectEqual([4]u16{ 0, 0, 0, 0 }, record.b);
     }
+}
+
+const Uneven = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Uneven, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .border_collapse = .collapse });
+        defer ui.close(table);
+        for ([_]f32{ 0, 10 }) |width| {
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            const cell = ui.open(.{ .display = .table_cell, .background = .rgb(0xffff00), .border = .{ .widths = .{ .left = width, .right = width } } });
+            defer ui.close(cell);
+            fixedBox(ui, .none, 20, 10);
+        }
+    }
+};
+
+test "a cell with no border at the side of a collapsing table leaves out what the borders of other rows take there" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Uneven, .{}, .{ .size = .{ .w = 100, .h = 50 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(geometry.Rect{ .x = 5, .w = 20, .h = 10 }, records[0].rect);
+    try testing.expectEqual(geometry.Rect{ .y = 10, .w = 30, .h = 10 }, records[1].rect);
+}
+
+const Bounded = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Bounded, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        ui.close(ui.open(.{ .display = .table_column, .width = .{ .fixed = 80 }, .max_width = .{ .fixed = 50 } }));
+        ui.close(ui.open(.{ .display = .table_column, .width = .{ .fixed = 10 }, .min_width = .{ .fixed = 40 } }));
+        ui.close(ui.open(.{ .display = .table_column, .min_width = .{ .fixed = 30 } }));
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        for (0..3) |i| {
+            const cell = ui.open(.{ .id = .index(i), .display = .table_cell });
+            defer ui.close(cell);
+            fixedBox(ui, .none, 5, 10);
+        }
+    }
+};
+
+test "a column's width keeps within the lengths of its limits (css-tables-3 §computing-column-measures)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Bounded, .{}, .{ .size = .{ .w = 300, .h = 50 } });
+    for ([_]f32{ 50, 40, 30 }, 0..) |width, i| try testing.expectEqual(width, (try driver.find(.{ .id = .index(i) })).rect.w);
+}
+
+const NestedGroup = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *NestedGroup, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const outer = ui.open(.{ .display = .table_row_group });
+        defer ui.close(outer);
+        const inner = ui.open(.{ .display = .table_row_group });
+        defer ui.close(inner);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        for (0..2) |i| {
+            const cell = ui.open(.{ .id = .index(i), .display = .table_cell });
+            defer ui.close(cell);
+            fixedBox(ui, .none, 20, 10);
+        }
+    }
+};
+
+test "a row group inside another makes a table of its own in the cell that CSS makes (css-tables-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(NestedGroup, .{}, .{ .size = .{ .w = 300, .h = 50 } });
+    const first = (try driver.find(.{ .id = .index(0) })).rect;
+    const second = (try driver.find(.{ .id = .index(1) })).rect;
+    try testing.expectEqual(first.y, second.y);
+    try testing.expectEqual(20, second.x - first.x);
 }
 
 const Narrow = struct {

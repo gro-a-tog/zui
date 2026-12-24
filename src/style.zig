@@ -596,6 +596,10 @@ pub const Lengths = struct {
     /// its parent's width is final, and while it measures content, as
     /// WebKit does, it adds nothing.
     padding: geometry.Edges = .{},
+    /// What the shares of `transform_origin` and `perspective_origin` add
+    /// across the box and down it.
+    transform_origin: geometry.Point = .{},
+    perspective_origin: geometry.Point = .{},
     /// Whether `aspect_ratio` came with `auto`, as `aspect-ratio: auto 2/1`
     /// declares it: the ratio is then of the content box, whatever
     /// `box_sizing` says, and a picture's own ratio wins over it
@@ -636,6 +640,11 @@ pub const Lengths = struct {
         return if (ratio == 0 and lengths.calculations.areOverContent()) Tape.RareLayout.calculated_ratio else ratio;
     }
 
+    /// Whether an origin of a transform or of a perspective adds a length.
+    pub fn hasOrigin(lengths: *const Lengths) bool {
+        return !std.meta.eql(lengths.transform_origin, geometry.Point{}) or !std.meta.eql(lengths.perspective_origin, geometry.Point{});
+    }
+
     /// Whether `partial`, a class whose fields hold no sum, leaves each
     /// sum of `lengths` in place: it sets no field whose sum `lengths`
     /// holds. A merge at run time keeps no new group, so a class that
@@ -652,6 +661,8 @@ pub const Lengths = struct {
         if (lengths.min_height != 0 and partial.min_height != null) return false;
         if (lengths.max_height != 0 and partial.max_height != null) return false;
         if (lengths.basis != 0 and partial.flex != null) return false;
+        if (!std.meta.eql(lengths.transform_origin, geometry.Point{}) and partial.transform_origin != null) return false;
+        if (!std.meta.eql(lengths.perspective_origin, geometry.Point{}) and partial.perspective_origin != null) return false;
         if (lengths.is_ratio_auto and partial.aspect_ratio != null) return false;
         return true;
     }
@@ -1014,6 +1025,36 @@ pub const Origin = struct {
     z: f32 = 0,
 };
 
+/// An `Origin` with the lengths that `Lengths` keeps for it: where a
+/// transform turns, or where the viewer of a perspective stands.
+pub const Pivot = struct {
+    at: paint.Position = .center,
+    z: f32 = 0,
+
+    /// The pivot whose shares are `origin` and whose lengths are `lengths`.
+    pub fn init(origin: Origin, lengths: geometry.Point) Pivot {
+        return .{
+            .at = .{ .x = .{ .px = lengths.x, .percent = origin.x }, .y = .{ .px = lengths.y, .percent = origin.y } },
+            .z = origin.z,
+        };
+    }
+
+    /// The shares of the box, which `Box` holds.
+    pub fn shares(pivot: Pivot) Origin {
+        return .{ .x = pivot.at.x.percent, .y = pivot.at.y.percent, .z = pivot.z };
+    }
+
+    /// The lengths past the shares, which `Lengths` holds.
+    pub fn offset(pivot: Pivot) geometry.Point {
+        return .{ .x = pivot.at.x.px, .y = pivot.at.y.px };
+    }
+
+    /// The point in the coordinates that `box` is in.
+    pub fn in(pivot: Pivot, box: geometry.Rect) space.Vec3 {
+        return .{ .x = box.x + pivot.at.x.resolve(box.w), .y = box.y + pivot.at.y.resolve(box.h), .z = pivot.z };
+    }
+};
+
 /// Whether an element shows when its back faces the viewer, as CSS's
 /// `backface-visibility` says.
 pub const BackfaceVisibility = enum(u1) {
@@ -1059,10 +1100,11 @@ pub const Animatable = enum(u6) {
     max_width,
     min_height,
     max_height,
-    /// `Box.filter`, function by function, and `Box.clip_path`, an
-    /// `inset()` or a `circle()` of a length, which move a repaint of the
-    /// element's view.
+    /// `Box.filter` and `Box.backdrop_filter`, function by function, and
+    /// `Box.clip_path`, an `inset()` or a `circle()` of a length, which move
+    /// a repaint of the element's view.
     filter,
+    backdrop_filter,
     clip_path,
     /// `Individual.distance`, how far along its motion path the element
     /// stands, which moves its plane.
@@ -1288,20 +1330,28 @@ pub const Rotate = struct {
 
     /// The matrix of the turn.
     pub fn matrix(rotate: Rotate) space.Mat4 {
-        const length = rotate.axis.mag();
-        if (length == 0) return .identity;
-        const x = rotate.axis.x / length;
-        const y = rotate.axis.y / length;
-        const z = rotate.axis.z / length;
-        const half = rotate.angle * std.math.pi / 360.0;
-        const sc = @sin(half) * @cos(half);
-        const sq = @sin(half) * @sin(half);
-        return .{
-            .r0 = .{ .x = 1 - 2 * (y * y + z * z) * sq, .y = 2 * (x * y * sq - z * sc), .z = 2 * (x * z * sq + y * sc), .w = 0 },
-            .r1 = .{ .x = 2 * (x * y * sq + z * sc), .y = 1 - 2 * (x * x + z * z) * sq, .z = 2 * (y * z * sq - x * sc), .w = 0 },
-            .r2 = .{ .x = 2 * (x * z * sq - y * sc), .y = 2 * (y * z * sq + x * sc), .z = 1 - 2 * (x * x + y * y) * sq, .w = 0 },
-            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
-        };
+        return .rotation(rotate.axis, std.math.degreesToRadians(rotate.angle));
+    }
+};
+
+/// A transform whose `translate()` takes a share of the element's reference
+/// box, which only layout knows (css-transforms-1 §transform-property).
+pub const SizedTransform = struct {
+    /// The functions before the first share.
+    first: space.Mat4,
+    steps: []const Step,
+
+    /// A translation by `x` widths and `y` heights of the box, and the
+    /// functions after it.
+    pub const Step = struct { x: f32, y: f32, next: space.Mat4 };
+
+    /// The matrix for a reference box of `size`.
+    pub fn matrix(sized: SizedTransform, size: geometry.Size) space.Mat4 {
+        var result = sized.first;
+        for (sized.steps) |step| {
+            result = result.times(.translation(.{ .x = step.x * size.w, .y = step.y * size.h, .z = 0 })).times(step.next);
+        }
+        return result;
     }
 };
 
@@ -1508,6 +1558,7 @@ pub const Keyframe = struct {
     min_height: ?Length = null,
     max_height: ?Length = null,
     filter: ?[]const Filter = null,
+    backdrop_filter: ?[]const Filter = null,
     clip_path: ?ClipPath = null,
     offset_distance: ?paint.Distance = null,
     offset_rotate: ?Offset.Rotation = null,
@@ -1535,7 +1586,8 @@ pub const Keyframes = struct {
     pub fn properties(keyframes: *const Keyframes) Animatable.Set {
         var set: Animatable.Set = .empty;
         for (keyframes.frames) |*frame| {
-            for (std.enums.values(Animatable)) |property| {
+            // Each frame of a running animation asks this.
+            inline for (comptime std.enums.values(Animatable)) |property| {
                 if (frame.sets(property)) set.insert(property);
             }
         }
@@ -2143,7 +2195,8 @@ pub const Box = struct {
 
     /// Whether what the element and everything inside it paint draws into a
     /// texture of its own first, which an effect then composites: a clip
-    /// path, a filter, a backdrop filter, a mask, or a blend mode.
+    /// path, a filter, a backdrop filter, a mask, or a blend mode, which
+    /// `isolate` counts as, since a blend inside may need a texture.
     pub inline fn isGroup(box: Box) bool {
         return box.clip_path != null or box.filter.len != 0 or box.backdrop_filter.len != 0 or (box.images != null and box.images.?.hasMask()) or box.blend != .normal;
     }
@@ -2156,7 +2209,8 @@ pub const Box = struct {
     pub inline fn hasTransform(box: Box) bool {
         return (box.transform != null or box.transform_style != .flat or box.perspective != null or
             box.backface_visibility != .visible or box.transition != null or box.animation != null or
-            !std.meta.eql(box.transform_origin, Origin{}) or !std.meta.eql(box.perspective_origin, Origin{})) and box.display != .contents;
+            !std.meta.eql(box.transform_origin, Origin{}) or !std.meta.eql(box.perspective_origin, Origin{}) or
+            (box.lengths != null and box.lengths.?.hasOrigin())) and box.display != .contents;
     }
 
     /// Whether the element clips its children, which is whether the tape

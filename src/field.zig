@@ -616,7 +616,9 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
     }));
     const text_node: u32 = @intCast(ui.nodes.len);
     // A field shows its text on one row, which scrolls sideways, and an
-    // area on as many rows as its width cuts it into.
+    // area on as many rows as its width cuts it into. Either is as wide as
+    // the clip, so that a parent that fits its content does not grow with
+    // what is typed.
     const font: ?text.Font = if (is_plain) look.font else null;
     const size: ?f32 = if (is_plain) look.size else null;
     const color: ?Color = if (is_placeholder) look.placeholder else if (is_plain) look.color else null;
@@ -632,6 +634,7 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
         .size = size,
         .color = color,
         .wrap = .none,
+        .width = .fill,
     };
     if (options.is_secret and !is_placeholder) {
         ui.print("{f}", .{secret.Mask.of(bytes, composing)}, text_look);
@@ -1652,6 +1655,9 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     const origin = (area.x + aligned) - scroll;
     const line = &rects[state.text];
     line.x = origin;
+    // Layout gave the text the width of the clip. What reads the window finds
+    // it as wide as its line.
+    line.w = (try text_element.measure(system, gpa, tape, payload, scale, core.frame, null)).w;
     // WebKit's text input centres a line as tall as the font's ascent and
     // descent in its content box, a half pixel down, and its caret and its
     // selection cover that line. A line of the text system keeps the half
@@ -2121,6 +2127,20 @@ fn firstGlyphX(driver: *const Harness.Driver) !f32 {
     }
     return least;
 }
+
+/// A field and an area that fill a box, which fits what it holds.
+const Fitted = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Fitted, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .id = .named("around") });
+        defer ui.close(around);
+        _ = ui.textField(.named("name"), &props.log.model, .{ .text = &props.log.text, .gpa = props.log.gpa });
+        _ = ui.textArea(.named("message"), &props.log.model, .{ .text = &props.log.text, .gpa = props.log.gpa });
+    }
+};
 
 fn openForm(harness: *Harness, log: *Log) !*Harness.Driver {
     return harness.openWindow(Form, .{ .log = log }, .{ .size = .{ .w = 400, .h = 300 } });
@@ -2600,6 +2620,18 @@ test "a drag selects from where the button went down to the pointer, either way"
     try window.dragAt(name_field, alongText(0), .{ .x = 900, .y = 400 }, 2);
     try testing.expectEqualStrings("one two three", log.model.selected(log.text.items));
     try testing.expectEqual(1, log.changes);
+}
+
+test "a box that fits a field and an area is no wider for what they hold" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    try log.text.appendSlice(testing.allocator, "as long as this");
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Fitted, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
+
+    // The padding and the border of each, 9 on both sides.
+    try testing.expectEqual(18, (try window.find(.{ .id = .named("around") })).rect.w);
 }
 
 test "copy, cut and paste go through the clipboard, on the keys of the desktop's fields" {

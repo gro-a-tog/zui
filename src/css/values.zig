@@ -334,8 +334,8 @@ pub const Font = struct {
 /// size, read from the text stack once, as `text.Metrics` gives a face's
 /// metrics at one size: its x-height, which is `ex`, the height of its
 /// capitals, which is `cap`, the advance of its "0", which is `ch`, and its
-/// ascent, descent and gap, which make the line height of `line-height:
-/// normal`, which is `lh` there.
+/// ascent, descent and gap, which make the line height of
+/// `line-height: normal`, which is `lh` there.
 pub const Proportions = struct {
     x_height: f64,
     cap_height: f64,
