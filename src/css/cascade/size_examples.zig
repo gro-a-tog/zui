@@ -216,7 +216,6 @@ test "a calc-size() over a size of content sizes the element by its calculation 
         } },
         .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{
             .{ .box = .{ .id = .named("least"), .classes = classes(&.{"least"}) }, .children = &.{inside} },
-            .{ .box = .{ .id = .named("rigid"), .classes = classes(&.{ "least", "rigid" }) }, .children = &.{inside} },
         } },
         .{ .box = .{ .id = .named("ratio"), .classes = classes(&.{"ratio"}) } },
         .{ .box = .{ .id = .named("column"), .classes = classes(&.{"column"}) }, .children = &.{ leaf("first", &.{"inside"}), leaf("second", &.{"inside"}) } },
@@ -232,7 +231,6 @@ test "a calc-size() over a size of content sizes the element by its calculation 
         \\.added { width: calc-size(auto, size + 30px) }
         \\.page .row { display: flex; flex-direction: row; width: 0 }
         \\.least { min-width: calc-size(auto, size + 20px) }
-        \\.rigid { flex-shrink: 0 }
         \\.ratio { aspect-ratio: 1 / 2; height: 100px; width: calc-size(auto, size + 50px) }
         \\.page .column { display: flex; flex-flow: column wrap; height: calc-size(auto, min(size, 30px)) }
     ;
@@ -243,11 +241,24 @@ test "a calc-size() over a size of content sizes the element by its calculation 
     try expectSize(&window, "most", 90, 20);
     try expectSize(&window, "outer", 80, 20);
     try expectSize(&window, "least", 70, 20);
-    try expectSize(&window, "rigid", 70, 20);
     try expectSize(&window, "ratio", 100, 100);
     // The height is no end of the column's one line.
     try expectSize(&window, "column", 400, 30);
     try testing.expectEqual(examples.rect(&window, .named("first")).x, examples.rect(&window, .named("second")).x);
+}
+
+test "a calc-size() gives a flex item that does not shrink a minimum past its content (css-sizing-4 §7, css-flexbox-1 §4.5)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{
+        .{ .box = .{ .id = .named("rigid"), .classes = classes(&.{"rigid"}) }, .children = &.{leaf("inside", &.{"inside"})} },
+    } };
+    const sheet =
+        \\.row { display: flex; flex-direction: row; width: 10px; height: 20px }
+        \\.rigid { flex-shrink: 0; min-width: calc-size(auto, size + 20px) }
+        \\.inside { width: 50px; height: 20px }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "rigid", 70, 20);
 }
 
 test "zoom multiplies the lengths of a calculation and no percentage, and a window of another size works it out again" {
