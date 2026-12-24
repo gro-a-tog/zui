@@ -3396,8 +3396,8 @@ fn sizingShown(sizing: style.Sizing) Shown {
     };
 }
 
-/// A size, or the sides of a margin or an inset, that only layout works out. It moves to no other, and
-/// `write` leaves what the element declares.
+/// A size, or the sides of a margin or an inset, that only layout works
+/// out. It moves to no other, and `write` leaves what the element declares.
 const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
 
 /// The width or the height `sizing` of element `node` of `tape`, marked
