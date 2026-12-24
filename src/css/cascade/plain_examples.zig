@@ -98,7 +98,8 @@ test "a lang attribute takes its view to the extended copy under a sheet that us
     try testing.expect(styles.stats.extended != 0);
 }
 
-/// A box with a paragraph inside, which each feature's sheet styles.
+/// A box with a paragraph and two like boxes inside, which each feature's
+/// sheet styles.
 const Note = struct {
     pub const Props = struct {};
 
@@ -108,6 +109,8 @@ const Note = struct {
         const paragraph = ui.openParagraph(.{ .classes = &.{.named("p")} }, .{});
         defer ui.closeParagraph(paragraph);
         ui.write("some words", .{});
+        ui.close(ui.open(.{ .classes = &.{.named("b")} }));
+        ui.close(ui.open(.{ .classes = &.{.named("b")} }));
     }
 };
 
@@ -126,6 +129,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .line_clamp => ".a { line-clamp: 2 } .p { display: flow-root }",
         .important_wrap_mode => ".a { white-space: nowrap !important }",
         .hyphenation => ".a { hyphenate-character: \"=\" }",
+        .attributes => ".b { width: attr(data-width px, 5px) }",
         .corner_radii => ".a { border-radius: 50% }",
         .inline_align => ".p { white-space-trim: discard-inner; wrap-inside: avoid }",
     };
@@ -159,6 +163,8 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .important_wrap_mode => window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).wrapping.is_mode_important,
         // The box hands its texts the string its sheet gives a hyphen.
         .hyphenation => !window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).hyphenation.character.isAuto(),
+        // Neither box takes the style of the other.
+        .attributes => styles.stats.shared == 0,
         .corner_radii => tape.contourOf(0) != null,
         .inline_align => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming and paragraphs.has_avoids else false,
     };
