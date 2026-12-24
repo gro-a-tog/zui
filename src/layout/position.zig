@@ -568,16 +568,18 @@ fn hullOfLines(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArray
     var rect = exactRect(scratch, nodes, at);
     const paragraphs = tape.paragraphScratch() orelse return rect;
     const found = paragraphs.fragmentsOf(tape, at) orelse return rect;
+    const is_reversed = tape.isRightToLeft(at);
     var start: ?inline_layout.Fragment = null;
     var end: inline_layout.Fragment = undefined;
     for (found.all) |fragment| {
         if (fragment.box != found.box) continue;
         if (start == null) start = fragment;
         end = fragment;
+        if (if (is_reversed) fragment.has_left else fragment.has_right) break;
     }
     const first = inline_layout.Fragments.rectOf(start orelse return rect, .{}, found.at, scale);
     const last = inline_layout.Fragments.rectOf(end, .{}, found.at, scale);
-    if (tape.isRightToLeft(at)) {
+    if (is_reversed) {
         rect.x += last.x - first.x;
         rect.w = @max(first.x + first.w - last.x, 0);
     } else rect.w = @max(last.x + last.w - first.x, 0);
@@ -5211,4 +5213,30 @@ test "a box out of flow in an inline box is a containing block by its own box, n
     const driver = try harness.openWindow(OutOfLine, .{}, .{ .size = .{ .w = 300, .h = 200 } });
     try testing.expectEqual(Rect{ .w = 50, .h = 80 }, (try driver.find(.{ .id = .named("out") })).rect);
     try testing.expectEqual(Rect{ .w = 50, .h = 80 }, (try driver.find(.{ .id = .named("inside") })).rect);
+}
+
+/// A relative inline box that ends in an absolute box as large as its
+/// containing block, before a line feed.
+const EndsAtBreak = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *EndsAtBreak, ui: *Ui, _: Props) !void {
+        const paragraph = ui.openParagraph(.{ .display = .block, .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.styleText(.{ .size = 20, .line_height = 20 });
+        {
+            const span = ui.open(.{ .id = .named("span"), .display = .@"inline", .position = .relative });
+            defer ui.close(span);
+            ui.write("aaaa", .{});
+            declare(ui, .{ .id = .named("inside"), .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(0), .bottom = fixed(0) }, .background = blue });
+        }
+        ui.write("\nb", .{});
+    }
+};
+
+test "the containing block of an inline box ends at its end edge, before the line that a break after it starts (css-position-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(EndsAtBreak, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try testing.expectEqual(Rect{ .w = 40, .h = 20 }, (try driver.find(.{ .id = .named("inside") })).rect);
 }
