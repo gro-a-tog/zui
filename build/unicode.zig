@@ -42,6 +42,7 @@ const build_config =
     \\        "lowercase_mapping",
     \\        "titlecase_mapping",
     \\        "special_casing_condition",
+    \\        "special_lowercase_mapping",
     \\        "special_uppercase_mapping_conditional",
     \\        "special_lowercase_mapping_conditional",
     \\        "special_titlecase_mapping_conditional",

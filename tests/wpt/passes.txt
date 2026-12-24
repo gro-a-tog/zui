@@ -9323,7 +9323,6 @@ css/css-text/text-transform/text-transform-upperlower-002.html
 css/css-text/text-transform/text-transform-upperlower-003.html
 css/css-text/text-transform/text-transform-upperlower-004.html
 css/css-text/text-transform/text-transform-upperlower-005.html
-css/css-text/text-transform/text-transform-upperlower-006.html
 css/css-text/text-transform/text-transform-upperlower-007.html
 css/css-text/text-transform/text-transform-upperlower-008.html
 css/css-text/text-transform/text-transform-upperlower-009.html

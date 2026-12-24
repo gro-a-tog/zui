@@ -171,3 +171,6 @@ css/css-text-decor/text-decoration-inset-orthogonal-block-001.html
 
 # Waits for a vertical writing mode (css-writing-modes-4): the float at the right of a `vertical-rl` line stands at the bottom of the line. zui draws the line as a horizontal one, where the float fits beside the text at the top.
 css/css-writing-modes/float-vrl-004.xht
+
+# Contradicts Unicode: the test wants `İ` in lowercase as `i` alone, where SpecialCasing.txt keeps the dot above it (U+0307), as text-transform-lowercase-102 asserts. No browser passes.
+css/css-text/text-transform/text-transform-upperlower-006.html
