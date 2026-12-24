@@ -10510,7 +10510,6 @@ css/css-writing-modes/float-shrink-to-fit-vrl-004.xht
 css/css-writing-modes/float-shrink-to-fit-vrl-006.xht
 css/css-writing-modes/float-shrink-to-fit-vrl-vlr-016.xht
 css/css-writing-modes/float-vlr-014.html
-css/css-writing-modes/float-vrl-004.xht
 css/css-writing-modes/full-width-001.html
 css/css-writing-modes/height-width-inline-non-replaced-vlr-003.xht
 css/css-writing-modes/inline-box-orthogonal-child-with-margins.html

@@ -1504,7 +1504,8 @@ pub const Lines = struct {
             while (floats.peek()) |unit| {
                 if (unit.first >= made.end) break;
                 const size = lines.float_sizes.items[floats.placed];
-                const ahead = content.glyphs[unit.first].x - made.x;
+                const spaces = advancesIn(content.glyphs, content.removableFrom(made.first, unit.first), unit.first);
+                const ahead = content.glyphs[unit.first].x - made.x - spaces;
                 if (ahead > wrap.tolerance and ahead + size.w > band.width() + wrap.tolerance) break;
                 lines.placeFloat(unit.float, size, top, limit);
                 floats.advance();

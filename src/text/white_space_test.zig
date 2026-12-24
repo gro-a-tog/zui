@@ -870,6 +870,13 @@ test "white space before a float that ends its line is at the line's end (css-te
     }
 }
 
+test "a float fits beside text whose space it would leave at the line's end (CSS 2.2 §9.5.1)" {
+    var window = try open(&.{ .{ .text = "aaa " }, .{ .open = "f" }, .close, .{ .text = "bb" } }, ".p { width: 32px; white-space: normal } .f { float: left; width: 8px; height: 10px }");
+    defer window.deinit();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 8, .h = 10 }, rectOf(&window, 4));
+    try testing.expectEqual(8, penOf(&window, 0).x);
+}
+
 test "a forced break in an inline box gives the line it ends the height of the box, and no other (CSS 2.2 §10.8)" {
     const Case = struct { []const Item, []const f32 };
     inline for ([_]Case{
