@@ -1785,6 +1785,9 @@ pub const Stacked = struct {
     context: u32 = 0,
     /// Its index in `Scratch.stickies`, or `none`.
     sticky: u32 = none,
+    /// Whether it may paint inside the run of its sticky offset, or of a
+    /// float that a `line-clamp` cuts.
+    has_run: bool = false,
     /// For what a mounted view hands, its index in `Scratch.proxies`, and
     /// `none` for an element of the tape's own.
     proxy: u32 = none,
@@ -2006,7 +2009,11 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             .is_context = is_context,
             .position = position,
             .sticky = if (position == .sticky) scratch.stickyOf(n) orelse none else none,
+            .has_run = position == .sticky,
         });
+    }
+    if (tape.layout_scratch.?.clamp != null) {
+        for (scratch.stacked.items) |*stacked| stacked.has_run = true;
     }
 
     // Each stacked element's stacking context, from a stack of the contexts
@@ -2287,14 +2294,7 @@ const Planner = struct {
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
-        if (stacked.sticky != none) {
-            try planner.step(.sticky, stacked.sticky);
-            opened += 1;
-        }
-        if (planner.has_clamp) if (planner.floatAround(stacked.node, around)) |found| {
-            try planner.step(.floor, found);
-            opened += 1;
-        };
+        if (stacked.has_run) opened += try planner.openRuns(stacked, around);
         if (stacked.is_context) {
             try planner.context(stacked.node, alpha);
         } else {
@@ -2305,6 +2305,22 @@ const Planner = struct {
             if (clips) try planner.step(.close, 0);
         }
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// Opens the runs of `stacked`, whose stacking context is `around`, for
+    /// its sticky offset and for the float around it that a `line-clamp`
+    /// cuts, and returns how many it opened.
+    noinline fn openRuns(planner: *Planner, stacked: Stacked, around: u32) Allocator.Error!u32 {
+        var opened: u32 = 0;
+        if (stacked.sticky != none) {
+            try planner.step(.sticky, stacked.sticky);
+            opened += 1;
+        }
+        if (planner.has_clamp) if (planner.floatAround(stacked.node, around)) |found| {
+            try planner.step(.floor, found);
+            opened += 1;
+        };
+        return opened;
     }
 
     /// The float that stacked element `n` is or that holds it inside stacking
