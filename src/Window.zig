@@ -1583,7 +1583,9 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
         stand.lengths = record.lengths;
         if (record.lengths != Tape.RareLayout.none) {
             const lengths = if (own) |element| view_tape.lengthsOf(element) else null;
-            tape.layout_scratch.?.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
+            const scratch = tape.layout_scratch.?;
+            scratch.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
+            if (scratch.lengths.items[record.lengths].calculations.isAny()) scratch.has_calculation = true;
         } else stand.has_padding_share = false;
         if (first.width == .grow) growStandIn(nodes.items(.layout)[nodes.items(.parent)[slot]].direction, layouts, &stand);
         record.* = stand;

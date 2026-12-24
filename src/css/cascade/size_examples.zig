@@ -67,6 +67,23 @@ test "min(), max(), clamp() and round() of a length and a percentage size a bloc
     try testing.expectEqual(null, app.class("min").with(app.class("over")).box.lengths.?);
 }
 
+test "a row aligns the last baseline of a row whose item has a height that only layout works out (css-flexbox-1 §8.5)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        leaf("high", &.{"high"}),
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .children = &.{leaf("item", &.{"item"})} },
+    } };
+    const sheet =
+        \\.page { display: flex; flex-direction: row; align-items: last baseline; width: min(50%, 200px); height: min(50%, 150px) }
+        \\.high { width: 10px; height: 40px }
+        \\.inner { display: flex; flex-direction: row; align-items: flex-start; height: 100px }
+        \\.item { width: 10px; height: 5px; min-height: max(10%, 30px) }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "item", 10, 30);
+    try testing.expectEqual(examples.rect(&window, .named("high")).y + 10, examples.rect(&window, .named("inner")).y);
+}
+
 test "a size that stretches is its containing block's less its margins (css-sizing-4 §6.1)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
         leaf("block", &.{"block"}),
@@ -199,6 +216,7 @@ test "a calc-size() over a size of content sizes the element by its calculation 
         } },
         .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{
             .{ .box = .{ .id = .named("least"), .classes = classes(&.{"least"}) }, .children = &.{inside} },
+            .{ .box = .{ .id = .named("rigid"), .classes = classes(&.{ "least", "rigid" }) }, .children = &.{inside} },
         } },
         .{ .box = .{ .id = .named("ratio"), .classes = classes(&.{"ratio"}) } },
         .{ .box = .{ .id = .named("column"), .classes = classes(&.{"column"}) }, .children = &.{ leaf("first", &.{"inside"}), leaf("second", &.{"inside"}) } },
@@ -214,6 +232,7 @@ test "a calc-size() over a size of content sizes the element by its calculation 
         \\.added { width: calc-size(auto, size + 30px) }
         \\.page .row { display: flex; flex-direction: row; width: 0 }
         \\.least { min-width: calc-size(auto, size + 20px) }
+        \\.rigid { flex-shrink: 0 }
         \\.ratio { aspect-ratio: 1 / 2; height: 100px; width: calc-size(auto, size + 50px) }
         \\.page .column { display: flex; flex-flow: column wrap; height: calc-size(auto, min(size, 30px)) }
     ;
@@ -224,6 +243,7 @@ test "a calc-size() over a size of content sizes the element by its calculation 
     try expectSize(&window, "most", 90, 20);
     try expectSize(&window, "outer", 80, 20);
     try expectSize(&window, "least", 70, 20);
+    try expectSize(&window, "rigid", 70, 20);
     try expectSize(&window, "ratio", 100, 100);
     // The height is no end of the column's one line.
     try expectSize(&window, "column", 400, 30);

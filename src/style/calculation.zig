@@ -54,6 +54,14 @@ pub const Calculations = struct {
 
     pub const Name = std.meta.FieldEnum(Calculations);
 
+    /// Whether a size has a calculation.
+    pub fn isAny(calculations: *const Calculations) bool {
+        inline for (@typeInfo(Calculations).@"struct".field_names) |name| {
+            if (@field(calculations, name) != null) return true;
+        }
+        return false;
+    }
+
     /// Whether one of them is over a size of content.
     pub fn areOverContent(calculations: *const Calculations) bool {
         inline for (@typeInfo(Calculations).@"struct".field_names) |name| {

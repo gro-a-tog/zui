@@ -215,6 +215,9 @@ fn record(core: *const Core, element: tree.Element, hashes: []const u64) Element
     };
 }
 
+/// The hash of an element with no child.
+const no_children = std.hash.Wyhash.hash(0, "");
+
 /// Puts in `hashes`, for each element of `tape`, a hash of the keys of its
 /// children in their order, texts aside but for whether one has bytes, where
 /// `sets` reads it. Each element is a child of one parent, so this reads
@@ -226,6 +229,11 @@ fn hashChildren(gpa: Allocator, tape: *const Tape, sets: *const Sets, hashes: *s
     const kinds = nodes.items(.kind);
     const keys = nodes.items(.key);
     for (hashes.items, 0..) |*hash, p| {
+        // Most elements have no child.
+        if (ends[p] == p + 1) {
+            hash.* = no_children;
+            continue;
+        }
         var hasher: std.hash.Wyhash = .init(0);
         var at: u32 = @intCast(p + 1);
         while (at < ends[p]) : (at = ends[at]) {

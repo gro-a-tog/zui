@@ -1942,6 +1942,12 @@ pub const LayoutScratch = struct {
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
     /// looks only on a tape that has one.
     has_natural_width: bool = false,
+    /// Whether an element of the tape ever had a size that is a calculation,
+    /// which layout resolves only on a tape that has had one.
+    has_calculation: bool = false,
+    /// Written by layout: a copy of `lengths` in which each calculation of an
+    /// item's size stands resolved, and empty for a tape that never had one.
+    resolved_lengths: std.ArrayList(style.Lengths) = .empty,
     /// Whether a rare layout record lays its content out in columns, and
     /// whether the passes lay the tape out now, which layout writes.
     columns_use: ColumnsUse = .none,
@@ -2021,6 +2027,7 @@ pub const LayoutScratch = struct {
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
         scratch.lengths.deinit(gpa);
+        scratch.resolved_lengths.deinit(gpa);
         for (scratch.grid_layouts.items) |*layout| layout.deinit(gpa);
         scratch.grid_layouts.deinit(gpa);
         scratch.grid_items.deinit(gpa);
@@ -2050,6 +2057,15 @@ pub const LayoutScratch = struct {
             gpa.destroy(columns);
         }
         scratch.* = undefined;
+    }
+
+    /// Writes `lengths` into `resolved_lengths` and returns that. Out of line,
+    /// as few tapes have a calculation.
+    pub noinline fn copyLengths(scratch: *LayoutScratch) Allocator.Error![]style.Lengths {
+        const list = &scratch.resolved_lengths;
+        list.clearRetainingCapacity();
+        try list.appendSlice(scratch.gpa, scratch.lengths.items);
+        return list.items;
     }
 };
 
@@ -2116,6 +2132,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural) scratch.has_natural_width = true;
+        if (value.calculations.isAny()) scratch.has_calculation = true;
         has_columns = value.columns.isContainer();
     }
     if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
@@ -2152,9 +2169,10 @@ pub fn columnScratch(tape: *const Tape) ?*css_columns.Scratch {
 pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.Lengths) Allocator.Error!void {
     const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
-    if (lengths) |found| if (found.is_width_natural) {
-        tape.layout_scratch.?.has_natural_width = true;
-    };
+    if (lengths) |found| {
+        if (found.is_width_natural) tape.layout_scratch.?.has_natural_width = true;
+        if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
+    }
     if (record.lengths != RareLayout.none) {
         list.items[record.lengths] = if (lengths) |found| found.* else .{};
     } else if (lengths) |found| {

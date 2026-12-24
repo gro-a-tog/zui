@@ -2789,11 +2789,10 @@ pub fn nextRecords(
         .max_width = s.max_width,
         .min_height = s.min_height,
         .max_height = s.max_height,
-        .aspect_ratio = if (s.lengths) |lengths| lengths.markRatio(s.aspect_ratio) else s.aspect_ratio,
+        .aspect_ratio = s.aspect_ratio,
         .box_sizing = s.box_sizing,
         .float = s.float,
         .clear = s.clear,
-        .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
         .is_clamped = s.isClamped(),
         .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .own else .around,
         .table_layout = table.table_layout,
@@ -2807,6 +2806,10 @@ pub fn nextRecords(
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
+    if (s.lengths) |lengths| {
+        flexbox.aspect_ratio = lengths.markRatio(s.aspect_ratio);
+        flexbox.has_padding_share = lengths.hasPaddingShare();
+    }
     if (s.align_content != .stretch) {
         @branchHint(.unlikely);
         if (!s.display.isGrid() and Tape.RareLayout.alignsLines(s.align_content, flexbox.display, s.wrap)) flexbox.has_padding_share = true;
