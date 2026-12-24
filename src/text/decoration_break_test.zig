@@ -6,7 +6,6 @@ const std = @import("std");
 const testing = std.testing;
 const clamp_test = @import("clamp_test.zig");
 const Item = clamp_test.Item;
-const Record = @import("../scene.zig").Record;
 const Window = @import("../testing.zig").Window;
 
 const boxed = ".c { white-space: normal; width: 56px } .i { background-color: red; padding: 0 4px 0 8px; box-decoration-break: clone }";
