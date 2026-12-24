@@ -9305,6 +9305,7 @@ css/css-text/text-transform/text-transform-fullwidth-012.html
 css/css-text/text-transform/text-transform-letter-spacing-001.html
 css/css-text/text-transform/text-transform-letter-spacing-002.html
 css/css-text/text-transform/text-transform-lowercase-101.xht
+css/css-text/text-transform/text-transform-lowercase-102.xht
 css/css-text/text-transform/text-transform-multiple-001.html
 css/css-text/text-transform/text-transform-none-001.xht
 css/css-text/text-transform/text-transform-shaping-001.html
@@ -10508,6 +10509,9 @@ css/css-writing-modes/float-shrink-to-fit-vrl-002.xht
 css/css-writing-modes/float-shrink-to-fit-vrl-004.xht
 css/css-writing-modes/float-shrink-to-fit-vrl-006.xht
 css/css-writing-modes/float-shrink-to-fit-vrl-vlr-016.xht
+css/css-writing-modes/float-vlr-007.xht
+css/css-writing-modes/float-vlr-011.xht
+css/css-writing-modes/float-vlr-013.xht
 css/css-writing-modes/float-vlr-014.html
 css/css-writing-modes/full-width-001.html
 css/css-writing-modes/height-width-inline-non-replaced-vlr-003.xht
