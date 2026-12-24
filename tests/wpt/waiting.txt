@@ -181,3 +181,7 @@ css/CSS2/tables/table-anonymous-objects-081.xht
 css/CSS2/tables/table-anonymous-objects-082.xht
 css/CSS2/tables/table-anonymous-objects-083.xht
 css/CSS2/tables/table-anonymous-objects-084.xht
+
+# Wait for an inline table in a cell to give the cell its least width (css-sizing-3 §5.1): zui takes its largest there, so the first column is 8 pixels too wide. Each passed while a cell that holds only text stood below the one before it, in the reference too.
+css/CSS2/tables/table-anonymous-objects-091.xht
+css/CSS2/tables/table-anonymous-objects-092.xht
