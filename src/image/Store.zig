@@ -946,8 +946,9 @@ const Showing = enum {
 
 /// Looks through the segments that drew `picture` for the records that draw
 /// it, adds to the damage of `target` where each shows, and forgets a
-/// segment that holds none.
-fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, target: *scene.Scene) Showing {
+/// segment that holds none. Out of line, so that the walk over the records
+/// has the registers to itself.
+noinline fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, target: *scene.Scene) Showing {
     var showing: Showing = .unnamed;
     const own: []const Atlas.ImageCell = if (picture.is_resident and picture.atlas_generation == atlas.generation) picture.tiles else &.{};
     var listed: usize = 0;
