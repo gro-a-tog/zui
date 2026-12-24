@@ -1940,10 +1940,10 @@ pub const LayoutScratch = struct {
     /// limit that is a size of content, so that a flex container looks
     /// for maxima to note only on a tape that has one.
     has_content_limit: bool = false,
-    /// Written by layout: whether an element measured in this layout
-    /// takes a size from its aspect ratio, so that a flex container looks
-    /// for the sizes a ratio gives its items only on a tape that has one.
-    has_ratio: bool = false,
+    /// Written by layout: which flex container has an item whose main size
+    /// its aspect ratio has a say in, so that no other looks for the sizes a
+    /// ratio gives its items.
+    ratio_container: OneOrSeveral = .none,
     /// Written by layout: whether an element measured in this layout has a
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
@@ -2011,6 +2011,25 @@ pub const LayoutScratch = struct {
 
     /// A flex item and its largest main size.
     pub const ContentMaximum = struct { node: u32, size: f32 };
+
+    /// Which element of a tape something holds for: none, one, or several,
+    /// which it does not tell apart from all of them.
+    pub const OneOrSeveral = enum(u32) {
+        none = std.math.maxInt(u32),
+        several = std.math.maxInt(u32) - 1,
+        _,
+
+        /// Adds element `n`.
+        pub fn add(held: *OneOrSeveral, n: u32) void {
+            const added: OneOrSeveral = @fromBackingInt(@intCast(n));
+            if (held.* != added) held.* = if (held.* == .none) added else .several;
+        }
+
+        /// Whether it may hold for element `n`, as it does for one added.
+        pub fn includes(held: OneOrSeveral, n: usize) bool {
+            return held == .several or @backingInt(held) == n;
+        }
+    };
 
     /// What a tape does with columns. A number, so that layout asks for grids
     /// and columns in one test.
