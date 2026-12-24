@@ -1669,6 +1669,15 @@ fn isNodeFree(records: Style.Records) bool {
     return records.grid == null and records.transform == null and records.clip == null and records.position == null and records.inline_align == null;
 }
 
+/// Notes in `records` of element `node` whether it reads from right to left,
+/// by its own direction or by `inherited`, and gives one that does a rare
+/// layout record.
+fn noteDirection(records: *Style.Records, node: u32, inherited: bidi.Direction) void {
+    const is_rtl = (records.handed.direction.unwrap() orelse inherited) == .right_to_left;
+    if (is_rtl and records.flexbox == null) records.flexbox = .{ .node = node };
+    if (records.flexbox) |*record| record.is_rtl = is_rtl;
+}
+
 /// The size a container at `node` of view `row` is queried at: its content
 /// box when its view is laid out, and else what its record held at the
 /// restyle before.
@@ -1923,7 +1932,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         // What the cascade aligned the element to, when a rule names it.
         var own_align: ?inline_layout.TextAlign = null;
         const generated: ?Tape.Generated = if (generates) Tape.generatedOf(nodes, node) else null;
-        if (entries.len != 0 or was_saved or takes_align or generated != null) {
+        const outer_direction: ?bidi.Direction = if (!tracks_direction) null else if (parent == node) view.handed_direction else view.directions.items[parent];
+        const is_in_rtl = tracks_direction and outer_direction.? == .right_to_left;
+        if (entries.len != 0 or was_saved or takes_align or generated != null or is_in_rtl) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
             const found = tape.decorOf(node);
@@ -1950,7 +1961,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 break :shared slot;
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
-                if (tracks_direction) styles.outer_direction = if (parent == node) view.handed_direction else view.directions.items[parent];
+                if (outer_direction) |direction| styles.outer_direction = direction;
                 break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
             };
             const is_styled = entries.len != 0 or generated != null;
@@ -1987,7 +1998,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 });
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, outer_direction, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -2832,9 +2843,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_visibility = false;
     if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
+        const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
         if (styles.rules.features.contains(.white_space_trim)) try styled.computed.trimRecords(&next_records, styles.rare.allocator(), node);
+        if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -3918,6 +3931,7 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.RareLayout.Contain,
+    outer_direction: ?bidi.Direction,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
     const declared_style = &shared.declared;
@@ -3950,6 +3964,7 @@ fn put(
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
     if (extended and rules.features.contains(.white_space_trim)) try computed.trimRecords(&next_records, arena, node);
+    if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);

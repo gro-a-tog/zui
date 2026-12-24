@@ -59,15 +59,6 @@ css/css-grid/subgrid/grid-gap-008.html
 css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
-# Waits for a subgrid inside a subgrid to take its own gap over its parent's (css-grid-2 §9): the rows of the inner one stand 20px apart, the gap of the grid, where its `gap: 100px` asks for 100. A block grid of the same content does the same, on master too. The inline grid around them has the reference's size and place. (PPP)
-css/css-grid/subgrid/grid-gap-004.html
-
-# Waits for a grid item that clips with `overflow: hidden` to have no automatic minimum size, as one with `overflow: auto` has none (css-grid-2 §6.6), and for a flex item to stretch to its container's definite height, which its reference needs (css-flexbox-1 §9.4). A block grid and a block flex container of the same content do the same, on master too. (PPP)
-css/css-grid/grid-items/grid-item-min-size-auto-overflow-001.html
-
-# Waits for `contain-intrinsic-size` (css-sizing-4 `#intrinsic-size-override`), which zui does not read: an inline grid under `contain: size` is as wide as its `min-width`, where the reference's is the 200px of its intrinsic size. (PPP)
-css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-026.html
-
 # Waits for the baseline alignment of the items of a grid whose rows are sized by those items (css-grid-1 `#row-align`). Only Chrome passes. (FPF)
 css/css-grid/alignment/grid-baseline-align-cycles-001.html
 
@@ -115,19 +106,23 @@ css/css-overflow/line-clamp/block-ellipsis-010.html
 # Waits for an element whose transform is inside a transformed element to draw through both: zui draws this table, inside a transformed div, with no transform at all. The owner parked it on 2026-12-16, when the paint of a paragraph in a view with a plane landed: until then the table's text sat a pixel below its line, which made the picture differ from the untransformed table of the mismatch reference, and that alone passed the test.
 css/css-transforms/transform-table-003.html
 
-# Waits for a grid with `direction: rtl` to start its columns at the right (css-grid-2).
-css/css-grid/grid-items/grid-item-margins-and-writing-modes-001.html
-css/css-grid/grid-items/grid-item-paddings-and-writing-modes-001.html
+# Wait for `display: grid-lanes` (css-grid-3), which zui draws as blocks. Each passed while the grid or the aligned block of its reference was drawn as wrongly.
 css/css-grid/grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-002.html
 css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-001.html
 css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-002.html
-
-# Waits for a grid whose size is contained to take the size of `contain-intrinsic-size` and not of its gap (css-sizing-4).
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-column-002.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-row-002.html
-
-# Waits for a stretched flex item to give its children a definite height for `max-height: 100%` (css-flexbox-1 §9.8).
-css/css-flexbox/flexbox-definite-sizes-003.html
+css/css-grid/grid-lanes/alignment/column-fill-reverse-align-content-003.tentative.html
+css/css-grid/grid-lanes/alignment/column-overflow-alignment-001.html
+css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-align-properties.html
+css/css-grid/grid-lanes/alignment/row-track-reverse-align-content-001.tentative.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-008.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-line-names-008.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-inherited-tracks-001.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-inherited-tracks-002.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-nested-subgrid-inherited-tracks-001.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-nested-subgrid-inherited-tracks-002.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-nested-subgrid-inherited-tracks-003.html
 
 # Waits for `clip-path: border-box` and `corner-shape` (css-masking-1, css-borders-4).
 css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
@@ -170,9 +165,6 @@ css/css-anchor-position/position-area-anchor-001.html
 # Waits for `position-try-fallbacks` (css-anchor-position-1), which zui does not read. zui reads the sheets of shadow trees, so the rule for `::slotted(.foo)::after` puts its box 999,999 pixels away, and a fallback is to bring it back. (PPP)
 css/css-anchor-position/position-try-tree-scoped-pseudo.html
 
-# Waits for a grid of `width: min-content` whose rows repeat with `auto-fill` to be as wide as its columns: it comes out one column too wide (css-grid-2 §7.2.3.2). (PPP)
-css/css-grid/grid-definition/grid-auto-repeat-multiple-values-001.html
-
 # Waits for the spacing after a letter to stand before the empty inline boxes that follow it (css-text-3 §9.2). No browser passes. (FFF)
 css/css-text/letter-spacing/letter-spacing-205.html
 
@@ -186,8 +178,16 @@ css/css-text/word-space-transform/word-space-transform-017.html
 css/css-viewport/zoom/shape-outside-circle.html
 css/css-viewport/zoom/shape-outside-ellipse.html
 
-# Waits for a column flexbox that wraps to be as wide as its lines together and not as its widest item (css-flexbox-1 §9.9.1).
-css/css-break/flexbox/multi-line-column-flex-fragmentation-012.html
+# Waits for `column-rule` and `row-rule` in the gaps of a grid (css-gaps-1): a subgrid now takes the gaps of its grid.
+css/css-gaps/grid/subgrid/subgrid-gap-decorations-001.html
+
+# Wait for a vertical writing mode, and the last for the page to take `direction` from the body (css-writing-modes-4 §8).
+css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-003.html
+css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-004.html
+css/css-writing-modes/wm-propagation-002.html
+
+# Waits for `flex-wrap: balance` (css-flexbox-2).
+css/css-flexbox/balance/balance-percentage-size-002.html
 
 # Waits for a table to repeat its header in each column that it goes through (css-tables-3 §repeated-headers).
 css/css-break/table/repeated-section/background-001.tentative.html
@@ -209,3 +209,10 @@ css/css-text/text-autospace/text-autospace-vertical-combine-001.html
 css/css-text/text-autospace/text-autospace-vertical-upright-001.html
 css/css-text-decor/text-emphasis-position-default-001.html
 css/css-text-decor/text-decoration-inset-orthogonal-block-001.html
+
+# Wait for a clamp that cuts the floats inside it at the bottom of its content box (css-overflow-4 §5): zui draws the whole of a float that reaches below the last line, which the reference leaves out or cuts there.
+css/css-overflow/line-clamp/line-clamp-with-floats-007.html
+css/css-overflow/line-clamp/line-clamp-with-floats-009.html
+
+# Waits for a darkened letter to carry its weight on both sides of its stems. FreeType's auto-hinter widens each stem on its right side alone, by about a third of a pixel for this font at 20 pixels, so the last letter of a line that reads right to left and ends at the edge of its box leaves a trace of ink in the pixel column past it.
+css/css-overflow/text-overflow-string-005.html

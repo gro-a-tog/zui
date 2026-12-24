@@ -75,6 +75,8 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "each-line-ref.html", .bytes = "<!DOCTYPE html><body><div style='padding-left: 50px'>a</div><div>b</div><div style='padding-left: 50px'>c</div>" },
     .{ .name = "clear.html", .bytes = "<!DOCTYPE html><link rel=match href=clear-ref.html><style>body > b { float: left; width: 50px; height: 50px; background: green }</style><body><b></b><br clear=all><b></b>x<br clear=left>y" },
     .{ .name = "clear-ref.html", .bytes = "<!DOCTYPE html><style>div { height: 50px; margin-left: 50px } p { margin: 0 } b { position: absolute; left: 8px; top: 8px; width: 50px; height: 100px; background: green }</style><body><b></b><div></div><div>x</div><p>y</p>" },
+    .{ .name = "clear-all.html", .bytes = "<!DOCTYPE html><link rel=match href=clear-all-ref.html><style>body > * { clear: both } b { float: right }</style><body><p>a</p><b>b</b> <i>c</i>" },
+    .{ .name = "clear-all-ref.html", .bytes = "<!DOCTYPE html><style>b { float: right }</style><body><p>a</p><b>b</b> <i>c</i>" },
     .{ .name = "space.html", .bytes = "<!DOCTYPE html><link rel=match href=space-ref.html><style>div { font: 50px/50px serif; width: 50px; white-space: pre; background: green }</style><body><div> </div>" },
     .{ .name = "space-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
     .{ .name = "auto.html", .bytes = "<!DOCTYPE html><link rel=match href=auto-ref.html>" ++ hebrew ++ "<body><div dir=auto>\u{5d0}<b></b></div>" },
@@ -158,6 +160,12 @@ test "an indent moves the first line of a block, and no line after a block in it
 
 test "an indent of each line moves the line after a block too (css-text-3 §7.1)" {
     const outcome = try runPage("each-line.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a rule for every child of a block gives the paragraph around its loose lines no clearance (CSS 2.2 §9.2.1.1)" {
+    const outcome = try runPage("clear-all.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }

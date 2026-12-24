@@ -275,6 +275,13 @@ pub const mapped = [_]Mapping{
     .{ .property = "column-width", .target = .box, .fields = &.{} },
     .{ .property = "column-wrap", .target = .box, .fields = &.{} },
     .{ .property = "columns", .target = .box, .fields = &.{} },
+    // No field of the box holds these: `contain`, which alone has them
+    // read, is the cascade's.
+    .{ .property = "contain-intrinsic-block-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-height", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-inline-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-width", .target = .box, .fields = &.{} },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
     .{ .property = "direction", .target = .line, .fields = &.{"direction"} },
     .{ .property = "display", .target = .box, .fields = &.{ "display", "grid", "subgrid" } },

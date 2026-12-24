@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const css_alignment = @import("../layout/alignment.zig");
 const grid = @import("../layout/grid.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
@@ -215,7 +216,7 @@ pub const Class = struct {
 /// (css-flexbox-1 §flex-direction-property, §align-items-property,
 /// §flex-shrink-property, css-sizing-3 §box-sizing), which a class gives a
 /// property whose `var()` fails.
-const initial_box: style.Box = .{ .direction = .row, .align_cross = .stretch, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
+const initial_box: style.Box = .{ .direction = .row, .align_cross = .fill, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
 
 /// The initial value of longhand `name`, or null for one that keeps no
 /// value of its own here, such as a grid's template, which the class then
@@ -236,6 +237,7 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .text_decoration_style => .solid,
         .text_decoration_color => @as(?Color, null),
         .text_decoration_thickness => .auto,
+        .contain_intrinsic_width, .contain_intrinsic_height => @as(?f32, null),
         .text_decoration_inset => .zero,
         else => null,
     };
@@ -692,6 +694,11 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
+    /// `contain-intrinsic-width` and `contain-intrinsic-height`, each null
+    /// in it for `none`, which layout reads where `contain` leaves the
+    /// content out.
+    contain_intrinsic_width: ??f32 = null,
+    contain_intrinsic_height: ??f32 = null,
     /// css-overflow-4's `overflow-clip-margin` (§3.2), by side. No field of
     /// the box holds it: the cascade writes it beside the element's clip.
     overflow_clip_margin_top: ?style.ClipMargin.Side = null,
@@ -764,7 +771,7 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter } ++ of_clip_margin;
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
     /// The sides of `overflow-clip-margin`.
     pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
     /// The longhands of scrolling, which the cascade gives the window and
@@ -1019,11 +1026,17 @@ pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
     return each;
 }
 
-/// A grid's gutter from a gap: its share of the content box where it has
-/// one and no length, else its length, since a grid's gutter is one or the
-/// other.
+/// Whether `gap` is `normal`, which `Values.gapLength` tells from a length of
+/// zero by its sign.
+fn isNormalGap(gap: style.Distance) bool {
+    return gap.percent == 0 and @as(u32, @bitCast(gap.px)) == 0;
+}
+
+/// A grid's gutter from a gap: its length, its share of the content box, or
+/// both, and `auto` for `normal`.
 fn gridGap(gap: style.Distance) grid.Length {
-    return if (gap.percent != 0 and gap.px == 0) .{ .percent = gap.percent } else .{ .fixed = gap.px };
+    if (gap.percent == 0) return if (isNormalGap(gap)) .auto else .{ .fixed = gap.px };
+    return if (gap.px == 0) .{ .percent = gap.percent } else .{ .mixed = .{ .percent = gap.percent, .px = gap.px } };
 }
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
@@ -3079,7 +3092,7 @@ const Builder = struct {
             },
             .order => box.order = values.integer() orelse return false,
             .@"flex-grow", .@"flex-shrink" => {
-                const weight = values.number() orelse return false;
+                const weight = values.flexFactor() orelse return false;
                 if (property == .@"flex-grow") setLonghand(entry, .flex_grow, weight, at) else setLonghand(entry, .flex_shrink, weight, at);
             },
             .@"flex-basis" => setLonghand(entry, .flex_basis, values.flexBasis() orelse return false, at),
@@ -3173,6 +3186,14 @@ const Builder = struct {
                 const ratio = values.aspectRatio() orelse return false;
                 box.aspect_ratio = ratio.ratio;
                 entry.lengths.is_ratio_auto = ratio.is_auto and ratio.ratio != 0;
+            },
+            .@"contain-intrinsic-width" => setLonghand(entry, .contain_intrinsic_width, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-height" => setLonghand(entry, .contain_intrinsic_height, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-size" => {
+                const width = values.containIntrinsic() orelse return false;
+                const height = if (values.isEnd()) width else values.containIntrinsic() orelse return false;
+                setLonghand(entry, .contain_intrinsic_width, width, at);
+                setLonghand(entry, .contain_intrinsic_height, height, at);
             },
             .@"box-sizing" => box.box_sizing = values.keyword(style.BoxSizing, &.{ .{ "border-box", .border_box }, .{ "content-box", .content_box } }) orelse return false,
             .@"grid-template-columns" => setLonghand(entry, .grid_template_columns, values.tracks(.{ .subgrid = true }) orelse return false, at),
@@ -3738,6 +3759,9 @@ const Layout = enum {
     @"max-width",
     @"max-height",
     @"aspect-ratio",
+    @"contain-intrinsic-width",
+    @"contain-intrinsic-height",
+    @"contain-intrinsic-size",
     @"box-sizing",
     @"grid-template-columns",
     @"grid-template-rows",
@@ -3846,6 +3870,9 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .@"max-width" => &.{.max_width},
         .@"min-height" => &.{.min_height},
         .@"max-height" => &.{.max_height},
+        .@"contain-intrinsic-width" => &.{.contain_intrinsic_width},
+        .@"contain-intrinsic-height" => &.{.contain_intrinsic_height},
+        .@"contain-intrinsic-size" => &.{ .contain_intrinsic_width, .contain_intrinsic_height },
         .@"grid-template-columns" => &.{.grid_template_columns},
         .@"grid-template-rows" => &.{.grid_template_rows},
         .@"grid-template-areas" => &.{.grid_template_areas},
@@ -4279,56 +4306,83 @@ fn otherEdge(line: grid.Line) grid.Line {
 /// The value of `flex-direction`.
 const FlexDirection = struct { direction: style.Direction, reverse: bool };
 
-/// A keyword of CSS Box Alignment, as the alignment properties take them
-/// (css-align-3 §typedef-self-position and its kin). zui writes left to
-/// right, so `left` is `start`.
-const Alignment = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
+/// The keywords of CSS Box Alignment, as the alignment properties take them
+/// (css-align-3 §typedef-self-position and its kin).
+const AlignKeyword = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
 
-/// What `align-items` gives a flex container and a grid container. A grid
-/// aligns no baselines and takes the fallback alignment of one.
+/// A keyword of an alignment, and the overflow keyword before it. A
+/// position alone is `unsafe`, as browsers have it (css-align-3 §4.4), but
+/// for the content of a block container.
+const Alignment = struct {
+    keyword: AlignKeyword,
+    overflow: enum { auto, safe, unsafe } = .auto,
+
+    /// `safe` or `unsafe` by the overflow keyword.
+    fn pick(alignment: Alignment, comptime T: type, safe: T, unsafe: T) T {
+        return if (alignment.overflow == .safe) safe else unsafe;
+    }
+
+    /// The `align-content` of lines and of blocks by the overflow keyword.
+    fn pickContent(alignment: Alignment, safe: style.AlignContent, unsafe: style.AlignContent, auto: style.AlignContent) style.AlignContent {
+        return switch (alignment.overflow) {
+            .auto => auto,
+            .safe => safe,
+            .unsafe => unsafe,
+        };
+    }
+};
+
+/// What `align-items` gives a flex container and a grid container.
 fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: grid.SelfAlignment } {
-    return switch (alignment) {
-        .normal => .{ .flex = .stretch, .grid = .normal },
-        .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .flex_start, .self_start => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .self_end => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
-        .baseline => .{ .flex = .baseline, .grid = .baseline },
-        .last_baseline => .{ .flex = .last_baseline, .grid = .last_baseline },
-        else => null,
+    const own = alignSelf(alignment) orelse return null;
+    return switch (alignment.keyword) {
+        .auto => null,
+        .normal => .{ .flex = .fill, .grid = .normal },
+        else => .{ .flex = own.over(.start), .grid = css_alignment.inGrid(own) },
     };
 }
 
-/// What `justify-items` gives a grid container.
+/// What `justify-items` gives a grid container. A baseline takes its
+/// fallback (css-align-3 §4.2), since zui sets no text on its side.
 fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .normal,
         .stretch => .stretch,
-        .start, .flex_start, .self_start, .left, .baseline => .start,
-        .end, .flex_end, .self_end, .right, .last_baseline => .end,
-        .center => .center,
-        else => null,
+        .start, .flex_start => .start,
+        .end, .flex_end => alignment.pick(grid.SelfAlignment, .end_safe, .end),
+        .center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
+        .self_start => alignment.pick(grid.SelfAlignment, .self_start, .self_start_unsafe),
+        .self_end => alignment.pick(grid.SelfAlignment, .self_end, .self_end_unsafe),
+        .left => alignment.pick(grid.SelfAlignment, .left, .left_unsafe),
+        .right => alignment.pick(grid.SelfAlignment, .right, .right_unsafe),
+        .baseline => .start,
+        .last_baseline => .end,
+        .auto, .space_between, .space_around, .space_evenly => null,
     };
 }
 
 /// What `align-self` gives an item. `normal` stretches, as it does in a
 /// flex and a grid container.
 fn alignSelf(alignment: Alignment) ?style.AlignSelf {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .auto => .auto,
-        .normal, .stretch => .stretch,
-        .start, .flex_start, .self_start => .start,
-        .end, .flex_end, .self_end => .end,
-        .center => .center,
+        .normal, .stretch => .fill,
+        .start => .flow_start,
+        .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
+        .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
+        .flex_end => alignment.pick(style.AlignSelf, .end, .end_unsafe),
+        .center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
+        .self_start => alignment.pick(style.AlignSelf, .self_start, .self_start_unsafe),
+        .self_end => alignment.pick(style.AlignSelf, .self_end, .self_end_unsafe),
         .baseline => .baseline,
         .last_baseline => .last_baseline,
-        else => null,
+        .left, .right, .space_between, .space_around, .space_evenly => null,
     };
 }
 
 /// What `justify-self` gives a grid item.
 fn justifySelf(alignment: Alignment) ?grid.SelfAlignment {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .auto => .auto,
         else => justifyItems(alignment),
     };
@@ -4337,33 +4391,40 @@ fn justifySelf(alignment: Alignment) ?grid.SelfAlignment {
 /// What `justify-content` gives a flex container and a grid container. A
 /// flex container's `normal` and `stretch` are `flex-start`.
 fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: grid.ContentAlignment } {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .{ .flex = .start, .grid = .normal },
         .stretch => .{ .flex = .start, .grid = .stretch },
-        .start, .flex_start, .left => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .right => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
+        .start => .{ .flex = .flow_start, .grid = .start },
+        .flex_start => .{ .flex = alignment.pick(style.AlignMain, .start_safe, .start), .grid = .start },
+        .left => .{ .flex = alignment.pick(style.AlignMain, .left, .left_unsafe), .grid = alignment.pick(grid.ContentAlignment, .left, .left_unsafe) },
+        .right => .{ .flex = alignment.pick(style.AlignMain, .right, .right_unsafe), .grid = alignment.pick(grid.ContentAlignment, .right, .right_unsafe) },
+        .end => .{ .flex = alignment.pick(style.AlignMain, .flow_end, .flow_end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pick(style.AlignMain, .end, .end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .center => .{ .flex = alignment.pick(style.AlignMain, .center, .center_unsafe), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        else => null,
+        .auto, .self_start, .self_end, .baseline, .last_baseline => null,
     };
 }
 
 /// What `align-content` gives a flex container and a grid container. A
 /// flex container's `normal` is `stretch`, and a baseline takes its
-/// fallback, `start`.
+/// fallback, `start` or `safe end` (css-align-3 §5.2).
 fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: grid.ContentAlignment } {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .{ .flex = .stretch, .grid = .normal },
         .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .flex_start, .baseline => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .last_baseline => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
+        .start, .baseline => .{ .flex = .flow_start, .grid = .start },
+        .last_baseline => .{ .flex = .flow_end, .grid = .end_safe },
+        .flex_start => .{ .flex = alignment.pick(style.AlignContent, .start_safe, .start), .grid = .start },
+        .end => .{ .flex = alignment.pickContent(.flow_end, .flow_end_unsafe, .flow_end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pickContent(.end, .end_unsafe, .end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .center => .{ .flex = alignment.pickContent(.center, .center_unsafe, .center_auto), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        else => null,
+        .auto, .self_start, .self_end, .left, .right => null,
     };
 }
 
@@ -4800,16 +4861,15 @@ const Values = struct {
         const basis: ?f64 = if (v.font) |font| font.size else null;
         const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .percentages = .dimension, .min = 0 };
         const numeric = v.numericOf(accepts, basis) orelse return null;
-        switch (numeric.unit) {
-            .percent => {
-                v.context = true;
-                return null;
-            },
-            // `line-height: 0` is a number, a line of no height, which the
-            // smallest number that is not 0 stands for, since 0 is `normal`.
-            .number => return style.line_height.times(@max(@as(f32, @floatCast(numeric.value)), std.math.floatTrueMin(f32))),
-            else => return @floatCast(numeric.value),
+        if (numeric.unit == .percent) {
+            v.context = true;
+            return null;
         }
+        // A line of no height is a number whatever its unit, the smallest
+        // that is not 0, since 0 is `normal`.
+        const height: f32 = @floatCast(numeric.value);
+        if (height == 0) return style.line_height.times(std.math.floatTrueMin(f32));
+        return if (numeric.unit == .number) style.line_height.times(height) else height;
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,
@@ -4882,6 +4942,7 @@ const Values = struct {
         return result;
     }
 
+    /// Which numbers a property takes.
     const Sign = enum { any, non_negative };
 
     /// A length or a percentage, or a calculation that mixes the two, as a
@@ -7168,6 +7229,13 @@ const Values = struct {
         return v.resolvedSize(style.Basis);
     }
 
+    /// A flex factor, held where the sum of the factors of a line and the
+    /// product of a factor and a size stay finite, so that an infinite one
+    /// takes all of the space.
+    fn flexFactor(v: *Values) ?f32 {
+        return @min(v.number() orelse return null, 1e20);
+    }
+
     /// A value of the `flex` shorthand, with what it leaves out as
     /// css-flexbox-1 §flex-common gives it: a factor left out is 1 and a
     /// basis left out is 0. A bare zero after the factors is the basis.
@@ -7180,18 +7248,15 @@ const Values = struct {
         // Whether the token before was the grow factor, which a shrink
         // factor must follow.
         var after_grow = false;
-        while (v.peek()) |token| {
-            if (token.tag == .number and !(grow != null and shrink != null)) {
-                if (grow == null) {
-                    grow = v.number() orelse return null;
-                    after_grow = true;
+        while (!v.isEnd()) {
+            if (grow == null or after_grow) {
+                const start = v.index;
+                if (v.flexFactor()) |factor| {
+                    if (after_grow) shrink = factor else grow = factor;
+                    after_grow = !after_grow;
                     continue;
                 }
-                if (after_grow) {
-                    shrink = v.number() orelse return null;
-                    after_grow = false;
-                    continue;
-                }
+                v.index = start;
             }
             if (found_basis != null) return null;
             found_basis = v.flexBasis() orelse return null;
@@ -7202,23 +7267,29 @@ const Values = struct {
     }
 
     /// A gap: `normal`, which is none, or a length or a percentage that is not
-    /// negative. A gap written as zero is the negative zero, by which
+    /// negative, or a calculation of both, which layout clamps. A gap
+    /// written as zero is the negative zero, by which
     /// `style.columns.isNormal` tells it from `normal`.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
-        const gap = v.lengthPercentage() orelse return null;
-        if (gap.px == 0 and gap.percent == 0) return .{ .px = -0.0 };
-        return if (gap.px < 0 or gap.percent < 0) null else gap;
+        const gap = v.signedDistance(.non_negative) orelse return null;
+        return if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap;
     }
 
-    /// One keyword of CSS Box Alignment, `first baseline` and `last
-    /// baseline` included.
+    /// One value of CSS Box Alignment: a keyword, `first baseline`, `last
+    /// baseline`, or a position after `safe` or `unsafe`.
     fn alignment(v: *Values) ?Alignment {
-        if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .baseline else null;
-        if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .last_baseline else null;
+        if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .{ .keyword = .baseline } else null;
+        if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .{ .keyword = .last_baseline } else null;
+        const is_safe = v.isKeyword("safe");
+        const is_unsafe = !is_safe and v.isKeyword("unsafe");
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
-        return keywordEnum(Alignment, v.textOf(token));
+        const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
+        return switch (found) {
+            .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
+            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+        };
     }
 
     /// A margin: `auto`, or a length or a percentage of either sign, or a
@@ -7303,6 +7374,16 @@ const Values = struct {
             has_ratio = true;
         }
         return if (parts == 0) null else .{ .ratio = ratio, .is_auto = is_auto };
+    }
+
+    /// A value of `contain-intrinsic-width`: a length, or null in it for
+    /// `none`, after an `auto` that adds the size remembered from when the
+    /// content was not skipped (css-sizing-4 §5), which zui never skips.
+    fn containIntrinsic(v: *Values) ??f32 {
+        _ = v.isKeyword("auto");
+        if (v.isKeyword("none")) return @as(?f32, null);
+        const extent = v.length() orelse return null;
+        return if (extent < 0) null else extent;
     }
 
     fn overflow(v: *Values) ?Overflow {
@@ -8009,7 +8090,7 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .line_gap = 4,
             .direction = .row,
             .reverse = false,
-            .align_cross = .center,
+            .align_cross = .center_unsafe,
             .align_main = .space_between,
             .background = .rgb(0x1e2a3b),
             .border = .{ .widths = .all(1), .color = .rgba(0xffffff80) },
@@ -8739,6 +8820,26 @@ test "a percentage gap is a share of the content box, along the direction and be
     try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.column_gap);
 }
 
+test "a sum of a share and a negative length is a gap, and an infinite flex factor is finite (css-values-4 §10.12, css-flexbox-1 §9.7)" {
+    const app = comptime sheet(
+        \\.row { display: flex; gap: calc(10% - 8px) }
+        \\.least { display: flex; gap: calc(-8px) }
+        \\.whole { flex: calc(infinity) 0 0px }
+        \\.shrink { flex-shrink: calc(infinity) }
+        \\.sums { flex: calc(1 + 1) calc(3) calc(10% + 4px) }
+    );
+    try expectReasons(app, &.{});
+    const row = app.class("row").box;
+    try expectSome(f32, -8, row.gap);
+    try expectSome(f16, 0.1, row.gap_percent);
+    try expectSome(f32, -8, row.line_gap);
+    try expectSome(f16, 0.1, row.line_gap_percent);
+    try expectSome(f32, 0, app.class("least").box.gap);
+    try std.testing.expectEqual(1e20, app.class("whole").box.flex.?.grow);
+    try std.testing.expectEqual(1e20, app.class("shrink").box.flex.?.shrink);
+    try std.testing.expectEqual(style.Flex{ .grow = 2, .shrink = 3, .basis = .{ .percent = 0.1 } }, app.class("sums").box.flex.?);
+}
+
 test "display maps each box zui lays out, the inline kinds among them and a list item, and lists an inline list item" {
     const app = comptime sheet(
         \\.a { display: flex } .b { display: block } .c { display: flow-root } .d { display: contents }
@@ -8754,11 +8855,11 @@ test "display maps each box zui lays out, the inline kinds among them and a list
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("s").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("s").box.grid.?.?.*);
     // `grid` is a flex box with a template, and a later display takes the
     // template away from a class under it.
     try expectSome(style.Display, .flex, app.class("m").box.display);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("m").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("m").box.grid.?.?.*);
     try std.testing.expectEqual(@as(?*const grid.Template, null), app.class("n").box.grid.?);
 }
 
@@ -8789,7 +8890,7 @@ test "order and the alignment of one item, of the lines and of the content" {
     );
     const a = app.class("a").box;
     try expectSome(i32, -2, a.order);
-    try expectSome(style.AlignSelf, .end, a.align_self);
+    try expectSome(style.AlignSelf, .end_unsafe, a.align_self);
     try expectSome(grid.SelfAlignment, .center, a.justify_self);
     try expectSome(style.AlignContent, .space_around, a.align_content);
     try expectSome(style.AlignMain, .space_evenly, a.align_main);
@@ -8797,22 +8898,43 @@ test "order and the alignment of one item, of the lines and of the content" {
     // `normal` is what each container makes of it: a flex container
     // stretches its items and lines and starts its content.
     const b = app.class("b").box;
-    try expectSome(style.AlignSelf, .stretch, b.align_self);
-    try expectSome(grid.SelfAlignment, .start, b.justify_self);
+    try expectSome(style.AlignSelf, .fill, b.align_self);
+    try expectSome(grid.SelfAlignment, .left_unsafe, b.justify_self);
     try expectSome(style.AlignContent, .stretch, b.align_content);
     try expectSome(style.AlignMain, .start, b.align_main);
-    try expectSome(style.AlignCross, .stretch, b.align_cross);
+    try expectSome(style.AlignCross, .fill, b.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.normal, app.classes[1].longhands.grid_align_items.?);
     try std.testing.expectEqual(grid.ContentAlignment.normal, app.classes[1].longhands.grid_justify_content.?);
     const c = app.class("c").box;
-    try expectSome(style.AlignSelf, .start, c.align_self);
+    try expectSome(style.AlignSelf, .flow_start, c.align_self);
     try expectSome(grid.SelfAlignment, .end, c.justify_self);
-    try expectSome(style.AlignCross, .center, c.align_cross);
+    try expectSome(style.AlignCross, .center_unsafe, c.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
-    try expectSome(style.AlignContent, .end, c.align_content);
+    try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
     // An order that is not an integer, and a distribution of one item.
     try expectReasons(app, &.{ .value, .value });
+}
+
+test "an overflow keyword before a position (css-align-3 4.4)" {
+    const app = comptime sheet(
+        \\.a { align-self: safe center; justify-self: safe end; align-content: safe flex-end; justify-content: safe right; align-items: unsafe self-end }
+        \\.b { justify-content: safe flex-start; align-items: safe start; align-self: safe self-start }
+        \\.c { align-self: safe stretch; justify-content: safe space-between; align-items: safe }
+    );
+    const a = app.class("a").box;
+    try expectSome(style.AlignSelf, .center, a.align_self);
+    try expectSome(grid.SelfAlignment, .end_safe, a.justify_self);
+    try expectSome(style.AlignContent, .end, a.align_content);
+    try expectSome(style.AlignMain, .right, a.align_main);
+    try expectSome(style.AlignCross, .self_end_unsafe, a.align_cross);
+    try std.testing.expectEqual(grid.ContentAlignment.right, app.classes[0].longhands.grid_justify_content.?);
+    const b = app.class("b").box;
+    try expectSome(style.AlignMain, .start_safe, b.align_main);
+    try expectSome(style.AlignCross, .flow_start, b.align_cross);
+    try expectSome(style.AlignSelf, .self_start, b.align_self);
+    // The keyword stands before a position alone.
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "gap and its longhands follow the class's direction" {
@@ -9022,6 +9144,26 @@ test "a grid's templates, auto tracks and gutters compose into its template" {
     try expectReasons(app, &.{});
 }
 
+test "a grid tells normal from a gap of zero, and keeps a length beside a share (css-align-3 §8.1, css-grid-2 §9)" {
+    const app = comptime sheet(
+        \\.normal { display: grid }
+        \\.zero { display: grid; gap: 0 }
+        \\.share { display: grid; gap: 10% }
+        \\.mixed { display: grid; gap: calc(10% + 5px) }
+    );
+    const expected = [_]struct { []const u8, grid.Length }{
+        .{ "normal", .auto },
+        .{ "zero", .zero },
+        .{ "share", .{ .percent = 0.1 } },
+        .{ "mixed", .{ .mixed = .{ .percent = 0.1, .px = 5 } } },
+    };
+    inline for (expected) |case| {
+        const template = app.class(case[0]).box.grid.?.?;
+        try std.testing.expectEqual(case[1], template.column_gap);
+        try std.testing.expectEqual(case[1], template.row_gap);
+    }
+}
+
 test "grid-template and grid set what their longhands set" {
     const app = comptime sheet(
         \\.long { display: grid; grid-template-rows: [top] 30px [mid] auto [bottom]; grid-template-columns: 1fr 2fr; grid-template-areas: "a b" "c d" }
@@ -9036,7 +9178,7 @@ test "grid-template and grid set what their longhands set" {
     const split = app.class("split").box.grid.?.?;
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .track = .fixed(10) }, .{ .track = .fixed(20) } }, split.rows);
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{.{ .track = .fr(1) }}, split.columns);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("none").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("none").box.grid.?.?.*);
     const whole = app.class("whole").box.grid.?.?;
     try std.testing.expectEqual(grid.Flow.column, whole.flow);
     try std.testing.expect(whole.is_dense);
@@ -9077,7 +9219,7 @@ test "a grid's longhands wait for a class that makes a grid" {
     try expectReasons(app, &.{ .context, .context, .context });
     // What a flex container reads of the alignment applies, and the grid's
     // part waits in the longhands.
-    try expectSome(style.AlignCross, .center, app.class("items").box.align_cross);
+    try expectSome(style.AlignCross, .center_unsafe, app.class("items").box.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.grid_align_items.?);
 }
 

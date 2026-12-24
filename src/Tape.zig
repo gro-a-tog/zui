@@ -13,6 +13,7 @@ const icon = @import("icon.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
+const grid_area = @import("layout/grid_area.zig");
 const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const css_columns = @import("layout/columns.zig");
@@ -225,6 +226,9 @@ pub const Grid = struct {
     layout: u32 = 0,
     first: u32 = 0,
     last: u32 = 0,
+    /// Written by layout: the first of the boxes out of flow with an area in
+    /// its grid, as an index into the `areas` of its scratch, or `none`.
+    outs: u32 = none,
 
     pub const Role = enum(u2) { item, root, subgrid };
 
@@ -272,16 +276,22 @@ pub const RareLayout = struct {
     contain: Contain = .none,
     float: style.Float = .none,
     clear: style.Clear = .none,
+    /// Whether its lines, its row and its columns run from right to left,
+    /// which a style sheet's `direction` says.
+    is_rtl: bool = false,
     /// What its lengths hold past their fields, as an index into the `lengths`
     /// of `LayoutScratch`, or `none`. In line they made every record 80 bytes
     /// larger, which every restyle copied and compared.
     lengths: u32 = none,
-    /// Whether its padding has a share of its containing block's width in
-    /// its lengths, which layout asks of every record.
+    /// Whether layout adds to its padding: the share of its containing
+    /// block's width in its lengths, or what `align_content` moves the
+    /// lines of a text by, which may be one where `alignsLines` says so.
     has_padding_share: bool = false,
     /// Whether a clamp counts its lines, so that its floats make it no taller
     /// (css-overflow-4 §line-clamp-containers).
     is_clamped: bool = false,
+    /// Written by layout: whether a paragraph has a float on its lines.
+    holds_float: bool = false,
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
@@ -332,6 +342,39 @@ pub const RareLayout = struct {
         return !std.math.isPositiveZero(record.aspect_ratio);
     }
 
+    /// Whether every field but `node` has its default, as `std.meta.eql`
+    /// compares them.
+    pub fn isPlain(record: *const RareLayout) bool {
+        const plain: RareLayout = comptime .{ .node = none };
+        inline for (@typeInfo(RareLayout).@"struct".field_names) |name| {
+            if (comptime std.mem.eql(u8, name, "node")) continue;
+            if (!isDefault(&@field(record, name), @field(plain, name))) return false;
+        }
+        return true;
+    }
+
+    /// Whether `value` equals `default`. Known at compile time, a default
+    /// makes each field one test against a constant, where `std.meta.eql`
+    /// first puts both sides in memory.
+    inline fn isDefault(value: anytype, comptime default: @TypeOf(value.*)) bool {
+        switch (@typeInfo(@TypeOf(default))) {
+            .@"struct" => |info| if (info.layout != .@"bitpack") {
+                inline for (info.field_names) |name| {
+                    if (!isDefault(&@field(value, name), @field(default, name))) return false;
+                }
+                return true;
+            },
+            else => {},
+        }
+        return std.meta.eql(value.*, default);
+    }
+
+    /// Whether an element whose `align_content` is `alignment` may be a text
+    /// or a paragraph whose lines it moves, and no container that wraps.
+    pub inline fn alignsLines(alignment: style.AlignContent, display: style.Display, wrap: style.FlexWrap) bool {
+        return alignment != .stretch and (wrap == .nowrap or display.isBlock());
+    }
+
     /// What `contain` keeps inside an element (css-contain-2 §3), and which
     /// margins of its children `margin-trim` cuts at its own edges (css-box-4
     /// §margin-trim).
@@ -362,6 +405,12 @@ pub const RareLayout = struct {
             inline_size,
             size,
         };
+
+        /// Whether it gives the element a formatting context of its own,
+        /// which size containment alone does not.
+        pub fn isIndependent(contain: Contain) bool {
+            return contain.layout or contain.paint or contain.context;
+        }
     };
 
     /// Whether the children of a block container with this record, which
@@ -377,7 +426,7 @@ pub const RareLayout = struct {
     pub inline fn init(node: u32, box: style.Box) RareLayout {
         return .{
             .node = node,
-            .display = box.display,
+            .display = box.display.aligned(box.align_content),
             .reverse = box.reverse,
             .wrap = box.wrap,
             .line_gap = box.line_gap,
@@ -394,7 +443,7 @@ pub const RareLayout = struct {
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
-            .has_padding_share = if (box.lengths) |lengths| lengths.hasPaddingShare() else false,
+            .has_padding_share = (if (box.lengths) |lengths| lengths.hasPaddingShare() else false) or alignsLines(box.align_content, box.display, box.wrap),
             .context = if (box.clip) .scroll_container else .around,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,
@@ -1845,6 +1894,9 @@ pub const LayoutScratch = struct {
     grid_items: std.ArrayList(grid.Item) = .empty,
     grid_nodes: std.ArrayList(u32) = .empty,
     grid_subgrids: std.ArrayList(grid.Subgrid) = .empty,
+    /// Written by layout: the areas of the boxes out of flow whose containing
+    /// block a grid container makes.
+    grid_areas: grid_area.Scratch = .{},
     /// Scratch of layout: a grid with no items, which sizes the tracks of a
     /// container whose size is contained.
     bare_grid: grid.Layout = .empty,
@@ -1896,17 +1948,28 @@ pub const LayoutScratch = struct {
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
-    /// Written by layout: whether `parents` holds the parents of the tape
-    /// being laid out, which it does once the tape has a block container.
-    has_parents: bool = false,
-    /// Written by layout: each element's parent, where `has_parents` says so.
-    /// Past the layout that wrote it, it names memory the tape may have moved.
+    /// Written by layout: what each column that wraps and each of its items
+    /// has across before its edges move to device pixels, by its element.
+    wrapped: std.ArrayList(Wrapped) = .empty,
+    /// Written by layout: whether `block.entries` holds an entry for each
+    /// element of the tape being laid out, which it does once the tape has a
+    /// block container.
+    has_block_entries: bool = false,
+    /// Written by layout: each element's parent. Past the layout that wrote
+    /// it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
+    /// Written by layout: the height of the space being laid out in, which a
+    /// share of the first element's containing block is of.
+    room_height: f32 = std.math.inf(f32),
     /// Written by the positioned layout: the width a share of the root's
     /// padding is of while it lays out an element out of flow (CSS 2.2 §8.4),
     /// or null where it is the space's width. Kept here, not in `layout.Space`,
     /// which every view's layout fills.
     padding_basis: ?f32 = null,
+    /// Written by layout: the width of the root of the tape that it laid out
+    /// last, before the root's edges moved to device pixels, where the root
+    /// has a record.
+    root_width: f32 = 0,
     /// Written by layout: whether an element of the last layout has an
     /// `order`, which paint follows too.
     is_ordered: bool = false,
@@ -1944,10 +2007,16 @@ pub const LayoutScratch = struct {
     /// declared.
     pub const NaturalWidth = struct { record: u32, width: style.Sizing, height: style.Sizing, min_height: style.Length, max_height: style.Length };
 
+    /// What an element has across before its edges move to device pixels: its
+    /// width as an item of a column that wraps, and where its content box
+    /// starts and how wide it is as such a column.
+    pub const Wrapped = struct { width: f32, start: f32, inner: f32 };
+
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
         scratch.natural_widths.deinit(gpa);
+        scratch.wrapped.deinit(gpa);
         scratch.corners.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
@@ -1957,6 +2026,7 @@ pub const LayoutScratch = struct {
         scratch.grid_items.deinit(gpa);
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
+        scratch.grid_areas.deinit(gpa);
         scratch.bare_grid.deinit(gpa);
         scratch.block.deinit(gpa);
         if (scratch.position) |positions| {
@@ -3015,6 +3085,23 @@ test "a field that changes a box's record is one whose predicate keeps the recor
         }
     }
     try std.testing.expectEqual(0, misses);
+}
+
+test "RareLayout.isPlain: a record is plain until a field but its node changes" {
+    const plain: RareLayout = .{ .node = 3 };
+    try std.testing.expect(plain.isPlain());
+    const info = @typeInfo(RareLayout).@"struct";
+    @setEvalBranchQuota(100_000);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime std.mem.eql(u8, name, "node")) continue;
+        if (comptime otherValue(Field, @field(plain, name))) |value| {
+            var changed = plain;
+            @field(changed, name) = value;
+            try std.testing.expect(!changed.isPlain());
+        }
+    }
+    try std.testing.expect(!(RareLayout{ .node = 3, .max_width = .{ .fixed = 40 } }).isPlain());
+    try std.testing.expect(!(RareLayout{ .node = 3, .margin = .{ .left = .auto } }).isPlain());
 }
 
 test "a wrapping goes over what a text declared and comes off again" {

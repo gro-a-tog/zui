@@ -209,14 +209,14 @@ test "initial is CSS's initial value and revert is zui's default" {
     defer window.deinit();
     const initial = computed(&window, .named("initial"));
     try testing.expectEqual(style.Direction.row, initial.direction);
-    try testing.expectEqual(style.AlignCross.stretch, initial.align_cross);
+    try testing.expectEqual(style.AlignCross.fill, initial.align_cross);
     const reverted = computed(&window, .named("revert"));
     try testing.expectEqual(style.Direction.column, reverted.direction);
     // Reverting the author origin reverts the element's own fields too.
     try testing.expectEqual(Edges.all(0), reverted.padding);
     const unset = computed(&window, .named("unset"));
     try testing.expectEqual(style.Direction.row, unset.direction);
-    try testing.expectEqual(style.AlignCross.stretch, unset.align_cross);
+    try testing.expectEqual(style.AlignCross.fill, unset.align_cross);
 }
 
 test "inherit takes the parent's computed value" {
@@ -615,6 +615,16 @@ test "an inherited property takes the parent's computed value, not its specified
     // inherits 20 pixels, not twice its own 30.
     try testing.expectEqual(20, inherited(&window, .named("outer")).line_height);
     try testing.expectEqual(20, inherited(&window, .named("inner")).line_height);
+}
+
+test "a line height of no length leaves a line no height, as the number 0 does (CSS 2.2 §10.8.1)" {
+    for ([_][]const u8{ ".p { line-height: 0px }", ".p { line-height: 0 }", ".p { font-size: 0; font: 20px/0% Ahem }" }) |sheet| {
+        const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) }, .text = "a" }} };
+        var window = try open(&root, sheet);
+        defer window.deinit();
+        errdefer std.debug.print("{s}\n", .{sheet});
+        try testing.expectEqual(0, rect(&window, .named("p")).h);
+    }
 }
 
 test "the root inherits the initial values (css-cascade-4 §inheriting)" {
