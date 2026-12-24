@@ -37,10 +37,10 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 
 # Wait for a float or a box out of flow that follows a forced break at the end of a paragraph to stand on the line after it (CSS 2.2 §9.5.1). It stands on the line before, with columns or without. (PPF and FPF.)
 css/css-break/widows-orphans-022.html
-css/css-break/widows-orphans-023.html
 
-# Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The second passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
+# Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The masks passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
 css/css-multicol/multicol-span-all-rule-002.html
+css/css-masking/mask-image/mask-image-ib-split.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
 
 # Wait for ruby (css-ruby-1). (rt-text-indent-001 PPP, the others FFP.)
@@ -152,16 +152,9 @@ css/css-values/calc-width-table-fixed-1.html
 # Contradicts css-color-4 `#resolving-other-colors`: `border: inherit` is to take the parent's `currentcolor` as the color it stood for there, as CSS 2.1 said, where `currentcolor` inherits as a keyword. No browser passes. (FFF)
 css/CSS2/cascade/inherit-computed-001.html
 
-# Waits for a space before the end of a line, inside two inline boxes, to lose its width before the border that follows it (css-text-3 §4.1.2). The color, which the test is about, is right. (PPP)
-css/CSS2/borders/border-color-012.xht
-
 # Wait for the lines beside floats to end where the reference's do: the body comes out 25 pixels taller (CSS 2.2 §9.5). (PPP)
 css/CSS2/floats/floats-wrap-top-below-inline-003l.xht
 css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
-
-# Wait for an inline `::before` or `::after` of a block with no other content to be laid out as an inline box, and not as a block as wide as the block around it (css-content-3, CSS 2.2 §9.2.2). (PPP)
-css/CSS2/generated-content/after-inheritable-002.xht
-css/CSS2/generated-content/before-inheritable-002.xht
 
 # Wait for a negative `text-indent` to count against the first line alone in the widest width of a paragraph (css-text-3 §8.1). Only Chrome passes. (FPF)
 css/CSS2/text/text-indent-intrinsic-003.xht
@@ -180,14 +173,8 @@ css/css-anchor-position/position-try-tree-scoped-pseudo.html
 # Waits for a grid of `width: min-content` whose rows repeat with `auto-fill` to be as wide as its columns: it comes out one column too wide (css-grid-2 §7.2.3.2). (PPP)
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-001.html
 
-# Waits for the columns of css-multicol-1, which the body asks for: its reference has a line in one. (FPP)
-css/css-masking/mask-image/mask-image-ib-split.html
-
 # Waits for the spacing after a letter to stand before the empty inline boxes that follow it (css-text-3 §9.2). No browser passes. (FFF)
 css/css-text/letter-spacing/letter-spacing-205.html
-
-# Waits for a line from right to left to count the border of an inline box in it once: it stands off by the 3 pixels of the border. (PPF)
-css/css-text/white-space/tab-bidi-001.html
 
 # Waits for `word-break: auto-phrase` to break a line between phrases (css-text-4 §6.2). (PPP)
 css/css-text/word-break/auto-phrase/word-break-auto-phrase-002.html

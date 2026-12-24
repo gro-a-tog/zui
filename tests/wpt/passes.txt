@@ -219,6 +219,7 @@ css/CSS2/borders/border-bottom-width-090.xht
 css/CSS2/borders/border-bottom-width-091.xht
 css/CSS2/borders/border-color-010.xht
 css/CSS2/borders/border-color-011.xht
+css/CSS2/borders/border-color-012.xht
 css/CSS2/borders/border-conflict-style-101.xht
 css/CSS2/borders/border-conflict-style-102.xht
 css/CSS2/borders/border-conflict-style-103.xht
@@ -572,11 +573,16 @@ css/CSS2/box-display/nested-spans-with-block-in-inline-margin.html
 css/CSS2/box-display/three-block-in-inlines-cascading-margins.html
 css/CSS2/box-display/two-block-in-inlines-with-text-between.html
 css/CSS2/box/ltr-basic.xht
+css/CSS2/box/ltr-ib.xht
+css/CSS2/box/ltr-span-only-ib.xht
+css/CSS2/box/ltr-span-only.xht
 css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
 css/CSS2/box/negative-margin-inline-003.html
 css/CSS2/box/negative-margin-inline-005.html
 css/CSS2/box/negative-margin-inline-006.html
 css/CSS2/box/negative-margin-inline-007.html
+css/CSS2/box/rtl-basic.xht
+css/CSS2/box/rtl-ib.xht
 css/CSS2/box/rtl-linebreak.xht
 css/CSS2/cascade/at-import-002.xht
 css/CSS2/cascade/at-import-003.xht
@@ -799,9 +805,11 @@ css/CSS2/floats-clear/floats-154.xht
 css/CSS2/floats-clear/floats-bfc-001.xht
 css/CSS2/floats-clear/floats-bfc-002.xht
 css/CSS2/floats-clear/floats-bfc-003.html
+css/CSS2/floats-clear/floats-clear-multicol-000.html
 css/CSS2/floats-clear/floats-clear-multicol-001.html
 css/CSS2/floats-clear/floats-clear-multicol-002.html
 css/CSS2/floats-clear/floats-clear-multicol-003.html
+css/CSS2/floats-clear/floats-clear-multicol-balancing-000.html
 css/CSS2/floats-clear/floats-clear-multicol-balancing-001.html
 css/CSS2/floats-clear/floats-clear-multicol-balancing-002.html
 css/CSS2/floats-clear/floats-clear-multicol-balancing-003.html
@@ -1094,6 +1102,7 @@ css/CSS2/generated-content/after-content-display-016.xht
 css/CSS2/generated-content/after-content-display-017.xht
 css/CSS2/generated-content/after-content-display-018.xht
 css/CSS2/generated-content/after-inheritable-001.xht
+css/CSS2/generated-content/after-inheritable-002.xht
 css/CSS2/generated-content/after-location-001.xht
 css/CSS2/generated-content/before-after-001.xht
 css/CSS2/generated-content/before-after-002.xht
@@ -1113,6 +1122,7 @@ css/CSS2/generated-content/before-content-display-016.xht
 css/CSS2/generated-content/before-content-display-017.xht
 css/CSS2/generated-content/before-content-display-018.xht
 css/CSS2/generated-content/before-inheritable-001.xht
+css/CSS2/generated-content/before-inheritable-002.xht
 css/CSS2/generated-content/before-location-001.xht
 css/CSS2/generated-content/bidi-generated-content-001.xht
 css/CSS2/generated-content/bidi-generated-content-002.xht
@@ -2188,6 +2198,8 @@ css/CSS2/normal-flow/block-in-inline-insert-010-nosplit-ref.xht
 css/CSS2/normal-flow/block-in-inline-insert-010-ref.xht
 css/CSS2/normal-flow/block-in-inline-insert-011-nosplit-ref.xht
 css/CSS2/normal-flow/block-in-inline-insert-011-ref.xht
+css/CSS2/normal-flow/block-in-inline-insert-012-nosplit-ref.xht
+css/CSS2/normal-flow/block-in-inline-insert-012-ref.xht
 css/CSS2/normal-flow/block-in-inline-insert-013-nosplit-ref.xht
 css/CSS2/normal-flow/block-in-inline-insert-013-ref.xht
 css/CSS2/normal-flow/block-in-inline-insert-014-nosplit-ref.xht
@@ -4970,6 +4982,7 @@ css/css-break/box-decoration-break-clone-033.html
 css/css-break/box-decoration-break-clone-034.html
 css/css-break/box-decoration-break-clone-037.html
 css/css-break/box-shadow-001.html
+css/css-break/br-clear-all.html
 css/css-break/break-at-end-container-edge-003.html
 css/css-break/break-at-end-container-edge-005.html
 css/css-break/break-between-avoid-000.html
@@ -5006,6 +5019,7 @@ css/css-break/flexbox/flex-container-fragmentation-005.html
 css/css-break/flexbox/flex-container-fragmentation-006.html
 css/css-break/flexbox/flex-container-fragmentation-008.html
 css/css-break/flexbox/flex-container-fragmentation-009.html
+css/css-break/flexbox/flex-fragmented-with-float-descendant-001.html
 css/css-break/flexbox/flex-item-content-overflow-002a.html
 css/css-break/flexbox/flex-item-content-overflow-002b.html
 css/css-break/flexbox/flex-item-content-overflow-003.html
@@ -5471,6 +5485,7 @@ css/css-break/out-of-flow-in-multicolumn-043.html
 css/css-break/out-of-flow-in-multicolumn-045.html
 css/css-break/out-of-flow-in-multicolumn-046.html
 css/css-break/out-of-flow-in-multicolumn-047.html
+css/css-break/out-of-flow-in-multicolumn-050.html
 css/css-break/out-of-flow-in-multicolumn-051.html
 css/css-break/out-of-flow-in-multicolumn-052.html
 css/css-break/out-of-flow-in-multicolumn-053.html
@@ -5511,6 +5526,8 @@ css/css-break/out-of-flow-in-multicolumn-102.html
 css/css-break/out-of-flow-in-multicolumn-103.html
 css/css-break/out-of-flow-in-multicolumn-104.html
 css/css-break/out-of-flow-in-multicolumn-107.html
+css/css-break/out-of-flow-in-multicolumn-110.html
+css/css-break/out-of-flow-in-multicolumn-111.html
 css/css-break/out-of-flow-in-multicolumn-112.html
 css/css-break/out-of-flow-in-multicolumn-113.html
 css/css-break/out-of-flow-in-multicolumn-116.html
@@ -5598,6 +5615,7 @@ css/css-break/table/specified-block-size-004.html
 css/css-break/table/specified-block-size-005.html
 css/css-break/table/specified-block-size-006.html
 css/css-break/table/specified-block-size-008.html
+css/css-break/table/table-border-000.html
 css/css-break/table/table-border-001.html
 css/css-break/table/table-border-002.html
 css/css-break/table/table-border-003.html
@@ -5671,6 +5689,8 @@ css/css-break/widows-orphans-017.html
 css/css-break/widows-orphans-018.html
 css/css-break/widows-orphans-019.html
 css/css-break/widows-orphans-020.html
+css/css-break/widows-orphans-021.html
+css/css-break/widows-orphans-023.html
 css/css-break/will-change-filter.html
 css/css-cascade/all-prop-001.html
 css/css-cascade/all-prop-002.html
@@ -7991,6 +8011,7 @@ css/css-images/conic-gradient-angle-negative.html
 css/css-images/conic-gradient-angle.html
 css/css-images/conic-gradient-calc-angle-percentage.html
 css/css-images/conic-gradient-center.html
+css/css-images/conic-gradient-color-with-sibling-index.html
 css/css-images/conic-gradient-line-height-relative-units-001.html
 css/css-images/conic-gradient-line-height-relative-units-002.html
 css/css-images/conic-gradient-line-height-relative-units-003.html
@@ -8216,6 +8237,7 @@ css/css-lists/counters-003.html
 css/css-lists/counters-004.html
 css/css-lists/counters-005.html
 css/css-lists/counters-006.html
+css/css-lists/counters-scope-001.html
 css/css-lists/counters-scope-004.html
 css/css-lists/foo-counter-reversed-006a.html
 css/css-lists/foo-counter-reversed-006b.html
@@ -10649,6 +10671,7 @@ css/css-text/white-space/pre-wrap-tab-003.html
 css/css-text/white-space/pre-wrap-tab-004.html
 css/css-text/white-space/pre-wrap-tab-005.html
 css/css-text/white-space/pre-wrap-tab-006.html
+css/css-text/white-space/tab-bidi-001.html
 css/css-text/white-space/tab-position-with-text-align.html
 css/css-text/white-space/tab-stop-threshold-001.html
 css/css-text/white-space/tab-stop-threshold-002.html
