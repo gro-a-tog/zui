@@ -1671,6 +1671,12 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         if (p.object_position) |place| picture.position = place;
         if (p.image_rendering) |rendering| picture.rendering = rendering;
     }
+    // An element of no box has no edge to paint around (css-display-3 §2.5).
+    if (computed.display == .contents) {
+        decor.shadow = null;
+        decor.effect.more_shadows_len = 0;
+        decor.effect.outline = null;
+    }
     return decor;
 }
 
