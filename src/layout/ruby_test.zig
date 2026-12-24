@@ -11,6 +11,7 @@ const Rect = @import("../geometry.zig").Rect;
 const Record = @import("../scene.zig").Record;
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
+const Core = @import("../Window.zig");
 const Harness = @import("../testing.zig").Harness;
 const Window = @import("../testing.zig").Window;
 
@@ -190,6 +191,15 @@ test "a float inside an annotation stands beside the lines of the paragraph arou
     try growing.frame();
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 20, .h = 40 }, clamp_test.rectOf(&growing, 8));
     try expectGlyphs(&growing, &.{ .{ 24, 0 }, .{ 28, 0 }, .{ 20, 8 }, .{ 28, 8 }, .{ 36, 8 }, .{ 20, 24 } });
+}
+
+test "no transform applies to a ruby, a base or an annotation (css-transforms-1 §terminology)" {
+    const items = comptime [_]Item{ .{ .paragraph = "c" }, .{ .inline_kind = .{ "m", .ruby } }, .{ .inline_kind = .{ "m", .ruby_base } }, .{ .text = "a" }, .close, .{ .paragraph_kind = .{ "m", .ruby_text } }, .{ .text = "1" }, .close, .close, .close };
+    var window = try clamp_test.open(&items, sheet ++ ".m { transform: translateX(50px) }");
+    defer window.deinit();
+    const transforms = window.core.views.items(.tape)[Core.root].declaredTransforms();
+    try testing.expectEqual(3, transforms.len);
+    for (transforms) |transform| try testing.expectEqual(.none, transform.role);
 }
 
 test "text that ::after generates is an annotation too" {

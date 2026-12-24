@@ -7321,7 +7321,7 @@ inline fn placePlanes(tape: *Tape) void {
             declared.role = .none;
             continue;
         }
-        if (isInlineBox(tape, declared.node)) {
+        if (isUntransformable(tape, declared.node)) {
             declared.outer = innermost;
             declared.plane = none;
             declared.role = .none;
@@ -7348,10 +7348,12 @@ inline fn placePlanes(tape: *Tape) void {
     }
 }
 
-/// Whether the element at `node` is an inline box of a paragraph, which no
-/// transform applies to (css-transforms-1 §terminology).
-fn isInlineBox(tape: *const Tape, node: u32) bool {
-    return tape.declaredParagraphs().len != 0 and displayOf(tape, node) == .@"inline" and lineHolderOf(tape, node) == .paragraph;
+/// Whether the element at `node` is an inline box of a paragraph or a ruby
+/// annotation, which no transform applies to (css-transforms-1 §terminology).
+fn isUntransformable(tape: *const Tape, node: u32) bool {
+    if (tape.declaredParagraphs().len == 0) return false;
+    const display = displayOf(tape, node);
+    return display == .ruby_text or (display.isInlineBox() and lineHolderOf(tape, node) == .paragraph);
 }
 
 fn displayOf(tape: *const Tape, node: u32) style.Display {
@@ -7732,7 +7734,7 @@ fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
     while (true) {
         if (tape.transformOf(at)) |found| {
             const holder = tape.declaredTransforms()[found];
-            if (holder.perspective) |distance| if (!isInlineBox(tape, at)) {
+            if (holder.perspective) |distance| if (!isUntransformable(tape, at)) {
                 result = space.Mat4.perspective(@max(distance, 1)).about(holder.perspective_origin.in(rects[at])).times(result);
             };
         }
