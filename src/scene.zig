@@ -3826,6 +3826,11 @@ noinline fn paintContoured(
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     if (decor.image == null) return paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, decor, painted.drawn, alpha);
     const content = try contoured.openContent(scene, gpa, segment, index, element);
+    // The run cuts the picture, whose own cut by the radius would be another.
+    const radius = &nodes.items(.paint)[n].radius;
+    const kept = radius.*;
+    radius.* = .{};
+    defer radius.* = kept;
     const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, decor, painted.drawn, alpha);
     contoured.closeRun(segment, content);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
