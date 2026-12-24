@@ -13,6 +13,7 @@ const tokenizer = @import("tokenizer.zig");
 const AtRule = Sheet.AtRule;
 const Range = Sheet.Range;
 const Token = tokenizer.Token;
+const values = @import("values.zig");
 const Tokenizer = tokenizer.Tokenizer;
 
 pub const Error = error{ParseCss};
@@ -70,17 +71,20 @@ const Context = enum {
     keyframes,
     /// `@font-feature-values`: declarations and its feature blocks.
     feature_values,
+    /// `@-zui-sheet`: the rules of a sheet, as at the top, but for
+    /// `@charset` and `@import`.
+    sheet,
 
     fn allowsDeclarations(context: Context) bool {
         return switch (context) {
             .style, .declarations, .page, .feature_values => true,
-            .top, .rules, .keyframes => false,
+            .top, .rules, .keyframes, .sheet => false,
         };
     }
 
     fn allowsQualifiedRules(context: Context) bool {
         return switch (context) {
-            .top, .rules, .style, .keyframes => true,
+            .top, .rules, .style, .keyframes, .sheet => true,
             .declarations, .page, .feature_values => false,
         };
     }
@@ -109,6 +113,7 @@ fn info(at: AtRule, outer: Context) Info {
         .font_feature_values => .{ .form = .block, .inner = .feature_values },
         .keyframes => .{ .form = .block, .inner = .keyframes },
         .page => .{ .form = .block, .inner = .page },
+        .sheet => .{ .form = .block, .inner = .sheet },
         .stylistic, .historical_forms, .styleset, .character_variant, .swash, .ornaments, .annotation => .{ .form = .block, .inner = .declarations },
         .vendor => .{ .form = .either, .inner = null },
         else => .{ .form = .block, .inner = .declarations },
@@ -133,6 +138,10 @@ fn isAllowed(at: AtRule, context: Context) bool {
         .style => switch (at) {
             .media, .supports, .container, .layer, .scope, .starting_style, .vendor => true,
             else => false,
+        },
+        .sheet => switch (at) {
+            .charset, .import => false,
+            else => !isMarginRule(at) and !isFeatureBlock(at),
         },
         .page => isMarginRule(at),
         .feature_values => isFeatureBlock(at),
@@ -160,9 +169,10 @@ pub fn lookupAtRule(raw: []const u8) ?AtRule {
         len += 1;
     }
     const at = std.meta.stringToEnum(AtRule, buffer[0..len]) orelse return if (vendor) .vendor else null;
-    if (at == .vendor) return null;
+    if (at == .vendor or (at == .sheet and !vendor)) return null;
     if (vendor) return switch (at) {
         .keyframes, .document => at,
+        .sheet => if (std.mem.startsWith(u8, raw, "@-zui-")) at else .vendor,
         else => .vendor,
     };
     return at;
@@ -206,8 +216,15 @@ const Parser = struct {
     /// before `@namespace`, and both before every other rule but `@charset`
     /// and a `@layer` statement.
     phase: Phase = .imports,
+    /// Where the innermost sheet around what is being read starts: the
+    /// text's start, or that of an `@-zui-sheet`'s block.
+    sheet_start: u32 = 0,
     /// The first `!` the current declaration's value holds.
     bang: ?Token = null,
+    /// Whether the current declaration's value holds a `var()`, and the
+    /// first token that the arguments of one may not hold.
+    has_var: bool = false,
+    bad_argument: ?Token = null,
     /// Whether an error drops what the specification drops for it, where a
     /// strict parse fails. `diagnostics` is then the parser's own, and
     /// holds the error on its way to the production that drops for it.
@@ -396,7 +413,26 @@ const Parser = struct {
             .bad_url => return if (p.keeps_stray) {} else p.fail(.bad_url, token.loc),
             else => return,
         };
+        if (token.tag == .function and values.isVar(p.text(token))) return p.varArguments(span);
         try p.blockUntil(close, span);
+    }
+
+    /// The rest of a `var()`, whose arguments hold no `;` and no `!`
+    /// outside a block (css-variables-1 §using-variables).
+    fn varArguments(p: *Parser, span: *Span) Error!void {
+        p.has_var = true;
+        while (true) {
+            const token = try p.peek();
+            switch (token.tag) {
+                .semicolon => p.bad_argument = p.bad_argument orelse token,
+                .delim => if (p.text(token)[0] == '!') {
+                    p.bad_argument = p.bad_argument orelse token;
+                },
+                .r_paren, .eof, .r_brace => return p.blockUntil(.r_paren, span),
+                else => {},
+            }
+            try p.componentValue(span);
+        }
     }
 
     /// The rest of a simple block or a function, up to `close`, sections
@@ -539,7 +575,7 @@ const Parser = struct {
         const name_token, const name_index = try p.consume();
         const at = lookupAtRule(p.text(name_token)) orelse return p.fail(.unknown_at_rule, name_token.loc);
         if (!isAllowed(at, context)) return p.fail(.not_allowed_here, name_token.loc);
-        if (context == .top) switch (at) {
+        if (context == .top or context == .sheet) switch (at) {
             .charset => try p.checkCharsetPlace(name_token),
             .import => if (p.phase != .imports) return p.fail(.misplaced_at_rule, name_token.loc),
             .namespace => {
@@ -581,8 +617,14 @@ const Parser = struct {
         var block: ?Range = null;
         var declarations: Range = .empty;
         if (has_block) {
-            _ = try p.consume();
+            const open, _ = try p.consume();
             const block_start = p.storage.tokens.len;
+            const outer_start = p.sheet_start;
+            defer p.sheet_start = outer_start;
+            if (at == .sheet) {
+                p.phase = .namespaces;
+                p.sheet_start = open.loc.end;
+            }
             if (rule_info.inner) |inner| {
                 declarations = try p.blockContents(inner, at);
             } else {
@@ -594,10 +636,12 @@ const Parser = struct {
                 }
             }
             block = .{ .start = block_start, .end = p.storage.tokens.len };
+            if (at == .sheet) p.phase = .body;
             try p.closeBlock();
         }
         if (p.storage.rules.at(rule_index)) |rule| {
-            rule.end = p.storage.rules.len;
+            // The rules of a sheet inside this one stand beside it.
+            rule.end = if (at == .sheet) rule_index + 1 else p.storage.rules.len;
             rule.prelude = prelude.range();
             rule.block = block;
             rule.declarations = declarations;
@@ -730,7 +774,7 @@ const Parser = struct {
             const token = try p.peek();
             switch (token.tag) {
                 .eof => return p.fail(.eof_in_prelude, token.loc),
-                .semicolon => if (context != .top) return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
+                .semicolon => if (context != .top and context != .sheet) return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
                 .r_brace => if (context == .top) {
                     return p.fail(.unexpected_r_brace, token.loc);
                 } else return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
@@ -760,7 +804,7 @@ const Parser = struct {
             try p.checkKeyframeSelectors(prelude);
         } else {
             const start = p.storage.selectors.len;
-            _ = try selector.parseList(p.tokenizer.buffer, prelude.bytes(), if (context == .style) .relative else .complex, &p.storage.selectors, p.diagnostics);
+            _ = try selector.parseListIn(p.tokenizer.buffer, p.sheet_start, prelude.bytes(), if (context == .style) .relative else .complex, &p.storage.selectors, p.diagnostics);
             parts = .{ .start = start, .end = p.storage.selectors.len };
         }
         _ = try p.consume();
@@ -802,6 +846,10 @@ const Parser = struct {
             const token = try p.peek();
             switch (token.tag) {
                 .whitespace, .semicolon => {
+                    _ = try p.consume();
+                    continue;
+                },
+                .cdo, .cdc => if (context == .sheet) {
                     _ = try p.consume();
                     continue;
                 },
@@ -847,6 +895,7 @@ const Parser = struct {
                 try p.dropItem(start, .declarations, true, &own, &run_start);
                 continue;
             }
+            if (context == .sheet) p.phase = .body;
             const own_before = own;
             p.closeRun(&own, run_start);
             p.qualifiedRule(context) catch {
@@ -919,6 +968,8 @@ const Parser = struct {
         // value may not hold either (CSS Syntax Level 3, section 7.2).
         var top_bang: ?Token = null;
         p.bang = null;
+        p.has_var = false;
+        p.bad_argument = null;
         while (true) {
             const token = try p.peek();
             switch (token.tag) {
@@ -952,10 +1003,11 @@ const Parser = struct {
         };
         if (!is_custom and has_block and has_other) return false;
         const known = property orelse return p.fail(.unknown_property, name_token.loc);
-        if (!is_custom) {
-            if (p.bang) |bang| return p.fail(.invalid_important, bang.loc);
-            if (range.len() == 0) return p.fail(.empty_value, name_token.loc);
-        } else if (top_bang) |bang| return p.fail(.invalid_important, bang.loc);
+        if (p.bad_argument) |argument| return p.fail(.invalid_substitution, argument.loc);
+        if (!is_custom and range.len() == 0) return p.fail(.empty_value, name_token.loc);
+        // A `var()` leaves the rest of the value to the element, which may
+        // hold a `!` inside a block, as a custom property's may.
+        if (if (is_custom or p.has_var) top_bang else p.bang) |bang| return p.fail(.invalid_important, bang.loc);
         _ = p.storage.declarations.append(.{ .property = known, .name = name_index, .value = range, .important = important });
         return true;
     }
@@ -1147,6 +1199,8 @@ test "text that is not valid CSS" {
     try expectFailure(.unknown_property, 1, 14, "@font-face { color: red }");
     try expectFailure(.invalid_important, 1, 17, ".a { color: red !ie }");
     try expectFailure(.empty_value, 1, 6, ".a { color: ; }");
+    try expectFailure(.invalid_substitution, 1, 21, ".a { color: var(--b,;) }");
+    try expectFailure(.invalid_substitution, 1, 19, ".a { --c: var(--b,!important) }");
     try expectFailure(.expected_selector, 1, 1, "{ color: red }");
     try expectFailure(.unknown_pseudo_class, 1, 3, "a:hovr { }");
     try expectFailure(.unexpected_token, 1, 2, "a'b' { }");

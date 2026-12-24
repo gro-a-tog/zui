@@ -12,13 +12,19 @@ const Sheet = @import("../Sheet.zig");
 const system_colors = @import("../system_colors.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
+const query = @import("../query.zig");
+const fonts = @import("../fonts.zig");
 const geometry = @import("../../geometry.zig");
 const Weight = @import("../../text.zig").Font.Weight;
 const registered = @import("../registered.zig");
+const tree = @import("../tree.zig");
+const Tape = @import("../../Tape.zig");
+const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const zooming = @import("zoom.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 const Resolver = @This();
@@ -29,6 +35,10 @@ kept: std.ArrayList(Rules.OneClass) = .empty,
 /// The classes `forget` took from `kept`, which tapes point into until the
 /// cascade restyled every view.
 forgotten: std.ArrayList(Rules.OneClass) = .empty,
+/// The lists of the values that `zoom` multiplied.
+zoomed: zooming.Kept = .{},
+/// The lists that `forget` took from `zoomed`.
+forgotten_zoomed: std.ArrayList(zooming.Kept) = .empty,
 /// Room for the sheet of one class that a value is read from.
 text: std.ArrayList(u8) = .empty,
 /// How many values the memo keeps before `trim` forgets them all.
@@ -41,8 +51,18 @@ templates: std.ArrayList(Template) = .empty,
 /// Room for the lists of the values built from holes, which hold until the
 /// next `trim`.
 scratch: ?std.heap.ArenaAllocator = null,
+/// What the element whose value `resolve` computes declares, where the value
+/// holds an `attr()`.
+declared: Tape.Declared = .{},
+/// Where that element stands, where the value needs to know.
+place: Place = .{},
 /// How many values were built from holes.
 filled: u64 = 0,
+/// The lists of families and of features that substituted values name,
+/// which no declaration of the sheet writes out.
+named: ?fonts.Found = null,
+/// Whether `named` may hold a list that the text stack was not told.
+has_new_names: bool = false,
 
 /// What a contextual value compiles into.
 pub const Template = union(enum) {
@@ -86,6 +106,15 @@ pub const Outcome = union(enum) {
     skip,
 };
 
+/// What only the tree around an element tells, which few values need.
+pub const Place = struct {
+    /// What container query units measure for the element.
+    container: query.Units = .{ .sizes = @splat(0) },
+    /// What `sibling-index()` and `sibling-count()` are (css-values-5
+    /// §tree-counting).
+    siblings: tree.Position = .{ .index = 1, .count = 1 },
+};
+
 /// What an element knows that a contextual value may need.
 pub const Context = struct {
     /// The metrics of the font that `em` and its kin measure: the
@@ -109,12 +138,15 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.deinit(gpa);
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.deinit(gpa);
+    resolver.zoomed.deinit(gpa);
     resolver.freeForgotten(gpa);
     resolver.forgotten.deinit(gpa);
+    resolver.forgotten_zoomed.deinit(gpa);
     resolver.text.deinit(gpa);
     resolver.forgetTemplates(gpa);
     resolver.templates.deinit(gpa);
     if (resolver.scratch) |arena| arena.deinit();
+    if (resolver.named) |*named| named.deinit();
     resolver.* = undefined;
 }
 
@@ -123,7 +155,12 @@ pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.clearRetainingCapacity();
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
+    resolver.zoomed.deinit(gpa);
+    resolver.zoomed = .{};
     resolver.forgetTemplates(gpa);
+    if (resolver.named) |*named| named.deinit();
+    resolver.named = null;
+    resolver.has_new_names = false;
 }
 
 fn forgetTemplates(resolver: *Resolver, gpa: Allocator) void {
@@ -138,16 +175,18 @@ fn forgetTemplates(resolver: *Resolver, gpa: Allocator) void {
     resolver.templates.clearRetainingCapacity();
 }
 
-/// Whether more classes are kept than `kept_limit`, after which the
-/// cascade forgets them.
+/// Whether more classes and zoomed lists are kept than `kept_limit`, after
+/// which the cascade forgets them.
 pub fn isFull(resolver: *const Resolver) bool {
-    return resolver.kept.items.len > resolver.kept_limit;
+    return resolver.kept.items.len + resolver.zoomed.values.items.len > resolver.kept_limit;
 }
 
 /// Forgets every value while the sheet stays, and the classes kept for
 /// them, which tapes point into until the cascade has restyled every view
 /// and calls `freeForgotten`.
 pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
+    try resolver.forgotten_zoomed.append(gpa, resolver.zoomed);
+    resolver.zoomed = .{};
     try resolver.forgotten.appendSlice(gpa, resolver.kept.items);
     resolver.kept.clearRetainingCapacity();
     resolver.memo.clearRetainingCapacity();
@@ -157,6 +196,8 @@ pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
 pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
     for (resolver.forgotten.items) |*one| one.deinit(gpa);
     resolver.forgotten.clearRetainingCapacity();
+    for (resolver.forgotten_zoomed.items) |*zoomed| zoomed.deinit(gpa);
+    resolver.forgotten_zoomed.clearRetainingCapacity();
 }
 
 /// Forgets every value once the memo holds more than `limit`, so that
@@ -183,25 +224,59 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: 
     var needs = contextual.needs;
     // The tokens of the custom properties may point past the sheet's source,
     // into the text the customs keep, which begins with it.
-    const source = customs.sourceOf(sheet.source);
+    var source = customs.sourceOf(sheet.source);
     if (needs.contains(.customs) and customs.hasLive()) {
         if (try resolver.fill(gpa, rules, customs, index, context)) |value| return .{ .value = value };
     }
     if (needs.contains(.customs)) {
-        switch (try customs.substitute(gpa, sheet.source, context.customs, tokens)) {
-            .tokens => |substituted| tokens = substituted,
-            .invalid, .context => return .unset,
-        }
+        tokens = try resolver.substituted(gpa, sheet, customs, context.customs, needs, tokens) orelse return .unset;
+        source = customs.sourceOf(sheet.source);
         // What the custom properties brought may need more.
         needs = Rules.needsOf(tokens, source, contextual.property);
         needs.insert(.customs);
+        // A CSS-wide keyword alone acts as if it had been written
+        // (css-variables-1 §substitute-a-var).
+        if (Customs.keywordOf(tokens, source)) |keyword| return .{ .value = keyword };
     }
-    const key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context, weight) };
+    var key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context, weight) };
+    if (needs.contains(.container)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.container.sizes));
+    if (needs.contains(.siblings)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.siblings));
     if (resolver.memo.get(key)) |outcome| return outcome;
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
     const outcome = try resolver.read(gpa, sheet, radii, source, contextual, tokens, needs.contains(.customs), context, weight);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
+}
+
+/// `tokens` with what `map` holds in the place of each `var()`, and what the
+/// element declares in the place of each `attr()`, or null when that makes
+/// them invalid at computed-value time. They point into
+/// `Customs.sourceOf`, and hold until the next substitution.
+inline fn substituted(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, customs: *Customs, map: Customs.Map, needs: Rules.Needs, tokens: []const Token) Allocator.Error!?[]const Token {
+    var read_tokens = tokens;
+    if (needs.contains(.attributes)) {
+        if (resolver.scratch == null) resolver.scratch = .init(gpa);
+        const run = try attributes.substitute(gpa, resolver.scratch.?.allocator(), customs, sheet, resolver.declared, tokens) orelse return null;
+        read_tokens = customs.tokensOf(run);
+    }
+    return switch (try customs.substitute(gpa, sheet.source, map, read_tokens)) {
+        .tokens => |found| found,
+        .invalid, .context => null,
+    };
+}
+
+/// Writes the declaration of `contextual` to `out` with what `resolve` would
+/// put in the place of what it needs, or nothing where it computes to no
+/// value.
+pub fn writeDeclaration(resolver: *Resolver, gpa: Allocator, out: *std.Io.Writer.Allocating, sheet: *const Sheet, customs: *Customs, contextual: Rules.Contextual, context: Context, weight: Weight) Allocator.Error!void {
+    const declaration = sheet.declarations[contextual.declaration];
+    var tokens = sheet.tokens[declaration.value.start..declaration.value.end];
+    if (contextual.needs.contains(.customs)) tokens = try resolver.substituted(gpa, sheet, customs, context.customs, contextual.needs, tokens) orelse return;
+    const start = out.written().len;
+    out.writer.print("{s}: ", .{sheet.propertyName(declaration)}) catch return error.OutOfMemory;
+    const is_written = writeValue(&out.writer, customs.sourceOf(sheet.source), contextual.property, tokens, context, &resolver.place, weight) catch return error.OutOfMemory;
+    if (!is_written) return out.shrinkRetainingCapacity(start);
+    out.writer.writeAll("; ") catch return error.OutOfMemory;
 }
 
 /// The contextual value at `index` built from its holes, when it compiles
@@ -309,7 +384,7 @@ fn hashFont(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// Hashes what `hashFont` leaves out, which two fonts of one size and line
 /// height may differ in (`Rules.Need.glyph_metrics`).
 fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
-    for ([_]?f64{ font.x_height, font.cap_height, font.zero_advance }) |metric| {
+    for ([_]?f64{ font.x_height, font.cap_height, font.zero_advance, font.water_advance }) |metric| {
         const known = metric orelse -1;
         hasher.update(std.mem.asBytes(&known));
     }
@@ -323,7 +398,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();
-    const is_written = write(&out.writer, sheet, source, contextual, tokens, context, weight) catch return error.OutOfMemory;
+    const is_written = write(&out.writer, sheet, source, contextual, tokens, context, &resolver.place, weight) catch return error.OutOfMemory;
     if (!is_written) return .skip;
     const invalid: Outcome = if (has_substituted) .unset else .skip;
     const written = out.written();
@@ -335,6 +410,14 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.
     defer parsed.deinit(gpa);
     var compiled = try classes.compile(gpa, &parsed);
     defer compiled.deinit(gpa);
+    if (has_substituted) switch (contextual.property) {
+        .font_family, .font_feature_settings, .font_variant_alternates => {
+            if (resolver.named == null) resolver.named = .init(gpa);
+            try fonts.find(&parsed, &resolver.named.?);
+            resolver.has_new_names = true;
+        },
+        else => {},
+    };
     const value = valueOf(compiled, contextual.property) orelse {
         if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
         const is_unmapped_value = for (compiled.unmapped) |unmapped| {
@@ -363,7 +446,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.
 /// the place of what they need, and a NUL after it. Returns false when the
 /// element cannot give a unit what it needs, such as `cap` with no metrics
 /// of its font.
-fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, weight: Weight) std.Io.Writer.Error!bool {
+fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
     if (contextual.property == .column_em) try writer.print("font-size: {d}px; ", .{context.font.size});
@@ -373,7 +456,7 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
         try writer.writeAll("; ");
     }
     try writer.print("{s}: ", .{sheet.propertyName(declaration)});
-    if (!try writeValue(writer, source, contextual.property, tokens, context, weight)) return false;
+    if (!try writeValue(writer, source, contextual.property, tokens, context, place, weight)) return false;
     try writer.writeAll(" }\n\x00");
     return true;
 }
@@ -381,15 +464,22 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
 /// Writes `tokens`, which point into `source`, as `write` does the value
 /// of `property`. The color of `light-dark()` that the element's scheme
 /// picks is written in its place, with what it needs in turn put in place.
-fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, weight: Weight) std.Io.Writer.Error!bool {
+/// An empty comment keeps apart two tokens that no source holds side by
+/// side (css-syntax-3 §9).
+fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
     const is_font_percent = property == .font_size or property == .line_height;
     var i: usize = 0;
     while (i < tokens.len) : (i += 1) {
         const token = tokens[i];
         const raw = token.loc.slice(source);
+        if (i != 0 and tokens[i - 1].loc.end != token.loc.start) try writer.writeAll("/**/");
         switch (token.tag) {
             .dimension => if (css_values.Numeric.fromToken(token, source)) |numeric| {
+                if (query.Units.Basis.of(numeric.unit)) |basis| {
+                    try writer.print("{d}px", .{numeric.value * place.container.sizes[@backingInt(basis)] / 100});
+                    continue;
+                }
                 if (numeric.unit.stage() == .restyle) {
                     const pixels = numeric.resolve(units) orelse return false;
                     try writer.print("{d}px", .{pixels.value});
@@ -432,10 +522,19 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
             .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "light-dark")) {
                 if (lightDarkArguments(tokens, i)) |arguments| {
                     const chosen = if (context.scheme == .light) arguments.light else arguments.dark;
-                    if (!try writeValue(writer, source, property, tokens[chosen.start..chosen.end], context, weight)) return false;
+                    if (!try writeValue(writer, source, property, tokens[chosen.start..chosen.end], context, place, weight)) return false;
                     i = arguments.end;
                     continue;
                 }
+            } else if (Rules.siblingCounter(raw)) |counter| {
+                const end = if (i + 1 < tokens.len and tokens[i + 1].tag == .whitespace) i + 2 else i + 1;
+                if (end >= tokens.len or tokens[end].tag != .r_paren) return false;
+                try writer.print("{d}", .{switch (counter) {
+                    .index => place.siblings.index,
+                    .count => place.siblings.count,
+                }});
+                i = end;
+                continue;
             },
             .whitespace => {
                 try writer.writeByte(' ');
@@ -492,9 +591,11 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
 
 /// Whether `value` points into the class it was read from: a kind whose
 /// type holds a pointer, such as a grid's lists, the layers of a background
-/// or a mask, an image's stops, a clip path or a list of filters. Such a
-/// value keeps its class, since the tape points into it.
+/// or a mask, an image's stops, a clip path or a list of filters, or a size
+/// that a calculation gives. Such a value keeps its class, since the tape
+/// points into it.
 fn holdsLists(value: Style.Value) bool {
+    if (value.calculation() != null) return true;
     @setEvalBranchQuota(10_000);
     return switch (value) {
         inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),

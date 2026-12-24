@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const inherit = @import("inherit.zig");
 const looks = @import("looks.zig");
 const motion = @import("motion.zig");
 const scene = @import("scene.zig");
@@ -512,7 +513,11 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
             .property => |moving| moving.view,
             .keyframes => |keyframed| keyframed.view,
         };
-        if (view == row and entry.seen != table.pass) table.entries.swapRemoveAt(at);
+        if (view != row or entry.seen == table.pass) continue;
+        // Its keyframes may have gone with their sheet, so nothing tells
+        // whether it moved a size.
+        if (entry.value == .keyframes) inherit.markLayout(core, row);
+        table.entries.swapRemoveAt(at);
     }
 }
 
@@ -710,6 +715,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         entry.segment = segment;
         entry.seen = table.pass;
         const keyframed = &entry.value.keyframes;
+        if (is_new or keyframed.keyframes != item.keyframes) try markShown(core, row, item.keyframes);
         keyframed.view = row;
         keyframed.node = node;
         keyframed.renders = renders;
@@ -730,8 +736,26 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 keyframed.paused = null;
             },
         }
-        applyKeyframes(table, tape, key, keyframed, now);
     }
+    // What the animations show together waits until each is taken in and
+    // those past the end of the list are gone.
+    while (table.entries.swapRemove(.{ .element = key, .property = .transform, .animation = index })) : (index +%= 1) inherit.markLayout(core, row);
+    index = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        if (entry.value != .keyframes) break;
+        applyKeyframes(table, tape, key, &entry.value.keyframes, now);
+    }
+}
+
+/// Marks the view at row `row` for what an animation through `keyframes`
+/// that starts or takes other values shows, which a restyle with no
+/// body has not, and which no step shows while the animation is paused.
+fn markShown(core: *Core, row: u32, keyframes: *const style.Keyframes) Allocator.Error!void {
+    var properties = keyframes.properties().iterator();
+    while (properties.next()) |property| {
+        if (property.isLayout()) return inherit.markLayout(core, row);
+    }
+    try inherit.mark(core, row, .paint);
 }
 
 /// Makes what element `key` shows of `property`, a filter list or a clip
@@ -2929,10 +2953,10 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property) Shown {
     const lengths = tape.lengthsOf(&record) orelse &no_lengths;
     return switch (property) {
         .margin => sidesShown(record.margin, lengths.margin),
-        .min_width => lengthShown(record.min_width, lengths.min_width),
-        .max_width => lengthShown(record.max_width, lengths.max_width),
-        .min_height => lengthShown(record.min_height, lengths.min_height),
-        .max_height => lengthShown(record.max_height, lengths.max_height),
+        inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(lengths.calculations, @tagName(limit)) != null)
+            calculated
+        else
+            lengthShown(@field(record, @tagName(limit)), @field(lengths, @tagName(limit))),
         else => unreachable,
     };
 }
@@ -3157,8 +3181,16 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const index = tape.decorOf(node) orelse return false;
             tape.decors.items[index].opacity = std.math.clamp(v[0], 0, 1);
         },
-        .width => layout.width = shownSizing(tape, node, shown),
-        .height => layout.height = shownSizing(tape, node, shown),
+        inline .width, .height => |size| {
+            if (shown.eql(calculated)) return false;
+            @field(layout, @tagName(size)) = shownSizing(tape, node, shown);
+            if (shown.class == .percent) if (lengthsAt(tape, node)) |lengths| {
+                if (@field(lengths.calculations, @tagName(size)) != null) {
+                    @field(lengths.calculations, @tagName(size)) = null;
+                    @field(lengths, @tagName(size)) = 0;
+                }
+            };
+        },
         .padding => layout.padding = plus(paint.border_widths, edgesOf(v)),
         .gap => layout.gap = v[0],
         .border_widths => {
@@ -3179,6 +3211,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             }
         },
         .margin, .min_width, .max_width, .min_height, .max_height => {
+            if (shown.eql(calculated)) return false;
             const found = rareLayoutOf(tape, node) orelse return false;
             const record = &tape.rare_layouts.items[found];
             // A value between a length and a percentage keeps both parts
@@ -3195,6 +3228,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                         const mixed = mixedOf(v, 0);
                         @field(record, name) = mixed.length;
                         @field(found_lengths, name) = mixed.offset;
+                        @field(found_lengths.calculations, name) = null;
                     } else {
                         @field(record, name) = lengthOf(v, 0);
                     }
@@ -3352,20 +3386,30 @@ fn sizingShown(sizing: style.Sizing) Shown {
     };
 }
 
+/// A size or a limit that only layout works out. It moves to no other, and
+/// `write` leaves what the element declares.
+const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
+
 /// The width or the height `sizing` of element `node` of `tape`, marked
 /// when its lengths say that it was written as `calc-size()`.
 fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime property: Property) Shown {
     var shown = sizingShown(sizing);
-    if (lengthsAt(tape, node)) |lengths| shown.is_calc_size = @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size");
+    if (lengthsAt(tape, node)) |lengths| {
+        const name = @tagName(property);
+        if (sizing == .percent and @field(lengths.calculations, name) != null) return calculated;
+        shown.is_calc_size = @field(lengths, "is_" ++ name ++ "_calc_size");
+    }
     return shown;
 }
 
 /// What `allows` lets a size move between `before` and `after`: to and
 /// from a keyword also where either side was written as `calc-size()`,
-/// which interpolates with a length (css-sizing-4 §7.2).
+/// which interpolates with a length (css-sizing-4 §7.2), and to and from
+/// what only layout works out by no flip.
 fn allowsBetween(allows: Allows, before: Shown, after: Shown) Allows {
     var both = allows;
     both.keywords = allows.keywords or before.is_calc_size or after.is_calc_size;
+    both.discrete = allows.discrete and !before.eql(calculated) and !after.eql(calculated);
     return both;
 }
 

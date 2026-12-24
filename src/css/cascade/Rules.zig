@@ -16,11 +16,14 @@ const Index = @import("../match/Index.zig");
 const Look = @import("Look.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
+const parser = @import("../parser.zig");
 const properties = @import("../properties.zig");
+const namespaces = @import("../match/namespaces.zig");
 const query = @import("../query.zig");
-const selector = @import("../selector.zig");
+const css_selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const attributes = @import("attributes.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
@@ -78,15 +81,28 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
-/// Whether a value measures the element's own font with `ex`, `cap`, `ch` or
-/// `lh`, or the root's with `rex` or `rch`, so that the cascade computes the
-/// element's font family and weight before its other values.
+/// Whether a value has a container query unit, or may take one from a
+/// custom property, so that a container's new size restyles its element.
+has_container_units: bool = false,
+/// Whether a value measures the element's own font with `ex`, `cap`, `ch`,
+/// `ic` or `lh`, or the root's with `rex`, `rch` or `ric`, so that the
+/// cascade computes the element's font family and weight before its other
+/// values.
 has_font_metrics: bool = false,
+/// Whether one of those is `ic` or `ric`, which measures "水", a character
+/// that may open a face only to be measured.
+has_water_unit: bool = false,
 /// Whether the cascade may give a width or a height a value written as
 /// `calc-size()`, `Style.Value.calc_size`: a declaration holds one, or
 /// takes the parent's or one that waits for the element, so that the
 /// cascade marks the size (`Style.markCalcSize`).
 has_calc_size: bool = false,
+/// Whether a rule sets `zoom`, by which the cascade then multiplies the
+/// lengths of each element inside one (`cascade/zoom.zig`).
+has_zoom: bool = false,
+/// Whether a rule sets `border-spacing` or `border-collapse`, which a table
+/// inherits.
+hands_table: bool = false,
 /// The `media()` and `supports()` tests of the `if()` functions of the
 /// contextual values and the custom properties (css-values-5 §if), sorted
 /// by where each is written, with whether each holds, which a
@@ -102,6 +118,9 @@ test_nodes: []query.Node = &.{},
 /// element tests, and whether there is one.
 environment_rules: std.bit_set.Dynamic = .{},
 has_environment: bool = false,
+/// What the values inside the sheet's `@keyframes` rules need of the element
+/// that runs them.
+keyframe_needs: Needs = .empty,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
@@ -121,10 +140,18 @@ has_pictures: bool = false,
 /// `Application.flow` marks, so that the cascade tracks each element's
 /// direction and mirrors the side under `rtl`.
 has_flow_relative: bool = false,
+/// Whether a rule sets the style of a border's side and not its width,
+/// which is then `medium` where no other rule sets it.
+has_widthless_borders: bool = false,
+/// Whether a rule inherits the color of a border.
+hands_border_color: bool = false,
+/// Whether a rule sets the style of a border's side.
+sets_border_style: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
 /// value that measures the element's font, a size that `calc-size()` may
-/// write or a `-webkit-box`, so that a sheet with none of them takes a
+/// write, a border's side whose width is left out, an inherited color of a
+/// border or a `-webkit-box`, so that a sheet with none of them takes a
 /// cascade with no test for each (`Styles.cascade`).
 has_rare_cascade: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
@@ -159,6 +186,9 @@ wide: Wide = .{},
 /// The layers and every rule that names one, which `placeLayers` places
 /// them again from.
 layer_order: LayerOrder = .{},
+/// The bits of the gates around the rules that style a pseudo-element of
+/// `match.Typographic`, which no element has among its entries.
+typographic_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
@@ -275,6 +305,8 @@ pub const Rank = bitpack struct(u64) {
 
     /// The rank of the fields an element sets itself.
     pub const attached: Rank = .{ .band = .attached };
+    /// The rank that no declaration is above.
+    pub const highest: Rank = @bitCast(@as(u64, std.math.maxInt(u64)));
 
     /// The lowest rank of a normal declaration in the layer at `layer`, in
     /// a sheet whose layers all have places in the field `layer`.
@@ -499,9 +531,9 @@ pub const Need = enum {
     /// The metrics of the root's font.
     root,
     /// What a font's size and line height do not tell of it: its x-height,
-    /// the height of its capitals and the advance of its "0", for `ex`,
-    /// `cap`, `ch`, `rex`, `rcap` and `rch`, which also need `font` or
-    /// `root`.
+    /// the height of its capitals and the advances of its "0" and its "水",
+    /// for `ex`, `cap`, `ch` and `ic` and their kin of the root, which also
+    /// need `font` or `root`.
     glyph_metrics,
     /// The size of the window.
     viewport,
@@ -509,15 +541,27 @@ pub const Need = enum {
     color,
     /// The element's custom properties.
     customs,
+    /// The attributes the element declares, for `attr()`, which goes with
+    /// `customs`.
+    attributes,
+    /// The sizes of the element's query containers, for `cqw` and its kin
+    /// in a value that `query.Units.Scaled` cannot blend.
+    container,
+    /// The element's place among its siblings, for `sibling-index()` and
+    /// `sibling-count()`.
+    siblings,
 };
 
 pub const Needs = std.EnumSet(Need);
 
+/// What tells apart two elements of the same rules and the same parent.
+const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
+
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
-/// resolves, a system color, `light-dark()`, `var()` and `if()`, and the
-/// window that a `media()` test of `if()` reads. A shadow, an outline or a
-/// column rule that names no color takes the element's.
+/// resolves, a system color, `light-dark()`, `var()`, `if()` and `attr()`,
+/// and the window that a `media()` test of `if()` reads. A shadow, an
+/// outline or a column rule that names no color takes the element's.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     // `column-gap: normal` is the font size of the container.
     var needs: Needs = if (takesOwnColor(property)) .initOne(.color) else if (property == .column_em) .initOne(.font) else .empty;
@@ -526,6 +570,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
         switch (token.tag) {
             .dimension => {
                 const unit = css_values.Unit.parse(tokenizer.unit(raw)) orelse continue;
+                if (query.Units.Basis.of(unit) != null) needs.insert(.container);
                 if (unit.stage() != .restyle) continue;
                 needs.insert(switch (unit) {
                     .rem, .rex, .rcap, .rch, .ric, .rlh => .root,
@@ -533,7 +578,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     else => .viewport,
                 });
                 switch (unit) {
-                    .ex, .cap, .ch, .rex, .rcap, .rch => needs.insert(.glyph_metrics),
+                    .ex, .cap, .ch, .ic, .rex, .rcap, .rch, .ric => needs.insert(.glyph_metrics),
                     else => {},
                 }
             },
@@ -549,7 +594,9 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
             },
             .function => switch (functionOf(raw) orelse continue) {
                 .substitution => needs.insert(.customs),
+                .attribute => needs.setUnion(.initMany(&.{ .customs, .attributes })),
                 .scheme => needs.insert(.scheme),
+                .siblings => needs.insert(.siblings),
                 // A `media()` test of `if()` reads the window's size and
                 // the user's preferences.
                 .window => needs.setUnion(.initMany(&.{ .viewport, .scheme })),
@@ -558,6 +605,20 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
         }
     }
     return needs;
+}
+
+/// What the values of the keyframe `rule` need of the element that runs it.
+/// A keyframe holds a text shadow in `currentcolor` as it is, and
+/// `CustomMotions` computes the custom properties.
+pub fn needsOfKeyframe(sheet: *const Sheet, rule: Sheet.Rule) Needs {
+    var all: Needs = .empty;
+    for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+        if (d.important or d.property == .custom) continue;
+        var needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .background);
+        if (std.ascii.eqlIgnoreCase(sheet.propertyName(d), "text-shadow")) needs.remove(.color);
+        all.setUnion(needs);
+    }
+    return all;
 }
 
 /// Whether a value of `property` that names no color is drawn in the
@@ -581,11 +642,19 @@ pub fn systemColorOf(property: Style.Property, raw: []const u8) ?css_color.Syste
 }
 
 /// What a function that `needsOf` knows needs of the element.
-const Function = enum { substitution, scheme, window };
+const Function = enum { substitution, attribute, scheme, window, siblings };
 
 const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{ "var", .substitution }, .{ "if", .substitution }, .{ "light-dark", .scheme }, .{ "media", .window },
+    .{ "var", .substitution },       .{ "if", .substitution },        .{ "attr", .attribute }, .{ "light-dark", .scheme }, .{ "media", .window },
+    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings },
 });
+
+/// Which count of the element's siblings the function token `raw` opens
+/// (css-values-5 §tree-counting), or null for another function.
+pub fn siblingCounter(raw: []const u8) ?enum { index, count } {
+    if (functionOf(raw) != .siblings) return null;
+    return if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "sibling-index")) .index else .count;
+}
 
 /// What the function token `raw`, its name and `(`, needs, or null for a
 /// function that needs nothing of its own. A name with an escape is
@@ -716,6 +785,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.gates = try builder.gates.finish(builder.of_rule);
     builder.of_rule = &.{};
     errdefer rules.gates.deinit(gpa);
+    for (rules.index.typographic.filings) |filing| rules.typographic_reach |= rules.gates.chainOf(rules.index.entries[filing.entry].rule);
     rules.one_class = builder.one_class;
     rules.ranks = builder.ranks;
     rules.layers = builder.layers;
@@ -747,7 +817,9 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     errdefer rules.viewport_rules.deinit(gpa);
     rules.scheme_rules = builder.scheme_rules;
     rules.has_scheme_customs = builder.has_scheme_customs;
+    rules.has_container_units = builder.has_container_units;
     rules.has_control_colors = builder.has_control_colors;
+    rules.keyframe_needs = builder.keyframe_needs;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -775,15 +847,24 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.background_attachment) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
-    rules.has_font_metrics = measuresFonts(rules);
+    const font_units = fontUnitsOf(rules);
+    rules.has_font_metrics = font_units.count() != 0;
+    rules.has_water_unit = font_units.contains(.water);
     rules.has_calc_size = mayWriteCalcSize(rules);
+    rules.has_widthless_borders = leavesBorderWidth(rules);
+    rules.hands_border_color = handsBorderColor(rules);
+    rules.sets_border_style = for (rules.applications) |application| {
+        if (Style.borderWidthOf(application.property) != null) break true;
+    } else false;
+    rules.has_zoom = rules.sets.contains(.zoom);
+    rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.may_overlap = mayOverlap(rules);
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;
     } else false;
     rules.inherits_inset = inheritsInset(rules);
-    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_legacy_box;
+    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
@@ -969,6 +1050,9 @@ pub const Feature = enum {
     /// or `hyphenate-character`, which each element puts into the spacing of
     /// its texts with the language of its `lang`.
     hyphenation,
+    /// A value holds an `attr()`, or counts siblings, which two elements of
+    /// the same rules may read otherwise.
+    attributes,
     /// A rule gives a corner a radius that takes a share of the box, or may
     /// once its value is known, which `Style.nextDecor` puts in a contour.
     corner_radii,
@@ -995,6 +1079,11 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
         .hyphenation => hyphenation.isUsedBy(rules),
+        .attributes => for (rules.contextual) |contextual| {
+            if (contextual.needs.intersectWith(needs_of_one).count() != 0) break true;
+        } else for (rules.custom_applications) |custom| {
+            if (attributes.holdsAttr(rules.sheet.tokens[custom.value.start..custom.value.end], rules.sheet.source)) break true;
+        } else false,
         .corner_radii => rules.setsRadii(),
     });
     return features;
@@ -1174,19 +1263,25 @@ pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
     }
 }
 
-/// Whether a contextual value, or a custom property a `var()` may take,
-/// holds `ex`, `cap`, `ch` or `lh`, which measure the element's own font, or
-/// `rex` or `rch`, which measure the root's.
-fn measuresFonts(rules: *const Rules) bool {
+/// What a unit measures of a font past its size: the advance of "水", or
+/// what every face tells of itself.
+const FontUnit = enum { water, other };
+
+/// What the units of contextual values, and of the custom properties a
+/// `var()` may take, measure of the element's own font or the root's.
+fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
     const sheet = &rules.sheet;
+    var units: std.EnumSet(FontUnit) = .empty;
     for (rules.contextual) |contextual| {
         const d = sheet.declarations[contextual.declaration];
-        if (hasFontUnit(sheet.tokens[d.value.start..d.value.end], sheet.source)) return true;
+        noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
     }
-    for (rules.custom_applications) |custom| {
-        if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
-    }
-    return false;
+    for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
+    if (rules.keyframe_needs.count() != 0) for (sheet.rules) |rule| {
+        if (rule.kind != .keyframe) continue;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+    };
+    return units;
 }
 
 /// Whether a value of `rules` is a `display` of `-webkit-box` or a clamp
@@ -1246,16 +1341,94 @@ fn mayWriteCalcSize(rules: *const Rules) bool {
     return false;
 }
 
-fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
-    for (tokens) |token| {
-        if (token.tag != .dimension) continue;
-        const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
-        switch (unit) {
-            .ex, .cap, .ch, .rex, .rch, .lh => return true,
+/// Whether a rule of `rules` gives an element the color of its parent's
+/// border.
+fn handsBorderColor(rules: *const Rules) bool {
+    for (rules.applications) |application| {
+        switch (application.property) {
+            .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => if (rules.isInherit(application.value)) return true,
             else => {},
         }
     }
     return false;
+}
+
+/// Whether `value` of an application is `inherit`.
+pub fn isInherit(rules: *const Rules, value: u32) bool {
+    return value & (contextual_value | scaled_value) == 0 and rules.values[value] == .inherit;
+}
+
+/// Whether the application of a border's color of rank `rank` and value
+/// `value` says `currentcolor`, or its initial value, which is. A rule that
+/// sets `color` too holds the color itself, so its declaration tells.
+pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    if (value & contextual_value != 0) return rules.contextual[value & ~contextual_value].needs.eql(.initOne(.color));
+    if (rules.isInitial(value)) return true;
+    const sheet = &rules.sheet;
+    if (rank.band == .agent or rank.order >= sheet.declarations.len) return false;
+    const range = sheet.declarations[rank.order].value;
+    var reader: css_values.Reader = .{ .tokens = sheet.tokens[range.start..range.end], .source = sheet.source };
+    while (reader.index < reader.tokens.len) {
+        const start = reader.index;
+        if (css_color.parse(&reader, .{})) |color| return color == .current;
+        reader.index = start + 1;
+    }
+    // A shorthand that names no color gives the initial one.
+    return true;
+}
+
+/// Whether a rule of `rules` gives a border's side a style that may draw
+/// and leaves its width out, or gives it one by a keyword.
+fn leavesBorderWidth(rules: *const Rules) bool {
+    for (rules.runs) |run| {
+        var styled: std.EnumSet(Style.Property) = .empty;
+        var sized: std.EnumSet(Style.Property) = .empty;
+        for (rules.applications[run.start..run.end]) |application| {
+            const property = application.property;
+            if (Style.borderWidthOf(property)) |width| {
+                if (application.value & (contextual_value | scaled_value) == 0) switch (rules.values[application.value]) {
+                    .border_style => |named| if (named.isNone()) continue,
+                    else => {},
+                };
+                styled.insert(width);
+            } else switch (property) {
+                .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => {
+                    if (rules.isInitial(application.value)) continue;
+                    for (Style.border_parts) |part| {
+                        if (property == .border_widths or property == part) sized.insert(part);
+                    }
+                },
+                else => {},
+            }
+        }
+        if (!styled.subsetOf(sized)) return true;
+    }
+    return false;
+}
+
+/// Whether `value` of an application is `initial`, or `unset` of a
+/// property that CSS does not inherit.
+pub fn isInitial(rules: *const Rules, value: u32) bool {
+    if (value & (contextual_value | scaled_value) != 0) return false;
+    return switch (rules.values[value]) {
+        .initial, .unset => true,
+        else => false,
+    };
+}
+
+/// Adds to `units` what each font-relative unit of `tokens` measures. `em`
+/// needs only a size, and the root's font is the window's, whose `rcap` and
+/// `rlh` need no measure of their own.
+fn noteFontUnits(units: *std.EnumSet(FontUnit), tokens: []const Token, source: []const u8) void {
+    for (tokens) |token| {
+        if (token.tag != .dimension) continue;
+        const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
+        switch (unit) {
+            .ic, .ric => units.insert(.water),
+            .ex, .rex, .cap, .ch, .rch, .lh => units.insert(.other),
+            else => {},
+        }
+    }
 }
 
 /// Adds to `rules.sets` the property each application that follows the
@@ -1411,7 +1584,8 @@ pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, nam
     return if (given[corner]) |held| .{ .length = try numberOf(radii, gpa, held) } else value;
 }
 
-fn numberOf(radii: *Radii, gpa: Allocator, radius: style.paint.Contour.Radius) Allocator.Error!f32 {
+/// The number of `radius` in `radii`, which takes it in when it has none.
+pub fn numberOf(radii: *Radii, gpa: Allocator, radius: style.paint.Contour.Radius) Allocator.Error!f32 {
     const index = for (radii.items, 0..) |held, i| {
         if (std.meta.eql(held, radius)) break i;
     } else radii.items.len;
@@ -1466,7 +1640,7 @@ pub fn applicationsOf(rules: *const Rules, entry: u32) []const Application {
 /// Whether entry `entry` has an application in container query units,
 /// which resolves per element.
 pub fn hasScaled(rules: *const Rules, entry: u32) bool {
-    return rules.scaled.len != 0 and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_container_units and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// The contextual value that an application's `value` names, which has
@@ -1475,24 +1649,34 @@ pub fn contextualOf(rules: *const Rules, value: u32) Contextual {
     return rules.contextual[value & ~contextual_value];
 }
 
-/// Whether entry `entry` has a contextual application whose value may
-/// need the size of the window, which a resize changes.
+/// Whether one of `entries` has a value that reads an attribute of the
+/// element, or its place among its siblings.
+pub fn readsAttributes(rules: *const Rules, entries: []const u32) bool {
+    for (entries) |entry| for (rules.applicationsOf(entry)) |application| {
+        if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
+        if (rules.contextualOf(application.value).needs.intersectWith(needs_of_one).count() != 0) return true;
+    };
+    return false;
+}
+
+/// Whether entry `entry` has a contextual application, or runs keyframes,
+/// whose value may need the size of the window, which a resize changes.
 pub fn needsViewport(rules: *const Rules, entry: u32) bool {
-    return rules.contextual.len != 0 and rules.viewport_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_environment and rules.viewport_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` has a contextual application whose value may
 /// need the element's color scheme or the desktop's accent, which a change
 /// of the preferences changes.
 pub fn needsScheme(rules: *const Rules, entry: u32) bool {
-    return rules.contextual.len != 0 and rules.scheme_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_environment and rules.scheme_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` has a contextual application whose value may
 /// need the size of the window, the element's color scheme or the
 /// desktop's accent.
 pub fn needsEnvironment(rules: *const Rules, entry: u32) bool {
-    return rules.contextual.len != 0 and rules.environment_rules.isSet(rules.index.entries[entry].rule);
+    return rules.has_environment and rules.environment_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` sets what a record of the element holds.
@@ -1631,6 +1815,12 @@ pub const LayerOrder = struct {
 
 /// Whether a gate's media gates, and those around it, are open, as the
 /// window found them. A container gate leaves the layer order alone.
+/// Whether every media gate from `gate` outward is open, as `media_open`
+/// says by gate, a shut one where it says nothing.
+pub fn isMediaOpen(gates: *const query.Gates, media_open: []const bool, gate: u32) bool {
+    return (MediaOpen{ .gates = gates.gates, .media_open = media_open }).isOpen(gate);
+}
+
 const MediaOpen = struct {
     gates: []const query.Gates.Gate,
     media_open: []const bool,
@@ -1678,7 +1868,7 @@ pub fn gateOf(rules: *const Rules, entry: u32) u32 {
 }
 
 /// The specificity of a selector as `Rank` holds it.
-pub fn packSpecificity(specificity: selector.Specificity) u24 {
+pub fn packSpecificity(specificity: css_selector.Specificity) u24 {
     const a: u24 = @min(specificity.a, 255);
     const b: u24 = @min(specificity.b, 255);
     const c: u24 = @min(specificity.c, 255);
@@ -1708,7 +1898,7 @@ const Builder = struct {
     ranks: []Ranks = &.{},
     /// For each rule, the largest specificity among its selectors, as `&`
     /// in the rules inside it counts it.
-    rule_specificity: []selector.Specificity = &.{},
+    rule_specificity: []css_selector.Specificity = &.{},
     runs: []Sheet.Range = &.{},
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
@@ -1727,6 +1917,11 @@ const Builder = struct {
     /// Whether a custom property's value holds a system color or
     /// `light-dark()`, which a `var()` may take.
     has_scheme_customs: bool = false,
+    /// Whether a custom property's value holds a container query unit.
+    has_container_customs: bool = false,
+    /// Whether one counts the element's siblings.
+    has_sibling_customs: bool = false,
+    has_container_units: bool = false,
     /// Whether a declaration names a trim of `white-space-trim`. Where none
     /// does, the `none` that `white-space` resets it to applies nothing.
     is_trimming: bool = false,
@@ -1734,6 +1929,7 @@ const Builder = struct {
     /// none does, the `auto` that `text-align` resets it to applies nothing.
     aligns_last: bool = false,
     has_control_colors: bool = false,
+    keyframe_needs: Needs = .empty,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -1942,7 +2138,7 @@ const Builder = struct {
     /// Gives each entry of the index its ranks.
     fn rankEntries(b: *Builder) Allocator.Error!void {
         const rules = b.sheet.rules;
-        b.rule_specificity = try b.gpa.alloc(selector.Specificity, rules.len);
+        b.rule_specificity = try b.gpa.alloc(css_selector.Specificity, rules.len);
         @memset(b.rule_specificity, .{});
         // A rule comes after the rule it is nested in, so its `&` finds the
         // specificity of that rule worked out.
@@ -1951,6 +2147,9 @@ const Builder = struct {
             if (rule.kind != .style) continue;
             var at = rule.selectors.start;
             while (at < rule.selectors.end) : (at = parts[at].complex.end) {
+                // `&` stands for `:is()` of the rule's selectors, which
+                // drops one of a pseudo-element (CSS Nesting §nest-selector).
+                if (namesPseudoElement(parts, at)) continue;
                 b.rule_specificity[r] = b.rule_specificity[r].max(b.specificityOf(@intCast(r), at));
             }
         }
@@ -1977,10 +2176,20 @@ const Builder = struct {
         if (b.agent_start < rules.len) rankLooks(b.index.entries, b.agent_start, b.ranks);
     }
 
+    /// Whether the complex selector at `at` of `parts` names a
+    /// pseudo-element of its subject.
+    fn namesPseudoElement(parts: []const css_selector.Part, at: u32) bool {
+        var i = at + 1;
+        while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
+            if (parts[i] == .pseudo_element) return true;
+        }
+        return false;
+    }
+
     /// The specificity of the complex selector at `part` of rule `rule`,
     /// with each `&` at its top, and the one a relative selector implies,
     /// counted as the rule around it.
-    fn specificityOf(b: *const Builder, rule: u32, part: u32) selector.Specificity {
+    fn specificityOf(b: *const Builder, rule: u32, part: u32) css_selector.Specificity {
         const parts = b.sheet.selectors;
         const own = parts[part].complex.specificity;
         const parent = b.index.parents[rule];
@@ -2002,7 +2211,7 @@ const Builder = struct {
     /// `:is()` does, and `&` there stands for the rule around it (CSS
     /// Nesting §nest-selector, Selectors 4 §specificity-rules). `:where()`
     /// counts nothing whatever it holds.
-    fn withNested(parts: []const selector.Part, at: u32, nest: selector.Specificity) selector.Specificity {
+    fn withNested(parts: []const css_selector.Part, at: u32, nest: css_selector.Specificity) css_selector.Specificity {
         var total = parts[at].complex.specificity;
         var i = at + 1;
         while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
@@ -2011,8 +2220,8 @@ const Builder = struct {
                 else => continue,
             };
             if (pseudo.kind == .where or pseudo.end == i + 1) continue;
-            var parsed: selector.Specificity = .{};
-            var nested: selector.Specificity = .{};
+            var parsed: css_selector.Specificity = .{};
+            var nested: css_selector.Specificity = .{};
             var argument = i + 1;
             while (argument < pseudo.end) : (argument = parts[argument].complex.end) {
                 parsed = parsed.max(parts[argument].complex.specificity);
@@ -2026,8 +2235,8 @@ const Builder = struct {
 
     /// What the `&` at the top of the complex selector at `at` add, each
     /// counted as `nest`.
-    fn nestsAt(parts: []const selector.Part, at: u32, nest: selector.Specificity) selector.Specificity {
-        var total: selector.Specificity = .{};
+    fn nestsAt(parts: []const css_selector.Part, at: u32, nest: css_selector.Specificity) css_selector.Specificity {
+        var total: css_selector.Specificity = .{};
         var i = at + 1;
         while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
             if (parts[i] == .nesting) total = total.add(nest);
@@ -2134,6 +2343,11 @@ const Builder = struct {
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
             if (needs.contains(.viewport)) b.has_viewport_customs = true;
             if (needs.contains(.scheme)) b.has_scheme_customs = true;
+            if (needs.contains(.container)) b.has_container_customs = true;
+            if (needs.contains(.siblings)) b.has_sibling_customs = true;
+        }
+        for (sheet.rules) |rule| {
+            if (rule.kind == .keyframe) b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -2153,7 +2367,14 @@ const Builder = struct {
                     const needs = b.contextual.items[application.value & ~contextual_value].needs;
                     if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
+                    if (needs.contains(.container)) b.scaled_rules.set(r);
                 }
+                if (b.keyframe_needs.count() != 0 and b.runsKeyframes(@intCast(r))) {
+                    if (b.keyframe_needs.contains(.viewport)) b.viewport_rules.set(r);
+                    if (b.keyframe_needs.contains(.scheme)) b.scheme_rules.set(r);
+                    if (b.keyframe_needs.contains(.container)) b.scaled_rules.set(r);
+                }
+                if (b.scaled_rules.isSet(r)) b.has_container_units = true;
                 for (b.containers.items[containers_start..]) |application| {
                     if (application.sets_kind or application.sets_contain or application.sets_visibility or application.sets_trim) b.record_rules.set(r);
                 }
@@ -2199,7 +2420,8 @@ const Builder = struct {
         if (containerOf(b.sheet, d)) |found| return found;
         if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
             // `all` takes only the CSS-wide keywords, and resets every
-            // property but custom ones (css-cascade-5 §all-shorthand).
+            // property but `direction`, `unicode-bidi` and custom ones
+            // (css-cascade-5 §all-shorthand).
             const value = b.sheet.tokens[d.value.start..d.value.end];
             if (value.len == 1 and value[0].tag == .ident) {
                 if (Style.Value.keyword(value[0].loc.slice(b.sheet.source))) |keyword| return .{ .all = keyword };
@@ -2233,7 +2455,8 @@ const Builder = struct {
         if (query.Units.find(b.sheet, d.value)) |found| {
             // `min()` and `max()` of a container's size are no blend of
             // its sizes, but each of their arguments may be one.
-            if (!found.is_affine) return if (try b.planChoice(d, text, classes_len)) |choice| .{ .choice = choice } else .{ .skip = .context };
+            // Any other value waits for the element.
+            if (!found.is_affine) return if (try b.planChoice(d, text, classes_len)) |choice| .{ .choice = choice } else .contextual;
             var scaled: ScaledPlan = .{ .base = try b.writeClass(d, null, text, classes_len), .probes = @splat(null) };
             var bases = found.bases.iterator();
             while (bases.next()) |basis| scaled.probes[@backingInt(basis)] = try b.writeClass(d, basis, text, classes_len);
@@ -2350,6 +2573,9 @@ const Builder = struct {
                     const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
+                    // The class reads no count of siblings, which then
+                    // waits as well.
+                    const waits = reasons[class] == .context or (reasons[class] == .value and needsOf(tokens, b.sheet.source, .color).contains(.siblings));
                     for (longhands) |property| {
                         if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or value == .sized_transform or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
                             try b.add(property, declaration.important, order, try internRadius(&b.corner_radii, b.gpa, property, named, value));
@@ -2363,7 +2589,7 @@ const Builder = struct {
                             try b.add(property, declaration.important, order, .initial);
                             continue;
                         }
-                        if (reasons[class] != .context) continue;
+                        if (!waits) continue;
                         const needs = needsOf(tokens, b.sheet.source, property);
                         if (needs.count() == 0) continue;
                         try b.addContextual(property, declaration.important, order, @intCast(d), needs, longhands.len > 1);
@@ -2371,7 +2597,10 @@ const Builder = struct {
                     }
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reasons[class] orelse .value });
                 },
-                .all => |keyword| for (std.enums.values(Style.Property)) |property| try b.add(property, declaration.important, order, keyword),
+                .all => |keyword| for (std.enums.values(Style.Property)) |property| switch (property) {
+                    .text_direction, .unicode_bidi => {},
+                    else => try b.add(property, declaration.important, order, keyword),
+                },
                 .contextual => {
                     const name = properties.mapping(declaration.property).?.property;
                     const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
@@ -2381,16 +2610,30 @@ const Builder = struct {
                 .choice => |choice| {
                     const name = properties.mapping(declaration.property).?.property;
                     var applied = false;
-                    if (compiled) |c| for (Style.propertiesOf(name)) |property| {
-                        if (try b.addChoice(c, reasons, choice, property, declaration.important, order)) applied = true;
+                    const longhands = Style.propertiesOf(name);
+                    if (compiled) |c| for (longhands) |property| {
+                        if (!try b.addChoice(c, reasons, choice, property, declaration.important, order)) {
+                            const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
+                            try b.addContextual(property, declaration.important, order, @intCast(d), needsOf(tokens, b.sheet.source, property), longhands.len > 1);
+                        }
+                        applied = true;
                     };
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
                 },
                 .scaled => |scaled| {
                     const name = properties.mapping(declaration.property).?.property;
                     var applied = false;
-                    if (compiled) |c| for (Style.propertiesOf(name)) |property| {
-                        const value = readScaled(c, reasons, scaled, property) orelse continue;
+                    const longhands = Style.propertiesOf(name);
+                    if (compiled) |c| for (longhands) |property| {
+                        const value = readScaled(c, reasons, scaled, property) orelse {
+                            // A gradient, or a length beside an `em`, is no
+                            // blend, and waits for the element.
+                            if (reasons[scaled.base] == .value or reasons[scaled.base] == .property) continue;
+                            const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
+                            try b.addContextual(property, declaration.important, order, @intCast(d), needsOf(tokens, b.sheet.source, property), longhands.len > 1);
+                            applied = true;
+                            continue;
+                        };
                         try b.scaled.append(b.gpa, value);
                         try b.applications.append(b.gpa, .{
                             .property = property,
@@ -2498,13 +2741,40 @@ const Builder = struct {
         };
     }
 
+    /// `needs` with what a `var()` may bring from the sheet's custom
+    /// properties, such as a system color, which needs the scheme.
+    fn widened(b: *const Builder, needs: Needs) Needs {
+        if (!needs.contains(.customs)) return needs;
+        var all = needs;
+        if (b.has_scheme_customs) all.insert(.scheme);
+        if (b.has_container_customs) all.insert(.container);
+        if (b.has_sibling_customs) all.insert(.siblings);
+        return all;
+    }
+
+    /// Whether rule `r` declares which keyframes an element runs, itself or
+    /// in the declarations nested after a rule inside it.
+    fn runsKeyframes(b: *const Builder, r: u32) bool {
+        const sheet = b.sheet;
+        if (declaresAnimation(sheet, sheet.rules[r])) return true;
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations and declaresAnimation(sheet, sheet.rules[child])) return true;
+        }
+        return false;
+    }
+
+    fn declaresAnimation(sheet: *const Sheet, rule: Sheet.Rule) bool {
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+            const name = sheet.propertyName(d);
+            if (std.ascii.eqlIgnoreCase(name, "animation") or std.ascii.eqlIgnoreCase(name, "animation-name")) return true;
+        }
+        return false;
+    }
+
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
         if (b.isIdle(property)) return;
-        // A `var()` may bring a system color or `light-dark()` where a
-        // custom property holds one, so the value needs the scheme.
-        var all = needs;
-        if (b.has_scheme_customs and needs.contains(.customs)) all.insert(.scheme);
-        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = all, .is_shorthand = is_shorthand });
+        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = b.widened(needs), .is_shorthand = is_shorthand });
         try b.applications.append(b.gpa, .{
             .property = property,
             .is_important = is_important,
@@ -2675,8 +2945,17 @@ const SupportsDecider = struct {
     pub fn declaration(decider: *SupportsDecider, sheet: *const Sheet, name: u32, value: Sheet.Range) bool {
         const raw = sheet.tokenText(name);
         const property = properties.lookup(raw) orelse return false;
+        // A `;` or a `}` ends a declaration, and the value holds what is
+        // left of the parentheses.
+        var depth: usize = 0;
+        for (sheet.tokens[value.start..value.end]) |token| switch (token.tag) {
+            .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+            .r_paren, .r_bracket, .r_brace => depth = std.math.sub(usize, depth, 1) catch return false,
+            .semicolon => if (depth == 0) return false,
+            else => {},
+        };
         switch (property) {
-            .custom => return true,
+            .custom => return decider.parses(raw, if (value.len() == 0) "" else sheet.rangeText(value)),
             .vendor, .descriptor => return false,
             _ => {},
         }
@@ -2685,23 +2964,85 @@ const SupportsDecider = struct {
         if (properties.mapping(property) == null) return false;
         const tokens = sheet.tokens[value.start..value.end];
         if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
+        // Only an element decides what a `var()` stands for.
+        if (css_values.hasVar(tokens, sheet.source)) return decider.parses(raw, sheet.rangeText(value));
+        if (needsOf(tokens, sheet.source, .color).contains(.siblings)) return decider.compilesCounted(raw, sheet, tokens);
         return decider.compiles(raw, sheet.rangeText(value));
     }
 
-    pub fn selector(decider: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
-        const text = sheet.rangeText(tokens);
-        if (text.len == 0) return false;
-        var source: std.Io.Writer.Allocating = .init(decider.gpa);
-        defer source.deinit();
-        source.writer.print("{s} {{}}", .{text}) catch return decider.fail();
-        const owned = source.toOwnedSliceSentinel(0) catch return decider.fail();
-        defer decider.gpa.free(owned);
-        var parsed = Sheet.parse(decider.gpa, owned, null) catch |err| return switch (err) {
+    pub fn selector(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        if (tokens.len() == 0) return false;
+        const loc: Token.Loc = .{ .start = sheet.tokens[tokens.start].loc.start, .end = sheet.tokens[tokens.end - 1].loc.end };
+        return css_selector.isSupported(sheet.source, namespaces.startAt(sheet, tokens.start), loc);
+    }
+
+    /// Whether zui applies the at-rule that `tokens` name: one at-keyword
+    /// (css-conditional-5 §at-supports-ext).
+    pub fn atRule(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        const token = onlyToken(sheet, tokens, .at_keyword) orelse return false;
+        return switch (parser.lookupAtRule(token) orelse return false) {
+            .import, .namespace, .custom_media, .layer, .media, .supports, .container, .scope, .starting_style => true,
+            .font_face, .font_feature_values, .counter_style, .property, .keyframes => true,
+            else => false,
+        };
+    }
+
+    /// Whether zui reads fonts of the format that `tokens` name
+    /// (css-fonts-4 §font-format-definitions).
+    pub fn fontFormat(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        const Format = enum { collection, opentype, truetype, woff, woff2 };
+        return isOneOf(Format, onlyToken(sheet, tokens, .ident) orelse return false);
+    }
+
+    /// Whether zui draws with the font technology that `tokens` name
+    /// (css-fonts-4 §font-tech-definitions).
+    pub fn fontTech(_: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        const Technology = enum { @"features-opentype", variations, @"color-colrv0", @"color-sbix", @"color-cbdt" };
+        return isOneOf(Technology, onlyToken(sheet, tokens, .ident) orelse return false);
+    }
+
+    /// The text of the one token of `tokens` beside whitespace, which has
+    /// `tag`, or null.
+    fn onlyToken(sheet: *const Sheet, tokens: Sheet.Range, tag: Token.Tag) ?[]const u8 {
+        const found = css_values.trimmed(sheet.tokens[tokens.start..tokens.end]);
+        return if (found.len == 1 and found[0].tag == tag) found[0].loc.slice(sheet.source) else null;
+    }
+
+    fn isOneOf(comptime Known: type, word: []const u8) bool {
+        for (std.enums.values(Known)) |known| if (tokenizer.eqlKeyword(word, @tagName(known))) return true;
+        return false;
+    }
+
+    /// Whether `name: value` is a declaration, whatever its value means.
+    fn parses(decider: *SupportsDecider, name: []const u8, value: []const u8) bool {
+        if (decider.failure != null) return false;
+        const source = std.mem.concatWithSentinel(decider.gpa, u8, &.{ ".s { ", name, ": ", value, " }" }, 0) catch return decider.fail();
+        defer decider.gpa.free(source);
+        var parsed = Sheet.parse(decider.gpa, source, null) catch |err| return switch (err) {
             error.OutOfMemory => decider.fail(),
             error.ParseCss => false,
         };
         defer parsed.deinit(decider.gpa);
-        return parsed.rules.len == 1 and parsed.rules[0].kind == .style;
+        return parsed.declarations.len == 1;
+    }
+
+    /// `compiles` of `tokens` with a number for each count of siblings.
+    noinline fn compilesCounted(decider: *SupportsDecider, name: []const u8, sheet: *const Sheet, tokens: []const Token) bool {
+        var value: std.Io.Writer.Allocating = .init(decider.gpa);
+        defer value.deinit();
+        var is_counter = false;
+        for (tokens) |token| {
+            const raw = token.loc.slice(sheet.source);
+            if (token.tag == .function and siblingCounter(raw) != null) {
+                is_counter = true;
+            } else if (!is_counter) {
+                value.writer.writeAll(raw) catch return decider.fail();
+            } else if (token.tag == .r_paren) {
+                is_counter = false;
+                value.writer.writeAll("1") catch return decider.fail();
+            } else if (token.tag != .whitespace) return false;
+        }
+        return decider.compiles(name, value.written());
     }
 
     /// Whether `name: value` reads as a class's declaration that zui maps.
@@ -2747,7 +3088,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .more_shadows => .of([]const style.Shadow, if (box.more_shadows orelse return null) |shadows| shadows.list else &.{}),
         .transform => if (named.longhands.sized_transform) |sized| .{ .sized_transform = sized } else .{ .matrix = box.transform orelse return null },
         inline .transform_origin, .perspective_origin => |tag| .{ .pivot = .init(@field(box, @tagName(tag)) orelse return null, @field(classes.lengthsOf(box), @tagName(tag))) },
-        .border_widths => .{ .edges = box.border.widths orelse return null },
+        .border_widths => .{ .edges = named.border_widths orelse return null },
         .border_color => .{ .color = box.border.color orelse return null },
         // `currentcolor` in `color` is the inherited color, which a class
         // leaves unset.
@@ -2755,8 +3096,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .font_size => .{ .length = text.size orelse return null },
         .font_weight => .{ .weight = text.weight orelse return null },
         .line_height => .{ .length = text.line_height orelse return null },
-        .width => .ofSize(.{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width }, classes.lengthsOf(box).is_width_calc_size),
-        .height => .ofSize(.{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height }, classes.lengthsOf(box).is_height_calc_size),
+        .width => .ofSize(.{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width, .calculation = classes.lengthsOf(box).calculations.width }, classes.lengthsOf(box).is_width_calc_size),
+        .height => .ofSize(.{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height, .calculation = classes.lengthsOf(box).calculations.height }, classes.lengthsOf(box).is_height_calc_size),
         .padding => .{ .padding = .{ .px = box.padding orelse return null, .share = classes.lengthsOf(box).padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
@@ -2772,10 +3113,10 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .padding_right => .{ .gap = .{ .px = (box.padding orelse return null).right, .percent = classes.lengthsOf(box).padding.right } },
         .padding_bottom => .{ .gap = .{ .px = (box.padding orelse return null).bottom, .percent = classes.lengthsOf(box).padding.bottom } },
         .padding_left => .{ .gap = .{ .px = (box.padding orelse return null).left, .percent = classes.lengthsOf(box).padding.left } },
-        .border_top_width => .{ .length = (box.border.widths orelse return null).top },
-        .border_right_width => .{ .length = (box.border.widths orelse return null).right },
-        .border_bottom_width => .{ .length = (box.border.widths orelse return null).bottom },
-        .border_left_width => .{ .length = (box.border.widths orelse return null).left },
+        .border_top_width => .{ .length = (named.border_widths orelse return null).top },
+        .border_right_width => .{ .length = (named.border_widths orelse return null).right },
+        .border_bottom_width => .{ .length = (named.border_widths orelse return null).bottom },
+        .border_left_width => .{ .length = (named.border_widths orelse return null).left },
         inline .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => |tag| .{ .length = @field(box.radius orelse return null, @tagName(tag)["radius_".len..]) },
         inline else => |tag| {
             const name = @tagName(tag);
