@@ -1102,7 +1102,8 @@ pub const Segment = struct {
     clips: std.ArrayList(Clip) = .empty,
     /// A rectangle that holds everything the segment draws and every
     /// element of its view that input can reach, in the segment's
-    /// coordinates.
+    /// coordinates. It holds the glyphs that reach past the line boxes of
+    /// their texts only where the window keeps damage, as `holdInk` says.
     bounds: Rect = .{},
     /// What its last paint kept for a scroll when it followed its view's
     /// stacking contexts, and nothing otherwise.
@@ -6749,7 +6750,6 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     const offset = placement.offset;
     const clip = placement.clip;
     const opacity = placement.opacity;
-    if (drawn.is_painted) segment.bounds = withInk(segment.bounds, segment.records.items);
     const covered: Rect = if (is_visible) intersect(.{
         .x = offset.x + segment.bounds.x,
         .y = offset.y + segment.bounds.y,
@@ -6777,10 +6777,27 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     damageScrolls(scene, index, is_damaged or is_whole);
 }
 
-/// `bounds` grown to hold what the glyphs of `records` draw past the line
-/// boxes of their texts, which are lower than the font where `line-height`
-/// is. Damage alone needs it, to draw again all that a text drew.
-noinline fn withInk(bounds: Rect, records: []const Record) Rect {
+/// Grows the bounds that a paint of the view whose segment is `index` left
+/// by what its glyphs draw past the line boxes of their texts, which are
+/// lower than the font where `line-height` is: those of its segment and of
+/// each segment it hands on. Only a window that keeps damage asks, before
+/// `compose`, so that a frame which paints no text again reads the bounds.
+pub noinline fn holdInk(scene: *Scene, index: u32) void {
+    const segments = scene.segments.items;
+    const segment = &segments[index];
+    segment.bounds = withInk(segment.bounds, segment.records.items);
+    if (index < scene.lifted.items.len) for (scene.lifted.items[index].segments.items) |lifted| {
+        segments[lifted].bounds = withInk(segments[lifted].bounds, segments[lifted].records.items);
+    };
+    // A plane that moves without a paint starts from these again.
+    if (index < scene.spatial.items.len) {
+        const spatial = &scene.spatial.items[index];
+        if (spatial.gpa != null) spatial.flat_bounds = withInk(spatial.flat_bounds, segment.records.items);
+    }
+}
+
+/// `bounds` grown to hold the glyphs of `records`.
+fn withInk(bounds: Rect, records: []const Record) Rect {
     var grown = bounds;
     for (records) |record| switch (record.kind) {
         .glyph, .image => grown = hull(grown, record.rect),
@@ -8552,6 +8569,7 @@ test {
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/planes_test.zig");
     _ = @import("scene/attached_layers_test.zig");
+    _ = @import("scene/ink_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
@@ -8601,44 +8619,6 @@ test "a tape with a plane paints nothing of an element whose display is none, an
             try testing.expect(!std.meta.eql(record.color, red));
             try testing.expect(!std.meta.eql(record.color, blue));
         }
-    }
-}
-
-/// A text whose lines are half as tall as its font, which goes.
-const Tight = struct {
-    pub const Props = struct { shows: *const bool, in_paragraph: bool };
-
-    pub fn render(_: *Tight, ui: *Ui, props: Props) !void {
-        const page = ui.open(.{ .padding = .all(20) });
-        defer ui.close(page);
-        if (!props.shows.*) return;
-        ui.styleText(.{ .size = 16, .line_height = 8, .color = red });
-        const p = if (props.in_paragraph) ui.openParagraph(.{}, .{}) else null;
-        ui.write("abc", .{});
-        if (p) |open| ui.closeParagraph(open);
-    }
-};
-
-test "damage takes in what a text draws past its line boxes" {
-    for ([_]bool{ false, true }) |in_paragraph| {
-        var shows = true;
-        var window: TestWindow = try .init(testing.allocator, testing.io, Tight, .{ .shows = &shows, .in_paragraph = in_paragraph }, .{ .has_damage = true, .size = .{ .w = 200, .h = 100 } });
-        defer window.deinit();
-        try window.frame();
-        var ink: ?Rect = null;
-        for (window.core.scene.segments.items) |segment| {
-            for (segment.records.items) |record| {
-                if (record.kind == .glyph) ink = if (ink) |so_far| hull(so_far, record.rect) else record.rect;
-            }
-        }
-        try testing.expect(ink.?.h > 8);
-        window.core.scene.damage.clear();
-        shows = false;
-        window.invalidate();
-        try window.frame();
-        var damaged: PixelRect = .{};
-        for (window.core.scene.damage.rects()) |rect| damaged = if (damaged.isEmpty()) rect else damaged.join(rect);
-        try testing.expect(damaged.contains(.of(ink.?, 1, window.core.scene.pixelSize())));
     }
 }
 
