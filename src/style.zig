@@ -34,6 +34,8 @@ pub const Calculation = @import("style/calculation.zig").Calculation;
 pub const Calculations = @import("style/calculation.zig").Calculations;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
+/// How the content of a box breaks into columns, and how the box breaks.
+pub const columns = @import("style/columns.zig");
 /// Whether an element shows, as CSS's `visibility` says.
 pub const Visibility = @import("visibility.zig").Visibility;
 /// What a scroll container asks of the bars over it, as CSS's
@@ -501,6 +503,9 @@ pub const Lengths = struct {
     is_height_calc_size: bool = false,
     /// What gives a size in place of its percentage and what that adds.
     calculations: Calculations = .{},
+    /// The columns the box lays its content out in, and what it asks of the
+    /// breaks around and inside it.
+    columns: columns.Columns = .{},
     /// Where a clip of the element that does not scroll cuts.
     clip_margin: ClipMargin = .{},
 

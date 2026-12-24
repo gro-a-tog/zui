@@ -13,6 +13,7 @@ const inherit = @import("inherit.zig");
 const looks = @import("looks.zig");
 const motion = @import("motion.zig");
 const scene = @import("scene.zig");
+const scene_fragments = @import("scene/fragments.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -1577,8 +1578,9 @@ fn transformShown(table: *const Table, tape: *const Tape, declared: Tape.Transfo
 /// Takes in what the paint of the view whose segment is `index` found it
 /// declaring: keeps, starts or retargets each transition of `transform`,
 /// gives each animation of a transform its plane, and drops the transitions
-/// the tape no longer declares. `scene.paint` calls it.
-pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32) Allocator.Error!void {
+/// the tape no longer declares. `scene.paint` calls it. Inline, as
+/// `scene.placePlanes` is.
+pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32) Allocator.Error!void {
     const table = &drawn.animations;
     const stamp = drawn.segments.items[index].generation;
     const keys = tape.nodes.items(.key);
@@ -1986,6 +1988,7 @@ fn rewrite(core: *Core, element: Moved) bool {
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
     const segment = &core.scene.segments.items[views.items(.segment)[element.view]];
+    if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
 }
@@ -2119,6 +2122,9 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     if (target.record == Tape.Target.no_record) return recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
+    if (tape.transforms != null) {
+        if (scene_fragments.repaint(tape, segment, node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |changed| return changed or recolored;
+    }
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }
 
