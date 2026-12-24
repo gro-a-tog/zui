@@ -346,8 +346,10 @@ pub const Sticky = struct {
     clip: u32,
     inset: style.Inset,
     /// What each `percent` inset adds, as `style.Lengths.inset` keeps a
-    /// `calc()` of a length and a percentage.
+    /// `calc()` of a length and a percentage, and what gives one in its
+    /// place.
     offsets: geometry.Edges = .{},
+    calculations: style.CalculatedSides = .{},
     /// Its border box as it lies in flow, in the view's coordinates.
     rect: Rect,
     /// Its parent's content box, which it does not leave.
@@ -359,8 +361,9 @@ pub const Sticky = struct {
     /// inset is of the scrollport. Where `top` and `bottom` would both move
     /// it, `top` wins, and `left` wins over `right`.
     pub fn offset(sticky: Sticky, port: Rect, scroll: Point, scale: f32) Point {
-        const x = shift(.{ sticky.inset.left, sticky.inset.right }, .{ sticky.offsets.left, sticky.offsets.right }, port.x, port.w, sticky.rect.x - scroll.x, sticky.rect.w, sticky.rect.x, sticky.bounds.x, sticky.bounds.w);
-        const y = shift(.{ sticky.inset.top, sticky.inset.bottom }, .{ sticky.offsets.top, sticky.offsets.bottom }, port.y, port.h, sticky.rect.y - scroll.y, sticky.rect.h, sticky.rect.y, sticky.bounds.y, sticky.bounds.h);
+        const offsets = if (sticky.calculations.isAny()) sticky.calculations.resolve(sticky.offsets, .{ .w = port.w, .h = port.h }) else sticky.offsets;
+        const x = shift(.{ sticky.inset.left, sticky.inset.right }, .{ offsets.left, offsets.right }, port.x, port.w, sticky.rect.x - scroll.x, sticky.rect.w, sticky.rect.x, sticky.bounds.x, sticky.bounds.w);
+        const y = shift(.{ sticky.inset.top, sticky.inset.bottom }, .{ offsets.top, offsets.bottom }, port.y, port.h, sticky.rect.y - scroll.y, sticky.rect.h, sticky.rect.y, sticky.bounds.y, sticky.bounds.h);
         return .{ .x = @round(x * scale) / scale, .y = @round(y * scale) / scale };
     }
 
@@ -431,7 +434,7 @@ pub fn tableWrapperOf(tape: *const Tape, n: u32) Rect {
     while (c < ends[n]) : (c = ends[c]) {
         const caption = rareLayoutOf(tape, c);
         if (caption.display != .table_caption) continue;
-        const offsets = lengthsOf(tape, &caption).margin;
+        const offsets = lengthsOf(tape, &caption).marginIn(rects[n].w);
         top = @min(top, rects[c].y - (resolveLength(caption.margin.top, offsets.top, rects[n].w) orelse 0));
         bottom = @max(bottom, rects[c].y + rects[c].h + (resolveLength(caption.margin.bottom, offsets.bottom, rects[n].w) orelse 0));
     }
@@ -1377,13 +1380,13 @@ fn placeOut(
     // left its fields as they come.
     const inset = if (is_top) topInset(record.inset) else record.inset;
     const margin = if (is_top) topMargin(flexbox.margin) else flexbox.margin;
-    const offsets = lengthsOf(tape, &flexbox).inset;
+    const offsets = lengthsOf(tape, &flexbox).insetIn(.{ .w = cb.w, .h = cb.h });
     const left = resolveLength(inset.left, offsets.left, cb.w);
     const right = resolveLength(inset.right, offsets.right, cb.w);
     const top = resolveLength(inset.top, offsets.top, cb.h);
     const bottom = resolveLength(inset.bottom, offsets.bottom, cb.h);
     // A percent margin is of the containing block's width, along both axes.
-    const margins = lengthsOf(tape, &flexbox).margin;
+    const margins = lengthsOf(tape, &flexbox).marginIn(cb.w);
     const margin_left = resolveLength(margin.left, margins.left, cb.w);
     const margin_right = resolveLength(margin.right, margins.right, cb.w);
     const margin_top = resolveLength(margin.top, margins.top, cb.w);
@@ -1539,19 +1542,21 @@ pub fn spacingOf(scratch: *const Scratch, tape: *const Tape, n: u32, bounds: Rec
     const inset = (scratch.recordOf(n) orelse return .{}).inset;
     const flexbox = rareLayoutOf(tape, n);
     const margin = flexbox.margin;
-    const offsets = lengthsOf(tape, &flexbox);
+    const lengths = lengthsOf(tape, &flexbox);
+    const offsets = lengths.insetIn(.{ .w = bounds.w, .h = bounds.h });
+    const margins = lengths.marginIn(bounds.w);
     return .{
         .inset = .{
-            .top = resolveLength(inset.top, offsets.inset.top, bounds.h) orelse 0,
-            .right = resolveLength(inset.right, offsets.inset.right, bounds.w) orelse 0,
-            .bottom = resolveLength(inset.bottom, offsets.inset.bottom, bounds.h) orelse 0,
-            .left = resolveLength(inset.left, offsets.inset.left, bounds.w) orelse 0,
+            .top = resolveLength(inset.top, offsets.top, bounds.h) orelse 0,
+            .right = resolveLength(inset.right, offsets.right, bounds.w) orelse 0,
+            .bottom = resolveLength(inset.bottom, offsets.bottom, bounds.h) orelse 0,
+            .left = resolveLength(inset.left, offsets.left, bounds.w) orelse 0,
         },
         .margin = .{
-            .top = resolveLength(margin.top, offsets.margin.top, bounds.w) orelse 0,
-            .right = resolveLength(margin.right, offsets.margin.right, bounds.w) orelse 0,
-            .bottom = resolveLength(margin.bottom, offsets.margin.bottom, bounds.w) orelse 0,
-            .left = resolveLength(margin.left, offsets.margin.left, bounds.w) orelse 0,
+            .top = resolveLength(margin.top, margins.top, bounds.w) orelse 0,
+            .right = resolveLength(margin.right, margins.right, bounds.w) orelse 0,
+            .bottom = resolveLength(margin.bottom, margins.bottom, bounds.w) orelse 0,
+            .left = resolveLength(margin.left, margins.left, bounds.w) orelse 0,
         },
     };
 }
@@ -1671,7 +1676,7 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
     const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
-    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).insetIn(.{ .w = cb.w, .h = cb.h });
     const left = resolveLength(record.inset.left, offsets.left, cb.w);
     const right = resolveLength(record.inset.right, offsets.right, cb.w);
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
@@ -1781,7 +1786,7 @@ fn passBlocks(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32, 
         if (scratch.positionOf(c).isOutOfFlow() or flexbox.float != .none or scratch.isHidden(ends, c)) continue;
         const rect = nodes.items(.rect)[c];
         const own = &nodes.items(.layout)[c];
-        const offsets = lengthsOf(tape, &flexbox).margin;
+        const offsets = lengthsOf(tape, &flexbox).marginIn(width);
         const is_open = flexbox.isInContext(own.scroll) and own.height != .fixed and own.height != .percent;
         const inner: Passed = if (is_open and own.padding.bottom == 0) passBlocks(scratch, tape, c + 1, ends[c], inside(rect, own.padding).w) else .{};
         var margins: Strut = .of(resolveLength(flexbox.margin.bottom, offsets.bottom, width) orelse 0);
@@ -1808,7 +1813,7 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
         const flexbox = rareLayoutOf(tape, c);
         if (flexbox.float == .none) continue;
         const rect = nodes.items(.rect)[c];
-        const lengths = lengthsOf(tape, &flexbox).margin;
+        const lengths = lengthsOf(tape, &flexbox).marginIn(content.w);
         if (rect.y > y or rect.y + rect.h + (resolveLength(flexbox.margin.bottom, lengths.bottom, content.w) orelse 0) <= y) continue;
         if (flexbox.float == .left) {
             left = @max(left, rect.x + rect.w + (resolveLength(flexbox.margin.right, lengths.right, content.w) orelse 0));
@@ -1932,7 +1937,7 @@ noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, paren
             continue;
         }
         if (!scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and flexbox.float == .none) {
-            return rects[c].y - (resolveLength(flexbox.margin.top, lengthsOf(tape, &flexbox).margin.top, content.w) orelse 0);
+            return rects[c].y - (resolveLength(flexbox.margin.top, lengthsOf(tape, &flexbox).marginIn(content.w).top, content.w) orelse 0);
         }
         c = ends[c];
     }
@@ -1986,11 +1991,11 @@ inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *con
         const parent = boxParent(tape, n);
         break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
     };
-    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
-    const left = resolveLength(record.inset.left, offsets.left, basis.w);
-    const right = resolveLength(record.inset.right, offsets.right, basis.w);
     const has_percent = record.inset.top == .percent or record.inset.bottom == .percent;
     const height = if (has_percent and n != 0) heightBasis(scratch, tape, boxParent(tape, n)) else basis.h;
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).insetIn(.{ .w = basis.w, .h = height orelse 0 });
+    const left = resolveLength(record.inset.left, offsets.left, basis.w);
+    const right = resolveLength(record.inset.right, offsets.right, basis.w);
     const top = if (record.inset.top == .percent and height == null) null else resolveLength(record.inset.top, offsets.top, height orelse 0);
     const bottom = if (record.inset.bottom == .percent and height == null) null else resolveLength(record.inset.bottom, offsets.bottom, height orelse 0);
     const prefers_right = left != null and right != null and tape.isRightToLeft(if (n == 0) 0 else boxParent(tape, n));
@@ -2063,11 +2068,13 @@ fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
                 bounds.h = @max(bounds.h, rects[c].y + rects[c].h - bounds.y);
             }
         }
+        const lengths = lengthsOf(tape, &rareLayoutOf(tape, n));
         try scratch.stickies.append(scratch.gpa, .{
             .node = n,
             .clip = clip,
             .inset = record.inset,
-            .offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset,
+            .offsets = lengths.inset,
+            .calculations = lengths.calculations.inset,
             .rect = rects[n],
             .bounds = bounds,
         });
@@ -3058,12 +3065,13 @@ noinline fn hasPulledBlock(tape: *const Tape) bool {
 /// above it, or the block below over it.
 fn isPulled(tape: *const Tape, flexbox: *const Tape.RareLayout) bool {
     const lengths = lengthsOf(tape, flexbox);
-    if (!flexbox.margin.mayOverlap() and lengths.margin.top >= 0 and lengths.margin.bottom >= 0) return false;
+    if (!flexbox.margin.mayOverlap() and lengths.margin.top >= 0 and lengths.margin.bottom >= 0 and !lengths.calculations.margin.isAny()) return false;
     const parent = boxParent(tape, flexbox.node);
     if (!isBlockContainer(tape, parent)) return false;
     const padding = tape.nodes.items(.layout)[parent].padding;
     const width = tape.nodes.items(.rect)[parent].w - padding.left - padding.right;
-    return usedMargin(flexbox.margin.top, lengths.margin.top, width) < 0 or usedMargin(flexbox.margin.bottom, lengths.margin.bottom, width) < 0;
+    const margins = lengths.marginIn(width);
+    return usedMargin(flexbox.margin.top, margins.top, width) < 0 or usedMargin(flexbox.margin.bottom, margins.bottom, width) < 0;
 }
 
 /// A margin in logical pixels in a containing block `width` wide, where a

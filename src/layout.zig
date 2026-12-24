@@ -1400,11 +1400,6 @@ fn isFixedLimit(limit: style.Distance) bool {
     return limit.percent == 0 and std.math.isFinite(limit.px);
 }
 
-/// The padding that `shares` of a containing block `width` wide add.
-fn sharesOf(shares: geometry.Edges, width: f32) geometry.Edges {
-    return .{ .top = shares.top * width, .right = shares.right * width, .bottom = shares.bottom * width, .left = shares.left * width };
-}
-
 fn addEdges(a: geometry.Edges, b: geometry.Edges) geometry.Edges {
     return .{ .top = a.top + b.top, .right = a.right + b.right, .bottom = a.bottom + b.bottom, .left = a.left + b.left };
 }
@@ -1426,7 +1421,7 @@ fn resetPadding(tape: *Tape, width: f32) void {
         layout.padding = subtractEdges(layout.padding, flexbox.padding_added);
         flexbox.padding_added = .{};
         if (flexbox.node == 0 and std.math.isFinite(width)) {
-            if (tape.lengthsOf(flexbox)) |lengths| flexbox.padding_added = sharesOf(lengths.padding, width);
+            if (tape.lengthsOf(flexbox)) |lengths| flexbox.padding_added = lengths.paddingIn(width);
             layout.padding = addEdges(layout.padding, flexbox.padding_added);
         }
     }
@@ -3832,16 +3827,16 @@ fn Pass(
             }
             const flexbox = columns.rareLayoutOf(0);
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
+            if (pass.has_shares and pass.scratch.has_calculation) {
+                @branchHint(.unlikely);
+                pass.resolveCalculations(axis, 0, available, 0);
+            }
             const before = columns.marginOn(flexbox, axis.before(), basis, 0);
             const after = columns.marginOn(flexbox, axis.after(), basis, 0);
             const room = switch (axis.sizing(layout)) {
                 .percent => available,
                 .fit, .grow, .fixed, .min_content, .max_content, .fit_content => available - before - after,
             };
-            if (pass.has_shares and pass.scratch.has_calculation) {
-                @branchHint(.unlikely);
-                pass.resolveCalculations(axis, 0, available, 0);
-            }
             var extent = rootExtent(axis.sizing(layout), @field(columns.lengthsOf(flexbox), @tagName(axis.names().size)), room, axis.extent(root).*, content);
             if (axis == .vertical and std.math.isFinite(room)) extent = flexDown(layout, flexbox, pass.columns.lengthsOf(flexbox), extent, room);
             // The space a root lays out in is its containing block, which
@@ -4123,6 +4118,8 @@ fn Pass(
         /// Puts what each calculation of element `c` along `axis` gives, in a
         /// containing block `inner` long, in the place of its length. The size
         /// and the basis leave out `extra`, or what `boxExtra` gives for null.
+        /// A percentage of each margin is of the width (CSS 2.2 §8.3), so the
+        /// pass across resolves all four.
         fn resolveCalculations(pass: *const Self, comptime axis: Axis, c: usize, inner: f32, extra: ?f32) void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
@@ -4131,6 +4128,7 @@ fn Pass(
             // base size that needs none, which `prepareRatios` finds.
             if (std.math.signbit(flexbox.aspect_ratio)) pass.noteRatio(axis, c);
             const lengths = &pass.scratch.resolved_lengths.items[flexbox.lengths];
+            if (axis == .horizontal) lengths.margin = lengths.marginIn(inner);
             const padding = columns.layout[c].padding;
             const around = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
             const names = comptime axis.names();
@@ -4160,7 +4158,7 @@ fn Pass(
                 if (index == Tape.RareLayout.none) continue;
                 const flexbox = &columns.rare_layouts[index];
                 if (!flexbox.has_padding_share) continue;
-                const added = sharesOf(columns.lengthsOf(flexbox).padding, inner);
+                const added = columns.lengthsOf(flexbox).paddingIn(inner);
                 const layout = &columns.layout[c];
                 layout.padding = addEdges(layout.padding, added);
                 flexbox.padding_added = added;
@@ -4986,7 +4984,7 @@ fn Pass(
                 if (at == Tape.RareLayout.none) continue;
                 const flexbox = &columns.rare_layouts[at];
                 if (!flexbox.has_padding_share) continue;
-                const added = sharesOf(columns.lengthsOf(flexbox).padding, parts.layout.areaWidth(index));
+                const added = columns.lengthsOf(flexbox).paddingIn(parts.layout.areaWidth(index));
                 const layout = &columns.layout[node];
                 // A grid laid out across again finds its shares in place.
                 layout.padding = addEdges(subtractEdges(layout.padding, flexbox.padding_added), added);
@@ -7299,10 +7297,10 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
         .align_self = css_alignment.inGrid(flexbox.align_self),
         .is_rtl = flexbox.is_rtl,
         .margin = .{
-            .top = gridLength(flexbox.margin.top, lengths.margin.top, 0),
-            .right = gridLength(flexbox.margin.right, lengths.margin.right, 0),
-            .bottom = gridLength(flexbox.margin.bottom, lengths.margin.bottom, 0),
-            .left = gridLength(flexbox.margin.left, lengths.margin.left, 0),
+            .top = gridMargin(flexbox, lengths, .top),
+            .right = gridMargin(flexbox, lengths, .right),
+            .bottom = gridMargin(flexbox, lengths, .bottom),
+            .left = gridMargin(flexbox, lengths, .left),
         },
         .padding = .{ layout.padding.left + layout.padding.right, layout.padding.top + layout.padding.bottom },
         .is_scroll_container = layout.scroll != .none or flexbox.context == .scroll_container,
@@ -7332,6 +7330,13 @@ fn gridLength(length: style.Length, offset: f32, extra: f32) css_grid.Length {
         .max_content => .max_content,
         .fit_content => css_grid.Length.fit_content_stretch,
     };
+}
+
+/// The margin of `flexbox` on `side` as `grid` takes it.
+fn gridMargin(flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, comptime side: Side) css_grid.Length {
+    const name = @tagName(side);
+    if (@field(lengths.calculations.margin, name)) |calculation| return .{ .mixed = .{ .percent = css_grid.Length.Mixed.of_either_sign, .px = 0, .calculation = calculation } };
+    return gridLength(@field(flexbox.margin, name), @field(lengths.margin, name), 0);
 }
 
 /// The percent `which` of `flexbox` along `axis` as `grid` takes it, with

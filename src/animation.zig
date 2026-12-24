@@ -2734,7 +2734,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .rotate => rotateShown(individualOf(tape, node).rotate),
         .scale => scaleShown(individualOf(tape, node).scale),
         .margin, .min_width, .max_width, .min_height, .max_height => rareLayoutShown(tape, node, property),
-        .inset => sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}, if (lengthsAt(tape, node)) |lengths| lengths.inset else .{}),
+        .inset => insetShown(tape, node),
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .backdrop_filter => filterShown(if (decor) |found| found.effect.backdrop_filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
@@ -2952,13 +2952,20 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property) Shown {
     const record: Tape.RareLayout = if (rareLayoutOf(tape, node)) |found| tape.rare_layouts.items[found] else .{ .node = node };
     const lengths = tape.lengthsOf(&record) orelse &no_lengths;
     return switch (property) {
-        .margin => sidesShown(record.margin, lengths.margin),
+        .margin => if (lengths.calculations.margin.isAny()) calculated else sidesShown(record.margin, lengths.margin),
         inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(lengths.calculations, @tagName(limit)) != null)
             calculated
         else
             lengthShown(@field(record, @tagName(limit)), @field(lengths, @tagName(limit))),
         else => unreachable,
     };
+}
+
+/// The insets of element `node` of `tape`.
+fn insetShown(tape: *const Tape, node: u32) Shown {
+    const lengths = lengthsAt(tape, node) orelse &no_lengths;
+    if (lengths.calculations.inset.isAny()) return calculated;
+    return sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}, lengths.inset);
 }
 
 const no_lengths: style.Lengths = .{};
@@ -3219,6 +3226,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const lengths = lengthsAt(tape, node);
             switch (property) {
                 .margin => {
+                    if (lengths) |found_lengths| found_lengths.calculations.margin = .{};
                     record.margin = sidesOf(style.Margin, shown, if (lengths) |found_lengths| &found_lengths.margin else null);
                     if (record.margin.mayOverlap()) tape.layout_scratch.?.may_overlap = true;
                 },
@@ -3237,8 +3245,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             }
         },
         .inset => {
+            if (shown.eql(calculated)) return false;
             const found = positionOf(tape, node) orelse return false;
             const lengths = lengthsAt(tape, node);
+            if (lengths) |found_lengths| found_lengths.calculations.inset = .{};
             tape.positionScratch().?.records.items[found].inset = sidesOf(style.Inset, shown, if (lengths) |found_lengths| &found_lengths.inset else null);
         },
         // The transform record points at the element's motion path, so a
@@ -3386,7 +3396,7 @@ fn sizingShown(sizing: style.Sizing) Shown {
     };
 }
 
-/// A size or a limit that only layout works out. It moves to no other, and
+/// A size, or the sides of a margin or an inset, that only layout works out. It moves to no other, and
 /// `write` leaves what the element declares.
 const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
 

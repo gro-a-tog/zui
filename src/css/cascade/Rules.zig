@@ -1313,7 +1313,7 @@ fn mayOverlap(rules: *const Rules) bool {
         if (application.property != .margin_top and application.property != .margin_bottom) continue;
         if (application.value & (contextual_value | scaled_value) != 0) return true;
         switch (rules.values[application.value]) {
-            .mixed => |mixed| if (mixed.length.isNegative() or mixed.offset < 0) return true,
+            .mixed => |mixed| if (mixed.length.isNegative() or mixed.offset < 0 or mixed.calculation != null) return true,
             else => {},
         }
     }
@@ -3122,7 +3122,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .line_height => .{ .length = text.line_height orelse return null },
         .width => .ofSize(.{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width, .calculation = classes.lengthsOf(box).calculations.width }, classes.lengthsOf(box).is_width_calc_size),
         .height => .ofSize(.{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height, .calculation = classes.lengthsOf(box).calculations.height }, classes.lengthsOf(box).is_height_calc_size),
-        .padding => .{ .padding = .{ .px = box.padding orelse return null, .share = classes.lengthsOf(box).padding } },
+        .padding => .{ .padding = .init(box.padding orelse return null, box.lengths orelse null) },
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
@@ -3131,10 +3131,10 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .caption_side => if (box.caption_side orelse return null) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (box.empty_cells orelse return null) |cells| .{ .empty_cells = cells } else .inherit,
         .unicode_bidi => .{ .unicode_bidi = named.class.line.unicode_bidi orelse return null },
-        .padding_top => .{ .gap = .{ .px = (box.padding orelse return null).top, .percent = classes.lengthsOf(box).padding.top } },
-        .padding_right => .{ .gap = .{ .px = (box.padding orelse return null).right, .percent = classes.lengthsOf(box).padding.right } },
-        .padding_bottom => .{ .gap = .{ .px = (box.padding orelse return null).bottom, .percent = classes.lengthsOf(box).padding.bottom } },
-        .padding_left => .{ .gap = .{ .px = (box.padding orelse return null).left, .percent = classes.lengthsOf(box).padding.left } },
+        .padding_top => .ofPadding(.top, box.padding orelse return null, box.lengths orelse null),
+        .padding_right => .ofPadding(.right, box.padding orelse return null, box.lengths orelse null),
+        .padding_bottom => .ofPadding(.bottom, box.padding orelse return null, box.lengths orelse null),
+        .padding_left => .ofPadding(.left, box.padding orelse return null, box.lengths orelse null),
         .border_top_width => .{ .length = (named.border_widths orelse return null).top },
         .border_right_width => .{ .length = (named.border_widths orelse return null).right },
         .border_bottom_width => .{ .length = (named.border_widths orelse return null).bottom },

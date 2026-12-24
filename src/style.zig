@@ -32,6 +32,7 @@ pub const text_decoration = @import("style/text_decoration.zig");
 pub const TextDecoration = text_decoration.TextDecoration;
 pub const Calculation = @import("style/calculation.zig").Calculation;
 pub const Calculations = @import("style/calculation.zig").Calculations;
+pub const CalculatedSides = @import("style/calculation.zig").Sides;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// How the content of a box breaks into columns, and how the box breaks.
@@ -551,13 +552,19 @@ pub fn Mixed(comptime T: type) type {
         /// other length ignores it.
         offset: f32 = 0,
         /// What gives the length in place of the two, or null. The length
-        /// is then 0 percent and the offset `Calculation.placeholder`.
+        /// is then 0 percent, and the offset `Calculation.placeholder`, or
+        /// for a margin or an inset `Calculation.unresolved`.
         calculation: ?*const Calculation = null,
 
         const Self = @This();
 
         pub fn calculated(calculation: *const Calculation) Self {
             return .{ .length = .{ .percent = 0 }, .offset = Calculation.placeholder, .calculation = calculation };
+        }
+
+        /// A side of a margin or an inset that `calculation` gives.
+        pub fn calculatedSide(calculation: *const Calculation) Self {
+            return .{ .length = .{ .percent = 0 }, .offset = calculation.unresolved(), .calculation = calculation };
         }
 
         /// The size of content `length` as `calculation` makes it.
@@ -594,7 +601,8 @@ pub const Lengths = struct {
     /// padding adds to its length in `Box.padding`, along both axes, as CSS
     /// 2.2 §8.4 resolves a percentage of padding. Layout resolves it once
     /// its parent's width is final, and while it measures content, as
-    /// WebKit does, it adds nothing.
+    /// WebKit does, it adds nothing. The share of a side with a calculation
+    /// is `Calculation.placeholder`.
     padding: geometry.Edges = .{},
     /// What the shares of `transform_origin` and `perspective_origin` add
     /// across the box and down it.
@@ -614,7 +622,8 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
-    /// What gives a size in place of its percentage and what that adds.
+    /// What gives a size or a side in place of its percentage and what that
+    /// adds.
     calculations: Calculations = .{},
     /// What the content of a box counts for along an axis whose size is
     /// contained.
@@ -631,6 +640,40 @@ pub const Lengths = struct {
     /// opens the element.
     pub fn hasPaddingShare(lengths: *const Lengths) bool {
         return !std.meta.eql(lengths.padding, geometry.Edges{});
+    }
+
+    /// What each side of a `percent` margin adds in a containing block
+    /// `width` wide.
+    pub fn marginIn(lengths: *const Lengths, width: f32) geometry.Edges {
+        const sides = &lengths.calculations.margin;
+        return if (sides.isAny()) sides.resolve(lengths.margin, .{ .w = width, .h = width }) else lengths.margin;
+    }
+
+    /// What each `percent` inset adds in a containing block of `size`.
+    pub fn insetIn(lengths: *const Lengths, size: geometry.Size) geometry.Edges {
+        const sides = &lengths.calculations.inset;
+        return if (sides.isAny()) sides.resolve(lengths.inset, size) else lengths.inset;
+    }
+
+    /// What the shares of the padding add to its lengths in a containing
+    /// block `width` wide.
+    pub fn paddingIn(lengths: *const Lengths, width: f32) geometry.Edges {
+        const shares = lengths.padding;
+        const added: geometry.Edges = .{ .top = shares.top * width, .right = shares.right * width, .bottom = shares.bottom * width, .left = shares.left * width };
+        return if (lengths.calculations.padding.isAny()) lengths.calculatedPadding(added, width) else added;
+    }
+
+    /// `added` with each side of the padding that has a calculation at what
+    /// it adds to the length that the padding holds for it, which it has
+    /// where a percentage is of nothing.
+    noinline fn calculatedPadding(lengths: *const Lengths, added: geometry.Edges, width: f32) geometry.Edges {
+        var result = added;
+        inline for (.{ "top", "right", "bottom", "left" }) |side| {
+            if (@field(lengths.calculations.padding, side)) |calculation| {
+                @field(result, side) = @max(calculation.resolve(width, 0), 0) - @max(calculation.resolve(0, 0), 0);
+            }
+        }
+        return result;
     }
 
     /// `ratio`, the aspect ratio beside these lengths, as a rare layout
@@ -653,6 +696,7 @@ pub const Lengths = struct {
         const none: geometry.Edges = .{};
         if ((lengths.width != 0 or lengths.is_width_calc_size) and partial.width != null) return false;
         if ((lengths.height != 0 or lengths.is_height_calc_size) and partial.height != null) return false;
+        // A side with a calculation adds a length too, never 0.
         if (!std.meta.eql(lengths.margin, none) and partial.margin != null) return false;
         if (!std.meta.eql(lengths.inset, none) and partial.inset != null) return false;
         if (!std.meta.eql(lengths.padding, none) and partial.padding != null) return false;

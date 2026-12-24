@@ -177,7 +177,10 @@ pub const Class = struct {
             merged.calculations.height = top.calculations.height;
             merged.is_height_calc_size = top.is_height_calc_size;
         }
-        if (over.inset != null) merged.inset = top.inset;
+        if (over.inset != null) {
+            merged.inset = top.inset;
+            merged.calculations.inset = top.calculations.inset;
+        }
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
         inline for (.{ "min_width", "max_width", "min_height", "max_height", "transform_origin", "perspective_origin" }) |name| {
             if (@field(over, name) != null) {
@@ -186,8 +189,16 @@ pub const Class = struct {
             }
         }
         const sides = .{ "top", "right", "bottom", "left" };
-        if (over.margin != null) merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left }).?;
-        if (over.padding != null) merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, .{ .padding_top, .padding_right, .padding_bottom, .padding_left }).?;
+        if (over.margin != null) {
+            const tags = .{ .margin_top, .margin_right, .margin_bottom, .margin_left };
+            merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, tags).?;
+            merged.calculations.margin = mergeParts(style.CalculatedSides, merged.calculations.margin, top.calculations.margin, set, sides, tags).?;
+        }
+        if (over.padding != null) {
+            const tags = .{ .padding_top, .padding_right, .padding_bottom, .padding_left };
+            merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, tags).?;
+            merged.calculations.padding = mergeParts(style.CalculatedSides, merged.calculations.padding, top.calculations.padding, set, sides, tags).?;
+        }
         if (over.flex != null) {
             const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
             if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) {
@@ -2059,6 +2070,7 @@ const Builder = struct {
             const sides = values.paddings() orelse return false;
             box.padding = sides.px;
             entry.lengths.padding = sides.share;
+            entry.lengths.calculations.padding = sides.calculations;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
             // What a percent adds goes with it, and any other size adds
             // nothing, so that a later size takes away an earlier sum.
@@ -2134,10 +2146,11 @@ const Builder = struct {
             const radii = values.cornerRadii() orelse return false;
             for (std.enums.values(Corner), radii) |corner, radius| corner.setRadius(entry, radius);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
-            var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding };
+            var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding, .calculations = entry.lengths.calculations.padding };
             if (!values.paddingSides(&sides, property["padding-".len..])) return false;
             box.padding = sides.px;
             entry.lengths.padding = sides.share;
+            entry.lengths.calculations.padding = sides.calculations;
         } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
             const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
             var widths = box.border.widths orelse geometry.Edges{};
@@ -3410,6 +3423,7 @@ const Builder = struct {
             const sides = [4]style.Mixed(style.Length){ l.margin_top orelse zero, l.margin_right orelse zero, l.margin_bottom orelse zero, l.margin_left orelse zero };
             box.margin = .{ .top = sides[0].length, .right = sides[1].length, .bottom = sides[2].length, .left = sides[3].length };
             entry.lengths.margin = offsetsOf(sides);
+            entry.lengths.calculations.margin = calculationsOf(sides);
         }
         inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
             if (@field(l, name)) |limit| {
@@ -3429,6 +3443,7 @@ const Builder = struct {
             const sides = [4]style.Mixed(style.Length){ l.inset_top orelse auto, l.inset_right orelse auto, l.inset_bottom orelse auto, l.inset_left orelse auto };
             box.inset = b.keepOne(style.Inset, .{ .top = sides[0].length, .right = sides[1].length, .bottom = sides[2].length, .left = sides[3].length }) orelse return;
             entry.lengths.inset = offsetsOf(sides);
+            entry.lengths.calculations.inset = calculationsOf(sides);
         }
         if (!std.meta.eql(entry.lengths, style.Lengths{})) {
             box.lengths = b.keepOne(style.Lengths, entry.lengths) orelse return;
@@ -4301,6 +4316,8 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         if (std.mem.eql(u8, property, "padding-inline")) {
             if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
             std.mem.swap(f32, &entry.lengths.padding.left, &entry.lengths.padding.right);
+            const calculations = &entry.lengths.calculations.padding;
+            std.mem.swap(?*const style.Calculation, &calculations.left, &calculations.right);
         } else if (std.mem.eql(u8, property, "border-inline-width")) {
             if (entry.class.box.border.widths) |*widths| std.mem.swap(f32, &widths.left, &widths.right);
         }
@@ -4568,17 +4585,35 @@ const Side = enum {
 const Paddings = struct {
     px: geometry.Edges = .{},
     share: geometry.Edges = .{},
+    calculations: style.CalculatedSides = .{},
 
-    fn set(sides: *Paddings, side: Side, distance: style.Distance) void {
-        side.set(&sides.px, distance.px);
-        side.set(&sides.share, distance.percent);
+    fn set(sides: *Paddings, side: Side, padding: Padding) void {
+        side.set(&sides.px, padding.distance.px);
+        side.set(&sides.share, padding.distance.percent);
+        switch (side) {
+            inline else => |tag| @field(sides.calculations, @tagName(tag)) = padding.calculation,
+        }
     }
+};
+
+/// One side of the padding. Where a calculation gives it, the distance is
+/// what that comes to for a percentage of nothing, and the share
+/// `style.Calculation.placeholder`.
+const Padding = struct {
+    distance: style.Distance = .{},
+    calculation: ?*const style.Calculation = null,
 };
 
 /// What each of four lengths, top, right, bottom and left, adds to its
 /// percentage, as `style.Lengths` holds it for the margins and the insets.
 fn offsetsOf(sides: [4]style.Mixed(style.Length)) geometry.Edges {
     return .{ .top = sides[0].offset, .right = sides[1].offset, .bottom = sides[2].offset, .left = sides[3].offset };
+}
+
+/// What gives each of four lengths, top, right, bottom and left, in the
+/// place of its percentage.
+fn calculationsOf(sides: [4]style.Mixed(style.Length)) style.CalculatedSides {
+    return .{ .top = sides[0].calculation, .right = sides[1].calculation, .bottom = sides[2].calculation, .left = sides[3].calculation };
 }
 
 /// Whether `box` sets a field whose sum `style.Lengths` holds.
@@ -5032,8 +5067,8 @@ const Values = struct {
     fn paddingSides(v: *Values, sides: *Paddings, name: []const u8) bool {
         var result = sides.*;
         if (std.mem.eql(u8, name, "block") or std.mem.eql(u8, name, "inline")) {
-            const first = v.padding() orelse return false;
-            const second = if (v.isEnd()) first else v.padding() orelse return false;
+            const first = v.paddingSide() orelse return false;
+            const second = if (v.isEnd()) first else v.paddingSide() orelse return false;
             if (std.mem.eql(u8, name, "block")) {
                 result.set(.top, first);
                 result.set(.bottom, second);
@@ -5043,7 +5078,7 @@ const Values = struct {
             }
         } else {
             const side = sideOf(name) orelse return false;
-            result.set(side, v.padding() orelse return false);
+            result.set(side, v.paddingSide() orelse return false);
         }
         sides.* = result;
         return true;
@@ -5061,13 +5096,23 @@ const Values = struct {
         };
     }
 
+    /// One side of the padding, as `padding` reads it, or a calculation of
+    /// which only layout knows the length.
+    fn paddingSide(v: *Values) ?Padding {
+        if (v.calculation()) |found| return .{
+            .distance = .{ .px = @max(found.resolve(0, 0), 0), .percent = style.Calculation.placeholder },
+            .calculation = found,
+        };
+        return .{ .distance = v.padding() orelse return null };
+    }
+
     /// 1 to 4 sides of the padding, spread over the four sides as
     /// `lengths` spreads them.
     fn paddings(v: *Values) ?Paddings {
-        var found: [4]style.Distance = undefined;
+        var found: [4]Padding = undefined;
         var len: usize = 0;
-        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.padding() orelse return null;
-        const spread: [4]style.Distance = switch (len) {
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.paddingSide() orelse return null;
+        const spread: [4]Padding = switch (len) {
             0 => return null,
             1 => @splat(found[0]),
             2 => .{ found[0], found[1], found[0], found[1] },
@@ -5075,7 +5120,7 @@ const Values = struct {
             else => found,
         };
         var result: Paddings = .{};
-        for (spread, [_]Side{ .top, .right, .bottom, .left }) |distance, side| result.set(side, distance);
+        for (spread, [_]Side{ .top, .right, .bottom, .left }) |padding_side, side| result.set(side, padding_side);
         return result;
     }
 
@@ -7586,6 +7631,7 @@ const Values = struct {
     /// calculation of both.
     fn margin(v: *Values) ?style.Mixed(style.Length) {
         if (v.isKeyword("auto")) return .{ .length = .auto };
+        if (v.calculation()) |found| return .calculatedSide(found);
         return v.mixed(style.Length, .any);
     }
 
