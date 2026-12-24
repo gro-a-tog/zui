@@ -84,8 +84,18 @@ small { font-size: smaller; }
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
 sub, sup { line-height: normal; font-size: smaller; }
+/* The sheet of css-ruby-1 appendix A, but for the size of an annotation in
+   traditional Chinese, and `text-indent`, which browsers reset. */
 ruby { display: ruby; }
+rp { display: none; }
+rb { display: ruby-base; white-space: nowrap; }
 rt { display: ruby-text; }
+rtc { display: ruby-text-container; }
+ruby, rb, rt, rtc { unicode-bidi: isolate; }
+rt, rtc { font-variant-east-asian: ruby; text-emphasis: none; text-indent: 0; white-space: nowrap; line-height: normal; }
+rtc:lang(zh), rt:lang(zh) { ruby-align: center; }
+rtc, :not(rtc) > rt { font-size: 50%; }
+rtc:lang(zh-TW), :not(rtc) > rt:lang(zh-TW) { font-size: 30%; }
 :link { color: #0000EE; }
 :visited { color: #551A8B; }
 :link, :visited { text-decoration: underline; cursor: pointer; }
