@@ -21,6 +21,9 @@ pub const BaseType = enum(u3) { length, angle, time, frequency, resolution, flex
 pub const Unit = enum(u8) {
     number,
     percent,
+    /// The size that `size` names inside a `calc-size()` (css-sizing-4 §7),
+    /// which no token writes.
+    size,
     // §absolute-lengths
     px,
     cm,
@@ -113,7 +116,7 @@ pub const Unit = enum(u8) {
         return switch (unit) {
             .number => null,
             .percent => .percent,
-            .px, .cm, .mm, .q, .in, .pt, .pc => .length,
+            .size, .px, .cm, .mm, .q, .in, .pt, .pc => .length,
             .em, .rem, .ex, .rex, .cap, .rcap, .ch, .rch, .ic, .ric, .lh, .rlh => .length,
             .vw, .vh, .vi, .vb, .vmin, .vmax, .svw, .svh, .svi, .svb, .svmin, .svmax => .length,
             .lvw, .lvh, .lvi, .lvb, .lvmin, .lvmax, .dvw, .dvh, .dvi, .dvb, .dvmin, .dvmax => .length,
@@ -153,7 +156,7 @@ pub const Unit = enum(u8) {
     pub fn stage(unit: Unit) Stage {
         if (unit.factor() != null) return if (unit == .percent) .layout else .parse;
         return switch (unit) {
-            .cqw, .cqh, .cqi, .cqb, .cqmin, .cqmax => .layout,
+            .size, .cqw, .cqh, .cqi, .cqb, .cqmin, .cqmax => .layout,
             else => .restyle,
         };
     }
@@ -184,11 +187,12 @@ pub const Stage = enum(u2) {
     layout,
 };
 
-/// The units a dimension token can name: all but `number` and `percent`.
+/// The units a dimension token can name: all but `number`, `percent` and
+/// `size`.
 const dimension_units = map: {
     const names = @typeInfo(Unit).@"enum".field_names;
-    var entries: [names.len - 2]struct { []const u8, Unit } = undefined;
-    for (names[2..], &entries) |name, *entry| entry.* = .{ name, @field(Unit, name) };
+    var entries: [names.len - 3]struct { []const u8, Unit } = undefined;
+    for (names[3..], &entries) |name, *entry| entry.* = .{ name, @field(Unit, name) };
     break :map std.StaticStringMap(Unit).initComptime(entries);
 };
 
@@ -249,6 +253,8 @@ pub const Context = struct {
     /// What a percentage is of, in the canonical unit of the type it
     /// resolves to, such as the width of the containing block in pixels.
     percent_basis: ?f64 = null,
+    /// What the basis of a `calc-size()` lays out at, for `size`.
+    size: ?f64 = null,
     /// The size of a device pixel in logical pixels, which
     /// `round(line-width, ...)` snaps to.
     device_pixel: ?f64 = null,
@@ -256,6 +262,7 @@ pub const Context = struct {
     /// How many pixels one of a length unit that needs context is.
     fn pixels(context: Context, unit: Unit) ?f64 {
         return switch (unit) {
+            .size => context.size,
             .em, .ex, .cap, .ch, .ic, .lh => (context.font orelse return null).unit(unit),
             .rem => (context.root orelse return null).unit(.em),
             .rex => (context.root orelse return null).unit(.ex),
@@ -333,6 +340,8 @@ pub const Proportions = struct {
     x_height: f64,
     cap_height: f64,
     zero_advance: f64,
+    /// The advance of "水", which is `ic`, or null when no sheet asked.
+    water_advance: ?f64 = null,
     ascent: f64,
     descent: f64,
     line_gap: f64,
@@ -619,6 +628,86 @@ pub const Value = union(enum) {
         return .{ .length = at_none.value, .fraction = (at_whole.value - at_none.value) / 100 };
     }
 };
+
+/// Keeps in `table` what `value`, a calculation of lengths and percentages
+/// under `nodes`, is before layout: its tree with the lengths that
+/// `context` knows in pixels. Null for any other value, and for one that
+/// needs more than `context` knows before layout does.
+pub fn beforeLayout(value: Value, nodes: []const Node, context: Context, table: *Table) ?Calc {
+    const calc = switch (value) {
+        .calc => |calc| calc,
+        .numeric => return null,
+    };
+    if (calc.accepts.percentages != .dimension) return null;
+    var pool: Pool = .{};
+    const root = pool.load(calc.nodes(nodes)) orelse return null;
+    const info: Info = .{ .context = context, .percentages = .dimension, .percent_to = calc.accepts.dimension };
+    const simple = simplify(&pool, root, &info) orelse return null;
+    const kept = store(&pool, simple, calc.accepts, table);
+    if (table.len > table.nodes.len) return null;
+    for (kept.nodes(table.nodes)) |node| {
+        if (node.tag != .value or node.value.unit == .percent or node.value.unit == .size) continue;
+        if (node.value.unit.stage() != .parse) return null;
+    }
+    return kept;
+}
+
+/// The tree of the sum of `terms`, as `beforeLayout` keeps one.
+pub fn sumOf(terms: *const [3]Numeric) [4]Node {
+    var nodes: [4]Node = undefined;
+    nodes[0] = .{ .tag = .sum, .first = @fromBackingInt(1) };
+    for (terms, nodes[1..], 2..) |term, *node, next| node.* = .{ .tag = .value, .value = term, .next = if (next == nodes.len) .none else @fromBackingInt(@intCast(next)) };
+    return nodes;
+}
+
+/// What the tree of `nodes`, as `beforeLayout` keeps one, comes to in
+/// pixels where its percentages are of `basis` and `size` is `size`. NaN is
+/// zero, and an infinity is the largest length (§calc-ieee).
+pub fn inLayout(nodes: []const Node, basis: f64, size: f64) f64 {
+    const known = evaluate(nodes, 0, basis, size) orelse resolved: {
+        const accepts: Accepts = .length_percentage;
+        const value: Value = .{ .calc = .{ .start = 0, .len = @intCast(nodes.len), .accepts = accepts } };
+        const found = value.resolve(nodes, .{ .percent_basis = basis, .size = size }, accepts) orelse break :resolved 0;
+        break :resolved found.value;
+    };
+    return if (std.math.isNan(known)) 0 else std.math.clamp(known, -1e9, 1e9);
+}
+
+/// What the node at `at` comes to, where it and those under it are the sums
+/// and comparisons that most sizes are made of, or null for another.
+fn evaluate(nodes: []const Node, at: u8, basis: f64, size: f64) ?f64 {
+    const node = &nodes[at];
+    var total: f64 = switch (node.tag) {
+        .value => return switch (node.value.unit) {
+            .percent => node.value.value / 100 * basis,
+            .size => node.value.value * size,
+            else => node.value.value,
+        },
+        .sum => 0,
+        .product => 1,
+        .negate => return -(evaluate(nodes, @backingInt(node.first), basis, size) orelse return null),
+        .min, .max, .clamp => evaluate(nodes, @backingInt(node.first), basis, size) orelse return null,
+        else => return null,
+    };
+    if (node.tag == .clamp) {
+        const middle = nodes[@backingInt(node.first)].next;
+        const value = evaluate(nodes, @backingInt(middle), basis, size) orelse return null;
+        const most = evaluate(nodes, @backingInt(nodes[@backingInt(middle)].next), basis, size) orelse return null;
+        return maximum(total, minimum(value, most));
+    }
+    var child = if (node.tag == .min or node.tag == .max) nodes[@backingInt(node.first)].next else node.first;
+    while (child != .none) : (child = nodes[@backingInt(child)].next) {
+        const value = evaluate(nodes, @backingInt(child), basis, size) orelse return null;
+        total = switch (node.tag) {
+            .sum => total + value,
+            .product => total * value,
+            .min => minimum(total, value),
+            .max => maximum(total, value),
+            else => unreachable,
+        };
+    }
+    return total;
+}
 
 /// A length and a fraction of a basis together, which a length-percentage
 /// computes to when it mixes the two (§mixed-percentages).
@@ -960,6 +1049,13 @@ fn finishMath(p: *Parser, root: Index, accepts: Accepts, table: *Table) ?Value {
         // clamp, is that value. Another keeps its tree to clamp it later.
         if (inRange(value, accepts) and !std.math.isNan(value.value) and !std.math.isInf(value.value)) {
             return .{ .numeric = .init(if (value.value == 0) 0 else value.value, value.unit) };
+        }
+        // Of any basis NaN is zero and an infinity is the largest length,
+        // which a percentage this large is of any that a layout has
+        // (§calc-ieee).
+        if (value.unit == .percent and !std.math.isFinite(value.value)) {
+            const largest = std.math.clamp(if (std.math.isNan(value.value)) 0 else value.value, -1e9, 1e9);
+            return .{ .numeric = .init(std.math.clamp(largest, accepts.min, accepts.max), value.unit) };
         }
     }
     return .{ .calc = store(&p.pool, simple, accepts, table) };
@@ -1802,6 +1898,7 @@ pub const Substitution = struct {
             const replaced = switch (function) {
                 .@"var" => s.replaceVar(arguments),
                 .@"if" => s.replaceIf(arguments),
+                .attr => error.Context,
             };
             const range = replaced catch |err| {
                 // The guaranteed-invalid value wins over a value unknown here.
@@ -1842,8 +1939,10 @@ pub const Substitution = struct {
         };
         const first = arguments[0 .. comma orelse arguments.len];
         const name_range = try s.expand(first);
-        const name = customName(s.buffer[name_range.start..][0..name_range.len], s.source) orelse return error.Invalid;
-        return s.property(name) catch |err| switch (err) {
+        // Anything but a name, `--` among it, refers to the
+        // guaranteed-invalid value, which the fallback stands in for.
+        const value: Error!Range = if (customName(s.buffer[name_range.start..][0..name_range.len], s.source)) |name| s.property(name) else error.Invalid;
+        return value catch |err| switch (err) {
             error.Invalid => if (comma) |c| s.expand(trimmed(arguments[c + 1 ..])) else err,
             error.Context => err,
         };
@@ -1998,8 +2097,14 @@ pub const Test = struct {
 };
 
 /// The arbitrary substitution functions of css-values-5 §substitution
-/// that `Substitution` replaces.
-const SubstitutionFunction = enum { @"var", @"if" };
+/// that a value may hold. `Substitution` replaces all but `attr()`, which
+/// the cascade has replaced where it knows the element.
+const SubstitutionFunction = enum { @"var", @"if", attr };
+
+/// Whether a function token `raw`, its name and `(`, opens a `var()`.
+pub fn isVar(raw: []const u8) bool {
+    return substitutionOf(raw) == .@"var";
+}
 
 /// The substitution function a function token `raw`, its name and `(`,
 /// opens, or null for any other function.
@@ -2008,6 +2113,7 @@ fn substitutionOf(raw: []const u8) ?SubstitutionFunction {
     if (std.mem.findScalar(u8, name, '\\') == null) return substitution_functions.get(name);
     if (tokenizer.eqlKeyword(name, "var")) return .@"var";
     if (tokenizer.eqlKeyword(name, "if")) return .@"if";
+    if (tokenizer.eqlKeyword(name, "attr")) return .attr;
     return null;
 }
 
@@ -2097,7 +2203,7 @@ const Condition = struct {
 
 /// The index of the first `tag` in `tokens` outside every function and
 /// block, or null.
-fn atTop(tokens: []const Token, tag: Token.Tag) ?usize {
+pub fn atTop(tokens: []const Token, tag: Token.Tag) ?usize {
     var depth: usize = 0;
     for (tokens, 0..) |token, i| switch (token.tag) {
         .function, .l_paren, .l_bracket, .l_brace => depth += 1,
@@ -2120,7 +2226,7 @@ fn eqlTokens(source: []const u8, a: []const Token, b: []const Token) bool {
 
 /// The index of the token that closes the function or block that opens at
 /// `open`.
-fn closing(tokens: []const Token, open: usize) usize {
+pub fn closing(tokens: []const Token, open: usize) usize {
     var depth: usize = 0;
     var i = open;
     while (i < tokens.len) : (i += 1) switch (tokens[i].tag) {
@@ -2134,7 +2240,8 @@ fn closing(tokens: []const Token, open: usize) usize {
     return tokens.len - 1;
 }
 
-fn trimmed(tokens: []const Token) []const Token {
+/// `tokens` without the whitespace around them.
+pub fn trimmed(tokens: []const Token) []const Token {
     var start: usize = 0;
     var end = tokens.len;
     while (start < end and tokens[start].tag == .whitespace) start += 1;
@@ -2167,9 +2274,9 @@ pub fn eqlCustomName(a: []const u8, b: []const u8) bool {
     }
 }
 
-/// Whether a value's tokens hold a `var()` or an `if()`, an arbitrary
-/// substitution function, which makes its grammar valid at parse time
-/// whatever it is (css-values-5 §resolve-property).
+/// Whether a value's tokens hold a `var()`, an `if()` or an `attr()`, an
+/// arbitrary substitution function, which makes its grammar valid at parse
+/// time whatever it is (css-values-5 §resolve-property).
 pub fn hasVar(tokens: []const Token, source: []const u8) bool {
     for (tokens) |token| {
         if (token.tag == .function and substitutionOf(token.loc.slice(source)) != null) return true;
@@ -2376,6 +2483,10 @@ test "signed zeros and infinities stay inside a calculation (§calc-ieee)" {
     try expectNumeric(-std.math.floatMax(f32), .number, "calc(1 / (-5 * 0))", .number);
     try expectNumeric(std.math.floatMax(f32), .number, "calc(1 / 0)", .number);
     try expectNumeric(0, .number, "calc(0 / 0)", .number);
+    // Of any basis, a percentage of NaN is zero.
+    try expectNumeric(0, .percent, "calc(infinity * 0%)", .length_percentage);
+    try expectNumeric(1e9, .percent, "calc(infinity * 1%)", .length_percentage);
+    try expectNumeric(0, .percent, "calc(infinity * -1%)", Accepts.length_percentage.nonNegative());
 }
 
 test "min(), max() and clamp() follow §comp-func" {

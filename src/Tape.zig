@@ -269,6 +269,7 @@ pub const RareLayout = struct {
     max_width: style.Length = .auto,
     min_height: style.Length = .auto,
     max_height: style.Length = .auto,
+    /// As `style.Box.aspect_ratio` has it, or `calculated_ratio`.
     aspect_ratio: f32 = 0,
     box_sizing: style.BoxSizing = .border_box,
     /// The axes along which its size does not depend on its content, which
@@ -319,6 +320,19 @@ pub const RareLayout = struct {
     /// `lengths` of a record that holds none.
     pub const none = std.math.maxInt(u32);
 
+    /// Whether layout may have added to the padding of the element.
+    pub fn hasAddedPadding(record: *const RareLayout) bool {
+        return record.has_padding_share or !std.meta.eql(record.padding_added, .{});
+    }
+
+    /// `padding`, which the `Layout` of the element holds, as the body
+    /// declared it.
+    pub fn declaredPadding(record: *const RareLayout, padding: geometry.Edges) geometry.Edges {
+        var declared = padding;
+        inline for (@typeInfo(geometry.Edges).@"struct".field_names) |side| @field(declared, side) -= @field(record.padding_added, side);
+        return declared;
+    }
+
     pub const Context = enum(u2) {
         /// The one around it.
         around,
@@ -329,6 +343,18 @@ pub const RareLayout = struct {
         /// body's `clip` stands for `hidden`, so a box that sets it is one.
         scroll_container,
     };
+
+    /// The aspect ratio of an element that has none and a `calc-size()`
+    /// over a size of content. Less than zero, it is no ratio, and layout
+    /// finds either with one test.
+    pub const calculated_ratio: f32 = -1;
+
+    /// Whether an aspect ratio or a calculation makes a size of the
+    /// element from another. It tests the bits, which costs layout less
+    /// for each element than a comparison of floats.
+    pub fn isDerived(record: *const RareLayout) bool {
+        return !std.math.isPositiveZero(record.aspect_ratio);
+    }
 
     /// Whether every field but `node` has its default, as `std.meta.eql`
     /// compares them.
@@ -427,7 +453,7 @@ pub const RareLayout = struct {
             .max_width = box.max_width,
             .min_height = box.min_height,
             .max_height = box.max_height,
-            .aspect_ratio = box.aspect_ratio,
+            .aspect_ratio = if (box.lengths) |lengths| lengths.markRatio(box.aspect_ratio) else box.aspect_ratio,
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
@@ -917,7 +943,7 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+        return (effect.clip_path != null and !effect.clip_path.?.isClip()) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
     }
 
     /// Whether it makes the element a stacking context, as an effect that
@@ -1666,7 +1692,7 @@ fn eqlSharedLayouts(layouts: []const Layout, kept: []const Layout, records: []co
     for (layouts, kept, 0..) |layout, held, n| {
         var declared = layout;
         while (next < records.len and records[next].node < n) next += 1;
-        if (next < records.len and records[next].node == n and records[next].has_padding_share) {
+        if (next < records.len and records[next].node == n and records[next].hasAddedPadding()) {
             const added = records[next].padding_added;
             declared.padding = .{
                 .top = declared.padding.top + added.top,
@@ -1952,6 +1978,12 @@ pub const LayoutScratch = struct {
     /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
     /// looks only on a tape that has one.
     has_natural_width: bool = false,
+    /// Whether an element of the tape ever had a size that is a calculation,
+    /// which layout resolves only on a tape that has had one.
+    has_calculation: bool = false,
+    /// Written by layout: a copy of `lengths` in which each calculation of an
+    /// item's size stands resolved, and empty for a tape that never had one.
+    resolved_lengths: std.ArrayList(style.Lengths) = .empty,
     /// Whether a rare layout record lays its content out in columns, and
     /// whether the passes lay the tape out now, which layout writes.
     columns_use: ColumnsUse = .none,
@@ -2053,6 +2085,7 @@ pub const LayoutScratch = struct {
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
         scratch.lengths.deinit(gpa);
+        scratch.resolved_lengths.deinit(gpa);
         for (scratch.grid_layouts.items) |*layout| layout.deinit(gpa);
         scratch.grid_layouts.deinit(gpa);
         scratch.grid_items.deinit(gpa);
@@ -2082,6 +2115,15 @@ pub const LayoutScratch = struct {
             gpa.destroy(columns);
         }
         scratch.* = undefined;
+    }
+
+    /// Writes `lengths` into `resolved_lengths` and returns that. Out of line,
+    /// as few tapes have a calculation.
+    pub noinline fn copyLengths(scratch: *LayoutScratch) Allocator.Error![]style.Lengths {
+        const list = &scratch.resolved_lengths;
+        list.clearRetainingCapacity();
+        try list.appendSlice(scratch.gpa, scratch.lengths.items);
+        return list.items;
     }
 };
 
@@ -2148,6 +2190,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural) scratch.has_natural_width = true;
+        if (value.calculations.isAny()) scratch.has_calculation = true;
         has_columns = value.columns.isContainer();
     }
     if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
@@ -2184,9 +2227,10 @@ pub fn columnScratch(tape: *const Tape) ?*css_columns.Scratch {
 pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.Lengths) Allocator.Error!void {
     const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
-    if (lengths) |found| if (found.is_width_natural) {
-        tape.layout_scratch.?.has_natural_width = true;
-    };
+    if (lengths) |found| {
+        if (found.is_width_natural) tape.layout_scratch.?.has_natural_width = true;
+        if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
+    }
     if (record.lengths != RareLayout.none) {
         list.items[record.lengths] = if (lengths) |found| found.* else .{};
     } else if (lengths) |found| {

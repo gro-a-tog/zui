@@ -13,11 +13,14 @@ const Page = @import("Page.zig");
 
 test {
     _ = @import("Document.zig");
+    _ = @import("encoding.zig");
     _ = @import("entities.zig");
     _ = @import("fuzzy.zig");
     _ = @import("hints.zig");
     _ = @import("html.zig");
     _ = @import("manifest.zig");
+    _ = @import("rewrite.zig");
+    _ = @import("shadow.zig");
     _ = @import("waiting.zig");
 }
 
@@ -52,11 +55,17 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "script.html", .bytes = box("<link rel=match href=match-ref.html><script>document.body.remove()</script>", "100", "green") },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
+    .{ .name = "white.html", .bytes = "<!DOCTYPE html><link rel=match href=white-ref.html><style>p { width: 20px; height: 20px; margin: 0; background: green } .a:empty, .b { background: red } .b:empty { background: green }</style><body><p class=a> </p><p class=b></p>" },
+    .{ .name = "white-ref.html", .bytes = "<!DOCTYPE html><style>p { width: 20px; height: 20px; margin: 0; background: green }</style><body><p></p><p></p>" },
     .{ .name = "underlined.html", .bytes = "<!DOCTYPE html><link rel=match href=underlined-ref.html><body><span style='text-decoration: underline'>a<div>b</div></span>" },
     .{ .name = "underlined-ref.html", .bytes = "<!DOCTYPE html><body><div><u>a</u></div><div><u>b</u></div>" },
     .{ .name = "unknown.html", .bytes = "<!DOCTYPE html><link rel=match href=unknown-ref.html><style>x-row { display: flex }</style><body><x-row>" ++ two_squares ++ "</x-row>" },
     .{ .name = "unknown-ref.html", .bytes = "<!DOCTYPE html><body><div style='display: flex'>" ++ two_squares ++ "</div>" },
     .{ .name = "stacked.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><body><div style='position: relative; z-index: 1; width: 50px; height: 50px; background: red'></div><span style='position: relative; z-index: 2; top: -50px'>" ++ square ++ "</span>" },
+    .{ .name = "viewport.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><style>html { height: 0; overflow: hidden }</style><body>" ++ two_squares },
+    .{ .name = "viewport-body.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><style>body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
+    .{ .name = "viewport-both.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { overflow: hidden } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
+    .{ .name = "viewport-contain.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { contain: paint } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
     .{ .name = "split.html", .bytes = "<!DOCTYPE html><link rel=match href=split-ref.html>" ++ edged ++ "<style>span { padding: 0 20px 0 50px }</style><body><span>" ++ square ++ "</span>" },
     .{ .name = "split-ref.html", .bytes = "<!DOCTYPE html>" ++ edged ++ "<body><div><span style='padding-left: 50px'></span></div>" ++ square ++ "<div><span style='padding-right: 20px'></span></div>" },
@@ -188,6 +197,21 @@ test "an element of no known tag that holds blocks keeps the display its sheet g
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
+test "white space keeps an element from :empty, though no line shows it" {
+    const outcome = try runPage("white.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "the overflow of the root, or else of the body, is the viewport's (css-overflow-3 §overflow-propagation)" {
+    for ([_][]const u8{ "viewport.html", "viewport-body.html", "viewport-both.html", "viewport-contain.html" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        const outcome = try runPage(name);
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    }
+}
+
 test "a positioned inline box that holds a block carries the block in its place of the stacking order (CSS 2.2 §9.2.1.1, §9.9.1)" {
     const outcome = try runPage("stacked.html");
     defer outcome.deinit(testing.allocator);
@@ -255,4 +279,62 @@ test "a sheet that its end cuts off inside a url or a string" {
     defer page.deinit();
     try testing.expect(page.blocker == null);
     try testing.expect(std.mem.find(u8, page.sheet, "url(\"green.png\")") != null);
+}
+
+test "a sheet comes from a data url, and a style attribute drops a declaration with a stray brace (css-style-attr §syntax) and those revert-layer rolls back (css-cascade-5 §revert-layer)" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source =
+        \\<!DOCTYPE html>
+        \\<link rel="match" href="ref.html">
+        \\<link rel="stylesheet" href="data:text/css,p%7Bcolor:green%7D">
+        \\<link rel="stylesheet" href="data:text/css;base64,ZGl2e2NvbG9yOmxpbWV9">
+        \\<link rel="stylesheet" href="data:text/plain,b%7B%7D">
+        \\<p style="color: red }; width: 1px; {height: 2px} height: 3px; content: '}'">Text</p>
+        \\<p style="top: 1px !important; top: 2px; left: 3px; TOP : revert-layer; right: 4px">Text</p>
+    ;
+    const document = try html.parse(gpa, source);
+    var page: Page = try .init(gpa, testing.io, tmp.dir, "test.html", document);
+    defer page.deinit();
+    try testing.expect(page.blocker == null);
+    for ([_][]const u8{ "p{color:green}", "div{color:lime}", ") {  width: 1px; content: '}'}", ") { top: 1px !important; left: 3px; right: 4px}" }) |part| {
+        errdefer std.debug.print("{s}\n", .{page.sheet});
+        try testing.expect(std.mem.find(u8, page.sheet, part) != null);
+    }
+    try testing.expectEqual(null, std.mem.find(u8, page.sheet, "b{}"));
+}
+
+test "a page takes the language of its meta, or else of its header, and the charset of a link decodes its sheet" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "a");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/wide.css", .data = "p\x00{\x00}\x00" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/green.png", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/fr.html.headers", .data = "Content-Type: text/html\r\nContent-Language: fr\r\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/both.html.headers", .data = "content-language: fr, en" });
+    for ([_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "a/fr.html", "", "fr" },
+        .{ "a/fr.html", "<meta http-equiv=Content-Language content=' ja '>", "ja" },
+        .{ "a/fr.html", "<meta http-equiv=content-language content='ja, ko'>", "fr" },
+        .{ "a/both.html", "", null },
+        .{ "a/none.html", "", null },
+    }) |case| {
+        const path, const meta, const language = case;
+        errdefer std.debug.print("{s} {s}\n", .{ path, meta });
+        const source = try std.mem.concat(gpa, u8, &.{
+            "<!DOCTYPE html>",                                      meta,
+            "<link rel=stylesheet charset=utf-16le href=wide.css>", "<style>p { background: U\\r\\4c (\"green.png\") }</style><p>",
+        });
+        defer gpa.free(source);
+        const document = try html.parse(gpa, source);
+        var page: Page = try .init(gpa, testing.io, tmp.dir, path, document);
+        defer page.deinit();
+        try testing.expect(page.blocker == null);
+        try testing.expectEqualDeep(language, page.language);
+        try testing.expect(std.mem.find(u8, page.sheet, "p{}") != null);
+        // The name of a function may hold escapes, and its url is read.
+        try testing.expect(std.mem.find(u8, page.sheet, "\"a/green.png\"") != null);
+    }
 }

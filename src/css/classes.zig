@@ -169,23 +169,31 @@ pub const Class = struct {
         var merged = bottom;
         if (over.width != null) {
             merged.width = top.width;
+            merged.calculations.width = top.calculations.width;
             merged.is_width_calc_size = top.is_width_calc_size;
         }
         if (over.height != null) {
             merged.height = top.height;
+            merged.calculations.height = top.calculations.height;
             merged.is_height_calc_size = top.is_height_calc_size;
         }
         if (over.inset != null) merged.inset = top.inset;
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
         inline for (.{ "min_width", "max_width", "min_height", "max_height", "transform_origin", "perspective_origin" }) |name| {
-            if (@field(over, name) != null) @field(merged, name) = @field(top, name);
+            if (@field(over, name) != null) {
+                @field(merged, name) = @field(top, name);
+                if (comptime @hasField(style.Calculations, name)) @field(merged.calculations, name) = @field(top.calculations, name);
+            }
         }
         const sides = .{ "top", "right", "bottom", "left" };
         if (over.margin != null) merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left }).?;
         if (over.padding != null) merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, .{ .padding_top, .padding_right, .padding_bottom, .padding_left }).?;
         if (over.flex != null) {
             const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
-            if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) merged.basis = top.basis;
+            if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) {
+                merged.basis = top.basis;
+                merged.calculations.basis = top.calculations.basis;
+            }
         }
         return merged;
     }
@@ -539,7 +547,7 @@ pub const Longhands = struct {
     /// sets but its offset.
     outline_width: ?f32 = null,
     outline_style: ?style.BorderStyle = null,
-    outline_color: ?Color = null,
+    outline_color: ??Color = null,
     outline_offset: ?f32 = null,
     /// The lists of css-backgrounds-3 §backgrounds that make the layers of
     /// `style.Box.backgrounds`: an image for each layer, and the sizes,
@@ -591,6 +599,10 @@ pub const Longhands = struct {
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
+    /// `clip`, null within for `auto`, which applies to an absolutely
+    /// positioned element. No field of the box holds it, so only the
+    /// cascade composes it.
+    clip: ??*const style.ClipPath = null,
     image_orientation: ?pictures.Store.Turn = null,
     /// compositing-1's `isolation`: `isolate`, or `normal` for `auto`.
     isolation: ?style.Blend = null,
@@ -698,6 +710,8 @@ pub const Longhands = struct {
     rotate: ??style.Rotate = null,
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
+    will_change: ?style.WillChange = null,
+    zoom: ?f32 = null,
     offset_path: ??*const style.Offset.Path = null,
     offset_distance: ?style.Distance = null,
     offset_rotate: ?style.Offset.Rotation = null,
@@ -791,7 +805,7 @@ pub const Longhands = struct {
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
     pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
@@ -826,7 +840,7 @@ pub const Longhands = struct {
     pub const of_mask_border = [_]Name{ .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode };
 
     /// The longhands of a picture's look, which no class composes.
-    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering, .image_orientation };
+    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering, .image_orientation, .clip };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1170,6 +1184,9 @@ pub const Compiled = struct {
         /// The longhands it declares of the properties that `class`
         /// composes, for the run-time cascade.
         longhands: Longhands = .{},
+        /// The widths of its border as declared, which count for nothing in
+        /// `class` on a side whose style is `none`.
+        border_widths: ?geometry.Edges = null,
     };
 
     /// A math function of a class's declaration.
@@ -1406,7 +1423,7 @@ fn compileIn(comptime parsed_sheet: Sheet, comptime outcome: Outcome) Compiled {
             const final_names = names[0..builder.names_len].*;
             var classes: [builder.len]Compiled.Named = undefined;
             for (&classes, entries[0..builder.len]) |*named, entry| {
-                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
+                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands, .border_widths = entry.border_widths };
             }
             const final_classes = classes;
             const final_unmapped = unmapped[0..builder.unmapped_len].*;
@@ -1457,7 +1474,7 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     errdefer gpa.free(final_nodes);
     const classes = try gpa.alloc(Compiled.Named, builder.len);
     for (classes, builder.entries[0..builder.len]) |*named, entry| {
-        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
+        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands, .border_widths = entry.border_widths };
     }
     return .{
         .sheet = parsed.*,
@@ -1622,6 +1639,8 @@ const Entry = struct {
     /// The declaration that set each longhand last, which is listed when
     /// the class cannot compose it.
     sources: [longhand_count]u32 = @splat(0),
+    /// `Compiled.Named.border_widths`.
+    border_widths: ?geometry.Edges = null,
     /// The parts of its lengths that no field of the box has room for,
     /// which its declarations of a width, a height, the padding and an
     /// aspect ratio set as they come, and `compose` completes from the
@@ -2019,6 +2038,7 @@ const Builder = struct {
             if (parts.width) |width| {
                 if (!std.meta.eql(widths, geometry.Edges.all(width))) return .look;
             }
+            if (parts.styleOr().isNone()) return .look;
             look.border_color = parts.color orelse return .look;
         } else unreachable;
         return null;
@@ -2047,10 +2067,12 @@ const Builder = struct {
             if (eql(u8, property, "width")) {
                 box.width = read.length;
                 entry.lengths.width = read.offset;
+                entry.lengths.calculations.width = read.calculation;
                 entry.lengths.is_width_calc_size = is_calc_size;
             } else {
                 box.height = read.length;
                 entry.lengths.height = read.offset;
+                entry.lengths.calculations.height = read.calculation;
                 entry.lengths.is_height_calc_size = is_calc_size;
             }
         } else if (eql(u8, property, "background-color")) {
@@ -2098,19 +2120,16 @@ const Builder = struct {
             box.opacity = values.fraction() orelse return false;
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return false;
-            box.border.widths = .all(parts.width orelse 0);
+            box.border.widths = .all(parts.widthOr());
             const at = values.declaration;
             if (parts.color) |color| {
                 box.border.color = color;
                 inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
             }
-            // The shorthand sets each side's style, solid where it names
-            // none, zui's default, so that the cascade gives no side its
-            // initial `none`.
-            const named = parts.border_style orelse .solid;
+            const named = parts.styleOr();
             inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
         } else if (eql(u8, property, "border-width")) {
-            box.border.widths = values.edges() orelse return false;
+            box.border.widths = values.lineWidths() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
             const radii = values.cornerRadii() orelse return false;
             for (std.enums.values(Corner), radii) |corner, radius| corner.setRadius(entry, radius);
@@ -2122,19 +2141,18 @@ const Builder = struct {
         } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
             const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
             var widths = box.border.widths orelse geometry.Edges{};
-            side.set(&widths, values.length() orelse return false);
+            side.set(&widths, values.lineWidth() orelse return false);
             box.border.widths = widths;
         } else if (std.mem.startsWith(u8, property, "border-") and sideOf(property["border-".len..]) != null) {
-            // A side's shorthand gives what it leaves out its initial value,
-            // as `border` does: no width, `solid`, zui's default, and the
-            // border's own color.
+            // A side's shorthand gives what it leaves out what `border`
+            // gives it, and the border's own color.
             const side = sideOf(property["border-".len..]).?;
             const parts = values.border() orelse return false;
             var widths = box.border.widths orelse geometry.Edges{};
-            side.set(&widths, parts.width orelse 0);
+            side.set(&widths, parts.widthOr());
             box.border.widths = widths;
             const at = values.declaration;
-            const named = parts.border_style orelse .solid;
+            const named = parts.styleOr();
             switch (side) {
                 inline else => |tag| {
                     setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_style"), named, at);
@@ -2168,7 +2186,7 @@ const Builder = struct {
             // `currentcolor` in `color` is the inherited color.
             inherited.color = if (values.isKeyword("currentcolor")) null else values.color() orelse return false;
         } else if (eql(u8, property, "font-size")) {
-            inherited.size = values.length() orelse return false;
+            inherited.size = values.fontSize() orelse return false;
         } else if (eql(u8, property, "font-weight")) {
             // `bolder` and `lighter` step from the inherited weight, which
             // the cascade resolves for each element.
@@ -2458,22 +2476,18 @@ const Builder = struct {
         }
         if (eql(u8, property, "outline")) {
             // A shorthand gives what it leaves out its initial value: a
-            // medium width, no style, and the color of the text. `border`
-            // reads `solid` as no style of its own, zui's default.
+            // medium width, no style, and the color of the text. zui draws
+            // one that names a width alone solid, as `border` does.
             const parts = values.border() orelse return false;
             if (!values.isEnd()) return false;
-            const named = parts.border_style orelse (if (parts.width != null and parts.width.? == 0) style.BorderStyle.none else .solid);
-            setLonghand(entry, .outline_width, parts.width orelse (style.Outline{}).width, at);
+            const named = if (parts.width != null and parts.width.? == 0) parts.border_style orelse .none else parts.styleOr();
+            setLonghand(entry, .outline_width, parts.widthOr(), at);
             setLonghand(entry, .outline_style, named, at);
-            entry.longhands.outline_color = null;
-            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse {
-                values.context = true;
-                return false;
-            }), at);
+            setLonghand(entry, .outline_color, parts.color orelse values.current, at);
             return true;
         }
         if (eql(u8, property, "outline-width")) {
-            setLonghand(entry, .outline_width, values.length() orelse return false, at);
+            setLonghand(entry, .outline_width, values.lineWidth() orelse return false, at);
             return values.isEnd();
         }
         if (eql(u8, property, "outline-style")) {
@@ -2481,7 +2495,7 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "outline-color")) {
-            setLonghand(entry, .outline_color, values.color() orelse return false, at);
+            setLonghand(entry, .outline_color, if (values.isKeyword("auto")) null else values.color() orelse return false, at);
             return values.isEnd();
         }
         if (eql(u8, property, "outline-offset")) {
@@ -2511,7 +2525,10 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values) orelse b.applyEmphasis(entry, property, values);
+        if (applyDecoration(entry, property, values)) |done| return done;
+        if (b.applyTextShadow(entry, property, values)) |done| return done;
+        if (b.applyTextOverflow(entry, property, values)) |done| return done;
+        return b.applyEmphasis(entry, property, values);
     }
 
     /// Reads `text-shadow`, as css-text-decor-3 §4.1 writes it, into its
@@ -2648,8 +2665,8 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_thickness, values.decorationThickness() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-inset")) {
             const inset: style.text_decoration.Inset = if (values.isKeyword("auto")) .auto else inset: {
-                const start = values.mixedDistance() orelse return false;
-                const end = if (values.isEnd()) start else values.mixedDistance() orelse return false;
+                const start = values.lengthPercentage() orelse return false;
+                const end = if (values.isEnd()) start else values.lengthPercentage() orelse return false;
                 break :inset .{ .ends = .{ .start = start, .end = end } };
             };
             setLonghand(entry, .text_decoration_inset, inset, at);
@@ -2666,10 +2683,10 @@ const Builder = struct {
     }
 
     /// Reads an individual transform of css-transforms-2
-    /// §individual-transforms, `translate`, `rotate` or `scale`, or
-    /// css-transforms-1's `transform-box`, into the longhands. Returns null
-    /// when `property` is none of them, and false when zui cannot read the
-    /// value.
+    /// §individual-transforms, `translate`, `rotate` or `scale`,
+    /// css-transforms-1's `transform-box`, a property of css-motion-1 or
+    /// `will-change` or `zoom`, into the longhands. Returns null when
+    /// `property` is none of them, and false when zui cannot read the value.
     fn applyMotion(entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
         const at = values.declaration;
@@ -2684,6 +2701,10 @@ const Builder = struct {
                 .{ "content-box", .content_box }, .{ "border-box", .border_box }, .{ "fill-box", .fill_box },
                 .{ "stroke-box", .stroke_box },   .{ "view-box", .view_box },
             }) orelse return false, at);
+        } else if (eql(u8, property, "will-change")) {
+            setLonghand(entry, .will_change, values.willChange() orelse return false, at);
+        } else if (eql(u8, property, "zoom")) {
+            setLonghand(entry, .zoom, values.zoom() orelse return false, at);
         } else if (eql(u8, property, "offset-path")) {
             setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
         } else if (eql(u8, property, "offset-distance")) {
@@ -2786,9 +2807,9 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "letter-spacing")) {
-            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
         } else if (eql(u8, property, "word-spacing")) {
-            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
         } else if (eql(u8, property, "text-autospace")) {
             setLonghand(entry, .text_autospace, values.textAutospace() orelse return false, at);
         } else if (eql(u8, property, "text-autospace-size")) {
@@ -3382,6 +3403,7 @@ const Builder = struct {
             const basis: style.Mixed(style.Basis) = l.flex_basis orelse .{ .length = .auto };
             box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = basis.length };
             entry.lengths.basis = basis.offset;
+            entry.lengths.calculations.basis = basis.calculation;
         }
         if (l.margin_top != null or l.margin_right != null or l.margin_bottom != null or l.margin_left != null) {
             const zero: style.Mixed(style.Length) = .{ .length = .zero };
@@ -3393,6 +3415,7 @@ const Builder = struct {
             if (@field(l, name)) |limit| {
                 @field(box, name) = limit.length;
                 @field(entry.lengths, name) = limit.offset;
+                @field(entry.lengths.calculations, name) = limit.calculation;
             }
         }
         if (l.grid_column_start != null or l.grid_column_end != null) {
@@ -3470,16 +3493,20 @@ const Builder = struct {
     fn composePaint(b: *Builder, entry: *Entry) void {
         const box = &entry.class.box;
         const l = entry.longhands;
+        entry.border_widths = box.border.widths;
         const styles = [_]?style.BorderStyle{ l.border_top_style, l.border_right_style, l.border_bottom_style, l.border_left_style };
         if (styles[0] != null or styles[1] != null or styles[2] != null or styles[3] != null) {
             const composed: style.BorderStyles = .{ .top = styles[0] orelse .solid, .right = styles[1] orelse .solid, .bottom = styles[2] orelse .solid, .left = styles[3] orelse .solid };
             // Solid on every side is zui's default, which a class leaves
             // unset, as a box written in Zig does.
             if (!composed.isSolid() or box.border.styles != null) box.border.styles = composed;
+            if (box.border.widths) |*widths| inline for (.{ "top", "right", "bottom", "left" }) |side| {
+                if (@field(composed, side).isNone()) @field(widths, side) = 0;
+            };
         }
         if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
             if (l.outline_style) |named| {
-                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = l.outline_color orelse .rgb(0x000000), .offset = l.outline_offset orelse 0 };
+                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = (l.outline_color orelse null) orelse (style.Outline{}).color, .offset = l.outline_offset orelse 0 };
                 box.outline = if (named.isNone()) @as(?*const style.Outline, null) else b.keepOne(style.Outline, outline) orelse return;
             } else for ([_]Longhands.Name{ .outline_width, .outline_color, .outline_offset }) |name| switch (name) {
                 // Whether the element draws an outline is the cascade's to
@@ -3654,6 +3681,8 @@ const Builder = struct {
                 setLonghand(entry, .image_rendering, values.maybeKeyword(style.paint.Rendering, &.{
                     .{ "auto", .auto }, .{ "smooth", .smooth }, .{ "high-quality", .smooth }, .{ "pixelated", .pixelated }, .{ "crisp-edges", .crisp_edges },
                 }) orelse return false, at);
+            } else if (eql(u8, property, "clip")) {
+                setLonghand(entry, .clip, values.clip() orelse return false, at);
             } else if (eql(u8, property, "image-orientation")) {
                 setLonghand(entry, .image_orientation, values.maybeKeyword(pictures.Store.Turn, &.{ .{ "from-image", .from_image }, .{ "none", .none } }) orelse return false, at);
             } else if (eql(u8, property, "border-shape")) {
@@ -4043,6 +4072,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "object-fit", &[_]Longhands.Name{.object_fit} },
     .{ "object-position", &[_]Longhands.Name{.object_position} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
+    .{ "clip", &[_]Longhands.Name{.clip} },
     .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
     .{ "isolation", &[_]Longhands.Name{.isolation} },
     .{ "corner-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
@@ -4186,6 +4216,8 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
     .{ "rotate", &[_]Longhands.Name{.rotate} },
     .{ "scale", &[_]Longhands.Name{.scale} },
     .{ "transform-box", &[_]Longhands.Name{.transform_box} },
+    .{ "will-change", &[_]Longhands.Name{.will_change} },
+    .{ "zoom", &[_]Longhands.Name{.zoom} },
     .{ "offset-path", &[_]Longhands.Name{.offset_path} },
     .{ "offset-distance", &[_]Longhands.Name{.offset_distance} },
     .{ "offset-rotate", &[_]Longhands.Name{.offset_rotate} },
@@ -4664,22 +4696,28 @@ fn decode(raw: []const u8, out: []u8) usize {
 
 /// What a `calc-size()` comes to once its basis is simplified
 /// (css-sizing-4 §7.2.1): the size that `keyword` lays out at, times
-/// `scale`, plus `sum`. A basis of `any`, a length or a percentage keeps no
+/// `scale`, plus `sum`, or what `calculation` makes of that size where it
+/// is no such sum. A basis of `any`, a length or a percentage keeps no
 /// keyword, and `sum` is then the whole size.
 const CalcSize = struct {
     keyword: ?style.Sizing = null,
     scale: f64 = 0,
     sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
+    calculation: ?*const style.Calculation = null,
 
-    /// The width or the height it gives, as `Values.boxSize` reads one, or
-    /// null when it scales a size of content or adds to one, which layout
-    /// keeps no field for. For sizing it resolves to its calculation
-    /// (css-sizing-4 §7), so one that does not name `size` is that
-    /// calculation.
-    fn resolved(size: CalcSize) ?style.Mixed(style.Sizing) {
+    /// The width or the height it gives, as `Values.boxSize` reads one. For
+    /// sizing it resolves to its calculation (css-sizing-4 §7), so one that
+    /// does not name `size` is that calculation. Null when `b` has no
+    /// memory left for a calculation.
+    fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
+        if (size.calculation) |found| return .calculatedOf(size.keyword.?, found);
         if (size.keyword != null and size.scale != 0) {
             const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
-            return if (is_size) .{ .length = size.keyword.? } else null;
+            if (is_size) return .{ .length = size.keyword.? };
+            const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
+                .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
+            })) orelse return null;
+            return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, .{ .of_content = nodes }) orelse return null);
         }
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
@@ -4762,21 +4800,20 @@ const Values = struct {
 
     /// A calculation of lengths and a percentage that the token just read
     /// starts, as the sum of a length and a fraction that layout resolves,
-    /// which it reads past. A percentage of nothing counts, since a size with
-    /// one waits for its basis too (css-sizing-3 §5.2.1). Null, with nothing
-    /// read past the token, for any other value and for a sum with no
-    /// percentage in it.
+    /// which it reads past. Null, with nothing read past the token, for any
+    /// other value and for a sum that names no percentage. One whose
+    /// percentages come to 0% still computes to a percentage
+    /// (css-values-4 §mixed-percentages).
     fn calcSum(v: *Values) ?css_values.LengthPercentage {
         var reader = v.readerAt(v.index - 1);
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
-        const parsed = nodes[0..@min(table.len, nodes.len)];
-        const sum = value.lengthPercentage(parsed, .{ .font = v.font }) orelse return null;
-        const has_percentage = for (parsed) |node| {
-            if (node.tag == .value and node.value.unit == .percent) break true;
-        } else false;
-        if (!has_percentage) return null;
+        const tree = nodes[0..@min(table.len, nodes.len)];
+        const sum = value.lengthPercentage(tree, .{ .font = v.font }) orelse return null;
+        if (sum.fraction == 0) for (value.calc.nodes(tree)) |node| {
+            if (node.tag == .value and node.value.unit == .percent) break;
+        } else return null;
         v.index = @intCast(reader.index);
         return sum;
     }
@@ -4867,11 +4904,10 @@ const Values = struct {
         return @floatCast(font.size);
     }
 
-    /// The size of a `font` shorthand, `<'font-size'>` of css-fonts-4 §2.5, in
-    /// pixels: an `<absolute-size>` keyword, or a length that is not negative.
-    /// A `<relative-size>` keyword waits for the parent's size, which only the
-    /// cascade knows, and so does a percentage where `percentages` is set. The
-    /// `font-size` longhand takes lengths alone.
+    /// A `<'font-size'>` of css-fonts-4 §2.5, in pixels: an `<absolute-size>`
+    /// keyword or a length. A `<relative-size>` keyword waits for the
+    /// parent's size, which only the cascade knows, and so does a percentage
+    /// where `percentages` is set.
     fn fontSize(v: *Values) ?f32 {
         const token = v.peek() orelse return null;
         if (token.tag != .ident) return v.length();
@@ -4988,11 +5024,6 @@ const Values = struct {
         return if (v.isClose()) shape else null;
     }
 
-    fn edges(v: *Values) ?geometry.Edges {
-        const l = v.lengths() orelse return null;
-        return .{ .top = l[0], .right = l[1], .bottom = l[2], .left = l[3] };
-    }
-
     /// `sides` with the sides that the longhand `padding-<name>` sets put
     /// over them: one side, or the two of `block` or `inline`, which take
     /// one length for both or one each. Text runs from left to right and
@@ -5064,12 +5095,34 @@ const Values = struct {
         return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
     }
 
-    /// A length or a percentage, or a calculation that mixes the two, as
-    /// `style.Distance` holds one.
-    fn mixedDistance(v: *Values) ?style.Distance {
-        return v.signedDistance(.any);
+    /// A size that is not negative, as `mixed` reads one, or a calculation
+    /// that no sum of a length and a percentage is, or `stretch`.
+    fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
+        if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
+        if (v.calculation()) |found| return .calculated(found);
+        return v.mixed(T, .non_negative);
     }
 
+    /// The calculation that the next token starts, where only layout
+    /// resolves it and it is no sum of a length and a percentage, as
+    /// `min(100%, 40rem)` is none. Null, with nothing read, for any other
+    /// value.
+    fn calculation(v: *Values) ?*const style.Calculation {
+        const token = v.peek() orelse return null;
+        if (token.tag != .function) return null;
+        var reader = v.readerAt(v.index);
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
+        const tree = nodes[0..@min(table.len, nodes.len)];
+        if (value == .numeric or value.lengthPercentage(tree, .{ .font = v.font }) != null) return null;
+        const lasting = v.keepTree(value, tree) orelse return null;
+        const found = v.builder.keepOne(style.Calculation, .{ .nodes = lasting }) orelse return null;
+        v.index = @intCast(reader.index);
+        return found;
+    }
+
+    /// A distance as `lengthPercentage` reads one, whose sign is `sign`.
     fn signedDistance(v: *Values, sign: Sign) ?style.Distance {
         const read = v.mixed(style.Length, sign) orelse return null;
         return switch (read.length) {
@@ -5088,9 +5141,9 @@ const Values = struct {
         if (v.opens("calc-size(")) {
             v.index += 1;
             const size = v.calcSize() orelse return null;
-            return size.resolved();
+            return size.resolved(v.builder);
         }
-        return v.mixed(style.Sizing, .non_negative);
+        return v.resolvedSize(style.Sizing);
     }
 
     /// A keyword of a size of content, or `fit-content(limit)`, when the
@@ -5117,8 +5170,7 @@ const Values = struct {
     /// up to its `)`, which it reads too: its basis simplified as
     /// css-sizing-4 §7.2.1 says, and its calculation with the basis put in
     /// for `size`. Null when it does not read, and when its calculation is
-    /// no line in a `size` that a keyword gives, which layout could not
-    /// resolve.
+    /// no line in a `size` that another calculation gives.
     fn calcSize(v: *Values) ?CalcSize {
         const basis: CalcSize = basis: {
             if (v.isKeyword("any")) {
@@ -5142,13 +5194,17 @@ const Values = struct {
 
     /// The calculation of a `calc-size()` that the next token starts, with
     /// `size` standing for what `basis` comes to: as it is when that is a
-    /// length, and otherwise as a line in it, which it is unless a
-    /// function other than `calc()` holds `size`.
+    /// length, as a line in it unless a function other than `calc()` holds
+    /// `size`, and otherwise as a tree over the keyword that `basis` is.
     fn substituted(v: *Values, basis: CalcSize) ?CalcSize {
         if (basis.keyword == null and basis.sum.fraction == 0) {
             return .{ .sum = v.sizeSum(basis.sum.length) orelse return null };
         }
-        if (!v.isLinear()) return null;
+        if (!v.isLinear()) {
+            if (basis.keyword == null or basis.scale != 1 or basis.sum.length != 0 or basis.sum.fraction != 0 or basis.calculation != null) return null;
+            return .{ .keyword = basis.keyword, .calculation = v.contentTree() orelse return null };
+        }
+        if (basis.calculation != null) return null;
         const start = v.index;
         const at_zero = v.sizeSum(0) orelse return null;
         v.index = start;
@@ -5162,6 +5218,29 @@ const Values = struct {
                 .fraction = slope * basis.sum.fraction + at_zero.fraction,
             },
         };
+    }
+
+    /// The calculation that the next token starts, as an argument of
+    /// `calc-size()`, over a size of content that `size` names.
+    fn contentTree(v: *Values) ?*const style.Calculation {
+        var reader = v.readerAt(v.index);
+        reader.keywords = &.{.{ .name = "size", .value = 1, .unit = .size }};
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
+        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse return null;
+        v.index = @intCast(reader.index);
+        return v.builder.keepOne(style.Calculation, .{ .of_content = lasting });
+    }
+
+    /// The tree of `value`, a calculation under `nodes`, as layout takes
+    /// one, kept past the build, or null when it needs more than layout
+    /// knows.
+    fn keepTree(v: *Values, value: css_values.Value, nodes: []const css_values.Node) ?[]const css_values.Node {
+        var kept: [css_values.max_nodes]css_values.Node = undefined;
+        var room: css_values.Table = .{ .nodes = &kept };
+        const calc = css_values.beforeLayout(value, nodes, .{ .font = v.font }, &room) orelse return null;
+        return v.builder.keep(css_values.Node, calc.nodes(&kept));
     }
 
     /// Whether the calculation that the next token starts is a line in
@@ -5510,7 +5589,7 @@ const Values = struct {
     /// font size (css-text-decor-4 §2.8).
     fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
         if (v.isKeyword("auto")) return .auto;
-        return decorationLength(style.text_decoration.Offset, v.mixedDistance() orelse return null);
+        return decorationLength(style.text_decoration.Offset, v.lengthPercentage() orelse return null);
     }
 
     fn decorationLength(comptime T: type, distance: style.Distance) T {
@@ -5541,34 +5620,73 @@ const Values = struct {
         return matches;
     }
 
-    /// The parts of `border` in any order: a width, a style, and a color.
-    /// zui draws only solid borders, so the style is `solid` or `none`.
-    fn border(v: *Values) ?struct { width: ?f32, color: ?Color, border_style: ?style.BorderStyle = null } {
-        var width: ?f32 = null;
-        var found_color: ?Color = null;
-        var found_style: ?style.BorderStyle = null;
+    /// The width of `medium` (css-backgrounds-3 §border-width).
+    const medium_line: f32 = 3;
+
+    /// What a `border`, a side's shorthand or an `outline` names.
+    const Border = struct {
+        width: ?f32 = null,
+        color: ?Color = null,
+        border_style: ?style.BorderStyle = null,
+
+        /// The width, `medium` where none is named.
+        fn widthOr(border_parts: Border) f32 {
+            return border_parts.width orelse medium_line;
+        }
+
+        /// The style, `none` where none is named (css-backgrounds-3
+        /// §border-shorthands), but `solid` beside a width, as zui draws a
+        /// box that sets no style.
+        fn styleOr(border_parts: Border) style.BorderStyle {
+            return border_parts.border_style orelse if (border_parts.width != null) .solid else .none;
+        }
+    };
+
+    /// The parts of `border` in any order: a width, a style, and a color,
+    /// each at most once.
+    fn border(v: *Values) ?Border {
+        var parts: Border = .{};
         while (v.peek()) |token| {
-            // Solid is zui's default, so it leaves the style unset.
-            if (v.isKeyword("solid")) continue;
-            if (v.isKeyword("none")) {
-                width = 0;
-                continue;
-            }
-            if (token.tag == .ident) if (borderStyleOf(v.textOf(token))) |named| {
+            if (token.tag == .ident and parts.border_style == null) if (borderStyleOf(v.textOf(token))) |named| {
                 v.index += 1;
-                found_style = named;
+                parts.border_style = named;
+                continue;
+            };
+            if (parts.width == null) if (v.lineKeyword()) |width| {
+                parts.width = width;
                 continue;
             };
             v.index += 1;
-            if (width == null) if (v.lengthOf(token)) |w| {
-                width = w;
+            if (parts.width == null) if (v.lengthOf(token)) |width| {
+                parts.width = width;
                 continue;
             };
-            if (found_color != null) return null;
-            found_color = v.colorOf(token) orelse return null;
+            if (parts.color != null) return null;
+            parts.color = v.colorOf(token) orelse return null;
         }
-        if (width == null and found_color == null and found_style == null) return null;
-        return .{ .width = width, .color = found_color, .border_style = found_style };
+        if (parts.width == null and parts.color == null and parts.border_style == null) return null;
+        return parts;
+    }
+
+    /// A width of a border's side or of an outline, `<line-width>` of
+    /// css-backgrounds-3 §border-width: `thin`, `medium`, `thick` or a
+    /// length that is not negative.
+    fn lineWidth(v: *Values) ?f32 {
+        return v.lineKeyword() orelse v.length();
+    }
+
+    fn lineKeyword(v: *Values) ?f32 {
+        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", medium_line }, .{ "thick", 5 } });
+    }
+
+    /// 1 to 4 widths, spread over the four sides as `lengths` spreads them.
+    fn lineWidths(v: *Values) ?geometry.Edges {
+        var found: [4]f32 = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.lineWidth() orelse return null;
+        if (len == 0) return null;
+        const right = if (len > 1) found[1] else found[0];
+        return .{ .top = found[0], .right = right, .bottom = if (len > 2) found[2] else found[0], .left = if (len > 3) found[3] else right };
     }
 
     /// A style of a border's side or of an outline, as css-backgrounds-3
@@ -5646,10 +5764,11 @@ const Values = struct {
         return out[0..len];
     }
 
-    /// A length or a percentage, as `style.Distance` holds one: a
-    /// percentage is a share of what the property measures against.
+    /// A length or a percentage, or a calculation that mixes the two, as
+    /// `style.Distance` holds one: a percentage is a share of what the
+    /// property measures against.
     fn lengthPercentage(v: *Values) ?style.Distance {
-        return v.mixedDistance();
+        return v.signedDistance(.any);
     }
 
     /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
@@ -5694,7 +5813,7 @@ const Values = struct {
                 indent.each_line = true;
             } else {
                 if (has_length) return null;
-                indent.length = v.mixedDistance() orelse return null;
+                indent.length = v.lengthPercentage() orelse return null;
                 has_length = true;
             }
         }
@@ -6113,24 +6232,19 @@ const Values = struct {
         return token.tag == .dimension;
     }
 
-    /// The place of a stop or a hint: a length-percentage along a line,
-    /// with a `calc()` that sums a length and a percentage kept as both,
-    /// or an angle or a percentage of a turn around a conic gradient.
+    /// The place of a stop or a hint: a length-percentage along a line, or
+    /// an angle or a percentage of a turn around a conic gradient.
     fn stopPlace(v: *Values, places: StopPlaces) ?style.Distance {
         switch (places) {
-            .length => {
-                const token = v.peek() orelse return null;
-                if (token.tag == .function) {
-                    v.index += 1;
-                    if (v.calcSum()) |sum| return .{ .px = @floatCast(sum.length), .percent = @floatCast(sum.fraction) };
-                    v.index -= 1;
-                }
-                return v.lengthPercentage();
-            },
+            .length => return v.lengthPercentage(),
             .angle => {
                 if (v.peek()) |token| if (token.tag == .percentage) {
                     v.index += 1;
                     return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
+                } else if (token.tag == .function) {
+                    v.index += 1;
+                    const turned = v.numericOf(.{ .dimension = .angle, .percentages = .dimension }, 360) orelse return null;
+                    return .pixels(@floatCast(turned.value));
                 };
                 const token = v.next() orelse return null;
                 if (token.tag == .number and tokenizer.numberValue(v.textOf(token)) == 0) return .{};
@@ -6660,6 +6774,33 @@ const Values = struct {
             .modes = b.keep(style.paint.MaskMode, modes[0..len]) orelse return null,
             .composites = b.keep(style.paint.Composite, composites[0..len]) orelse return null,
         };
+    }
+
+    /// A value of `clip`, kept as the inset of the border box it leaves:
+    /// `auto`, or `rect()` of four lengths or `auto`s, all with commas
+    /// between them or none, the first and the third from the top edge and
+    /// the others from the left one (css-masking-1 §clip-property).
+    fn clip(v: *Values) ??*const style.ClipPath {
+        if (v.isKeyword("auto")) return @as(?*const style.ClipPath, null);
+        const token = v.next() orelse return null;
+        if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "rect(")) return null;
+        var edges: [4]?f32 = undefined;
+        var has_commas = false;
+        for (&edges, 0..) |*edge, i| {
+            if (i != 0) {
+                const has_comma = v.isComma();
+                if (i == 1) has_commas = has_comma else if (has_comma != has_commas) return null;
+            }
+            edge.* = if (v.isKeyword("auto")) null else v.signedLength() orelse return null;
+        }
+        if (!v.isClose()) return null;
+        return v.builder.keepOne(style.ClipPath, .{ .inset = .{
+            .top = .pixels(edges[0] orelse 0),
+            .right = if (edges[1]) |right| .{ .px = -right, .percent = 1 } else .{},
+            .bottom = if (edges[2]) |bottom| .{ .px = -bottom, .percent = 1 } else .{},
+            .left = .pixels(edges[3] orelse 0),
+            .is_clip = true,
+        } }) orelse null;
     }
 
     /// A value of `clip-path`, kept: `none`, or one basic shape of
@@ -7375,7 +7516,7 @@ const Values = struct {
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
-        return v.mixed(style.Basis, .non_negative);
+        return v.resolvedSize(style.Basis);
     }
 
     /// A flex factor, held where the sum of the factors of a line and the
@@ -7468,16 +7609,38 @@ const Values = struct {
         };
     }
 
+    /// The limit that a `calc-size()` gives, which the next token opens.
+    /// The basis of a maximum is no `auto`.
+    fn calcLimit(v: *Values, is_minimum: bool) ?style.Mixed(style.Length) {
+        v.index += 1;
+        const size = v.calcSize() orelse return null;
+        const read = size.resolved(v.builder) orelse return null;
+        return .{
+            .length = switch (read.length) {
+                .fit => if (is_minimum) .auto else return null,
+                .fixed => |px| .{ .fixed = px },
+                .percent => |share| .{ .percent = share },
+                .min_content => .min_content,
+                .max_content => .max_content,
+                .fit_content => |limit| if (std.math.isInf(limit.px)) .fit_content else return null,
+                .grow => unreachable,
+            },
+            .offset = read.offset,
+            .calculation = read.calculation,
+        };
+    }
+
     /// A minimum, whose `auto` is the automatic minimum, or a maximum,
     /// whose `none` is no maximum, as a length or a percentage that is not
     /// negative, a calculation of both, or a size of content
     /// (css-sizing-3 §3.2). `fit-content()` with a limit reads as null.
     fn sizeLength(v: *Values, bound: enum { minimum, maximum }) ?style.Mixed(style.Length) {
         if (v.isKeyword(if (bound == .minimum) "auto" else "none")) return .{ .length = .auto };
+        if (v.opens("calc-size(")) return v.calcLimit(bound == .minimum);
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
-        return v.mixed(style.Length, .non_negative);
+        return v.resolvedSize(style.Length);
     }
 
     /// A value of `aspect-ratio` as width over height, 0 for `auto`, and
@@ -7895,6 +8058,35 @@ const Values = struct {
         return result;
     }
 
+    /// A value of `will-change`: `auto`, or a list of properties with
+    /// `scroll-position` and `contents` among them, all that they make an
+    /// element (css-will-change-1 §will-change).
+    fn willChange(v: *Values) ?style.WillChange {
+        if (v.isKeyword("auto")) return .none;
+        var result: u8 = 0;
+        while (true) {
+            const token = v.next() orelse return null;
+            if (token.tag != .ident) return null;
+            const raw = v.textOf(token);
+            for ([_][]const u8{ "auto", "none", "all", "will-change", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
+                if (tokenizer.eqlKeyword(raw, reserved)) return null;
+            }
+            result |= @bitCast(style.WillChange.of(raw));
+            if (v.isEnd()) return @bitCast(result);
+            const comma = v.next() orelse return null;
+            if (comma.tag != .comma) return null;
+        }
+    }
+
+    /// A value of `zoom`: `normal`, a number or a percentage, none negative,
+    /// where 0 is `normal` (css-viewport-1 §zoom-property).
+    fn zoom(v: *Values) ?f32 {
+        if (v.isKeyword("normal")) return 1;
+        const factor = v.scaleFactor() orelse return null;
+        if (factor < 0) return null;
+        return if (factor == 0) 1 else factor;
+    }
+
     /// A value of `rotate` but `none`: an angle about z, or an axis, as `x`,
     /// `y`, `z` or three numbers, and an angle, in either order
     /// (css-transforms-2 §propdef-rotate).
@@ -8070,7 +8262,7 @@ const Values = struct {
     /// comma, with its percentage as a fraction in `share`.
     fn distanceArgument(v: *Values, index: usize, share: *f32) ?f32 {
         if (index > 0 and !v.isDelim(',')) return null;
-        const distance = v.mixedDistance() orelse return null;
+        const distance = v.lengthPercentage() orelse return null;
         share.* = distance.percent;
         return distance.px;
     }
@@ -8241,7 +8433,7 @@ test "a sheet compiled with recovery keeps what CSS keeps of it and lists each e
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { initial-letter: 3; padding: 1em; width: stretch; gap: 4px; }
+        \\.a { initial-letter: 3; padding: 1em; width: dashed; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
@@ -8445,6 +8637,7 @@ test "a gradient reads its color space and hue, corners, hints and stops of a ca
         \\.calc { background-image: linear-gradient(red calc(50% - 10px), blue calc(10px + 25%)) }
         \\.radial { background-image: radial-gradient(circle in lab, red, 20%, blue) }
         \\.conic { background-image: conic-gradient(in srgb-linear from 90deg, red, 25%, blue) }
+        \\.turned { background-image: conic-gradient(red calc(10deg + 25%), lime calc(1turn / 2) calc(infinity * 0%), blue) }
         \\.bad { background-image: linear-gradient(in oklab longer hue, red, blue) }
         \\.twohints { background-image: linear-gradient(red, 20%, 30%, blue) }
         \\.lasthint { background-image: linear-gradient(red, blue, 30%) }
@@ -8468,6 +8661,8 @@ test "a gradient reads its color space and hue, corners, hints and stops of a ca
     try std.testing.expectEqual(90, conic.from);
     try std.testing.expectEqual(style.paint.ColorSpace.srgb_linear, conic.interpolation.space);
     try std.testing.expect(conic.stops[1].is_hint);
+    const turned = app.class("turned").box.backgrounds.?[0].image.conic.stops;
+    for ([_]f32{ 100, 180, 0 }, turned[0..3]) |degrees, stop| try std.testing.expectEqual(style.Distance{ .px = degrees }, stop.at.?);
     // A hue method needs a polar space, a hint stands alone between two
     // color stops, and none comes last.
     try std.testing.expectEqual(3, app.unmapped.len);
@@ -8746,7 +8941,7 @@ test "a calculation of a length and a percentage is a size of both, and one that
     const app = comptime sheet(
         \\.a { width: calc(500px + 50%); height: calc(100% - 10px) } .b { width: calc(10px + 5px) } .c { width: calc(50% + 0px) }
         \\.d { width: calc((25% - 4px) * 2) } .e { width: min(50%, 20px) }
-        \\.f { height: calc(40px + 0%) }
+        \\.f { width: calc(40px + 10% - 20% / 2) } .g { width: calc(5px - 0%) }
     );
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("a").box.width);
     try std.testing.expectEqual(500, lengthsOf(app.class("a").box).width);
@@ -8758,16 +8953,20 @@ test "a calculation of a length and a percentage is a size of both, and one that
     try std.testing.expectEqual(0, lengthsOf(app.class("c").box).width);
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("d").box.width);
     try std.testing.expectEqual(-8, lengthsOf(app.class("d").box).width);
-    // A share of nothing keeps the size waiting for its basis.
-    try expectSome(style.Sizing, .{ .percent = 0 }, app.class("f").box.height);
-    try std.testing.expectEqual(40, lengthsOf(app.class("f").box).height);
+    // Percentages that come to none still make a percentage of the size.
+    inline for (.{ .{ "f", 40 }, .{ "g", 5 } }) |case| {
+        try expectSome(style.Sizing, .{ .percent = 0 }, app.class(case[0]).box.width);
+        try std.testing.expectEqual(case[1], lengthsOf(app.class(case[0]).box).width);
+    }
     // A later percent takes away what the sum added, in a class and on a
     // box.
     try std.testing.expectEqual(0, lengthsOf(app.class("a").with(app.class("c")).box).width);
     try std.testing.expectEqual(null, (style.Box{}).with(app.class("a").box).with(app.class("c").box).lengths);
     // `min()` of a length and a percentage keeps its tree until layout
-    // knows the basis, which zui's field cannot hold.
-    try expectReasons(app, &.{.context});
+    // knows the basis.
+    try expectSome(style.Sizing, .{ .percent = 0 }, app.class("e").box.width);
+    try std.testing.expectEqual(style.Calculation.nodes, std.meta.activeTag(lengthsOf(app.class("e").box).calculations.width.?.*));
+    try expectReasons(app, &.{});
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {
@@ -9137,8 +9336,9 @@ test "a border's sides and their widths, with each side's style and color" {
     try std.testing.expectEqual(style.BorderStyle.solid, top.border.styles.?.left);
     try expectSome(geometry.Edges, .{ .top = 1, .right = 5, .bottom = 1, .left = 1 }, app.class("right").box.border.widths);
     try expectSome(geometry.Edges, .{ .bottom = 3 }, app.class("bottom").box.border.widths);
-    // The side's shorthand gives what it leaves out its initial value.
-    try expectSome(geometry.Edges, .{}, app.class("left").box.border.widths);
+    // The side's shorthand gives what it leaves out its initial value, which
+    // is `medium` for the width.
+    try expectSome(geometry.Edges, .{ .left = 3 }, app.class("left").box.border.widths);
     // A side's own color over a border that the class gives none waits
     // for the cascade, as `border-top-color` does.
     try expectReasons(app, &.{ .context, .context });
@@ -9519,6 +9719,18 @@ test "float and clear, with the logical keywords of css-logical-1" {
     try expectReasons(app, &.{ .value, .value });
 }
 
+test "a calc() of a length and a percentage places and sizes a layer and centers a gradient" {
+    const compiled = comptime sheet(
+        \\.layer { background: linear-gradient(red, blue) calc(50px + 50%) calc(100% - 30px) / calc(10px - 50%) auto }
+        \\.center { background: radial-gradient(circle at calc(50px + 50%) 10px, red, blue) }
+    );
+    const layer = compiled.class("layer").box.backgrounds.?[0];
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = 50, .percent = 0.5 }, .y = .{ .px = -30, .percent = 1 } }, layer.position);
+    try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = 10, .percent = -0.5 } }, layer.size.size.width);
+    try std.testing.expectEqual(style.Distance{ .px = 50, .percent = 0.5 }, compiled.class("center").box.backgrounds.?[0].image.radial.center.x);
+    try expectReasons(compiled, &.{});
+}
+
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
     const compiled = comptime sheet(
         \\.layers { background: radial-gradient(circle at 30% 40%, #ff0000, #0000ff 70%) 10px 20% / 20px auto repeat-x, conic-gradient(from 45deg, red, blue 25%) center no-repeat padding-box #00ff00 }
@@ -9834,7 +10046,9 @@ test "a calc-size() resolves its calculation with its basis put in for size, and
         \\.d { width: calc-size(auto, 0px); height: calc-size(auto, 25%) }
         \\.e { width: calc-size(50%, (size + 4px) / 2); height: calc-size(calc-size(max-content, size), size) }
         \\.p { width: 10px }
-        \\.x { width: calc-size(any, size) } .y { width: calc-size(auto, size + 10px) } .z { width: calc-size(auto, min(size, 10px)) }
+        \\.f { width: calc-size(auto, size + 10px); height: calc-size(calc-size(auto, size * 2), size - 25%) }
+        \\.g { width: calc-size(fit-content, min(size, 10px)); min-height: calc-size(auto, size / 2) }
+        \\.x { width: calc-size(any, size) } .y { width: calc-size(calc-size(auto, size + 1px), min(size, 9px)) } .z { max-width: calc-size(auto, size) }
     );
     try expectSome(style.Sizing, .auto, app.class("a").box.width);
     try expectSome(style.Sizing, .min_content, app.class("a").box.height);
@@ -9856,8 +10070,17 @@ test "a calc-size() resolves its calculation with its basis put in for size, and
     // one.
     try std.testing.expect(!lengthsOf(app.class("p").box).is_width_calc_size);
     try std.testing.expect(!lengthsOf(app.class("a").with(app.class("p")).box).is_width_calc_size);
-    // `size` with a basis of `any`, and a size of content that a
-    // calculation scales or adds to, which layout has no field for.
+    // A calculation over a size of content keeps the keyword beside it.
+    const f = lengthsOf(app.class("f").box).calculations;
+    try expectSome(style.Sizing, .auto, app.class("f").box.width);
+    try std.testing.expectEqual(60, f.width.?.resolveContent(100, 50));
+    try std.testing.expectEqual(75, f.height.?.resolveContent(100, 50));
+    const g = lengthsOf(app.class("g").box).calculations;
+    try expectSome(style.Sizing, .fit_content_stretch, app.class("g").box.width);
+    try std.testing.expectEqual(10, g.width.?.resolveContent(100, 50));
+    try std.testing.expectEqual(25, g.min_height.?.resolveContent(100, 50));
+    // `size` with a basis of `any`, a function of a size that another
+    // calculation gives, and an `auto` that is no maximum.
     try expectReasons(app, &.{ .value, .value, .value });
 }
 

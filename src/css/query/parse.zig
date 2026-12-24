@@ -35,10 +35,11 @@ pub fn container(sheet: *const Sheet, prelude: Sheet.Range, nodes: *Buffer) u32 
 }
 
 /// Parses the prelude of a `@supports` rule, asking `decider` about each
-/// declaration and selector it tests: `decider.declaration(sheet, name,
-/// value)` with the token of the property's name and the tokens of its
-/// value, and `decider.selector(sheet, tokens)`, each returning whether zui
-/// supports it. Returns the index of the root, which is `known` false for a
+/// thing it tests: `decider.declaration(sheet, name, value)` with the token
+/// of the property's name and the tokens of its value, and
+/// `decider.selector(sheet, tokens)`, `atRule`, `fontFormat` and `fontTech`
+/// with the tokens in the parentheses, each returning whether zui supports
+/// it. Returns the index of the root, which is `known` false for a
 /// prelude that does not parse.
 pub fn supports(sheet: *const Sheet, prelude: Sheet.Range, nodes: *Buffer, decider: anytype) u32 {
     var p: Parser(@TypeOf(decider)) = .{ .sheet = sheet, .nodes = nodes, .at = prelude.start, .end = prelude.end, .kind = .supports, .decider = decider };
@@ -58,9 +59,19 @@ const NoDecider = struct {
     fn selector(_: NoDecider, _: *const Sheet, _: Sheet.Range) bool {
         return false;
     }
+
+    const atRule = NoDecider.selector;
+    const fontFormat = NoDecider.selector;
+    const fontTech = NoDecider.selector;
 };
 
 const Kind = enum { media, container, supports };
+
+/// The functions that a `@supports` condition tests (css-conditional-5
+/// §at-supports-ext).
+const SupportTest = enum { selector, @"at-rule", @"font-format", @"font-tech" };
+
+const support_tests = std.StaticStringMapWithEql(SupportTest, std.static_string_map.eqlAsciiIgnoreCase).initEnum();
 
 /// How deep custom media queries may refer to one another.
 const max_custom_depth = 16;
@@ -336,7 +347,7 @@ fn Parser(comptime Decider: type) type {
             if (p.kind == .media and p.inside == .query and p.at < p.end and p.tag(p.at) == .ident and std.mem.startsWith(u8, p.text(p.at), "--") and p.after(p.at) >= p.end) {
                 return p.customMedia(p.text(p.at));
             }
-            if (p.at < p.end and (p.tag(p.at) == .l_paren or p.tag(p.at) == .function or p.isIdent("not"))) {
+            if (p.at < p.end and (p.tag(p.at) == .l_paren or (p.tag(p.at) == .function and !p.isMath(p.at)) or p.isIdent("not"))) {
                 if (p.condition(true)) |node| {
                     if (p.isAtEnd()) return node;
                 }
@@ -405,15 +416,19 @@ fn Parser(comptime Decider: type) type {
 
         /// A function where a condition may stand.
         fn function(p: *Self, name: []const u8, inner: Sheet.Range) u32 {
-            if (p.kind == .supports and std.ascii.eqlIgnoreCase(name, "selector")) {
-                return p.add(.{ .tag = .known, .data = .{ .known = p.decider.selector(p.sheet, inner) } });
+            if (p.kind == .supports) {
+                const known = switch (support_tests.get(name) orelse return p.unknown()) {
+                    .selector => p.decider.selector(p.sheet, inner),
+                    .@"at-rule" => p.decider.atRule(p.sheet, inner),
+                    .@"font-format" => p.decider.fontFormat(p.sheet, inner),
+                    .@"font-tech" => p.decider.fontTech(p.sheet, inner),
+                };
+                return p.add(.{ .tag = .known, .data = .{ .known = known } });
             }
             if (p.kind == .container and p.inside == .query) {
                 if (std.ascii.eqlIgnoreCase(name, "style")) return p.inQuery(.style, inner);
                 if (std.ascii.eqlIgnoreCase(name, "scroll-state")) return p.inQuery(.scroll_state, inner);
             }
-            // `font-tech()` and `font-format()` ask about fonts zui loads
-            // through no sheet.
             return p.unknown();
         }
 
@@ -483,7 +498,9 @@ fn Parser(comptime Decider: type) type {
             const start = p.at;
             var last = p.end;
             while (last > start and p.tag(last - 1) == .whitespace) last -= 1;
-            if (last == start) return null;
+            // Only a custom property's value may be empty
+            // (css-variables-1 §defining-variables).
+            if (last == start and !std.mem.startsWith(u8, p.text(name), "--")) return null;
             p.at = p.end;
             return p.add(.{ .tag = .known, .data = .{ .known = p.decider.declaration(p.sheet, name, .{ .start = start, .end = last }) } });
         }
@@ -536,6 +553,9 @@ fn Parser(comptime Decider: type) type {
         /// A value of a feature: a number, a dimension, a ratio or an ident.
         const Value = union(enum) {
             numeric: values.Numeric,
+            /// What a math function gives, in its canonical unit, or null
+            /// for a length that needs the window.
+            calc: ?values.Numeric,
             ident: []const u8,
         };
 
@@ -547,20 +567,58 @@ fn Parser(comptime Decider: type) type {
                 p.at += 1;
                 return .{ .ident = token.loc.slice(p.sheet.source) };
             }
-            const numeric = values.Numeric.fromToken(token, p.sheet.source) orelse return null;
-            p.at += 1;
-            if (numeric.unit != .number) return .{ .numeric = numeric };
+            const first = p.readNumeric() orelse return null;
+            const numerator = numberOf(first) orelse return first;
             // A `<ratio>`: a number, a `/` and a number.
             const slash = p.after(p.at - 1);
             if (slash < p.end and p.tag(slash) == .delim and std.mem.eql(u8, p.text(slash), "/")) {
-                const below = p.after(slash);
-                if (below >= p.end) return null;
-                const denominator = values.Numeric.fromToken(p.sheet.tokens[below], p.sheet.source) orelse return null;
-                if (denominator.unit != .number) return null;
-                p.at = below + 1;
-                return .{ .numeric = .init(numeric.value / denominator.value, .number) };
+                p.at = p.after(slash);
+                if (p.at >= p.end) return null;
+                const denominator = numberOf(p.readNumeric() orelse return null) orelse return null;
+                // 0/0 compares as 1/0 does.
+                const quotient = if (denominator == 0) std.math.inf(f64) else numerator / denominator;
+                return .{ .numeric = .init(quotient, .number) };
             }
-            return .{ .numeric = numeric };
+            return first;
+        }
+
+        /// The number, the dimension or the math function at `p.at`, whose
+        /// type the function's arguments decide (css-values-4
+        /// §calc-type-checking). Lengths take the initial font size
+        /// (mediaqueries-5 §units).
+        fn readNumeric(p: *Self) ?Value {
+            const token = p.sheet.tokens[p.at];
+            if (token.tag != .function) {
+                const numeric = values.Numeric.fromToken(token, p.sheet.source) orelse return null;
+                p.at += 1;
+                return .{ .numeric = numeric };
+            }
+            const font: values.Font = .{ .size = Node.initial_font_size };
+            for ([_]values.Accepts{ .number, .length, .{ .dimension = .resolution } }) |accepts| {
+                var r: values.Reader = .{ .tokens = p.sheet.tokens[0..p.end], .source = p.sheet.source, .index = p.at };
+                var nodes: [values.max_nodes]values.Node = undefined;
+                var table: values.Table = .{ .nodes = &nodes };
+                const value = values.parse(&r, accepts, &table) orelse continue;
+                p.at = @intCast(r.index);
+                return .{ .calc = value.resolve(nodes[0..table.len], .{ .font = font, .root = font }, accepts) };
+            }
+            return null;
+        }
+
+        /// Whether the function token at `index` starts a value, and so a
+        /// range, and not a condition.
+        fn isMath(p: *const Self, index: u32) bool {
+            const r: values.Reader = .{ .tokens = p.sheet.tokens, .source = p.sheet.source };
+            return values.isMathFunction(&r, p.sheet.tokens[index]);
+        }
+
+        fn numberOf(v: Value) ?f64 {
+            const numeric = switch (v) {
+                .numeric => |numeric| numeric,
+                .calc => |known| known orelse return null,
+                .ident => return null,
+            };
+            return if (numeric.unit == .number) numeric.value else null;
         }
 
         fn readOp(p: *Self) ?Op {
@@ -617,7 +675,7 @@ fn Parser(comptime Decider: type) type {
                 if (prefix != .none) return p.unknown();
                 const word = switch (v) {
                     .ident => |word| word,
-                    .numeric => return p.unknown(),
+                    .numeric, .calc => return p.unknown(),
                 };
                 for (name.keywords(), 0..) |keyword, i| {
                     if (std.ascii.eqlIgnoreCase(keyword, word)) return p.featureNode(bare, .{ .keyword = @intCast(i) });
@@ -663,10 +721,22 @@ fn Parser(comptime Decider: type) type {
         }
 
         /// `v` as a value of feature `name`, or null when it is of another
-        /// type. A length of zero may be written with no unit.
+        /// type. A length of zero may be written with no unit. A math
+        /// function is clamped to the range of the feature and rounded to
+        /// an integer (css-values-4 §calc-range).
         fn numericOf(_: *const Self, name: Node.Name, v: Value) ?values.Numeric {
             const numeric = switch (v) {
                 .numeric => |numeric| numeric,
+                .calc => |known| {
+                    const numeric = known orelse return null;
+                    return switch (name.kind()) {
+                        .length => if (numeric.unit == .px) numeric else null,
+                        .ratio => if (numeric.unit == .number) .init(@max(numeric.value, 0), .number) else null,
+                        .resolution => if (numeric.unit == .dppx) .init(@max(numeric.value, 0), .dppx) else null,
+                        .integer => if (numeric.unit == .number) .init(@floor(numeric.value + 0.5), .number) else null,
+                        .discrete => null,
+                    };
+                },
                 .ident => |word| {
                     if (name.kind() == .resolution and std.ascii.eqlIgnoreCase(word, "infinite")) return .init(std.math.inf(f64), .dppx);
                     return null;

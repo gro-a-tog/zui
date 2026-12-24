@@ -53,8 +53,8 @@ pub const Limits = struct {
 /// and sends nothing where that is null.
 pub fn transferLimits(flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, padding: geometry.Edges, basis: ?f32, limits: Limits) Limits {
     const extra = layout.boxExtra(flexbox, padding.top + padding.bottom);
-    const least = layout.resolveLimit(flexbox.min_height, lengths.min_height, extra, basis, 0);
-    const most = layout.resolveLimit(flexbox.max_height, lengths.max_height, extra, basis, std.math.inf(f32));
+    const least = layout.resolveLimit(.vertical, .min_height, flexbox, lengths, extra, basis, 0);
+    const most = layout.resolveLimit(.vertical, .max_height, flexbox, lengths, extra, basis, std.math.inf(f32));
     return .{
         .least = if (least > 0) @max(limits.least, @min(widthOf(flexbox, lengths, padding, least), limits.most)) else limits.least,
         .most = if (std.math.isFinite(most)) @min(limits.most, @max(widthOf(flexbox, lengths, padding, most), limits.least)) else limits.most,
@@ -66,8 +66,8 @@ pub fn transferLimits(flexbox: *const Tape.RareLayout, lengths: *const style.Len
 pub fn heightLimits(flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, padding: geometry.Edges, basis: ?f32) Limits {
     const extra = layout.boxExtra(flexbox, padding.left + padding.right);
     const inf = std.math.inf(f32);
-    const least = layout.resolveLimit(flexbox.min_width, lengths.min_width, extra, basis, 0);
-    const most = layout.resolveLimit(flexbox.max_width, lengths.max_width, extra, basis, inf);
+    const least = layout.resolveLimit(.horizontal, .min_width, flexbox, lengths, extra, basis, 0);
+    const most = layout.resolveLimit(.horizontal, .max_width, flexbox, lengths, extra, basis, inf);
     return .{
         .least = if (least > 0) heightOf(flexbox, lengths, padding, least) else 0,
         .most = if (std.math.isFinite(most)) heightOf(flexbox, lengths, padding, most) else inf,

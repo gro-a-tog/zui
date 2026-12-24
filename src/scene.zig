@@ -2557,6 +2557,10 @@ fn paintStacked(
         runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top);
         tops += @intFromBool(step.kind == .top);
     }
+    // A loop of its own, since a fifth kind keeps the first out of vectors.
+    if (scratch.has_cuts) for (steps) |step| {
+        runs += @intFromBool(step.kind == .cut);
+    };
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
     const contexts = if (planes) tape.declaredTransforms().len else 0;
@@ -2676,6 +2680,12 @@ fn paintStacked(
                 // With no scroll container around it, it moves inside its
                 // parent's content box.
                 break :drawn sticky.bounds;
+            },
+            .cut => drawn: {
+                scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
+                openRun(out, .{}, position.cutOf(tape, step.index).?);
+                out.stacking.sources.appendAssumeCapacity(position.none);
+                break :drawn null;
             },
             .top => drawn: {
                 const run: u32 = @intCast(out.clips.items.len);
@@ -3021,7 +3031,7 @@ const StackedGroup = struct {
         const node = group.node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own => step.index,
+            .own, .cut => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
@@ -3169,6 +3179,7 @@ fn paintHeldStep(
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, sticky.offset(port, scroll, scene.scale), everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
+        .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
         .close => {
             const closed = &spatial.runs.items[scratch.pending.pop().? & ~held_mark];
             closed.end = @intCast(held.records.items.len);
@@ -4776,9 +4787,9 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
-    // A clip path paints nothing outside the border box, nor does a mask
-    // unless a layer of it paints past it.
-    if (effect.clip_path != null) bounds = intersect(bounds, rect);
+    // A clip path paints nothing outside its shape, nor does a mask outside
+    // the border box unless a layer of it paints past it.
+    if (effect.clip_path) |shape| bounds = intersect(bounds, clipReach(shape, rect));
     if (mask) |images| {
         var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
         if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {
@@ -4856,6 +4867,39 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
         _ = if (pieces) |it| try inline_fragments.paint(gpa, tape, segment, n, it, has_runs, painter) else try painter.paint();
     }
     try records.ensureTotalCapacity(gpa, records.items.len + room);
+}
+
+/// A box around the shape a clip path cuts an element to, whose border box
+/// is `rect` and which the shape may reach past.
+fn clipReach(shape: *const style.ClipPath, rect: Rect) Rect {
+    switch (shape.*) {
+        .inset => |inset| return inset.within(rect),
+        .circle => |circle| return aroundCenter(rect, circle.center, circle.radius, circle.radius, @sqrt((rect.w * rect.w + rect.h * rect.h) / 2), null),
+        .ellipse => |ellipse| return aroundCenter(rect, ellipse.center, ellipse.x, ellipse.y, rect.w, rect.h),
+        .polygon => |points| {
+            var low: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
+            var high: Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
+            for (points) |point| {
+                const x = rect.x + point.x.resolve(rect.w);
+                const y = rect.y + point.y.resolve(rect.h);
+                low = .{ .x = @min(low.x, x), .y = @min(low.y, y) };
+                high = .{ .x = @max(high.x, x), .y = @max(high.y, y) };
+            }
+            if (points.len == 0) return .{ .x = rect.x, .y = rect.y };
+            return .{ .x = low.x, .y = low.y, .w = high.x - low.x, .h = high.y - low.y };
+        },
+    }
+}
+
+/// A box around a circle or an ellipse of `rect` about `center`, a share of
+/// whose radii is of `width` and `height`, or of `width` alone for both. A
+/// side's keyword reaches no further than the farthest side of any axis.
+fn aroundCenter(rect: Rect, center: style.paint.Position, x: style.paint.ShapeRadius, y: style.paint.ShapeRadius, width: f32, height: ?f32) Rect {
+    const at: Point = .{ .x = center.x.resolve(rect.w), .y = center.y.resolve(rect.h) };
+    const farthest = @max(@max(@abs(at.x), @abs(rect.w - at.x)), @max(@abs(at.y), @abs(rect.h - at.y)));
+    const across = @max(if (x == .length) x.length.resolve(width) else farthest, 0);
+    const down = @max(if (y == .length) y.length.resolve(height orelse width) else farthest, 0);
+    return .{ .x = rect.x + at.x - across, .y = rect.y + at.y - down, .w = 2 * across, .h = 2 * down };
 }
 
 /// Paints one image of the mask of element `n` where its rectangle is.
@@ -5427,17 +5471,17 @@ noinline fn paintInlineText(
 }
 
 /// The quad of one fragment of an inline box that `look` paints, at `rect`,
-/// with the start edge's border and corners only on the first fragment and
-/// the end edge's only on the last, as css-break-3 §5.4 slices a box.
-fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Record {
+/// with the border and the corners of the edges it has, as css-break-3 §5.4
+/// slices a box.
+fn fragmentQuad(look: Tape.Paint, rect: Rect, has_left: bool, has_right: bool) Record {
     var widths = look.border_widths;
     var radii = look.radius;
-    if (!is_first) {
+    if (!has_left) {
         widths.left = 0;
         radii.top_left = 0;
         radii.bottom_left = 0;
     }
-    if (!is_last) {
+    if (!has_right) {
         widths.right = 0;
         radii.top_right = 0;
         radii.bottom_right = 0;
@@ -5452,9 +5496,9 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Rec
 }
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
-/// css-break-3 §5.4 slices a box across lines: the start edge's border and
-/// corners only on the first fragment, and the end edge's only on the last,
-/// unless `box-decoration-break` clones the box.
+/// css-break-3 §5.4 slices a box across lines: the border and the corners of
+/// an edge only on the fragment that has it, unless `box-decoration-break`
+/// clones the box.
 /// With `always`, the box has a look, and its first fragment has a record
 /// even when it shows nothing, which the look rewrites. Returns a rectangle
 /// that holds the quads, or null when there are none.
@@ -5495,11 +5539,10 @@ noinline fn paintInlineBox(
         if (fragment.box != b) continue;
         const is_first = seen == 0;
         seen += 1;
-        const is_last = seen == count;
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first or is_cloned, is_last or is_cloned));
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, fragment.has_left or is_cloned, fragment.has_right or is_cloned));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;
@@ -7214,7 +7257,7 @@ noinline fn paintSpatial(
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
-    _ = try prepareTables(tape, scene.scale);
+    const tabled = try prepareTables(tape, scene.scale);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {
@@ -7244,8 +7287,10 @@ noinline fn paintSpatial(
         positions.is_planned = true;
     } else if (is_stacked) {
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
+    } else if (tabled) {
+        try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else {
-        try paintPlanes(scene, gpa, system, frame, tape, index, segments);
+        try paintPlanes(false, scene, gpa, system, frame, tape, index, segments);
     }
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
@@ -7341,12 +7386,27 @@ fn hiddenOf(tape: *const Tape) []const u32 {
     return scratch.block.hidden.items;
 }
 
+/// `paintPlanes` for a tape whose tables' elements paint substitutes, as
+/// `paintTabled` is to `paintTape`.
+noinline fn paintTabledPlanes(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    return paintPlanes(true, scene, gpa, system, frame, tape, index, segments);
+}
+
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
 /// with decors, which writes what is inside a plane to the view's plane
 /// segment. A copy of its own, so that the walk of a tape with no plane
 /// pays nothing for planes: two more kinds of run in that walk's switch
 /// cost an instruction for each element.
 fn paintPlanes(
+    comptime tabled: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -7385,6 +7445,7 @@ fn paintPlanes(
     // each one's paragraph, as in `paintTape`.
     const has_paragraphs = tape.declaredParagraphs().len != 0;
     var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
+    const tables = if (tabled) substitutesOf(tape).? else {};
     var runs: PlaneRuns = .{
         .targets = tape.targets.items,
         .decors = tape.decors.items,
@@ -7403,6 +7464,13 @@ fn paintPlanes(
         const first = out.records.items.len;
         switch (run.kind) {
             inline .elements, .look => |kind| for (looks[run.start..run.end], rects[run.start..run.end], run.start..) |*look, rect, n| {
+                if (tabled) if (tables.substituteOf(@intCast(n))) |substitute| {
+                    if (try paintSubstitute(gpa, out, tables, substitute, look.*, kind == .look, nodes.len - n + tape.decors.items.len)) |drawn| if (!is_held) {
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    };
+                    continue;
+                };
                 // An inline box paints a quad for each line it is on, as
                 // `paintOwn` paints one.
                 if (has_paragraphs and kinds[n] == .box) if (paragraphs.find(n)) |around| if (tape.paragraphScratch().?.holderOf(tape, around, n)) |p| {
@@ -7425,13 +7493,16 @@ fn paintPlanes(
                         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                     }
                 }
-                try paintContent(scene, gpa, system, frame, tape, out, segments, n, runs.alpha, is_held, &low, &high);
+                try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .decor => {
                 const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
                 const holder = if (is_held) spatial.segment else index;
-                const pieces = if (has_paragraphs) inline_fragments.iterate(tape, @intCast(run.start), scene.scale) else null;
-                const drawn = if (pieces) |cut| broken: {
+                const substitute = if (!tabled or tape.decors.items[run.decor].isGroup()) null else tables.substituteOf(@intCast(run.start));
+                const pieces = if (has_paragraphs and substitute == null) inline_fragments.iterate(tape, @intCast(run.start), scene.scale) else null;
+                const drawn = if (substitute) |found|
+                    try paintSubstitute(gpa, out, tables, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
+                else if (pieces) |cut| broken: {
                     const decor = &tape.decors.items[run.decor];
                     if (decor.isGroup()) try openGroup(scene, gpa, tape, out, holder, decor, runs.alpha);
                     break :broken try paintPieces(scene, gpa, system, frame, tape, out, holder, false, segments, decorated, runs.alpha, cut);
@@ -7549,6 +7620,7 @@ inline fn paintContent(
     system: anytype,
     frame: u32,
     tape: *Tape,
+    nodes: *const std.MultiArrayList(Tape.Element).Slice,
     out: *Segment,
     segments: []const u32,
     n: usize,
@@ -7557,10 +7629,9 @@ inline fn paintContent(
     low: *@Vector(2, f32),
     high: *@Vector(2, f32),
 ) @TypeOf(system.*).Error!void {
-    const nodes = tape.nodes.slice();
     switch (nodes.items(.kind)[n]) {
         .box => {},
-        .slot => try appendChild(gpa, &nodes, out, segments, n, nodes.items(.rect)[n], alpha),
+        .slot => try appendChild(gpa, nodes, out, segments, n, nodes.items(.rect)[n], alpha),
         .text => {
             const drawn = try paintLaidText(scene, gpa, system, frame, tape, out, @intCast(n));
             if (is_held) {
@@ -8016,7 +8087,7 @@ const PlaneRuns = struct {
         return runs.inner_plane != Tape.Transform.none and runs.transforms[runs.inner_plane].node > group;
     }
 
-    fn next(runs: *PlaneRuns, record: usize) ?Run {
+    inline fn next(runs: *PlaneRuns, record: usize) ?Run {
         const start = runs.start;
         const none = Tape.Transform.none;
         const unbounded = std.math.maxInt(usize);

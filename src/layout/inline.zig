@@ -444,6 +444,11 @@ pub const Box = struct {
         const half = (box.line_height - box.ascent - box.descent) / 2;
         return .{ -(box.ascent + half), box.descent + half };
     }
+
+    /// Whether glyph `g` is inside it.
+    fn holds(box: Box, g: u32) bool {
+        return g >= box.first and g < box.end;
+    }
 };
 
 /// A stretch of a run's glyphs that the stack drew in a face other than
@@ -612,12 +617,22 @@ pub const Line = struct {
     }
 };
 
-/// One line's part of an inline box: its border box, from the corner of the
-/// paragraph's content box.
+/// One part of an inline box on a line: its border box, from the corner of
+/// the paragraph's content box. The text of the box that stands together on a
+/// line is one part (css-writing-modes-4 §2.4.5).
 pub const Fragment = struct {
     /// The box, as an index into `boxes`.
     box: u32,
+    /// How many parts of the box come before it on its line, from the side
+    /// that the box's direction starts.
+    index: u32 = 0,
     rect: geometry.Rect,
+    /// Whether it has the left and the right edge of the box.
+    has_left: bool = true,
+    has_right: bool = true,
+    /// The leftmost and the rightmost glyph of a part that has others beside
+    /// it, from the first glyph of the line.
+    glyphs: ?[2]u32 = null,
 };
 
 /// What `text-box-trim` leaves of a paragraph's line boxes (css-inline-3
@@ -907,12 +922,12 @@ pub const Lines = struct {
             const b = fragment.box;
             // The fragments of a line go by their boxes, and a box that
             // starts on another line has none here.
-            if (b <= last or boxes[b].first > end) return;
+            if (b < last or (b == last and fragment.index == 0) or boxes[b].first > end) return;
             last = b;
             const in_look = lines.first_boxes.items[b];
             fragment.rect.y += boxes[b].ascent - in_look.ascent;
             fragment.rect.h += in_look.ascent + in_look.descent - boxes[b].ascent - boxes[b].descent;
-            lines.box_rects.items[b] = fragment.rect;
+            if (fragment.index == 0) lines.box_rects.items[b] = fragment.rect;
         }
     }
 
@@ -1671,7 +1686,7 @@ pub const Lines = struct {
                 .w = @max(right - left, 0),
                 .h = box.ascent + box.descent + box.padding.top + box.padding.bottom,
             };
-            try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect });
+            try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect, .has_left = starts, .has_right = ends });
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
         }
     }
@@ -1751,14 +1766,11 @@ pub const Lines = struct {
         // The fragments, from the innermost box out, since the edges of the
         // boxes inside one stand between its edges and its glyphs.
         @memset(gaps, .{ 0, 0 });
-        var next = lines.fragments.items.len;
-        for (lines.is_present.items[1..]) |is_present| next += @intFromBool(is_present);
-        try lines.fragments.resize(gpa, next);
+        const first_fragment = lines.fragments.items.len;
         var b = boxes;
         while (b > 1) {
             b -= 1;
             if (!lines.is_present.items[b]) continue;
-            next -= 1;
             const box = content.boxes[b];
             const part = lines.partOf(box, line, shown, is_last);
             const left, const right = lines.extentWithin(part, line);
@@ -1771,9 +1783,37 @@ pub const Lines = struct {
                 .w = @max(right - left, 0),
                 .h = box.ascent + box.descent + box.padding.top + box.padding.bottom,
             };
-            lines.fragments.items[next] = .{ .box = @intCast(b), .rect = rect };
-            if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
+            const whole: Fragment = .{ .box = @intCast(b), .rect = rect, .has_left = part.has_left, .has_right = part.has_right };
+            if (part.gaps != 0) try lines.split(gpa, whole, part, box, line) else try lines.fragments.append(gpa, whole);
+            if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = lines.fragments.getLast().rect;
         }
+        std.mem.reverse(Fragment, lines.fragments.items[first_fragment..]);
+    }
+
+    /// Appends the parts of `whole`, a fragment of `box` that glyphs from
+    /// outside the box stand between, from the side where the box's direction
+    /// ends (css-writing-modes-4 §2.4.5).
+    noinline fn split(lines: *Lines, gpa: Allocator, whole: Fragment, part: Part, box: Box, line: Line) Allocator.Error!void {
+        const order = lines.row_order.items;
+        const last_rank = lines.row_ranks.items[part.right.?.glyph];
+        const first_part = lines.fragments.items.len;
+        var rank = lines.row_ranks.items[part.left.?.glyph];
+        while (rank <= last_rank) : (rank += 1) {
+            if (!box.holds(line.first + order[rank])) continue;
+            const left = order[rank];
+            while (rank < last_rank and box.holds(line.first + order[rank + 1])) rank += 1;
+            var piece = whole;
+            piece.glyphs = .{ left, order[rank] };
+            piece.has_left = whole.has_left and left == part.left.?.glyph;
+            piece.has_right = whole.has_right and rank == last_rank;
+            if (left != part.left.?.glyph) piece.rect.x = lines.penBeside(.{ .glyph = left, .side = 0 });
+            const end = if (rank == last_rank) whole.rect.x + whole.rect.w else lines.penBeside(.{ .glyph = order[rank], .side = 1 });
+            piece.rect.w = @max(end - piece.rect.x, 0);
+            try lines.fragments.append(gpa, piece);
+        }
+        const parts = lines.fragments.items[first_part..];
+        if (box.direction == .left_to_right) std.mem.reverse(Fragment, parts);
+        for (parts, 1..) |*piece, count| piece.index = @intCast(parts.len - count);
     }
 
     /// The part of an inline box on a reordered line.
@@ -1786,6 +1826,11 @@ pub const Lines = struct {
         /// the margins alone, 0 for an edge on another line.
         edges: [2]f32,
         margins: [2]f32,
+        /// Whether its left and its right edge are on the line.
+        has_left: bool,
+        has_right: bool,
+        /// How many glyphs from outside the box stand between its own.
+        gaps: u32 = 0,
 
         const Beside = struct {
             glyph: u32,
@@ -1812,6 +1857,8 @@ pub const Lines = struct {
                 if (has_right) box.padding.right + box.margin_right else 0,
             },
             .margins = .{ if (has_left) box.margin_left else 0, if (has_right) box.margin_right else 0 },
+            .has_left = has_left,
+            .has_right = has_right,
         };
         if (line.first == line.end) return part;
         const first = @max(box.first, line.first);
@@ -1821,6 +1868,7 @@ pub const Lines = struct {
             const least, const most = std.mem.minMax(u32, ranks);
             part.left = .{ .glyph = lines.row_order.items[least], .side = 0 };
             part.right = .{ .glyph = lines.row_order.items[most], .side = 1 };
+            part.gaps = most + 1 - least - (end - first);
             return part;
         }
         // A box with no glyph stands before the glyph after it, or after the
@@ -3964,7 +4012,8 @@ pub const Fragments = struct {
         return null;
     }
 
-    /// How many fragments the box has, one for each line it reaches.
+    /// How many fragments the box has: for each line it reaches, one for each
+    /// part of its text that stands together.
     pub fn count(fragments: Fragments) usize {
         var result: usize = 0;
         for (fragments.all) |fragment| result += @intFromBool(fragment.box == fragments.box);
@@ -4697,6 +4746,49 @@ test "an inline box that reads right to left takes its right padding at its star
     defer testing.allocator.free(lefts);
     try testing.expectEqualSlices(f32, &.{ 28, 10, 0 }, lefts);
     try testing.expectEqual(Rect{ .x = 8, .y = 0, .w = 20, .h = 16 }, rectsOf(&window)[4]);
+}
+
+/// An inline box of "a" and alef, before bet and "b", whose Hebrew reads
+/// right to left, so that bet stands between the two letters of the box. It
+/// reads right to left itself when `second` is bold.
+fn declareReorderedBox(ui: *Ui, props: TestProps) void {
+    const box = ui.open(.{
+        .padding = .{ .left = 2, .right = 10 },
+        .background = blue,
+        .border = .{ .widths = .all(1), .color = .rgb(0x111111) },
+    });
+    if (props.second == .bold) ui.styleDirection(.right_to_left);
+    ui.write("a\u{5d0}", .{});
+    ui.close(box);
+    ui.write("\u{5d1}b", .{});
+}
+
+test "bidi reordering cuts an inline box into the parts of its text that stand together, with the edges of the box on the outer ones (css-writing-modes-4 §2.4.5)" {
+    for ([_]text.Font.Weight{ .regular, .bold }) |second| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareReorderedBox), .{ .width = 200, .second = second }, .{});
+        defer window.deinit();
+        try window.frame();
+        const lefts = try glyphLefts(&window, testing.allocator);
+        defer testing.allocator.free(lefts);
+        try testing.expectEqualSlices(f32, &.{ 3, 19, 11, 38 }, lefts);
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        const parts = [_]struct { rect: Rect, sides: [4]bool }{
+            .{ .rect = .{ .x = 0, .y = -1, .w = 11, .h = 18 }, .sides = .{ true, false, true, true } },
+            .{ .rect = .{ .x = 19, .y = -1, .w = 19, .h = 18 }, .sides = .{ true, true, true, false } },
+        };
+        var count: usize = 0;
+        for (records) |record| {
+            if (record.kind != .quad) continue;
+            // The first is the one on the side that the box starts at.
+            const part = parts[if (second == .bold) 1 - count else count];
+            try testing.expectEqual(part.rect, record.rect);
+            for (record.b, part.sides) |width, has_border| try testing.expectEqual(has_border, width != 0);
+            count += 1;
+        }
+        try testing.expectEqual(2, count);
+        try testing.expectEqual(parts[@intFromBool(second == .bold)].rect, rectsOf(&window)[3]);
+    }
 }
 
 fn declareAtomic(ui: *Ui, props: TestProps) void {

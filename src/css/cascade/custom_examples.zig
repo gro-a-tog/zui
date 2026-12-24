@@ -491,3 +491,18 @@ test "an image that reads a custom property of a new value at every frame keeps 
     // The ring still draws its gradient.
     try testing.expect(window.core.views.items(.tape)[0].decorOf(examples.find(&window, .named("ring"))) != null);
 }
+
+test "inherit takes the parent's value of a custom property that its @property keeps from inheriting" {
+    var window = try examples.open(&.{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("named"), .classes = classes(&.{"named"}) } },
+        .{ .box = .{ .id = .named("left"), .classes = classes(&.{"left"}) } },
+    } },
+        \\@property --x { syntax: "<length>"; inherits: false; initial-value: 3px }
+        \\.outer { --x: 40px; width: 200px }
+        \\.named { --x: inherit }
+        \\.named, .left { width: var(--x); height: 1px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(40, examples.rect(&window, .named("named")).w);
+    try testing.expectEqual(3, examples.rect(&window, .named("left")).w);
+}
