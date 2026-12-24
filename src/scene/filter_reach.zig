@@ -16,7 +16,9 @@ const Rect = geometry.Rect;
 pub fn open(target: *scene.Scene, gpa: Allocator, segment: *scene.Segment, box: Rect, reach: f32) Allocator.Error!u32 {
     try segment.clips.ensureUnusedCapacity(gpa, 1);
     try segment.stacking.sources.ensureUnusedCapacity(gpa, 1);
-    try segment.records.ensureUnusedCapacity(gpa, 1);
+    // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
+    // second caller keeps LLVM from inlining it there.
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1);
     scene.openRun(segment, .{}, scene.everywhere);
     segment.stacking.sources.appendAssumeCapacity(position.none);
     segment.records.appendAssumeCapacity(.filterRun(box, reach));
