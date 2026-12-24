@@ -49,6 +49,10 @@ pub const Scratch = struct {
     /// Written by layout: where each element that has a record stood across
     /// before its edges moved to device pixels, by its index in `records`.
     across: std.ArrayList(Across) = .empty,
+    /// Written by layout and by `plan`: whether an element of the tape may be
+    /// a containing block by its transform or its filter, for which
+    /// `containerAround` looks only then.
+    has_containers: bool = false,
     /// Scratch of layout: the element whose padding box was the last
     /// containing block, or `none`, and that box, since most of a tape's
     /// boxes out of flow share one, which is in place before all of them.
@@ -574,9 +578,9 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 /// the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     const parents = tape.nodes.items(.parent);
-    const has_filter = tape.hasFilter();
-    if (tape.declaredTransforms().len == 0 and !has_filter) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
+    if (!scratch.has_containers) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
     if (n == 0) return null;
+    const has_filter = tape.hasFilter();
     var at = parents[n];
     while (true) : (at = parents[at]) {
         if (position == .absolute and scratch.positionOf(at) != .static) return at;
@@ -585,6 +589,10 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
         if (has_filter and at != 0) if (tape.decorOf(at)) |found| if (tape.decors.items[found].effect.isFilter() and rareLayoutOf(tape, at).display != .contents) return at;
         if (at == 0) return null;
     }
+}
+
+fn hasContainers(tape: *const Tape) bool {
+    return tape.declaredTransforms().len != 0 or tape.hasFilter();
 }
 
 /// `containerAround` in a tape with columns, whose layout and paint ask it.
@@ -696,6 +704,7 @@ pub fn run(
     // against in a view mounted in another.
     scratch.viewport = if (comptime std.meta.hasMethod(@TypeOf(context), "viewport")) context.viewport() else null;
 
+    scratch.has_containers = hasContainers(tape);
     scratch.is_cut = if (tape.layout_scratch.?.columns) |columns| columns.is_running else false;
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
@@ -2271,6 +2280,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const ends = nodes.items(.end);
     const len = nodes.len;
     if (scratch.records.items.len == 0) try forgetLayout(scratch, tape);
+    scratch.has_containers = hasContainers(tape);
     scratch.steps.clearRetainingCapacity();
     const is_layered = isLayered(tape);
     const has_order = isOrdered(tape);
