@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui {
+  * { box-sizing: border-box }
+  p { margin: 0 }
+}
+</style>
+<style id="sheet">
+/* Floats that the lines of a paragraph go around in the column where each
+   stands, and a float that breaks across two columns (css-break-3 §4.4). */
+.page { width: 400px; padding: 10px; line-height: 18px; orphans: 2; widows: 2 }
+.page, .page * { display: block }
+.columns { height: 126px; columns: 3; column-gap: 16px; column-fill: auto; background: #f1f5f9 }
+.columns + .columns { margin-top: 16px; height: 90px }
+.float { float: left; width: 40px; height: 36px; margin: 0 6px 0 0; background: #f59e0b }
+.end { float: right; width: 30px; height: 36px; margin: 0 0 0 6px; background: #10b981 }
+.long { float: left; width: 50px; height: 150px; background: #a78bfa }
+</style>
+<div class="page">
+  <div class="columns">
+    <p><span class="float"></span>A column ends where its height does, and the next line starts again at the top of the column after it, so that a long text stays easy to read in a wide window.</p>
+    <p><span class="end"></span>A column ends where its height does, and the next line starts again at the top of the column after it, so that a long text stays easy to read in a wide window.</p>
+  </div>
+  <div class="columns">
+    <div class="long"></div>
+    <p>A column ends where its height does, and the next line starts again at the top of the column after it, so that a long text stays easy to read in a wide window.</p>
+  </div>
+</div>

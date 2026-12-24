@@ -61,9 +61,9 @@ const Stage = struct {
         _ = ui.mount(Beside, .{ .log = props.log }, .{ .id = .named("beside") });
         if (props.is_apart) {
             ui.video(props.player, .{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 } }, .{});
-            ui.videoControls(props.player, .{ .id = .named("film"), .width = .fill }, props.options.*);
+            _ = ui.videoControls(props.player, .{ .id = .named("film"), .width = .fill }, props.options.*);
         } else {
-            ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .{ .fixed = 240 } }, props.options.*);
+            _ = ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .{ .fixed = 240 } }, props.options.*);
         }
     }
 };
@@ -327,6 +327,50 @@ test "Space plays and pauses a focused player, and Enter presses the focused but
     try driver.focus(play);
     try driver.key("enter");
     try testing.expectEqual(.paused, player.state);
+}
+
+/// A button that starts the player and gives its place to it, with the focus.
+const Poster = struct {
+    is_open: bool = false,
+
+    pub const Props = struct { player: *Player, is_apart: bool };
+
+    pub fn render(poster: *Poster, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        var was_opened = false;
+        if (!poster.is_open) {
+            const button = ui.open(.{ .id = .named("poster"), .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 }, .clickable = true, .focusable = true });
+            ui.close(button);
+            was_opened = ui.wasClicked(button);
+            if (was_opened) {
+                poster.is_open = true;
+                props.player.play();
+            }
+        }
+        if (!poster.is_open) return;
+        const film = if (props.is_apart)
+            ui.videoControls(props.player, .{ .id = .named("film"), .width = .fill }, .{})
+        else
+            ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .{ .fixed = 240 } }, .{});
+        if (was_opened) ui.focus(film);
+    }
+};
+
+test "a player, or its controls alone, that a button gives its place and the focus takes the keys at once" {
+    for ([_]bool{ false, true }) |is_apart| {
+        const player = try tenSeconds();
+        defer player.destroy();
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+        defer harness.deinit();
+        const driver = try harness.openWindow(Poster, .{ .player = player, .is_apart = is_apart }, .{ .size = window_size });
+
+        try driver.click(.{ .id = .named("poster") });
+        try testing.expectEqual(.playing, player.state);
+        try testing.expect(try driver.isFocused(if (is_apart) play else whole));
+        try driver.key("space");
+        try testing.expectEqual(.paused, player.state);
+    }
 }
 
 test "controls declared apart from the picture take the pointer, and the keys while one of their parts has the focus" {
@@ -907,7 +951,7 @@ const Message = struct {
     pub fn render(_: *Message, ui: *Ui, props: Props) !void {
         const frame = ui.open(.{ .id = .named("frame"), .width = .{ .fixed = 480 }, .height = .{ .fixed = 270 }, .position = .relative, .classes = comptime &.{.named("video")} });
         defer ui.close(frame);
-        ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .fill }, .{});
+        _ = ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .fill }, .{});
         const corner = ui.open(.{ .position = .absolute, .classes = comptime &.{.named("corner")} });
         defer ui.close(corner);
         const tool = ui.open(.{ .id = .named("tool"), .clickable = true, .classes = comptime &.{.named("tool")} });
@@ -977,7 +1021,7 @@ const Listening = struct {
         const page = ui.open(.{ .id = .named("page"), .width = .fill, .height = .fill });
         defer ui.close(page);
         _ = ui.mount(Beside, .{ .log = props.log }, .{ .id = .named("beside") });
-        ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .{ .fixed = 240 } }, .{ .parts = props.parts });
+        _ = ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .{ .fixed = 240 } }, .{ .parts = props.parts });
     }
 };
 

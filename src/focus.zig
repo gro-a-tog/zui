@@ -88,8 +88,12 @@ pub noinline fn settle(core: *Core) Allocator.Error!void {
 /// it back if the next render leaves the element out. Out of line for the
 /// reason `settle` is.
 noinline fn takeRequest(core: *Core) void {
-    const request = core.focus_request orelse return;
+    var request = core.focus_request orelse return;
     core.focus_request = null;
+    switch (request) {
+        .blur => {},
+        .focus => |*ref| ref.* = delegateOf(core, ref.*) orelse ref.*,
+    }
     // Nothing outside a modal dialog takes the focus, and the dialog keeps it.
     if (core.overlays.open.items.len != 0) if (Layer.modalOf(core)) |modal| switch (request) {
         .blur => return,
@@ -114,8 +118,40 @@ noinline fn takeRequest(core: *Core) void {
 
 /// Whether the last render of the view of `ref` declared its element.
 fn isDeclared(core: *const Core, ref: Ref) bool {
-    const index = core.by_key.get(ref.view) orelse return false;
-    return std.mem.findScalar(Tape.Key, core.views.items(.tape)[index].nodes.items(.key), ref.element) != null;
+    return locateNode(core, ref) != null;
+}
+
+/// The element `ref` names, as the last render of its view declared it, or
+/// null when that render left it out.
+fn locateNode(core: *const Core, ref: Ref) ?Layer.Holder {
+    const index = core.by_key.get(ref.view) orelse return null;
+    const node = std.mem.findScalar(Tape.Key, core.views.items(.tape)[index].nodes.items(.key), ref.element) orelse return null;
+    return .{ .view = index, .node = @intCast(node) };
+}
+
+/// The element that takes the focus for `ref`, the slot of a view, as HTML's
+/// `delegatesFocus` says: the focused element when the view holds it, else
+/// the first focusable element in the view. Null when `ref` names no slot, a
+/// slot that takes the focus itself, or a view with no such element.
+fn delegateOf(core: *const Core, ref: Ref) ?Ref {
+    const slot = locateNode(core, ref) orelse return null;
+    const tape = &core.views.items(.tape)[slot.view];
+    if (tape.nodes.items(.kind)[slot.node] != .slot) return null;
+    if (tape.targetOf(slot.node)) |target| if (tape.targets.items[target].flags.focusable) return null;
+    if (core.focused) |focused| if (isInside(core, focused, slot)) return focused;
+    return firstInside(core, slot.view, slot.node);
+}
+
+/// Whether the element `ref` names is in the view that `slot` holds, or in a
+/// view mounted inside that one.
+fn isInside(core: *const Core, ref: Ref, slot: Layer.Holder) bool {
+    var index = core.by_key.get(ref.view) orelse return false;
+    while (index != Core.root) {
+        const parent = core.views.items(.parent)[index];
+        if (parent == slot.view and core.views.items(.slot)[index] == slot.node) return true;
+        index = parent;
+    }
+    return false;
 }
 
 /// Runs the bodies that asked to hear of `change`: those of the views that
@@ -351,16 +387,16 @@ const Walk = struct {
     }
 };
 
-/// What a frame does once it has painted: moves the focus of an element that
-/// went or no longer takes it to the open modal dialog, or to nothing, and
-/// gives the focused element its look again, since paint left every element
-/// at rest. The bodies that asked to hear of the move hear of it before the
-/// next frame renders.
+/// What a frame does once it has painted: moves the focus of a view's slot
+/// into the view, and that of an element that went or no longer takes it to
+/// the open modal dialog, or to nothing, and gives the focused element its
+/// look again, since paint left every element at rest. The bodies that asked
+/// to hear of the move hear of it before the next frame renders.
 pub fn afterPaint(core: *Core) void {
     defer TextInput.afterPaint(core);
     const ref = core.focused orelse return;
     const at = Pointer.locate(core, ref);
-    if (at == null or !targetAt(core, at.?).flags.focusable or isHiddenAt(core, at.?)) return set(core, Layer.heirOf(core));
+    if (at == null or !targetAt(core, at.?).flags.focusable or isHiddenAt(core, at.?)) return set(core, delegateOf(core, ref) orelse Layer.heirOf(core));
     looks.refresh(core, ref);
 }
 
@@ -821,6 +857,88 @@ test "a body moves the focus to an element from code where a click answered, and
     try page.key("ctrl+f");
     try testing.expect(try page.isFocused(field_target));
     try testing.expectEqual(1, try ringed(page));
+}
+
+/// A page with a button that gives its place to a view of two fields and asks
+/// for the focus to go to the view's slot, and a view with no field. An action
+/// asks for either later.
+const Delegating = struct {
+    is_open: bool = false,
+
+    pub const Props = struct {};
+
+    pub fn render(page: *Delegating, ui: *Ui, _: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        var was_opened = false;
+        if (!page.is_open) {
+            const button = ui.open(spot(.named("open"), .{ .clickable = true, .focusable = true }));
+            ui.close(button);
+            was_opened = ui.wasClicked(button);
+            if (was_opened) page.is_open = true;
+        }
+        if (page.is_open) {
+            const outer = ui.mount(Outer, .{}, .{ .id = .named("outer") });
+            if (was_opened or ui.wasAction(go.field)) ui.focus(outer);
+        }
+        const bare = ui.mount(Bare, .{}, .{ .id = .named("bare") });
+        if (ui.wasAction(go.plain)) ui.focus(bare);
+        if (ui.wasAction(go.away)) ui.blur();
+    }
+
+    const Outer = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Outer, ui: *Ui, _: Outer.Props) !void {
+            const row = ui.open(.{ .id = .named("row"), .clickable = true });
+            defer ui.close(row);
+            _ = ui.mount(Fields, .{}, .{ .id = .named("fields") });
+        }
+    };
+
+    const Fields = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Fields, ui: *Ui, _: Fields.Props) !void {
+            const row = ui.open(.{});
+            defer ui.close(row);
+            ui.close(ui.open(spot(.named("first"), .{ .focusable = true })));
+            ui.close(ui.open(spot(.named("second"), .{ .focusable = true })));
+        }
+    };
+
+    const Bare = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Bare, ui: *Ui, _: Bare.Props) !void {
+            ui.write("Bare", .{});
+        }
+    };
+};
+
+test "a slot passes the focus to the first field of its view, also as the view first appears, and leaves a field in it focused" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &moving_keymap });
+    defer harness.deinit();
+    const page = try harness.openWindow(Delegating, .{}, .{});
+    const first: Harness.Target = .{ .id = .named("first") };
+    const second: Harness.Target = .{ .id = .named("second") };
+
+    try page.click(.{ .id = .named("open") });
+    try testing.expect(try page.isFocused(first));
+
+    try page.focus(second);
+    try page.key("ctrl+f");
+    try testing.expect(try page.isFocused(second));
+    // A view with no field takes no focus and leaves it where it is.
+    try page.key("ctrl+p");
+    try testing.expect(try page.isFocused(second));
+
+    try page.key("ctrl+b");
+    try testing.expectEqual(null, page.window.core.focused);
+    try page.key("ctrl+p");
+    try testing.expectEqual(null, page.window.core.focused);
+    try page.key("ctrl+f");
+    try testing.expect(try page.isFocused(first));
 }
 
 /// A view whose body asks to hear of the focus moving onto and off its two

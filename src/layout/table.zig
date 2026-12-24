@@ -11,6 +11,7 @@ const geometry = @import("../geometry.zig");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const css_fragments = @import("fragments.zig");
 const visibility = @import("../visibility.zig");
 const Color = geometry.Color;
 
@@ -1664,6 +1665,20 @@ pub const Scratch = struct {
         for (table.cells.items, 0..) |cell, i| {
             if (!table.holds(part, cell)) continue;
             if (!table.options.is_collapsed and cell.hides_empty and !cell.has_children) continue;
+            // A cell that is broken across columns has a piece in each, and
+            // one with no element where its part has.
+            const fragments = fragmentsOf(tape, if (cell.node != none) cell.node else n);
+            if (fragments.len != 0) {
+                for (fragments) |fragment| {
+                    var piece = fragment.rect;
+                    if (cell.node == none) {
+                        piece.x += table.cellLeft(i) - own.x;
+                        piece.w = table.cellWidth(i);
+                    }
+                    try scratch.pieces.append(gpa, piece);
+                }
+                continue;
+            }
             try scratch.pieces.append(gpa, if (cell.node != none) rects[cell.node] else .{
                 .x = x + table.cellLeft(i),
                 .y = y + table.cellTop(i),
@@ -1678,6 +1693,11 @@ pub const Scratch = struct {
             .first_piece = first,
             .end_piece = @intCast(scratch.pieces.items.len),
         });
+    }
+
+    fn fragmentsOf(tape: *const Tape, n: u32) []const css_fragments.Fragment {
+        const columns = tape.columnScratch() orelse return &.{};
+        return columns.cut.fragmentsOf(n);
     }
 
     /// The substitutes of a collapsing table and its cells, and its collapsed

@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui {
+  * { box-sizing: border-box }
+  p { margin: 0 }
+}
+</style>
+<style id="sheet">
+/* A heading that spans the columns cuts them into the rows above and under it,
+   from inside a box too, and its margins stay (css-multicol-1 §6). */
+.page { width: 400px; padding: 10px; line-height: 18px; orphans: 2; widows: 2 }
+.page, .page * { display: block }
+.columns { columns: 2; column-gap: 20px; column-rule: 1px solid #0f172a; padding: 8px; background: #f8fafc }
+.span { column-span: all; margin: 10px 0; padding: 4px; background: #bfdbfe }
+.box { height: 30px; background: #fbbf24 }
+.low { height: 20px; background: #34d399 }
+</style>
+<div class="page">
+  <div class="columns">
+    <div class="box"></div>
+    <div class="box"></div>
+    <div class="box low"></div>
+    <p class="span">A heading over both</p>
+    <p>A column ends where its height does, and the next line starts again at the top of the column after it, so that a long text stays easy to read in a wide window.</p>
+    <div class="inner">
+      <div class="box"></div>
+      <div class="span"></div>
+      <div class="box low"></div>
+      <div class="box"></div>
+    </div>
+  </div>
+</div>

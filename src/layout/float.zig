@@ -168,6 +168,16 @@ pub fn place(areas: []const Area, float: Float, left: f32, right: f32) Area {
     }
 }
 
+/// `place` for a float that goes `drop` further down than it says, since the
+/// columns around take it over a break.
+pub fn placeLower(areas: []const Area, float: Float, left: f32, right: f32, drop: f32) Area {
+    const area = place(areas, float, left, right);
+    if (drop == 0) return area;
+    var lower = float;
+    lower.top = area.top + drop;
+    return place(areas, lower, left, right);
+}
+
 /// What layout keeps for the floats of a tape that has any. Each list keeps
 /// its capacity from one layout to the next, so a steady frame allocates
 /// nothing.
@@ -194,6 +204,10 @@ pub const Scratch = struct {
     /// moved to device pixels, which its margin box keeps, as CSS keeps the
     /// fraction of a width.
     widths: std.ArrayList(f32) = .empty,
+    /// For each element, how much further down a float goes than the flow
+    /// puts it, where the columns around take it over a break. Empty where
+    /// none does.
+    drops: std.ArrayList(f32) = .empty,
     /// While `is_asking`, the floats that the paragraph layout measures next
     /// lays its lines out around, from the corner of its content box in
     /// device pixels.
@@ -259,6 +273,7 @@ pub const Scratch = struct {
         scratch.roots.deinit(gpa);
         scratch.offsets.deinit(gpa);
         scratch.widths.deinit(gpa);
+        scratch.drops.deinit(gpa);
         scratch.asked.deinit(gpa);
         scratch.texts.deinit(gpa);
         scratch.text_areas.deinit(gpa);

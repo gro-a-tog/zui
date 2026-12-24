@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui {
+  * { box-sizing: border-box }
+  p { margin: 0 }
+}
+</style>
+<style id="sheet">
+/* A box out of flow breaks across the columns that its containing block is in,
+   and one that is relative moves with what it holds (css-break-3 §4.4). */
+.page { width: 400px; padding: 10px; line-height: 18px; orphans: 2; widows: 2 }
+.page, .page * { display: block }
+.columns { height: 110px; columns: 3; column-gap: 16px; column-fill: auto; background: #f1f5f9 }
+.columns + .columns { margin-top: 20px }
+.top { height: 60px; background: #93c5fd }
+.around { position: relative; height: 90px; background: #fde68a }
+.out { position: absolute; top: 20px; left: 10px; width: 40px; height: 100px; background: #dc2626 }
+.end { position: absolute; right: 4px; bottom: 4px; width: 30px; height: 20px; background: #16a34a }
+.moved { position: relative; left: 8px; height: 80px; background: #a78bfa }
+</style>
+<div class="page">
+  <div class="columns">
+    <div class="top"></div>
+    <div class="around">
+      <div class="out"></div>
+      <div class="end"></div>
+    </div>
+  </div>
+  <div class="columns">
+    <div class="top"></div>
+    <div class="moved"></div>
+    <div class="top"></div>
+  </div>
+</div>

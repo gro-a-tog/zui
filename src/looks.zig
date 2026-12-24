@@ -11,6 +11,7 @@ const hit = @import("hit.zig");
 const inline_layout = @import("layout/inline.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
+const scene_fragments = @import("scene/fragments.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
@@ -155,6 +156,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     if (tape.transforms != null) {
         if (recolorInlineBox(tape, segment, target, paint)) |changed| return changed or tinted;
         if (recolorTablePart(segment, target, paint, scene.tablePieces(tape, target.node))) |changed| return changed or tinted;
+        if (scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha)) |changed| return changed or tinted;
     }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
 }

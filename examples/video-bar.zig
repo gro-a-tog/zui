@@ -152,7 +152,7 @@ const Screen = struct {
         }, .{ .name = "Video" });
         defer ui.close(dialog.node);
         if (dialog.was_cancelled) props.watch.toggle(ui);
-        ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .fill }, .{ .parts = &parts });
+        _ = ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .fill }, .{ .parts = &parts });
     }
 };
 
@@ -175,7 +175,7 @@ const Message = struct {
                 defer ui.close(playing);
                 ui.write("Playing in fullscreen", .{});
             } else {
-                ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .fill }, .{ .parts = &parts });
+                _ = ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .fill }, .{ .parts = &parts });
             }
             const corner = ui.open(.{ .id = .named("corner"), .classes = &.{.named("corner")} });
             defer ui.close(corner);

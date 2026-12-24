@@ -589,8 +589,8 @@ test "rules inside @supports apply when zui supports what they test" {
         .sheet =
         \\.swatch { width: 10px; height: 10px }
         \\@supports (display: grid) and (gap: 4px) { .swatch { width: 20px } }
-        \\@supports (column-count: 2) { .swatch { height: 30px } }
-        \\@supports not (column-count: 2) { .swatch { background-color: #00ff00 } }
+        \\@supports (initial-letter: 3) { .swatch { height: 30px } }
+        \\@supports not (initial-letter: 3) { .swatch { background-color: #00ff00 } }
         ,
     });
     defer window.deinit();
