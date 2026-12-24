@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const field = @import("../../field.zig");
 const Pointer = @import("../../Pointer.zig");
+const Tape = @import("../../Tape.zig");
 const tree = @import("../tree.zig");
 const Core = @import("../../Window.zig");
 const Input = @This();
@@ -93,14 +94,23 @@ pub fn refresh(input: *Input, gpa: Allocator, core: *const Core) Allocator.Error
 /// or empties it when `ref` is null or names nothing now.
 fn fill(gpa: Allocator, chain: *std.ArrayList(tree.Element), core: *const Core, ref: ?Pointer.Ref) Allocator.Error!void {
     chain.clearRetainingCapacity();
-    const at = Pointer.locate(core, ref orelse return) orelse return;
-    var element: tree.Element = .{ .view = at.view, .node = core.views.items(.tape)[at.view].targets.items[at.target].node };
+    var element = find(core, ref orelse return) orelse return;
     try chain.append(gpa, element);
     var ancestors: tree.Ancestors = .init(core, element);
     while (ancestors.next()) |up| {
         element = up;
         try chain.append(gpa, element);
     }
+}
+
+/// The element `ref` names. The tape of a body that just ran has no target
+/// for an element that only a rule makes one, until its view restyles, so
+/// what `Pointer.locate` does not find is looked for among all of them.
+fn find(core: *const Core, ref: Pointer.Ref) ?tree.Element {
+    if (Pointer.locate(core, ref)) |at| return .{ .view = at.view, .node = core.views.items(.tape)[at.view].targets.items[at.target].node };
+    const row = core.by_key.get(ref.view) orelse return null;
+    const node = std.mem.findScalar(Tape.Key, core.views.items(.tape)[row].nodes.items(.key), ref.element) orelse return null;
+    return .{ .view = row, .node = @intCast(node) };
 }
 
 /// Learns whether the focus is visible: in a text field it is, and
@@ -129,7 +139,6 @@ const testing = std.testing;
 const edit = @import("../../edit.zig");
 const Harness = @import("../../testing/Harness.zig");
 const input_module = @import("../../input.zig");
-const Tape = @import("../../Tape.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 
