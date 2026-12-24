@@ -183,3 +183,6 @@ css/css-text-decor/text-decoration-inset-orthogonal-block-001.html
 # Wait for a clamp that cuts the floats inside it at the bottom of its content box (css-overflow-4 §5): zui draws the whole of a float that reaches below the last line, which the reference leaves out or cuts there.
 css/css-overflow/line-clamp/line-clamp-with-floats-007.html
 css/css-overflow/line-clamp/line-clamp-with-floats-009.html
+
+# Waits for a darkened letter to carry its weight on both sides of its stems. FreeType's auto-hinter widens each stem on its right side alone, by about a third of a pixel for this font at 20 pixels, so the last letter of a line that reads right to left and ends at the edge of its box leaves a trace of ink in the pixel column past it.
+css/css-overflow/text-overflow-string-005.html

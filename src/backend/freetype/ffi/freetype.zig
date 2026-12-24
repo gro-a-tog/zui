@@ -267,9 +267,6 @@ pub const Face = struct {
         /// How far an outline leans right for each unit up, for a slant
         /// that the face lacks.
         slant: f32 = 0,
-        /// Whether stem darkening is on at the size set last. The outline
-        /// then keeps to the pixel columns of the plain one where it fits.
-        is_darkened: bool = false,
     };
 
     pub const RenderError = error{ OutOfMemory, GlyphNotRendered };
@@ -285,7 +282,6 @@ pub const Face = struct {
         // Skia hints no glyph whose matrix leans, as a slant it makes up
         // does, since a hint along y would bend the slant.
         if (options.slant != 0) flags |= c.FT_LOAD_NO_HINTING;
-        const plain: ?Plain = if (options.is_darkened) .load(face, glyph) else null;
         try check(c.FT_Load_Glyph(face.handle, glyph, flags));
 
         const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
@@ -300,7 +296,6 @@ pub const Face = struct {
             }
             var offset_y: c.FT_Pos = 0;
             var offset_x: c.FT_Pos = options.offset_x;
-            if (plain) |*found| offset_x -= found.excess(&slot.outline, options.offset_x, face.handle.size.*.metrics.x_scale);
             if (options.embolden != 0) {
                 const strength: c.FT_Pos = @intCast(options.embolden);
                 try check(c.FT_Outline_EmboldenXY(&slot.outline, strength, strength));
@@ -332,88 +327,6 @@ pub const Face = struct {
             .bytes = if (bitmap.buffer == null) &.{} else bitmap.buffer[0 .. stride * height],
         };
     }
-
-    /// The outline of a glyph as the font has it, against which `render`
-    /// measures the one that the auto-hinter darkened. FreeType tells no
-    /// caller by how much it darkens a glyph.
-    const Plain = struct {
-        /// How many points the outline has.
-        len: usize,
-        /// Where each of the first points stands from the left, in units
-        /// of the font.
-        xs: [capacity]c.FT_Pos,
-        /// How far `FT_Outline_EmboldenXY` by `strength` moves each to the
-        /// right.
-        moves: [capacity]c.FT_Pos,
-        /// In units of the font.
-        strength: c.FT_Pos,
-
-        /// Enough of the points to tell a growth by.
-        const capacity = 128;
-
-        /// Null for a glyph with no outline.
-        fn load(face: Face, glyph: u32) ?Plain {
-            if (c.FT_Load_Glyph(face.handle, glyph, c.FT_LOAD_NO_SCALE) != c.FT_Err_Ok) return null;
-            const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
-            if (slot.format != c.FT_GLYPH_FORMAT_OUTLINE) return null;
-            const outline = &slot.outline;
-            var plain: Plain = .{
-                .len = @intCast(outline.n_points),
-                .xs = undefined,
-                .moves = undefined,
-                // About as much as FreeType darkens at small sizes, since a
-                // corner moves less than in proportion when it moves far.
-                .strength = @divTrunc(face.handle.units_per_EM, 32),
-            };
-            const count = @min(plain.len, capacity);
-            for (outline.points, plain.xs[0..count]) |point, *x| x.* = point.x;
-            if (c.FT_Outline_EmboldenXY(outline, plain.strength, 0) != c.FT_Err_Ok) return null;
-            for (outline.points, plain.xs[0..count], plain.moves[0..count]) |point, x, *move| move.* = point.x - x;
-            return plain;
-        }
-
-        /// How far to move `darkened` to the left, once it stands at
-        /// `offset`, for it to end in the pixel column where the plain
-        /// outline ends, or as far as its own left edge stays in its column.
-        /// The auto-hinter darkens a stem on its right side alone.
-        fn excess(plain: *const Plain, darkened: *const c.FT_Outline, offset: c.FT_Pos, x_scale: c.FT_Fixed) c.FT_Pos {
-            const grown = plain.growth(darkened, x_scale);
-            if (grown == 0) return 0;
-            var box: c.FT_BBox = undefined;
-            c.FT_Outline_Get_CBox(darkened, &box);
-            const left = box.xMin + offset;
-            const right = box.xMax + offset;
-            // The end of the last column that the plain outline is in.
-            const end = std.mem.alignForward(i64, right - grown, 64);
-            return std.math.clamp(right - end, 0, @mod(left, 64));
-        }
-
-        /// How much wider `darkened` is, the same glyph at a scale of
-        /// `x_scale`, in sixty-fourths of a pixel. Zero for one whose points
-        /// moved in another way: the driver of CFF grows a stem on both
-        /// sides, and the auto-hinter puts the stems of a Han glyph on whole
-        /// pixels.
-        fn growth(plain: *const Plain, darkened: *const c.FT_Outline, x_scale: c.FT_Fixed) c.FT_Pos {
-            if (darkened.n_points != plain.len) return 0;
-            const count = @min(plain.len, capacity);
-            const scale = @as(f32, @floatFromInt(x_scale)) / 0x10000;
-            var moved: f32 = 0;
-            var expected: f32 = 0;
-            for (darkened.points, plain.xs[0..count], plain.moves[0..count]) |point, x, move| {
-                moved += @as(f32, @floatFromInt(point.x)) - @as(f32, @floatFromInt(x)) * scale;
-                expected += @floatFromInt(move);
-            }
-            if (expected <= 0 or moved <= 0) return 0;
-            const ratio = moved / expected;
-            var error_sum: f32 = 0;
-            for (darkened.points, plain.xs[0..count], plain.moves[0..count]) |point, x, move| {
-                error_sum += @abs(@as(f32, @floatFromInt(point.x)) - @as(f32, @floatFromInt(x)) * scale - ratio * @as(f32, @floatFromInt(move)));
-            }
-            // FreeType rounds each point to a sixty-fourth.
-            if (error_sum > @as(f32, @floatFromInt(count))) return 0;
-            return @round(ratio * @as(f32, @floatFromInt(plain.strength)));
-        }
-    };
 
     fn check(code: c.FT_Error) RenderError!void {
         return switch (code) {
