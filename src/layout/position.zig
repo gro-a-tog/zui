@@ -639,7 +639,7 @@ pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (true) {
-        if (position == .absolute and scratch.positionOf(at) != .static) return at;
+        if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
         if (isTransformContainer(tape, at)) return at;
         if (at == 0) return null;
         const spanned = columns.spannedBy(&rareLayoutOf(tape, at));

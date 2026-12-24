@@ -5505,6 +5505,30 @@ test "the containing block of an inline box goes over the columns that its lines
     try testing.expectEqual(Rect{ .x = 120, .y = 0, .w = 40, .h = 20 }, fragments[1].rect);
 }
 
+/// A box 80 tall in columns 50 tall, which a sheet says will have a position,
+/// with an absolute box at its bottom.
+const WillContain = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *WillContain, ui: *Ui, _: Props) !void {
+        const columns = ui.open(.{ .classes = &.{.named("columns")} });
+        defer ui.close(columns);
+        const block = ui.open(.{ .classes = &.{.named("will")} });
+        defer ui.close(block);
+        ui.close(ui.open(.{ .id = .named("out"), .classes = &.{.named("out")} }));
+    }
+};
+
+test "a box whose will-change names position contains an absolute box in the column that it ends in (css-will-change-1 §3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(WillContain, .{}, .{
+        .size = .{ .w = 400, .h = 200 },
+        .sheet = ".columns { display: block; width: 200px; height: 50px; columns: 2; column-gap: 0; column-fill: auto } .will { display: block; margin-left: 10px; height: 80px; will-change: position } .out { display: block; position: absolute; left: 0; bottom: 0; width: 10px; height: 10px }",
+    });
+    try testing.expectEqual(Rect{ .x = 110, .y = 20, .w = 10, .h = 10 }, (try driver.find(.{ .id = .named("out") })).rect);
+}
+
 const LetterColumns = struct {
     /// What the container holds: a block for each column, the same with a
     /// float between them, or the letters themselves.
