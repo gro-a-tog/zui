@@ -178,9 +178,6 @@ css/css-text/text-autospace/text-autospace-vertical-upright-001.html
 css/css-text-decor/text-emphasis-position-default-001.html
 css/css-text-decor/text-decoration-inset-orthogonal-block-001.html
 
-# Waits for a float among the boxes of a block to be as wide as its lines to a fraction of a pixel, as a float among the runs of a paragraph is (CSS 2.2 §10.3.5). The test has the one and its reference the other. The items of a flex container round their widths up as well, and `css-flexbox/order/order-with-row-reverse.html` sets them beside floats. (PPP)
-css/CSS2/floats/floats-in-table-caption-001.html
-
 # Wait for a clamp that cuts the floats inside it at the bottom of its content box (css-overflow-4 §5): zui draws the whole of a float that reaches below the last line, which the reference leaves out or cuts there.
 css/css-overflow/line-clamp/line-clamp-with-floats-007.html
 css/css-overflow/line-clamp/line-clamp-with-floats-009.html
