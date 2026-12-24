@@ -39,5 +39,5 @@ fn fixedPlayer(ui: *zui.Ui) *Player {
 pub fn declare(ui: *zui.Ui) void {
     const page = ui.open(.{ .classes = classes(&.{"page"}) });
     defer ui.close(page);
-    ui.videoControls(fixedPlayer(ui), .{ .width = .{ .fixed = 434 } }, .{});
+    _ = ui.videoControls(fixedPlayer(ui), .{ .width = .{ .fixed = 434 } }, .{});
 }

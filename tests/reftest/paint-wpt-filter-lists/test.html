@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A list of filters moves function by function in the order it is written,
+   and the shorter list by functions that do nothing (filter-effects-1
+   §interpolation-of-filters): each animation is paused half way.
+   Two lists whose functions differ jump. */
+@keyframes sepia { from { filter: sepia(1) } to { filter: none } }
+@keyframes order { from { filter: saturate(0) brightness(0.4) } to { filter: saturate(1) brightness(1.2) } }
+@keyframes shadow { from { filter: drop-shadow(20px 10px 0 #dc2626) } to { filter: none } }
+@keyframes longer { from { filter: hue-rotate(180deg) } to { filter: hue-rotate(60deg) invert(0.6) } }
+@keyframes twice { from { filter: brightness(0.5) brightness(0.5) } to { filter: brightness(1.5) brightness(1) } }
+@keyframes jumps { from { filter: sepia(1) invert(1) } to { filter: invert(1) sepia(1) } }
+.page { flex-direction: row; flex-wrap: wrap; padding: 24px; gap: 40px 36px; width: 400px }
+.frame { width: 90px; height: 80px; background: linear-gradient(90deg, #2563eb 50%, #f59e0b 50%); padding: 15px }
+.tile { width: 60px; height: 50px; animation: 4s linear -2s paused }
+.sepia { background: #16a34a; animation-name: sepia }
+.order { background: #dc2626; animation-name: order }
+.shadow { width: 40px; height: 30px; background: #ffffff; animation-name: shadow }
+.longer { background: #dc2626; animation-name: longer }
+.twice { background: #16a34a; animation-name: twice }
+.jumps { background: #7c3aed; animation-name: jumps }
+</style>
+<div class="page">
+  <div class="frame"><div class="tile sepia"></div></div>
+  <div class="frame"><div class="tile order"></div></div>
+  <div class="frame"><div class="tile shadow"></div></div>
+  <div class="frame"><div class="tile longer"></div></div>
+  <div class="frame"><div class="tile twice"></div></div>
+  <div class="frame"><div class="tile jumps"></div></div>
+</div>

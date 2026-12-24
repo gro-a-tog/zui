@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each part of a table paints its background under its cells alone, in the
+   order of CSS 2.2 §17.5.1, and a cell of a collapsing table casts its
+   shadow. */
+.page { padding: 10px; gap: 16px }
+.table { display: table; border-spacing: 6px }
+.joined { display: table; border-collapse: collapse; background-color: #fef3c7 }
+.group { display: table-row-group; background-color: #bfdbfe }
+.columns { display: table-column-group; background-color: #fecaca }
+.column { display: table-column }
+.striped { background-color: #fde047 }
+.row { display: table-row }
+.shaded { display: table-row; background-image: linear-gradient(to right, #2563eb, #dc2626) }
+.cell { display: table-cell; border: 2px solid #475569 }
+.raised { display: table-cell; border: 2px solid #475569; background-color: #ffffff; box-shadow: 5px 5px 0 0 #a855f7 }
+.box { width: 50px; height: 14px }
+</style>
+<div class="page">
+<div class="table"><div class="columns"><div class="column"></div><div class="column striped"></div><div class="column"></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="group"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="shaded"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div></div>
+<div class="joined"><div class="row"><div class="cell"><div class="box"></div></div><div class="raised"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div>
+</div>

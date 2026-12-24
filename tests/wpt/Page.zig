@@ -8,9 +8,13 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const zui = @import("zui");
+const encoding = @import("encoding.zig");
+const eqlKeyword = zui.css.tokenizer.eqlKeyword;
 const Document = @import("Document.zig");
 const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
+const rewrite = @import("rewrite.zig").rewrite;
+const shadow = @import("shadow.zig");
 const Page = @This();
 
 arena: *std.heap.ArenaAllocator,
@@ -32,6 +36,12 @@ fonts: []const []const u8,
 /// How many of the page's sheets and `style` attributes the end cut off
 /// inside a comment, a string, a block or a rule, which was closed there.
 closed: u32,
+/// Whether the page's elements declare their namespaces: a sheet of it
+/// names one, or an element of it is in another than HTML's.
+has_namespaces: bool,
+/// The language of a root that declares none: the one a `meta` names, or
+/// else the one the page is served with (HTML §3.2.6.2).
+language: ?[]const u8,
 
 pub const Relation = enum { match, mismatch };
 
@@ -67,9 +77,9 @@ pub const Blocker = struct {
 /// The attribute that ties an element to the rule of its `style` attribute.
 pub const style_attribute = "zui-wpt-style";
 
-/// The ids whose `:not()` gives an attribute's rule a specificity no rule of
-/// a page reaches.
-const sixteen_ids = "#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui";
+/// An id whose `:not()`, repeated, gives an attribute's rule a specificity
+/// no rule of a page reaches.
+const unused_id = "#-zui";
 
 /// The HTML elements that zui has no counterpart for, with the name the
 /// report gives each.
@@ -93,25 +103,36 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
     errdefer gpa.destroy(arena);
     arena.* = .init(gpa);
     errdefer arena.deinit();
+    var read = document;
+    const flat = try shadow.flatten(gpa, &document);
+    if (flat) |flattened| read = flattened;
+    errdefer if (flat != null) read.deinit(gpa);
     var loader: Loader = .{
         .gpa = gpa,
         .arena = arena.allocator(),
         .io = io,
         .root = root,
         .path = try arena.allocator().dupe(u8, path),
-        .document = &document,
+        .document = &read,
+        .has_shadows = flat != null,
     };
     try loader.load();
+    if (flat != null) {
+        var given = document;
+        given.deinit(gpa);
+    }
     return .{
         .arena = arena,
         .path = loader.path,
-        .document = document,
+        .document = read,
         .references = loader.references.items,
         .fuzzy = loader.fuzzy.items,
         .blocker = loader.blocker,
         .sheet = loader.sheet,
         .fonts = loader.fonts.items,
         .closed = loader.closed,
+        .has_namespaces = loader.has_namespaces or !read.isAllHtml(),
+        .language = loader.language orelse try loader.servedLanguage(),
     };
 }
 
@@ -138,6 +159,12 @@ const Loader = struct {
     sheet: [:0]const u8 = "",
     fonts: std.ArrayList([]const u8) = .empty,
     closed: u32 = 0,
+    has_namespaces: bool = false,
+    /// The language that a `meta` of the page names.
+    language: ?[]const u8 = null,
+    /// Whether the page declares a shadow tree, whose sheets then hold for
+    /// it alone.
+    has_shadows: bool = false,
 
     fn block(loader: *Loader, reason: Reason, detail: []const u8) void {
         if (loader.blocker == null) loader.blocker = .{ .reason = reason, .detail = detail };
@@ -152,9 +179,20 @@ const Loader = struct {
         }
         var style_rules: std.ArrayList(u8) = .empty;
         var hints: std.ArrayList(u8) = .empty;
-        for (0..document.len()) |i| {
-            const node: Document.Index = @intCast(i);
+        var trees: usize = 0;
+        if (loader.has_shadows) for (0..document.len()) |i| {
+            if (document.attribute(@intCast(i), shadow.host_attribute) != null) trees += 1;
+        };
+        while (trees != 0) : (trees -= 1) try loader.css.print(loader.arena, "@layer " ++ shadow.tree_attribute ++ "-{d};\n", .{trees});
+        var node: Document.Index = 0;
+        while (node < document.len()) : (node += 1) {
             if (document.kind(node) != .element) continue;
+            // What a template holds is not in the page (HTML §4.12.3).
+            if (document.isHtml(node, "template")) {
+                node = document.end(node) - 1;
+                continue;
+            }
+            const start = loader.css.items.len;
             switch (document.namespace(node)) {
                 .svg => loader.block(.element, "svg"),
                 .mathml => loader.block(.element, "math"),
@@ -165,12 +203,18 @@ const Loader = struct {
                     try table_hints.append(loader.arena, &hints, document, node);
                 },
             }
+            if (loader.has_shadows) try loader.scopeFrom(start, node);
+        }
+        const ids = std.math.clamp(std.mem.countScalar(u8, loader.css.items, '#'), 16, 255);
+        node = 0;
+        while (node < document.len()) : (node += 1) {
+            if (document.kind(node) != .element) continue;
             if (document.attribute(node, "style")) |declarations| {
                 const start = style_rules.items.len;
-                try style_rules.print(loader.arena, "[" ++ style_attribute ++ "=\"{d}\"]:not(" ++ sixteen_ids ++ ") {{ ", .{node});
-                const contents = style_rules.items.len;
-                try loader.appendRewritten(&style_rules, std.Io.Dir.path.dirnamePosix(loader.path) orelse "", declarations);
-                style_rules.shrinkRetainingCapacity(contents + try loader.blockEnd(style_rules.items[contents..]));
+                try style_rules.print(loader.arena, "[" ++ style_attribute ++ "=\"{d}\"]:not(", .{node});
+                for (0..ids) |_| try style_rules.appendSlice(loader.arena, unused_id);
+                try style_rules.appendSlice(loader.arena, ") { ");
+                try loader.appendRewritten(&style_rules, std.Io.Dir.path.dirnamePosix(loader.path) orelse "", try loader.declarationsOf(declarations));
                 // The end of the attribute closes the rule's block, and
                 // before it whatever the attribute left open.
                 try loader.closeFrom(&style_rules, start, "}");
@@ -179,7 +223,22 @@ const Loader = struct {
         }
         try loader.css.appendSlice(loader.arena, style_rules.items);
         if (hints.items.len != 0) try loader.css.print(loader.arena, "@layer zui-user-agent {{\n{s}}}\n", .{hints.items});
-        loader.sheet = try loader.arena.dupeSentinel(u8, loader.css.items, 0);
+        const sheet = try loader.arena.dupeSentinel(u8, loader.css.items, 0);
+        loader.sheet = try rewrite(loader.arena, sheet, !document.is_xml);
+    }
+
+    /// Limits what `css` holds from `start` on, the sheets of `element`, to
+    /// the tree the element is in. A tree's sheets give way to those of the
+    /// tree around it, as a layer before them does (css-cascade-5
+    /// §cascade-context).
+    fn scopeFrom(loader: *Loader, start: usize, element: Document.Index) Allocator.Error!void {
+        if (loader.css.items.len == start) return;
+        const tree = loader.document.attribute(element, shadow.tree_attribute);
+        const scoped = try shadow.scope(loader.arena, loader.css.items[start..], tree);
+        loader.css.shrinkRetainingCapacity(start);
+        if (tree) |number| try loader.css.print(loader.arena, "@layer " ++ shadow.tree_attribute ++ "-{s} {{", .{number});
+        try loader.css.appendSlice(loader.arena, scoped);
+        if (tree != null) try loader.css.appendSlice(loader.arena, "}\n");
     }
 
     /// Appends to `out` the rules that the attributes of the list or the list
@@ -227,29 +286,72 @@ const Loader = struct {
         if (!std.mem.eql(u8, out.items[before..], whole)) loader.closed += 1;
     }
 
-    /// Where `declarations`, the text of a `style` attribute, ends as a
-    /// block's contents: at its first `}` that closes nothing in it (CSS
-    /// Syntax Level 3 sections 5.4.5 and 5.5.5), or at its end.
-    fn blockEnd(loader: *Loader, declarations: []const u8) Allocator.Error!usize {
+    /// `declarations`, the text of a `style` attribute, without each
+    /// declaration that opens with a block or holds a `}` that closes
+    /// nothing, as browsers read one (css-style-attr §syntax). What
+    /// `revert-layer` rolls back are the other declarations of its property
+    /// here, since a `style` attribute is a layer of its own (css-cascade-5
+    /// §revert-layer).
+    fn declarationsOf(loader: *Loader, declarations: []const u8) Allocator.Error![]const u8 {
         const source = try loader.arena.dupeSentinel(u8, declarations, 0);
+        var kept: std.ArrayList([]const u8) = .empty;
         var open: std.ArrayList(u8) = .empty;
         var tokens: zui.css.tokenizer.Tokenizer = .init(source);
+        var start: usize = 0;
+        var is_empty = true;
+        var is_invalid = false;
         while (true) {
             const token = tokens.next();
             const top: u8 = if (open.items.len == 0) 0 else open.items[open.items.len - 1];
             switch (token.tag) {
-                .eof => return declarations.len,
-                .l_brace => try open.append(loader.arena, '}'),
+                .eof => {
+                    if (!is_invalid) try loader.keepDeclaration(&kept, source[start..]);
+                    return std.mem.join(loader.arena, ";", kept.items);
+                },
+                .semicolon => if (top == 0) {
+                    if (!is_invalid) try loader.keepDeclaration(&kept, source[start..token.loc.start]);
+                    start = token.loc.end;
+                    is_empty = true;
+                    is_invalid = false;
+                    continue;
+                },
+                .whitespace => continue,
+                .l_brace => {
+                    if (is_empty) is_invalid = true;
+                    try open.append(loader.arena, '}');
+                },
                 .l_paren, .function => try open.append(loader.arena, ')'),
                 .l_bracket => try open.append(loader.arena, ']'),
-                .r_paren => if (top == ')') open.shrinkRetainingCapacity(open.items.len - 1),
-                .r_bracket => if (top == ']') open.shrinkRetainingCapacity(open.items.len - 1),
-                .r_brace => if (top == '}') {
+                .r_paren, .r_bracket, .r_brace => if (top == source[token.loc.start]) {
                     open.shrinkRetainingCapacity(open.items.len - 1);
-                } else if (top == 0) return token.loc.start,
+                } else if (token.tag == .r_brace and top == 0) {
+                    is_invalid = true;
+                },
                 else => {},
             }
+            is_empty = false;
         }
+    }
+
+    /// Adds `text`, a declaration, to `kept`, or takes the declarations it
+    /// rolls back out of it.
+    fn keepDeclaration(loader: *Loader, kept: *std.ArrayList([]const u8), text: []const u8) Allocator.Error!void {
+        const name, const value = nameAndValue(text);
+        const is_important = std.ascii.eqlIgnoreCase(value, "revert-layer !important");
+        if (!is_important and !std.ascii.eqlIgnoreCase(value, "revert-layer")) return kept.append(loader.arena, text);
+        var len: usize = 0;
+        for (kept.items) |earlier| {
+            const its_name, const its_value = nameAndValue(earlier);
+            if (std.ascii.eqlIgnoreCase(its_name, name) and std.ascii.endsWithIgnoreCase(its_value, "!important") == is_important) continue;
+            kept.items[len] = earlier;
+            len += 1;
+        }
+        kept.shrinkRetainingCapacity(len);
+    }
+
+    fn nameAndValue(declaration: []const u8) struct { []const u8, []const u8 } {
+        const name, const value = std.mem.cutScalar(u8, declaration, ':') orelse .{ declaration, "" };
+        return .{ std.mem.trim(u8, name, &std.ascii.whitespace), std.mem.trim(u8, value, &std.ascii.whitespace) };
     }
 
     fn loadElement(loader: *Loader, node: Document.Index) InitError!void {
@@ -259,6 +361,9 @@ const Loader = struct {
         if (blocking_elements.get(name)) |what| return loader.block(.element, what);
         if (std.mem.eql(u8, name, "script")) return loader.block(.script, "script");
         if (std.mem.eql(u8, name, "meta")) {
+            if (document.attribute(node, "http-equiv")) |pragma| if (std.ascii.eqlIgnoreCase(pragma, "content-language")) {
+                if (languageOf(document.attribute(node, "content") orelse "")) |language| loader.language = language;
+            };
             const meta_name = document.attribute(node, "name") orelse return;
             if (!std.ascii.eqlIgnoreCase(meta_name, "fuzzy")) return;
             var fuzzy = Fuzzy.parse(document.attribute(node, "content") orelse "") catch return;
@@ -286,13 +391,11 @@ const Loader = struct {
             if (document.attribute(node, "type")) |kind| if (!isCssType(kind)) return;
             const media = document.attribute(node, "media");
             try loader.openMedia(media);
-            const start = loader.css.items.len;
             switch (try loader.resolve(dir, href)) {
-                .path => |path| try loader.appendFile(path, 0),
-                .kept => {},
+                .path => |path| try loader.appendFile(path, encoding.Encoding.of(document.attribute(node, "charset") orelse ""), 0),
+                .kept => try loader.appendData(href, 0),
                 .missing, .remote => |what| loader.block(.resource, what),
             }
-            try loader.closeFrom(&loader.css, start, "");
             try loader.closeMedia(media);
             return;
         }
@@ -303,9 +406,7 @@ const Loader = struct {
             while (children.next()) |child| if (document.kind(child) == .text) try text.appendSlice(loader.arena, document.text(child));
             const media = document.attribute(node, "media");
             try loader.openMedia(media);
-            const start = loader.css.items.len;
             try loader.appendSheet(dir, text.items, 0);
-            try loader.closeFrom(&loader.css, start, "");
             try loader.closeMedia(media);
         }
     }
@@ -323,37 +424,121 @@ const Loader = struct {
     }
 
     /// Appends the sheet at `path` of the root, with its imports in it.
-    fn appendFile(loader: *Loader, path: []const u8, depth: u32) InitError!void {
+    /// `environment` is the encoding that the link to it names, if any.
+    fn appendFile(loader: *Loader, path: []const u8, environment: ?encoding.Encoding, depth: u32) InitError!void {
         const bytes = loader.root.readFileAlloc(loader.io, path, loader.arena, .limited(zui.css.imports.max_bytes)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             else => return loader.block(.resource, path),
         };
-        try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", bytes, depth);
+        const served = try loader.servedAs(path);
+        if (!isCssType(served.type)) return;
+        const found = encoding.sniff(bytes, served.charset, environment orelse .utf_8);
+        try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", try encoding.decode(loader.arena, bytes, found), depth);
+    }
+
+    /// Appends the sheet in `url` when it is a `data:` url of one
+    /// (RFC 2397).
+    fn appendData(loader: *Loader, url: []const u8, depth: u32) InitError!void {
+        const trimmed = std.mem.trim(u8, url, " \t\n\r\x0c");
+        if (!std.ascii.startsWithIgnoreCase(trimmed, "data:")) return;
+        const whole, _ = std.mem.cutScalar(u8, trimmed["data:".len..], '#') orelse .{ trimmed["data:".len..], "" };
+        const head, const data = std.mem.cutScalar(u8, whole, ',') orelse return;
+        var parts = std.mem.splitScalar(u8, head, ';');
+        if (!std.ascii.eqlIgnoreCase(parts.first(), "text/css")) return;
+        var bytes: []const u8 = std.Uri.percentDecodeInPlace(try loader.arena.dupe(u8, data));
+        while (parts.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " "), "base64")) {
+            const decoder = std.base64.standard.Decoder;
+            const out = try loader.arena.alloc(u8, decoder.calcSizeForSlice(bytes) catch return);
+            decoder.decode(out, bytes) catch return;
+            bytes = out;
+        };
+        try loader.appendSheet("", bytes, depth);
+    }
+
+    /// The media type and the `charset` that a server of the tests gives the
+    /// file at `path`: those of its `Content-Type`, or the type its
+    /// extension says.
+    fn servedAs(loader: *Loader, path: []const u8) InitError!struct { type: []const u8, charset: ?[]const u8 = null } {
+        const value = try loader.header(path, "content-type") orelse
+            return .{ .type = if (std.mem.endsWith(u8, path, ".txt")) "text/plain" else "text/css" };
+        var parts = std.mem.splitScalar(u8, value, ';');
+        const kind = std.mem.trim(u8, parts.first(), " \t");
+        while (parts.next()) |part| {
+            const key, const label = std.mem.cutScalar(u8, part, '=') orelse continue;
+            if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, key, " \t"), "charset")) return .{ .type = kind, .charset = std.mem.trim(u8, label, " \t\"") };
+        }
+        return .{ .type = kind };
+    }
+
+    /// The language that a server of the tests gives the page, or null.
+    fn servedLanguage(loader: *Loader) InitError!?[]const u8 {
+        return languageOf(try loader.header(loader.path, "content-language") orelse return null);
+    }
+
+    /// The value of the header `name` that a server of the tests gives the
+    /// file at `path`, from the file beside it whose name ends in
+    /// `.headers`, or null when that names none.
+    fn header(loader: *Loader, path: []const u8, name: []const u8) InitError!?[]const u8 {
+        const headers = try std.mem.concat(loader.arena, u8, &.{ path, ".headers" });
+        const text = loader.root.readFileAlloc(loader.io, headers, loader.arena, .limited(1 << 16)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            else => return null,
+        };
+        var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (lines.next()) |line| {
+            const its_name, const value = std.mem.cutScalar(u8, line, ':') orelse continue;
+            if (std.ascii.eqlIgnoreCase(its_name, name)) return std.mem.trim(u8, value, " \t");
+        }
+        return null;
+    }
+
+    /// The one language that `value`, a `Content-Language`, names, or null
+    /// when it names none or several (HTML §4.2.5.3).
+    fn languageOf(value: []const u8) ?[]const u8 {
+        if (std.mem.findScalar(u8, value, ',') != null) return null;
+        var names = std.mem.tokenizeAny(u8, value, " \t\n\r\x0c");
+        return names.next();
     }
 
     /// Appends `text`, a sheet whose urls are relative to `dir`, with each
-    /// of its imports in its place, as `zui.css.imports.load` puts them.
+    /// of its imports in its place and its namespaces kept to it, as
+    /// `zui.css.imports.load` puts them, and ends it where its text ends.
     fn appendSheet(loader: *Loader, dir: []const u8, text: []const u8, depth: u32) InitError!void {
         const source = try loader.arena.dupeSentinel(u8, text, 0);
+        var start = loader.css.items.len;
+        var has_namespace = false;
         var head: zui.css.imports.Head = .init(source);
         while (head.next()) |item| switch (item) {
             .text, .body => |loc| try loader.appendRewritten(&loader.css, dir, loc.slice(source)),
             // A namespace's url is a name, which nothing resolves or
             // fetches (css-namespaces-3 §syntax).
-            .namespace => |loc| try loader.css.appendSlice(loader.arena, loc.slice(source)),
+            .namespace => |loc| {
+                if (!has_namespace) {
+                    try loader.css.appendSlice(loader.arena, zui.css.imports.sheet_opening);
+                    start = loader.css.items.len;
+                }
+                has_namespace = true;
+                try loader.css.appendSlice(loader.arena, loc.slice(source));
+            },
             .charset => {},
             .import => |import| {
-                if (depth == zui.css.imports.max_depth) continue;
+                if (has_namespace or depth == zui.css.imports.max_depth) continue;
                 for (import.openingParts()) |part| try loader.css.appendSlice(loader.arena, part);
                 switch (try loader.resolve(dir, import.url)) {
-                    .path => |path| try loader.appendFile(path, depth + 1),
-                    .kept => {},
+                    .path => |path| try loader.appendFile(path, null, depth + 1),
+                    .kept => try loader.appendData(import.url, depth + 1),
                     .missing, .remote => |what| loader.block(.resource, what),
                 }
                 try loader.css.appendSlice(loader.arena, import.closing());
             },
         };
+        try loader.closeFrom(&loader.css, start, "");
+        if (has_namespace) {
+            loader.has_namespaces = true;
+            try loader.css.appendSlice(loader.arena, zui.css.imports.sheet_closing);
+        }
     }
 
     /// Appends `text`, a part of a sheet whose urls are relative to `dir`,
@@ -364,6 +549,9 @@ const Loader = struct {
         var tokens: zui.css.tokenizer.Tokenizer = .init(source);
         var copied: usize = 0;
         var pending_function = false;
+        // How many parentheses are open since the one of an `image-set()`,
+        // whose own strings are urls (css-images-4 §image-set-notation).
+        var set_depth: usize = 0;
         while (true) {
             const token = tokens.next();
             if (token.tag == .eof) break;
@@ -372,7 +560,7 @@ const Loader = struct {
                     const inner = std.mem.trim(u8, between(token.loc.slice(source), "url(".len, ')'), " \t\n\r\x0c");
                     break :url .{ .loc = token.loc, .value = inner };
                 },
-                .string => if (pending_function) string: {
+                .string => if (pending_function or set_depth == 1) string: {
                     const quoted = token.loc.slice(source);
                     break :string .{ .loc = token.loc, .value = between(quoted, 1, quoted[0]) };
                 } else null,
@@ -381,8 +569,11 @@ const Loader = struct {
             switch (token.tag) {
                 .function => {
                     const name = token.loc.slice(source);
-                    pending_function = std.ascii.eqlIgnoreCase(name, "url(") or std.ascii.eqlIgnoreCase(name, "src(");
+                    pending_function = eqlKeyword(name, "url(") or eqlKeyword(name, "src(");
+                    if (set_depth != 0 or std.ascii.endsWithIgnoreCase(name, "image-set(")) set_depth += 1;
                 },
+                .l_paren => set_depth += @intFromBool(set_depth != 0),
+                .r_paren => set_depth -|= 1,
                 .whitespace => {},
                 else => pending_function = false,
             }

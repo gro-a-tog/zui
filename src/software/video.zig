@@ -47,10 +47,10 @@ pub const Sampler = struct {
         player.begin(.{ .format = .rgba });
         const picture = player.showing() orelse return null;
         if (picture.format == .gpu or picture.width == 0 or picture.height == 0) return null;
-        const part = record.b;
+        const part = record.videoCut().part;
         var sampler: Sampler = .whole(picture, player.info.turns);
-        sampler.origin = .{ fraction(part[0]), fraction(part[1]) };
-        sampler.extent = Vec2{ fraction(part[2]), fraction(part[3]) } - sampler.origin;
+        sampler.origin = .{ part[0], part[1] };
+        sampler.extent = Vec2{ part[2], part[3] } - sampler.origin;
         sampler.alpha = @as(f32, @floatFromInt(record.end_color.a)) / 255;
         return sampler;
     }
@@ -147,10 +147,6 @@ pub const Sampler = struct {
         return picture.bytes[(row * picture.width + column) * 4 ..][0..4].*;
     }
 };
-
-fn fraction(part: u16) f32 {
-    return @as(f32, @floatFromInt(part)) / 65535;
-}
 
 test "a sampler reads the stored picture turned upright" {
     // Two texels across and one down: red, then green.

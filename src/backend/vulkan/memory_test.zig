@@ -315,12 +315,13 @@ test "frames held upload to one place once, as an animated picture's do" {
 }
 
 /// Stripes, and over them an element that may draw an effect group: a
-/// backdrop filter over all of the window, or a small blurred box.
+/// backdrop filter over all of the window, alone or under a menu with one
+/// of its own, or a small blurred box.
 const Pane = struct {
     pub const Props = struct { state: *const State };
 
     const State = struct { look: Look = .backdrop };
-    const Look = enum { none, backdrop, small_filter };
+    const Look = enum { none, backdrop, menu, small_filter };
 
     const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 60, .repeating = true, .stops = &.{
         .{ .color = .rgb(0x1d4ed8), .at = .pixels(0) },  .{ .color = .rgb(0x1d4ed8), .at = .pixels(14) },
@@ -330,6 +331,7 @@ const Pane = struct {
     const shell_filter = [_]style.Filter{ .{ .blur = 23 }, .{ .saturate = 1.25 } };
     const small_filter = [_]style.Filter{.{ .blur = 2 }};
     const all: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
+    const menu: style.Inset = .{ .top = .{ .fixed = 10 }, .left = .{ .fixed = 60 } };
 
     pub fn render(_: *Pane, ui: *Ui, props: Props) !void {
         const look = props.state.look;
@@ -343,10 +345,12 @@ const Pane = struct {
             .position = .absolute,
             .inset = &all,
             .background = .rgba(0xffffff40),
-            .backdrop_filter = if (look == .backdrop) &shell_filter else &.{},
+            .backdrop_filter = if (look != .none) &shell_filter else &.{},
         });
-        defer ui.close(pane);
         ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 20 }, .background = .rgb(0x334155) }));
+        ui.close(pane);
+        if (look != .menu) return;
+        ui.close(ui.open(.{ .position = .absolute, .inset = &menu, .width = .{ .fixed = 90 }, .height = .{ .fixed = 60 }, .background = .rgba(0xffffff80), .backdrop_filter = &small_filter }));
     }
 };
 
@@ -410,23 +414,25 @@ test "a window that draws no effect group makes no layer for one" {
     for (std.enums.values(Effects.Layer)) |layer| try expectLayer(&stage.renderer, "a window with no group", layer, .{ 0, 0 });
 }
 
-test "a backdrop filter over all of the window holds five window-sized images of layers" {
-    var state: Pane.State = .{ .look = .backdrop };
-    var stage: PaneStage = undefined;
-    try stage.init(&state);
-    defer stage.deinit();
-    try stage.draw();
-    try stage.renderer.waitIdle();
-    const w: u32 = @intFromFloat(pane_size.w);
-    const h: u32 = @intFromFloat(pane_size.h);
-    // What the filter reads and filters, at the first home, over the
-    // pane's own records, at the second; the filter's other side; what is
-    // behind; and the kept picture.
-    const when = "a backdrop filter over all of the window";
-    try expectLayer(&stage.renderer, when, .first, .{ w, 2 * h });
-    try expectLayer(&stage.renderer, when, .second, .{ w, h });
-    try expectLayer(&stage.renderer, when, .third, .{ w, h });
-    try expectLayer(&stage.renderer, when, .kept, .{ w, h });
+test "a backdrop filter over all of the window holds five window-sized images of layers, and a menu's over it no more" {
+    for ([_]Pane.Look{ .backdrop, .menu }) |look| {
+        var state: Pane.State = .{ .look = look };
+        var stage: PaneStage = undefined;
+        try stage.init(&state);
+        defer stage.deinit();
+        try stage.draw();
+        try stage.renderer.waitIdle();
+        const w: u32 = @intFromFloat(pane_size.w);
+        const h: u32 = @intFromFloat(pane_size.h);
+        // What the filter reads and filters, at the first home, over the
+        // pane's own records, at the second; the filter's other side; what is
+        // behind; and the kept picture.
+        const when = @tagName(look);
+        try expectLayer(&stage.renderer, when, .first, .{ w, 2 * h });
+        try expectLayer(&stage.renderer, when, .second, .{ w, h });
+        try expectLayer(&stage.renderer, when, .third, .{ w, h });
+        try expectLayer(&stage.renderer, when, .kept, .{ w, h });
+    }
 }
 
 test "a small filtered box makes layers as small as the box" {

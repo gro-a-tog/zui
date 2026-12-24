@@ -173,6 +173,30 @@ test "a named element moves from where it was to where it is and fades into what
     try testing.expectEqual(runs, state.runs);
 }
 
+test "a picture keeps the shape of a corner and the rounded clip around what an element holds" {
+    var state: State = .{};
+    const sheet = named ++
+        \\.card { border-radius: 16px; corner-shape: notch round round round; overflow: hidden }
+        \\.card::before { content: ""; width: 40px; height: 40px; background: #00ff00 }
+    ;
+    var shown: Shown = try .init(testing.allocator, &state, sheet);
+    defer shown.deinit();
+    const green: Color = .rgb(0x00ff00);
+    for (0..2) |_| {
+        // The first corner is cut square and the others are round, for the
+        // element and for the child that covers it.
+        try shown.expect(40, 20, green, 2);
+        try shown.expect(34, 14, white, 2);
+        try shown.expect(37, 1, green, 2);
+        try shown.expect(58, 1, white, 2);
+        try shown.expect(58, 38, white, 2);
+        try shown.expect(54, 6, green, 2);
+        if (shown.isPlaying()) break;
+        try shown.click();
+    }
+    try testing.expect(shown.isPlaying());
+}
+
 test "an element only in the old state fades out where it was, and one only in the new state fades in" {
     var state: State = .{ .change = .hide };
     var shown: Shown = try .init(testing.allocator, &state, named);

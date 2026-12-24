@@ -11,6 +11,7 @@ const hit = @import("hit.zig");
 const inline_layout = @import("layout/inline.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
+const scene_fragments = @import("scene/fragments.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
@@ -155,6 +156,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     if (tape.transforms != null) {
         if (recolorInlineBox(tape, segment, target, paint)) |changed| return changed or tinted;
         if (recolorTablePart(segment, target, paint, scene.tablePieces(tape, target.node))) |changed| return changed or tinted;
+        if (scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha)) |changed| return changed or tinted;
     }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
 }
@@ -217,11 +219,18 @@ fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragme
     return changed;
 }
 
-/// `recolorFragments` for the element of `target` when it is a part of a
-/// table that paints its background in `pieces` records, one under each
-/// cell it holds, and null for any other element.
+/// `recolorFragments` for the element of `target` when it is a table or a part
+/// of one that paints its background in `pieces` records, such as one under
+/// each cell it holds, after its shadow, and null for any other element.
 fn recolorTablePart(segment: *scene.Segment, target: Tape.Target, paint: Tape.Paint, pieces: ?u32) ?bool {
-    return recolorFragments(segment, target.record, pieces orelse return null, paint, target.alpha);
+    const count = pieces orelse return null;
+    const records = segment.records.items;
+    var first = target.record;
+    if (first < records.len and records[first].kind == .shadow) first += 1;
+    // It paints no border of its own.
+    var background = paint;
+    background.border_color = .transparent;
+    return recolorFragments(segment, first, count, background, target.alpha);
 }
 
 /// Gives the `count` quads from record `first` of `segment`, the fragments

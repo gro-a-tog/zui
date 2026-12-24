@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The point an element turns about in pixels, in ems, as a share and a
+   length, and from the right edge. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 30px; gap: 40px 50px; width: 400px; height: 300px; background: #ffffff }
+.frame { width: 72px; height: 72px; background: #e2e8f0 }
+.tile { width: 72px; height: 72px; background: linear-gradient(90deg, #2563eb 50%, #f59e0b 50%) }
+.pixels { transform: scale(0.5); transform-origin: 10px 20px }
+.ems { transform: scale(0.5); transform-origin: 2em 1em; font-size: 20px }
+.sum { transform: rotate(90deg); transform-origin: calc(50% + 10px) calc(50% - 10px) }
+.far { transform: scale(0.5, 1); transform-origin: right 5px }
+</style>
+<div class="page">
+  <div class="frame"><div class="tile pixels"></div></div>
+  <div class="frame"><div class="tile ems"></div></div>
+  <div class="frame"><div class="tile sum"></div></div>
+  <div class="frame"><div class="tile far"></div></div>
+</div>

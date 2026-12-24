@@ -11,6 +11,7 @@ const Index = @import("Index.zig");
 const Input = @import("Input.zig");
 const Matched = @import("Matched.zig");
 const check = @import("check.zig");
+const namespaces = @import("namespaces.zig");
 const Sheet = @import("../Sheet.zig");
 const tree = @import("../tree.zig");
 const Tape = @import("../../Tape.zig");
@@ -33,6 +34,10 @@ pub const Line = struct {
     /// The custom states it declares, as `:state()` names them.
     custom_states: []const []const u8 = &.{},
     attributes: []const [2][]const u8 = &.{},
+    /// The namespace it declares that it is in, which is none when empty.
+    namespace: ?[]const u8 = null,
+    /// Its attributes in a namespace: the namespace, the name and the value.
+    namespaced_attributes: []const [3][]const u8 = &.{},
     states: Tape.Selectable.States = .empty,
     /// A text in place of an element.
     text: ?[]const u8 = null,
@@ -161,13 +166,24 @@ const View = struct {
         var classes: [8]Tape.Class = undefined;
         for (line.classes, 0..) |class, i| classes[i] = .fromName(class);
         for (line.custom_states, line.classes.len..) |state, i| classes[i] = Tape.custom_state.fromName(state);
+        var classes_len = line.classes.len + line.custom_states.len;
+        if (line.namespace) |name| {
+            classes[classes_len..][0..2].* = .{ namespaces.declared, namespaces.classOf(name) };
+            classes_len += 2;
+        }
         var attributes: [8]style.Attribute = undefined;
         for (line.attributes, 0..) |attribute, i| attributes[i] = .{ .name = .fromName(attribute[0]), .value = attribute[1] };
+        var attributes_len = line.attributes.len;
+        for (line.namespaced_attributes) |attribute| {
+            attributes[attributes_len] = .{ .name = namespaces.attributeName(attribute[0], attribute[1]), .value = attribute[2] };
+            attributes[attributes_len + 1] = .{ .name = namespaces.anyAttributeName(attribute[1]), .value = attribute[2] };
+            attributes_len += 2;
+        }
         const box: style.Box = .{
             .id = if (line.id.len == 0) .none else Index.idFromName(line.id),
             .tag = if (line.tag.len == 0) .none else .fromName(line.tag),
-            .classes = classes[0 .. line.classes.len + line.custom_states.len],
-            .attributes = attributes[0..line.attributes.len],
+            .classes = classes[0..classes_len],
+            .attributes = attributes[0..attributes_len],
             .states = line.states,
         };
         if (line.is_slot) {

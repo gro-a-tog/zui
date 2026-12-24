@@ -289,6 +289,12 @@ const parts = parts: {
             blended(.styledQuad(.{ .rect = .{ .x = 3, .y = 26, .w = 26, .h = 19 }, .background = white, .border_color = orange, .border_widths = .all(5), .corner_radii = .all(8) }, .all(.inset)), 0x0a),
             blended(.styledQuad(.{ .rect = .{ .x = 36, .y = 26, .w = 24, .h = 19 }, .background = white, .border_color = blue, .border_widths = .all(4) }, .{ .top = .dashed, .right = .solid, .bottom = .dotted, .left = .double }), 0x0f),
         } },
+        .{ .name = "cut shadow", .records = &.{
+            scene.Record.shadow(.{ .rect = .{ .x = 5, .y = 6, .w = 22, .h = 16 }, .color = yellow }).cutByCaster(.{ .x = 2, .y = 3 }, 0, .{}),
+            scene.Record.shadow(.{ .rect = .{ .x = 34, .y = 4, .w = 24, .h = 18 }, .corner_radii = .all(5), .blur = 3, .color = .rgba(0xffffffc0) }).cutByCaster(.{ .x = -1, .y = 1.5 }, 2, .all(3)),
+            scene.Record.shadow(.{ .rect = .{ .x = 4, .y = 28, .w = 20, .h = 16 }, .corner_radii = .all(8), .color = orange }).cutByCaster(.{}, -2.25, .all(10)),
+            scene.Record.shadow(.{ .rect = .{ .x = 36, .y = 31, .w = 20, .h = 12 }, .corner_radii = .all(5), .blur = 2, .color = white }).cutByCaster(.{ .x = 40 }, 0, .all(5)),
+        } },
         .{ .name = "inset shadow", .records = &.{
             .insetShadow(.{ .rect = .{ .x = 3, .y = 3, .w = 26, .h = 19 }, .border_widths = .all(2), .offset = .{ .y = 4 }, .spread = 2, .color = yellow }),
             .insetShadow(.{ .rect = .{ .x = 34.5, .y = 3.25, .w = 26, .h = 19 }, .corner_radii = .all(8), .border_widths = .{ .top = 1, .right = 3, .bottom = 2, .left = 4 }, .offset = .{ .x = -2, .y = 1 }, .blur = 5, .spread = -1, .color = .rgba(0xffffffc0) }),

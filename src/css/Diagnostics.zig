@@ -94,6 +94,9 @@ pub const Tag = enum {
     invalid_important,
     /// A declaration with nothing after its `:`.
     empty_value,
+    /// A `;` or a `!` among the arguments of a `var()`, outside every block
+    /// in them.
+    invalid_substitution,
     /// A `)`, `]` or `}` that closes nothing, inside a prelude or a value.
     unmatched_bracket,
     // Selectors Level 4.
@@ -225,6 +228,7 @@ fn write(diagnostics: *const Diagnostics, w: *std.Io.Writer, tag: Tag, loc: Toke
         .unknown_property => try w.print("'{s}' is not a property CSS defines, nor a descriptor of the at-rule around it", .{found}),
         .invalid_important => try w.writeAll("a '!' in a value must be '!important' at its end"),
         .empty_value => try w.print("'{s}' has no value", .{found}),
+        .invalid_substitution => try w.print("the arguments of a var() cannot hold '{s}' outside a block", .{found}),
         .unmatched_bracket => try w.print("this '{s}' closes nothing", .{found}),
         .expected_selector => try w.print("expected a selector, found '{s}'", .{found}),
         .unexpected_token => try w.print("a selector cannot hold '{s}' here", .{found}),

@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A right-to-left direction (css-flexbox-1 §5.1, css-grid-2 §4.1): a row and a
+   reversed row start at the other edge, `left` and `start` do not turn with
+   the row, a column stands at its right edge, one that wraps goes on to the
+   left, a grid numbers its columns from the right, and `self-start` follows
+   the item. */
+.page { flex-direction: row; flex-wrap: wrap; gap: 8px; padding: 8px; width: 400px; direction: rtl }
+.box { width: 120px; height: 60px; background: #e2e8f0; border-left: 4px solid #64748b }
+.row { flex-direction: row }
+.reverse { flex-direction: row-reverse }
+.left { flex-direction: row; justify-content: left }
+.start { flex-direction: row-reverse; justify-content: start }
+.column { flex-direction: column }
+.wrap { flex-direction: column; flex-wrap: wrap; align-content: flex-start }
+.grid { display: grid; grid-template-columns: 50px 30px; column-gap: 6px; justify-items: start }
+.grid.end { justify-content: end }
+.self { display: grid; grid-template-columns: 100px; justify-items: self-start }
+.a { width: 24px; height: 24px; background: #dc2626; margin-left: 4px }
+.b { width: 16px; height: 40px; background: #2563eb }
+.ltr { direction: ltr }
+</style>
+<div class="page">
+  <div class="box row">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box reverse">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box left">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box start">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box column">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box wrap">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box grid">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box grid end">
+    <div class="a"></div>
+    <div class="b"></div>
+  </div>
+  <div class="box self">
+    <div class="a ltr"></div>
+    <div class="b"></div>
+  </div>
+</div>

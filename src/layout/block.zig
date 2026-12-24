@@ -30,14 +30,16 @@ pub const Strut = struct {
 
     /// Adds a margin that adjoins the ones the strut holds.
     pub fn add(strut: *Strut, margin: f32) void {
-        strut.positive = @max(strut.positive, margin);
-        strut.negative = @min(strut.negative, margin);
+        // No margin is NaN, and a comparison is one instruction where
+        // `@max` and `@min` of two variables also handle NaN.
+        if (margin > strut.positive) strut.positive = margin;
+        if (margin < strut.negative) strut.negative = margin;
     }
 
     /// Adds every margin of `other`, which adjoins the ones the strut holds.
     pub fn join(strut: *Strut, other: Strut) void {
-        strut.positive = @max(strut.positive, other.positive);
-        strut.negative = @min(strut.negative, other.negative);
+        if (other.positive > strut.positive) strut.positive = other.positive;
+        if (other.negative < strut.negative) strut.negative = other.negative;
     }
 
     /// The one margin the strut's margins collapse into.
@@ -393,6 +395,7 @@ test "a parent whose children all collapse through collapses through itself (CSS
 const Built = struct {
     tape: Tape = .empty,
 
+    const bidi = @import("../text/bidi.zig");
     const layout = @import("../layout.zig");
     const geometry = @import("../geometry.zig");
     const style = @import("../style.zig");
@@ -548,6 +551,35 @@ test "in a block that reads from right to left, the left margin gives way (CSS 2
     try built.expectRect(f, 150, 40, 30, 10);
 }
 
+test "a text of its own starts at the right of a block that reads from right to left, and wraps within it (css-text-3 §6.1)" {
+    for ([_]struct { Built.bidi.Direction, f32, Built.geometry.Rect }{
+        .{ .left_to_right, 300, .{ .x = 0, .y = 0, .w = 300, .h = 20 } },
+        .{ .right_to_left, 300, .{ .x = 50, .y = 0, .w = 250, .h = 20 } },
+        .{ .right_to_left, 100, .{ .x = 0, .y = 0, .w = 100, .h = 60 } },
+    }) |case| {
+        const direction, const width, const expected = case;
+        var built: Built = .{};
+        defer built.deinit();
+        const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = width } });
+        try built.tape.declareDirection(testing.allocator, @backingInt(root), direction);
+        const line = try built.add(.text, root, .{});
+        _ = try built.layOut(1000);
+        try testing.expectEqual(expected, built.rect(line));
+    }
+}
+
+test "a text of its own fills the room beside a float in a block that reads from right to left (CSS 2.2 §9.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .flow_root, .width = .{ .fixed = 300 } });
+    try built.tape.declareDirection(testing.allocator, @backingInt(root), .right_to_left);
+    _ = try built.box(root, .{ .float = .right, .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 } });
+    const line = try built.add(.text, root, .{});
+    _ = try built.layOut(1000);
+    try testing.expectEqual(0, built.rect(line).x);
+    try testing.expectEqual(280, built.rect(line).w);
+}
+
 test "minimums and maximums bound a block, and box_sizing counts its padding (CSS 2.2 10.4, 10.7)" {
     var built: Built = .{};
     defer built.deinit();
@@ -605,6 +637,19 @@ test "a parent with a height of its own keeps its last child's bottom margin ins
     _ = try built.layOut(1000);
     try built.expectRect(sized, 0, 0, 100, 40);
     try built.expectRect(after, 0, 46, 100, 10);
+}
+
+test "margins collapse through a parent whose percent height has no basis, which is auto (CSS 2.2 8.3.1, 10.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+    const share = try built.box(root, .{ .display = .block, .height = .{ .percent = 0.5 }, .margin = Built.margins(0, 6) });
+    _ = try built.box(share, Built.high(10, .{ .margin = Built.margins(0, 20) }));
+    _ = try built.box(root, .{ .display = .block, .height = .{ .percent = 0.5 }, .margin = Built.margins(4, 30) });
+    const after = try built.box(root, Built.high(10, .{}));
+    _ = try built.layOut(1000);
+    try built.expectRect(share, 0, 0, 100, 10);
+    try built.expectRect(after, 0, 40, 100, 10);
 }
 
 test "padding keeps a child's margins inside its parent, as in the list of CSS 2.2 section 8.1" {
@@ -695,6 +740,48 @@ test "a flow_root, a scroll container and a flex container keep their children's
     try built.expectRect(t, 0, 170, 100, 10);
 }
 
+test "align-content moves the content of a block container as one box, which starts at the top where it does not fit (css-align-3 5.1.1, 4.4)" {
+    const cases = [_]struct { alignment: Built.style.AlignContent, fits: f32, over: f32 }{
+        .{ .alignment = .flow_start, .fits = 0, .over = 0 },
+        .{ .alignment = .center_auto, .fits = 25, .over = 0 },
+        .{ .alignment = .center_unsafe, .fits = 25, .over = -10 },
+        .{ .alignment = .end_auto, .fits = 50, .over = 0 },
+        .{ .alignment = .flow_end_unsafe, .fits = 50, .over = -20 },
+        .{ .alignment = .space_between, .fits = 0, .over = 0 },
+        .{ .alignment = .space_around, .fits = 25, .over = 0 },
+    };
+    for (cases) |case| {
+        var built: Built = .{};
+        defer built.deinit();
+        const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+        const tall = try built.box(root, .{ .display = .block, .align_content = case.alignment, .height = .{ .fixed = 110 }, .padding = .{ .top = 10 } });
+        const a = try built.box(tall, Built.high(20, .{ .margin = Built.margins(5, 5) }));
+        const b = try built.box(tall, Built.high(10, .{ .margin = Built.margins(5, 10) }));
+        const low = try built.box(root, .{ .display = .block, .align_content = case.alignment, .height = .{ .fixed = 20 } });
+        const c = try built.box(low, Built.high(40, .{}));
+        _ = try built.layOut(1000);
+        try built.expectRect(a, 0, 15 + case.fits, 100, 20);
+        try built.expectRect(b, 0, 40 + case.fits, 100, 10);
+        try built.expectRect(c, 0, 110 + case.over, 100, 40);
+    }
+}
+
+test "align-content keeps the margins and the floats of a block container's children inside (css-align-3 5.1.1)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+    const fitted = try built.box(root, .{ .display = .block, .align_content = .center_auto });
+    const a = try built.box(fitted, Built.high(20, .{ .margin = Built.margins(5, 5) }));
+    const held = try built.box(root, .{ .display = .block, .align_content = .flow_end_auto, .height = .{ .fixed = 100 } });
+    const b = try built.box(held, Built.high(10, .{}));
+    const float = try built.box(held, .{ .float = .left, .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 } });
+    _ = try built.layOut(1000);
+    try built.expectRect(fitted, 0, 0, 100, 30);
+    try built.expectRect(a, 0, 5, 100, 20);
+    try built.expectRect(b, 0, 90, 100, 10);
+    try built.expectRect(float, 0, 100, 20, 30);
+}
+
 test "a percent height is of a parent with a height of its own, and is auto otherwise (CSS 2.2 10.5)" {
     var built: Built = .{};
     defer built.deinit();
@@ -708,6 +795,23 @@ test "a percent height is of a parent with a height of its own, and is auto othe
     try built.expectRect(half, 0, 0, 100, 50);
     try built.expectRect(fitted, 0, 100, 100, 30);
     try built.expectRect(auto, 0, 100, 100, 30);
+}
+
+test "a float and a text take a percent height, beside floats and away from them (CSS 2.2 10.5)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 124.6 } });
+    // The text is on two lines at the 125 pixels its box snaps to and on
+    // three at 124.6.
+    const alone = try built.box(root, .{ .display = .flow_root, .height = .{ .fixed = 100 } });
+    const text = try built.add(.text, alone, .{ .height = .{ .percent = 0.5 } });
+    const beside = try built.box(root, .{ .display = .flow_root, .height = .{ .fixed = 100 } });
+    const float = try built.box(beside, .{ .float = .left, .width = .{ .fixed = 20 }, .height = .{ .percent = 0.7 } });
+    const around = try built.add(.text, beside, .{ .height = .{ .percent = 0.5 } });
+    _ = try built.layOut(1000);
+    try testing.expectEqual(50, built.rect(text).h);
+    try testing.expectEqual(70, built.rect(float).h);
+    try testing.expectEqual(50, built.rect(around).h);
 }
 
 test "a percent height is of every definite height of its containing block: a percent of one, a stretched flex item and a grown one (CSS 2.2 10.5, css-sizing-3 2.1, css-flexbox-1 9.8)" {
