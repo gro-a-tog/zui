@@ -144,6 +144,7 @@ css/css-flexbox/balance/balance-percentage-size-002.html
 
 # Waits for a table to repeat its header in each column that it goes through (css-tables-3 §repeated-headers).
 css/css-break/table/repeated-section/background-001.tentative.html
+css/css-break/table/repeated-section/image.tentative.html
 
 # Waits for vertical writing modes (css-writing-modes-4).
 css/css-multicol/column-fill-balance-orthog-block-001.html

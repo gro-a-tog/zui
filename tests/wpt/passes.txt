@@ -6744,7 +6744,6 @@ css/css-break/table/oof-in-cell-with-alignment-003.html
 css/css-break/table/oof-in-cell-with-alignment-004.html
 css/css-break/table/oof-static-pos-percentage-height-003.html
 css/css-break/table/repeated-section/abspos-uncontained-text.html
-css/css-break/table/repeated-section/image.tentative.html
 css/css-break/table/repeated-section/repeated-section-in-clipped-overflow-001.tentative.html
 css/css-break/table/repeated-section/repeated-section-in-clipped-overflow-002.tentative.html
 css/css-break/table/repeated-section/repeated-section-in-clipped-overflow-003.tentative.html
