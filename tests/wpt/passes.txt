@@ -4783,6 +4783,7 @@ css/css-break/box-decoration-break-clone-033.html
 css/css-break/box-decoration-break-clone-034.html
 css/css-break/box-decoration-break-clone-037.html
 css/css-break/box-shadow-001.html
+css/css-break/br-clear-all.html
 css/css-break/break-at-end-container-edge-003.html
 css/css-break/break-at-end-container-edge-005.html
 css/css-break/break-between-avoid-000.html
@@ -4819,6 +4820,7 @@ css/css-break/flexbox/flex-container-fragmentation-005.html
 css/css-break/flexbox/flex-container-fragmentation-006.html
 css/css-break/flexbox/flex-container-fragmentation-008.html
 css/css-break/flexbox/flex-container-fragmentation-009.html
+css/css-break/flexbox/flex-fragmented-with-float-descendant-001.html
 css/css-break/flexbox/flex-item-content-overflow-002a.html
 css/css-break/flexbox/flex-item-content-overflow-002b.html
 css/css-break/flexbox/flex-item-content-overflow-003.html
@@ -5284,6 +5286,7 @@ css/css-break/out-of-flow-in-multicolumn-043.html
 css/css-break/out-of-flow-in-multicolumn-045.html
 css/css-break/out-of-flow-in-multicolumn-046.html
 css/css-break/out-of-flow-in-multicolumn-047.html
+css/css-break/out-of-flow-in-multicolumn-050.html
 css/css-break/out-of-flow-in-multicolumn-051.html
 css/css-break/out-of-flow-in-multicolumn-052.html
 css/css-break/out-of-flow-in-multicolumn-053.html
@@ -5483,6 +5486,8 @@ css/css-break/widows-orphans-017.html
 css/css-break/widows-orphans-018.html
 css/css-break/widows-orphans-019.html
 css/css-break/widows-orphans-020.html
+css/css-break/widows-orphans-021.html
+css/css-break/widows-orphans-023.html
 css/css-break/will-change-filter.html
 css/css-cascade/all-prop-002.html
 css/css-cascade/all-prop-inherit-color.html
@@ -7983,6 +7988,7 @@ css/css-lists/counters-003.html
 css/css-lists/counters-004.html
 css/css-lists/counters-005.html
 css/css-lists/counters-006.html
+css/css-lists/counters-scope-001.html
 css/css-lists/counters-scope-004.html
 css/css-lists/foo-counter-reversed-006a.html
 css/css-lists/foo-counter-reversed-006b.html

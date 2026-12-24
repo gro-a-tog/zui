@@ -42,7 +42,6 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 
 # Wait for a float or a box out of flow that follows a forced break at the end of a paragraph to stand on the line after it (CSS 2.2 §9.5.1). It stands on the line before, with columns or without. (PPF and FPF.)
 css/css-break/widows-orphans-022.html
-css/css-break/widows-orphans-023.html
 
 # Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The second passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
 css/css-multicol/multicol-span-all-rule-002.html
