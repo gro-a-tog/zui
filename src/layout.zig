@@ -5984,18 +5984,26 @@ fn definiteHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n
 /// Gives the root of `part`, whose lengths `scratch` holds, the share of
 /// `height` that each percent height it declares is, as a length.
 noinline fn holdPart(part: *Tape, scratch: *const Tape.LayoutScratch, height: f32) void {
-    var offsets: style.Lengths = .{};
-    if (part.rare_layouts.items.len > 0 and part.rare_layouts.items[0].node == 0) {
-        const record = &part.rare_layouts.items[0];
-        if (record.lengths != Tape.RareLayout.none) offsets = scratch.lengths.items[record.lengths];
-        for ([_]*style.Length{ &record.min_height, &record.max_height }, [_]f32{ offsets.min_height, offsets.max_height }) |limit, offset| {
-            const fraction = if (limit.* == .percent) limit.percent else continue;
-            limit.* = .{ .fixed = @max(fraction * height + offset, 0) };
+    const layout = &part.nodes.items(.layout)[0];
+    if (part.rare_layouts.items.len == 0 or part.rare_layouts.items[0].node != 0) {
+        const fraction = if (layout.height == .percent) layout.height.percent else return;
+        layout.height = .{ .fixed = @max(fraction * height, 0) };
+        return;
+    }
+    const record = &part.rare_layouts.items[0];
+    const lengths = if (record.lengths == Tape.RareLayout.none) &no_lengths else &scratch.lengths.items[record.lengths];
+    const extra = boxExtra(record, layout.padding.top + layout.padding.bottom);
+    if (layout.height == .percent) {
+        const share = layout.height.percent * height + addedTo(.vertical, .height, record, lengths, height, extra);
+        layout.height = .{ .fixed = @max(share, 0) };
+    }
+    inline for (.{ .min_height, .max_height }) |which| {
+        const limit = &@field(record, @tagName(which));
+        if (limit.* == .percent) {
+            const share = limit.percent * height + addedTo(.vertical, which, record, lengths, height, extra);
+            limit.* = .{ .fixed = @max(share, 0) };
         }
     }
-    const sizing = &part.nodes.items(.layout)[0].height;
-    const fraction = if (sizing.* == .percent) sizing.percent else return;
-    sizing.* = .{ .fixed = @max(fraction * height + offsets.height, 0) };
 }
 
 /// Has each paragraph of the tape being laid out whose content holds floats

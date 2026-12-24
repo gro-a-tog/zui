@@ -158,6 +158,36 @@ test "a box that stretches beside a float takes the room that the float leaves" 
     try expectSize(&window, "most", 300, 10);
 }
 
+/// A paragraph 200 pixels high with an inline block for each class.
+const Lines = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Lines, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .classes = classes(&.{"lines"}) }, .{});
+        defer ui.closeParagraph(p);
+        inline for (.{ "size", "least", "most", "stretch" }) |name| {
+            ui.close(ui.open(.{ .id = .named(name), .classes = classes(&.{ "part", name }) }));
+        }
+    }
+};
+
+test "a height that only layout works out sizes an inline block in a paragraph of a definite height (css-values-4 §10.9, css-sizing-4 §6.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Lines, .{}, .{ .sheet =
+        \\.lines { display: block; width: 300px; height: 200px }
+        \\.part { display: inline-block; box-sizing: content-box; width: 10px; padding: 1px 0 }
+        \\.size { height: min(50%, 40px) }
+        \\.least { min-height: max(10%, 30px) }
+        \\.most { height: 1000px; max-height: min(25%, 90px) }
+        \\.stretch { height: stretch; margin: 5px 0 }
+    });
+    defer window.deinit();
+    try window.frame();
+    try expectSize(&window, "size", 10, 42);
+    try expectSize(&window, "least", 10, 32);
+    try expectSize(&window, "most", 10, 52);
+    try expectSize(&window, "stretch", 10, 190);
+}
+
 test "a calc-size() over a size of content sizes the element by its calculation (css-sizing-4 §7)" {
     const inside: Element = .{ .box = .{ .classes = classes(&.{"inside"}) } };
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
