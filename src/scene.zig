@@ -7069,17 +7069,30 @@ fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
             at = run.end_clip;
             continue;
         }
-        enterRun(scene, index, at, &offset, &clip);
+        if (enterRun(scene, index, at, &offset, &clip) != 0) return throughFilters(scene, index, .{ .record = record }, rect);
         at += 1;
     }
-    const shown = intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
-    return if (scene.extras.curves) throughFilters(scene, index, record, shown) else shown;
+    return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
 }
 
-/// Where record `record` of segment `index`, which shows at `shown` in the
-/// innermost run around it, shows once the filters of the groups around it
-/// spread it and what is around each group clips it.
-noinline fn throughFilters(scene: *const Scene, index: u32, record: u32, shown: Rect) Rect {
+/// What the runs of a segment hold: a record, or another run.
+const Held = union(enum) {
+    record: u32,
+    run: u32,
+
+    fn isIn(held: Held, run: Segment.Clip) bool {
+        return switch (held) {
+            .record => |record| record >= run.first and record < run.end,
+            .run => |inner| inner < run.end_clip,
+        };
+    }
+};
+
+/// Where `rect`, the rectangle of `held` in segment `index`, shows once the
+/// filters of the groups around it spread it and what is around each group
+/// clips it. For what a run of `filter_reach.open` holds, which few scenes
+/// have.
+noinline fn throughFilters(scene: *const Scene, index: u32, held: Held, rect: Rect) Rect {
     const segment = &scene.segments.items[index];
     const drawn = scene.drawn.items[index];
     var offset = drawn.placement.offset;
@@ -7087,44 +7100,52 @@ noinline fn throughFilters(scene: *const Scene, index: u32, record: u32, shown: 
     var around: [max_stacked_groups]struct { clip: Rect, reach: f32 } = undefined;
     var depth: usize = 0;
     var at: u32 = 0;
-    const clips = segment.clips.items;
-    while (at < clips.len) {
-        const run = clips[at];
-        if (record < run.first or record >= run.end) {
+    const end = switch (held) {
+        .record => segment.clips.items.len,
+        .run => |run| run,
+    };
+    while (at < end) {
+        const run = segment.clips.items[at];
+        if (!held.isIn(run)) {
             at = run.end_clip;
             continue;
         }
-        if (depth < around.len and hasCurve(segment, at)) if (segment.records.items[run.first].filterReach()) |reach| {
-            around[depth] = .{ .clip = clip, .reach = reach };
+        const outside = clip;
+        const reach = enterRun(scene, index, at, &offset, &clip);
+        if (reach != 0 and depth < around.len) {
+            around[depth] = .{ .clip = outside, .reach = reach };
             depth += 1;
-        };
-        enterRun(scene, index, at, &offset, &clip);
+        }
         at += 1;
     }
-    var rect = shown;
+    var shown = intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
     while (depth != 0) {
         depth -= 1;
-        rect = intersect(around[depth].clip, filter_reach.grown(rect, around[depth].reach));
+        shown = intersect(around[depth].clip, filter_reach.grown(shown, around[depth].reach));
     }
-    return rect;
+    return shown;
 }
 
 /// Moves `offset` and cuts `clip` as run `run` of segment `index` moves and
 /// cuts what it holds, where the runs around it moved and cut them to. A
 /// top run starts afresh where `composeTop` placed it, cut by the window.
-fn enterRun(scene: *const Scene, index: u32, run: u32, offset: *Point, clip: *Rect) void {
+/// Returns how far past that the filter of a run of `filter_reach.open`
+/// reaches, and 0 for any other run.
+fn enterRun(scene: *const Scene, index: u32, run: u32, offset: *Point, clip: *Rect) f32 {
     const entered = scene.segments.items[index].clips.items[run];
     if (scene.top_layer.items.len != 0) if (topOf(scene, index, run)) |top| {
         offset.* = .{ .x = top.offset.x + entered.origin.x, .y = top.offset.y + entered.origin.y };
         clip.* = .{ .w = scene.viewport.w, .h = scene.viewport.h };
-        return;
+        return 0;
     };
     clip.* = intersect(clip.*, .{ .x = offset.x + entered.rect.x, .y = offset.y + entered.rect.y, .w = entered.rect.w, .h = entered.rect.h });
     offset.* = .{ .x = offset.x + entered.origin.x, .y = offset.y + entered.origin.y };
-    if (!scene.extras.curves or !hasCurve(&scene.segments.items[index], run)) return;
+    if (!scene.extras.curves or !hasCurve(&scene.segments.items[index], run)) return 0;
     const record = scene.segments.items[index].records.items[entered.first];
     if (record.isInWindow()) offset.* = .{};
-    if (record.filterReach()) |reach| clip.* = filter_reach.grown(clip.*, reach);
+    const reach = record.filterReach() orelse return 0;
+    clip.* = filter_reach.grown(clip.*, reach);
+    return reach;
 }
 
 /// Where the run of clip `run_index` of segment `index` showed when
@@ -7136,18 +7157,17 @@ pub fn shownClip(scene: *const Scene, index: u32, run_index: u32) Rect {
     var clip = drawn.placement.clip;
     var outer: u32 = 0;
     const clips = scene.segments.items[index].clips.items;
+    const rect = clips[run_index].rect;
     while (outer < run_index) {
         const run = clips[outer];
         if (run_index >= run.end_clip) {
             outer = run.end_clip;
             continue;
         }
-        enterRun(scene, index, outer, &offset, &clip);
+        if (enterRun(scene, index, outer, &offset, &clip) != 0) return throughFilters(scene, index, .{ .run = run_index }, rect);
         outer += 1;
     }
-    const rect = clips[run_index].rect;
-    const shown = intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
-    return if (scene.extras.curves) throughFilters(scene, index, clips[run_index].first, shown) else shown;
+    return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
 }
 
 /// The part of `a` that is inside `b`, which is empty where they do not
