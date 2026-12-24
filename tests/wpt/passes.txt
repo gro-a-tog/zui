@@ -796,7 +796,6 @@ css/CSS2/floats-clear/floats-135.xht
 css/CSS2/floats-clear/floats-136.xht
 css/CSS2/floats-clear/floats-138.xht
 css/CSS2/floats-clear/floats-139.xht
-css/CSS2/floats-clear/floats-141.xht
 css/CSS2/floats-clear/floats-142.xht
 css/CSS2/floats-clear/floats-144.xht
 css/CSS2/floats-clear/floats-146.xht
