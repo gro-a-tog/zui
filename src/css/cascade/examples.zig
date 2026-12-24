@@ -28,7 +28,7 @@ pub const Element = struct {
     text_style: ?Color = null,
 };
 
-const Page = struct {
+pub const Page = struct {
     pub const Props = struct { root: *const Element };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
