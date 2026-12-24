@@ -157,6 +157,7 @@ pub fn styleElement(
     if (line == null and letter == null) return own.follows;
     const list = &paragraphs.?.firsts;
     try list.append(paragraphs.?.gpa, .{ .node = node, .line = line, .letter = letter });
+    paragraphs.?.paints_anchors = true;
     return own.follows;
 }
 

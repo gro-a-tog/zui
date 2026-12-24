@@ -5394,9 +5394,9 @@ inline fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     return tape.paragraphScratch().?.holderOf(tape, p, n);
 }
 
-/// `paintInlineText` for anchor `n` of a paragraph that gives its first line a
-/// look or ends a line in a mark: what that look paints under the line, the
-/// marks, and the rectangle of them all.
+/// `paintInlineText` for anchor `n` of a paragraph that may give its first
+/// line a look or end a line in a mark: what that look paints under the line,
+/// the marks, and the rectangle of them all.
 noinline fn paintAnchor(
     scene: *Scene,
     gpa: Allocator,
@@ -5446,7 +5446,7 @@ noinline fn paintInlineText(
     const paragraph = paragraphs.declared[p].node;
     if (n == paragraph + 1) {
         const scratch = tape.paragraphScratch().?;
-        if (scratch.firsts.items.len != 0 or scratch.kept.items[p].marks.cutsOff()) return paintAnchor(scene, gpa, system, tape, segment, p, n);
+        if (scratch.paints_anchors) return paintAnchor(scene, gpa, system, tape, segment, p, n);
         const anchor = &tape.texts.items[nodes.items(.payload)[n]];
         anchor.first_record = @intCast(segment.records.items.len);
         anchor.end_record = anchor.first_record;
