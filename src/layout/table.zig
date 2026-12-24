@@ -11,6 +11,7 @@ const geometry = @import("../geometry.zig");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const css_fragments = @import("fragments.zig");
 const visibility = @import("../visibility.zig");
 const Color = geometry.Color;
 
@@ -1257,6 +1258,18 @@ pub const Table = struct {
         return table.columns.items[table.cells.items[i].column].offset;
     }
 
+    /// Where a part of the table starts from the left of the table's content
+    /// box.
+    fn partLeft(table: *const Table, part: Scratch.Part) f32 {
+        const first = switch (part) {
+            .row, .row_group => 0,
+            .column => |c| c,
+            .column_group => |g| table.column_groups.items[g].first,
+        };
+        const columns = table.columns.items;
+        return if (first < columns.len) columns[first].offset else 0;
+    }
+
     /// The width of the grid, with its spacing, once `sizeColumns` ran.
     pub fn gridWidth(table: *const Table) f32 {
         const columns = table.columns.items;
@@ -2144,6 +2157,18 @@ pub const Scratch = struct {
         for (table.cells.items, 0..) |cell, i| {
             if (!table.holds(part, cell)) continue;
             if (!table.options.is_collapsed and cell.hides_empty and !cell.has_children) continue;
+            // A cell that is broken across columns has a piece in each, and
+            // one with no element where its part has.
+            const fragments = fragmentsOf(tape, if (cell.node != none) cell.node else n);
+            for (fragments) |fragment| {
+                var piece = fragment.rect;
+                if (cell.node == none) {
+                    piece.x += table.cellLeft(i) - table.partLeft(part);
+                    piece.w = table.cellWidth(i);
+                }
+                try scratch.pieces.append(gpa, piece);
+            }
+            if (fragments.len != 0) continue;
             if (scratch.cell_rects.items[i]) |rect| try scratch.pieces.append(gpa, rect);
         }
         try scratch.substitutes.append(gpa, .{
@@ -2158,6 +2183,11 @@ pub const Scratch = struct {
             .first_piece = first,
             .end_piece = @intCast(scratch.pieces.items.len),
         });
+    }
+
+    fn fragmentsOf(tape: *const Tape, n: u32) []const css_fragments.Fragment {
+        const columns = tape.columnScratch() orelse return &.{};
+        return columns.cut.fragmentsOf(n);
     }
 
     /// The substitutes of a collapsing table and its cells, and its collapsed

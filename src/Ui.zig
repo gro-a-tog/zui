@@ -1325,16 +1325,17 @@ pub fn video(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look)
 /// describes them, as a view of its own in a slot `box` sizes, which a sheet
 /// styles by class, `.video-player` around `.video-picture` and
 /// `.video-controls`. The player is the model, and a playing video moves its
-/// seek bar with no body run.
-pub fn videoPlayer(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
-    videos.controls.declarePlayer(ui, player, box, options);
+/// seek bar with no body run. Returns the slot, which `focus` takes.
+pub fn videoPlayer(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) Node {
+    return videos.controls.declarePlayer(ui, player, box, options);
 }
 
 /// Declares the controls of `player` with no picture, `.video-controls` and
 /// its parts, as a view of their own in a slot `box` sizes. They take the keys
-/// of `video.controls.keymap` while a part has the focus.
-pub fn videoControls(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
-    videos.controls.declare(ui, player, box, options);
+/// of `video.controls.keymap` while a part has the focus. Returns the slot,
+/// which `focus` takes.
+pub fn videoControls(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) Node {
+    return videos.controls.declare(ui, player, box, options);
 }
 
 fn appendVideo(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look) Allocator.Error!void {
@@ -2515,10 +2516,11 @@ pub fn isDragging(ui: *Ui, node: Node) bool {
     return ui.core.pointer.isDragging(ui.keyOf(node));
 }
 
-/// Asks for the keyboard's focus to go to `node`, a focusable element, as
-/// HTML's `focus()` does, and scroll containers around it scroll it into
-/// view. The focus moves once the event pass ends, and the last request wins.
-/// A body that runs to render asks nothing.
+/// Asks for the keyboard's focus to go to `node`, as HTML's `focus()` does,
+/// and scroll containers around it scroll it into view. A slot that is not
+/// focusable passes it to the first focusable element of its view. The focus
+/// moves once the event pass ends, and the last request wins. A body that
+/// runs to render asks nothing.
 pub fn focus(ui: *Ui, node: Node) void {
     if (ui.mode != .event or ui.err != null) return;
     ui.core.focus_request = .{ .focus = .{ .view = ui.key, .element = ui.keyOf(node) } };
