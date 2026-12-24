@@ -8,6 +8,7 @@ const std = @import("std");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const css_alignment = @import("alignment.zig");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -1253,7 +1254,7 @@ pub const Table = struct {
     /// the bottom of the room their content leaves.
     pub fn cellShift(table: *const Table, i: usize) f32 {
         const cell = table.cells.items[i];
-        const room = table.cellHeight(i) - @max(cell.content, cell.height orelse 0);
+        const room = table.cellHeight(i) - cell.content;
         return switch (cell.vertical_align) {
             .top => 0,
             .middle => @max(room, 0) / 2,
@@ -2025,8 +2026,9 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
     inherit.handDownTable(source.ends, source.flexbox, source.rare_layouts, scratch.handed.items);
     markBlocks(scratch.places.items, &source);
     for (0..len) |n| {
-        if (source.kinds[n] != .box or source.ends[n] == n + 1) continue;
+        if (source.kinds[n] != .box) continue;
         const display = source.displayOf(n);
+        // A table with nothing in it is one too.
         const is_table = display.isTable();
         if (!is_table and !isHost(&source, scratch.places.items, n)) continue;
         if (scratch.count == scratch.tables.items.len) try scratch.tables.append(gpa, .empty);
@@ -2249,6 +2251,13 @@ fn addCellOrContent(gpa: Allocator, table: *Table, places: []Place, handed: []co
     for (table.contents.items[first..]) |k| places[k] = .{ .role = .content, .table = index, .index = cell_index };
 }
 
+/// Where the `align-content` of a cell puts its content, which wins over its
+/// `vertical-align` (css-align-3 §5.1.1).
+fn contentAlign(alignment: style.AlignContent) VerticalAlign {
+    const share = css_alignment.ofBlocks(alignment).fits;
+    return if (share == 0) .top else if (share == 1) .bottom else .middle;
+}
+
 /// The cell element `c` declares, which takes `handed` of what CSS
 /// inherits.
 fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
@@ -2265,7 +2274,7 @@ fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
         .columns = @max(own.column_span, 1),
         .width = source.columnWidthOf(c),
         .height = source.heightOf(c),
-        .vertical_align = own.vertical_align,
+        .vertical_align = if (own.align_content == .stretch) own.vertical_align else contentAlign(own.align_content),
         .border = source.borderOf(c),
         .insets = insets,
         .has_children = has_children,
@@ -2835,6 +2844,35 @@ test "a cell spans the columns and rows it says, captions go outside the table b
     try expectRect(driver, .named("over"), .{ .w = 130, .h = 6 });
     try expectRect(driver, .named("table"), .{ .y = 6, .w = 130, .h = 60 });
     try expectRect(driver, .named("under"), .{ .y = 66, .w = 130, .h = 8 });
+}
+
+const Aligned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Aligned, ui: *Ui, _: Props) !void {
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row, .height = .{ .fixed = 60 } });
+        defer ui.close(row);
+        inline for (.{ "normal", "center", "end" }, .{ .stretch, .center_auto, .flow_end_auto }) |name, alignment| {
+            const cell = ui.open(.{ .display = .table_cell, .vertical_align = .top, .align_content = alignment });
+            defer ui.close(cell);
+            fixedBox(ui, .named(name), 20, 10);
+        }
+        const cell = ui.open(.{ .display = .table_cell, .height = .{ .fixed = 40 }, .vertical_align = .middle });
+        defer ui.close(cell);
+        fixedBox(ui, .named("declared"), 20, 10);
+    }
+};
+
+test "the align-content of a cell wins over its vertical-align, and a height the cell declares leaves its content room (css-align-3 5.1.1, CSS 2.2 17.5.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Aligned, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try expectRect(driver, .named("normal"), .{ .w = 20, .h = 10 });
+    try expectRect(driver, .named("center"), .{ .x = 20, .y = 25, .w = 20, .h = 10 });
+    try expectRect(driver, .named("end"), .{ .x = 40, .y = 50, .w = 20, .h = 10 });
+    try expectRect(driver, .named("declared"), .{ .x = 60, .y = 25, .w = 20, .h = 10 });
 }
 
 test "in the collapsing model a cell holds the half of each border after its line, and the table the half before (§17.6.2)" {

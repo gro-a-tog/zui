@@ -204,14 +204,18 @@ pub const Scratch = struct {
     /// moved to device pixels, which its margin box keeps, as CSS keeps the
     /// fraction of a width.
     widths: std.ArrayList(f32) = .empty,
+    /// Where the left border edge of each float stood as the pass across
+    /// placed what is inside it, by its element.
+    starts: std.ArrayList(f32) = .empty,
     /// For each element, how much further down a float goes than the flow
     /// puts it, where the columns around take it over a break. Empty where
     /// none does.
     drops: std.ArrayList(f32) = .empty,
     /// While `is_asking`, the floats that the paragraph layout measures next
     /// lays its lines out around, from the corner of its content box in
-    /// device pixels.
+    /// device pixels, of which `scale` make one pixel of layout.
     asked: std.ArrayList(Area) = .empty,
+    scale: f32 = 1,
     is_asking: bool = false,
     /// Whether the leaf asked while `is_asking` was a paragraph, which took
     /// the floats. A plain text takes none, and layout places it beside
@@ -273,6 +277,7 @@ pub const Scratch = struct {
         scratch.roots.deinit(gpa);
         scratch.offsets.deinit(gpa);
         scratch.widths.deinit(gpa);
+        scratch.starts.deinit(gpa);
         scratch.drops.deinit(gpa);
         scratch.asked.deinit(gpa);
         scratch.texts.deinit(gpa);
@@ -565,6 +570,74 @@ test "a float among a paragraph's runs floats in the paragraph's block formattin
         .{ 16, 32 },
     }, corners);
     try testing.expectEqual(48, rects[0].h);
+}
+
+fn declareOnlyOwnFloat(ui: *Ui) void {
+    {
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aa", .{});
+        ui.close(ui.open(box(30, 40, .{ .float = .right })));
+    }
+    ui.close(ui.open(.{ .display = .flow_root, .height = .{ .fixed = 10 } }));
+}
+
+fn declareHeldFloat(ui: *Ui) void {
+    {
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        const part = ui.open(.{ .display = .inline_block });
+        defer ui.close(part);
+        ui.write("aa", .{});
+        ui.close(ui.open(box(30, 40, .{ .float = .right })));
+    }
+    ui.close(ui.open(.{ .display = .flow_root, .height = .{ .fixed = 10 } }));
+}
+
+test "a paragraph is no taller for the only float of its block formatting context, which is on its lines (CSS 2.2 §9.5)" {
+    {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareOnlyOwnFloat), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        const rects = rectsOf(&window);
+        try testing.expectEqual(16, rects[2].h);
+        // What comes after it stands under its line, beside the float.
+        try testing.expectEqual(Rect{ .y = 16, .w = 70, .h = 10 }, rects[rects.len - 1]);
+        // The root holds the float.
+        try testing.expectEqual(40, rects[0].h);
+    }
+    // One in an inline block stands on no line of the paragraph.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareHeldFloat), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(rects[2].h, rects[rects.len - 1].y);
+    try testing.expectEqual(100, rects[rects.len - 1].w);
+}
+
+fn declareAlignedInColumn(ui: *Ui) void {
+    const column = ui.open(.{ .display = .block, .height = .{ .fixed = 100 }, .lengths = &.{ .columns = .{ .column_count = 1, .column_fill = .auto } } });
+    defer ui.close(column);
+    const aligned = ui.open(.{ .display = .block, .align_content = .center });
+    defer ui.close(aligned);
+    {
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aa", .{});
+        ui.close(ui.open(box(30, 40, .{ .float = .left })));
+    }
+    const p = ui.openParagraph(.{ .display = .block }, .{});
+    defer ui.closeParagraph(p);
+    ui.write("bb", .{});
+}
+
+test "a block in a column that aligns its content lays its lines out beside the floats on the lines before (CSS 2.2 §9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareAlignedInColumn), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{ .{ 30, 0 }, .{ 38, 0 }, .{ 30, 16 }, .{ 38, 16 } }, corners);
 }
 
 fn declareWideFloat(ui: *Ui) void {

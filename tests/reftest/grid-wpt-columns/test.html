@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui {
+  * { box-sizing: border-box }
+  p { margin: 0 }
+}
+</style>
+<style id="sheet">
+/* `align-content` and columns: it moves the rows of a container as one
+   (css-align-3 §5.1.2) and the content of a block that one column holds, and
+   the content of a block that a break goes through starts at its top. */
+.page { width: 400px; padding: 10px; line-height: 18px }
+.page, .page * { display: block }
+.rows { height: 80px; columns: 2; column-gap: 12px; background: #dbeafe }
+.center { align-content: center }
+.end { align-content: end }
+.filled { height: 80px; margin-top: 14px; columns: 3; column-gap: 10px; column-fill: auto; background: #dcfce7 }
+.whole { height: 60px; background: #86efac }
+.broken { height: 90px; background: #fca5a5 }
+.lines { margin-top: 14px }
+</style>
+<div class="page">
+  <div class="rows center"><p>The first line.</p><p>The second line.</p><p>The third line.</p><p>The last line.</p></div>
+  <div class="filled"><div class="whole end"><p>At the end.</p></div><div class="broken end"><p>At the top.</p><p>And under it.</p></div></div>
+  <p class="rows lines end">A paragraph in two columns of its own, whose lines stand at the bottom of it and not at the top.</p>
+</div>

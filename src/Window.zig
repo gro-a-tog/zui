@@ -742,7 +742,9 @@ pub const AfterPaint = bitpack struct(u8) {
     /// on a snap position after a layout and after a scroll that told
     /// nothing of itself.
     has_snaps: bool = false,
-    unused: u1 = 0,
+    /// A body asked for the focus to go to an element that the last render
+    /// did not have, which `focus.finishRequest` finds.
+    has_focus_request: bool = false,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -764,6 +766,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
     if (core.after_paint.has_snaps) scroll.resnap(core, core.stats.layouts != 0);
     if (core.after_paint.has_bars) try scrollbar.place(core);
     if (core.after_paint.has_selection) try text_selection.finish(core, system);
+    if (core.after_paint.has_focus_request) focus.finishRequest(core);
 }
 
 /// Runs the bodies that paint marked, and lays out and paints again,
@@ -870,7 +873,7 @@ pub fn needsFrame(core: *const Self) bool {
 noinline fn keepScene(core: *Self, patched: u32) ?bool {
     core.has_kept = false;
     // `is_stale` is still as the events and the last frame left it.
-    if (patched != 0 or core.hasWork()) return null;
+    if (patched != 0 or core.hasWork() or core.after_paint.has_focus_request) return null;
     core.takePending();
     return core.stats.records_patched != 0;
 }

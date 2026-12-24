@@ -919,3 +919,42 @@ test "a body and a sheet bound a dialog and clip it their own way" {
     try testing.expectEqual(600, free[0].w);
     try testing.expectEqual(400, free[0].h);
 }
+
+/// A dialog whose button `add` adds the button `new` under it and asks for
+/// the focus to go there, or, while `is_outside` holds, adds it to the page.
+const Growing = struct {
+    has_new: bool = false,
+
+    pub const Props = struct { is_outside: bool };
+
+    pub fn render(growing: *Growing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const was_added = added: {
+            const dialog = ui.openModal(.{ .id = .named("dialog"), .width = .{ .fixed = 200 }, .background = white }, .{});
+            defer ui.close(dialog.node);
+            const was_added = ui.wasClicked(button(ui, .named("add"), "Add"));
+            if (was_added) growing.has_new = true;
+            if (growing.has_new and !props.is_outside) {
+                const new = button(ui, .named("new"), "New");
+                if (was_added) ui.focus(new);
+            }
+            break :added was_added;
+        };
+        if (growing.has_new and props.is_outside) {
+            const new = button(ui, .named("new"), "New");
+            if (was_added) ui.focus(new);
+        }
+    }
+};
+
+test "an element that a body adds takes the focus inside an open dialog, and none outside it" {
+    for ([_]bool{ false, true }) |is_outside| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Growing, .{ .is_outside = is_outside }, window_options);
+        try driver.click(.{ .id = .named("add") });
+        try testing.expectEqual(!is_outside, try driver.isFocused(.{ .id = .named("new") }));
+        try testing.expectEqual(is_outside, try driver.isFocused(.{ .id = .named("add") }));
+    }
+}

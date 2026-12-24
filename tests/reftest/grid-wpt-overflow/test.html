@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Boxes larger than their container (css-align-3 §4.4): `center` and `end` let
+   them run past both edges or the start, and `safe` keeps their start in
+   sight, in the main axis, the cross axis, the lines of a container that
+   wraps, and a grid. */
+.page { flex-direction: row; flex-wrap: wrap; gap: 28px 40px; padding: 24px 30px; width: 400px }
+.box { width: 40px; height: 30px; background: #cbd5e1; flex-direction: row }
+.big { width: 60px; height: 44px; border: 4px solid #0f766e; background: #5eead480 }
+.main { justify-content: center }
+.main-safe { justify-content: safe center }
+.end { justify-content: flex-end; align-items: end }
+.end-safe { justify-content: safe flex-end; align-items: safe end }
+.cross { align-items: center }
+.cross-safe { align-items: safe center }
+.lines { flex-wrap: wrap-reverse; align-content: safe flex-start }
+.lines-end { flex-wrap: wrap; align-content: end }
+.grid { display: grid; grid-template: 30px / 40px }
+.grid .big { align-self: center; justify-self: end }
+.grid-safe { display: grid; grid-template: 30px / 40px }
+.grid-safe .big { align-self: safe center; justify-self: safe end }
+</style>
+<div class="page">
+  <div class="box main">
+    <div class="big"></div>
+  </div>
+  <div class="box main-safe">
+    <div class="big"></div>
+  </div>
+  <div class="box end">
+    <div class="big"></div>
+  </div>
+  <div class="box end-safe">
+    <div class="big"></div>
+  </div>
+  <div class="box cross">
+    <div class="big"></div>
+  </div>
+  <div class="box cross-safe">
+    <div class="big"></div>
+  </div>
+  <div class="box lines">
+    <div class="big"></div>
+  </div>
+  <div class="box lines-end">
+    <div class="big"></div>
+  </div>
+  <div class="box grid">
+    <div class="big"></div>
+  </div>
+  <div class="box grid-safe">
+    <div class="big"></div>
+  </div>
+</div>
