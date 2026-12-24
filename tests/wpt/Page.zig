@@ -364,6 +364,9 @@ const Loader = struct {
         var tokens: zui.css.tokenizer.Tokenizer = .init(source);
         var copied: usize = 0;
         var pending_function = false;
+        // How many parentheses are open since the one of an `image-set()`,
+        // whose own strings are urls (css-images-4 §image-set-notation).
+        var set_depth: usize = 0;
         while (true) {
             const token = tokens.next();
             if (token.tag == .eof) break;
@@ -372,7 +375,7 @@ const Loader = struct {
                     const inner = std.mem.trim(u8, between(token.loc.slice(source), "url(".len, ')'), " \t\n\r\x0c");
                     break :url .{ .loc = token.loc, .value = inner };
                 },
-                .string => if (pending_function) string: {
+                .string => if (pending_function or set_depth == 1) string: {
                     const quoted = token.loc.slice(source);
                     break :string .{ .loc = token.loc, .value = between(quoted, 1, quoted[0]) };
                 } else null,
@@ -382,7 +385,10 @@ const Loader = struct {
                 .function => {
                     const name = token.loc.slice(source);
                     pending_function = std.ascii.eqlIgnoreCase(name, "url(") or std.ascii.eqlIgnoreCase(name, "src(");
+                    if (set_depth != 0 or std.ascii.endsWithIgnoreCase(name, "image-set(")) set_depth += 1;
                 },
+                .l_paren => set_depth += @intFromBool(set_depth != 0),
+                .r_paren => set_depth -|= 1,
                 .whitespace => {},
                 else => pending_function = false,
             }

@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px sans-serif; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `ex` is the x-height of each element's own font, and `rex` that of the
+   root's (css-values-4 §font-relative-lengths). Each row holds bars in Inter
+   and then in the generic serif and the generic monospace, at 40px: a bar
+   1ex wide, and one 1ex tall. */
+.page { padding: 10px; gap: 10px }
+.row { flex-direction: row; gap: 8px; align-items: flex-end; font-size: 40px }
+.inter { font-family: Inter }
+.serif { font-family: serif }
+.mono { font-family: monospace }
+.wide { width: 1ex; height: 40px; background-color: #dc2626 }
+.tall { width: 20px; height: 1ex; background-color: #2563eb }
+.root { width: 10rex; height: 10px; background-color: #16a34a }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="inter wide"></div>
+    <div class="serif wide"></div>
+    <div class="mono wide"></div>
+  </div>
+  <div class="row">
+    <div class="inter tall"></div>
+    <div class="serif tall"></div>
+    <div class="mono tall"></div>
+  </div>
+  <div class="root serif"></div>
+</div>
