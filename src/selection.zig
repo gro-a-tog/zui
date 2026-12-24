@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const grapheme = @import("edit/grapheme.zig");
 const word = @import("edit/word.zig");
+const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
@@ -637,11 +638,13 @@ fn rowsOf(core: *Core, system: anytype, index: usize) @TypeOf(system.*).Error![]
 fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?Place {
     const state = &core.selection;
     var best: ?usize = null;
+    var best_column: ?u32 = null;
     var best_dx = std.math.inf(f32);
     var best_dy = std.math.inf(f32);
     for (state.sources.items, 0..) |source, i| {
         if (source.used == .none) continue;
-        const box = scene.intersect(source.visible, .{ .x = source.corner.x, .y = source.corner.y, .w = source.size.w, .h = source.size.h });
+        var column: ?u32 = null;
+        const box = scene.intersect(source.visible, boxAt(core, source, point, &column));
         if (!(box.w > 0 and box.h > 0)) continue;
         const dx = if (point.x < box.x) box.x - point.x else if (point.x > box.x + box.w) point.x - (box.x + box.w) else 0;
         const dy = if (point.y < box.y) box.y - point.y else if (point.y > box.y + box.h) point.y - (box.y + box.h) else 0;
@@ -652,6 +655,7 @@ fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?P
         // the other or over it.
         if (dy < best_dy or (dy == best_dy and dx <= best_dx)) {
             best = i;
+            best_column = column;
             best_dx = dx;
             best_dy = dy;
         }
@@ -659,9 +663,59 @@ fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?P
     const index = best orelse return null;
     const source = state.sources.items[index];
     const bytes = try rowsOf(core, system, index);
+    if (best_column) |column| {
+        @branchHint(.unlikely);
+        const local: Point = .{ .x = point.x - source.corner.x, .y = point.y - source.corner.y };
+        return .{ .index = index, .offset = offsetInColumn(core, source, bytes, column, local) };
+    }
     const row_index = state.rows.rowAt(point.y - source.corner.y) orelse return .{ .index = index, .offset = 0 };
     const row = state.rows.list.items[row_index];
     return .{ .index = index, .offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], point.x - source.corner.x) };
+}
+
+/// The box of `source`, in window coordinates, or where columns broke it, the
+/// part of it nearest to `point`, whose column goes in `column`.
+fn boxAt(core: *const Core, source: Source, point: Point, column: *?u32) Rect {
+    const whole: Rect = .{ .x = source.corner.x, .y = source.corner.y, .w = source.size.w, .h = source.size.h };
+    const tape = &core.views.items(.tape)[source.view];
+    const columns = tape.columnScratch() orelse return whole;
+    const own = tape.nodes.items(.rect)[source.node];
+    var nearest = whole;
+    var least_dx = std.math.inf(f32);
+    var least_dy = std.math.inf(f32);
+    for (columns.cut.fragmentsOf(source.node)) |fragment| {
+        const part: Rect = .{ .x = fragment.rect.x + whole.x - own.x, .y = fragment.rect.y + whole.y - own.y, .w = fragment.rect.w, .h = fragment.rect.h };
+        const dx = @max(part.x - point.x, point.x - part.x - part.w, 0);
+        const dy = @max(part.y - point.y, point.y - part.y - part.h, 0);
+        // The column that is level with the point across comes first.
+        if (dx > least_dx or (dx == least_dx and dy >= least_dy)) continue;
+        least_dx = dx;
+        least_dy = dy;
+        nearest = part;
+        column.* = fragment.column;
+    }
+    return nearest;
+}
+
+/// The byte of the text of `source`, `bytes`, that shows nearest to `point`,
+/// from the corner of its box, in column `column`.
+fn offsetInColumn(core: *const Core, source: Source, bytes: []const u8, column: u32, point: Point) u32 {
+    const state = &core.selection;
+    var offset: u32 = 0;
+    for (state.rows.list.items) |row| {
+        const by = rowMove(core, source, row.top, row.bottom) orelse continue;
+        if (by.column > column) break;
+        if (by.column < column) continue;
+        offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], point.x - by.by.x);
+        if (point.y - by.by.y < row.bottom) break;
+    }
+    return offset;
+}
+
+/// How far a break moved the row of `source` between `top` and `bottom`, and
+/// the column it is in. Null for a row that stands where layout put it.
+fn rowMove(core: *const Core, source: Source, top: f32, bottom: f32) ?*const css_fragments.Piece {
+    return css_fragments.pieceAround(&core.views.items(.tape)[source.view], source.node, (top + bottom) / 2, core.scene.scale);
 }
 
 fn positionOf(state: *const State, place: Place) Position {
@@ -1076,12 +1130,13 @@ fn highlightSource(core: *Core, system: anytype, range: Range, index: usize) @Ty
         const to = @min(part[1], end);
         if (from >= to) continue;
         try caret.spans(core.gpa, state.rows.clustersOf(row), bytes[0..row.end], from, to, &state.spans);
+        const by: Point = if (rowMove(core, source, row.top, row.bottom)) |piece| piece.by else .{};
         for (state.spans.items) |span| {
             // Its edges stand on device pixels, as a box's do.
-            const left = @round((source.corner.x + span.left) * scale) / scale;
-            const right = @round((source.corner.x + span.right) * scale) / scale;
-            const top = @round((source.corner.y + row.top) * scale) / scale;
-            const bottom = @round((source.corner.y + row.bottom) * scale) / scale;
+            const left = @round((source.corner.x + by.x + span.left) * scale) / scale;
+            const right = @round((source.corner.x + by.x + span.right) * scale) / scale;
+            const top = @round((source.corner.y + by.y + row.top) * scale) / scale;
+            const bottom = @round((source.corner.y + by.y + row.bottom) * scale) / scale;
             const rect = scene.intersect(source.visible, .{ .x = left, .y = top, .w = right - left, .h = bottom - top });
             if (!(rect.w > 0 and rect.h > 0)) continue;
             if (look.background.a != 0) try state.records.append(core.gpa, .quad(.{ .rect = rect, .background = look.background }));
@@ -1223,6 +1278,22 @@ const Sheeted = struct {
     }
 };
 
+/// A paragraph of four lines, each 20 tall with letters 10 wide, in two
+/// columns 100 wide that hold two lines each.
+const Columned = struct {
+    pub const Props = struct {};
+
+    const lengths: @import("style.zig").Lengths = .{ .columns = .{ .column_count = 2, .column_fill = .auto } };
+
+    pub fn render(_: *Columned, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 40 }, .lengths = &lengths });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aaaa bbbb cccc dddd eeee ffff gggg hhhh", .{ .size = 20, .line_height = 20, .wrap = .words });
+    }
+};
+
 /// Drags from `from` to `to`, points of the window, in two moves.
 fn dragBetween(w: *Harness.Driver, from: Point, to: Point) !void {
     try w.act(&.{
@@ -1284,6 +1355,22 @@ test "a drag selects from the letter under the press to the one under the pointe
     try w.window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 250, .y = 180 }, .button = .left, .pressed = true } });
     try w.window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 250, .y = 180 }, .button = .left, .pressed = false } });
     try testing.expect(!w.window.needsFrame());
+}
+
+test "a drag across columns selects the lines between its ends, each where its column shows it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Columned, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+
+    try dragBetween(w, .{ .x = 1, .y = 30 }, .{ .x = 139, .y = 10 });
+    try testing.expectEqualStrings("cccc dddd eeee", try taken(w, .primary));
+    const quads = highlighted(w);
+    try testing.expectEqual(2, quads.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 20, .w = 90, .h = 20 }, quads[0].rect);
+    try testing.expectEqual(Rect{ .x = 100, .y = 0, .w = 40, .h = 20 }, quads[1].rect);
+    // Under the last line of a column, its end is nearest.
+    try dragBetween(w, .{ .x = 101, .y = 10 }, .{ .x = 199, .y = 90 });
+    try testing.expectEqualStrings("eeee ffff gggg hhhh", try taken(w, .primary));
 }
 
 test "a drag that selects runs no body, lays nothing out, and damages the rows it selects and nothing else" {

@@ -708,6 +708,28 @@ pub const Longhands = struct {
     scroll_margin_right: ?f32 = null,
     scroll_margin_bottom: ?f32 = null,
     scroll_margin_left: ?f32 = null,
+    /// The columns of css-multicol-1 and the breaks of css-break-3 and -4,
+    /// which `style.Columns` holds, each named as its field. `column_em` is
+    /// the font size that `column-gap: normal` is, which a declaration that
+    /// makes a container reads for it, and `column_ink` the text color, which
+    /// one that draws a rule reads for a rule of no color.
+    column_width: ??f32 = null,
+    column_count: ?i32 = null,
+    column_em: ?f32 = null,
+    column_fill: ?style.columns.Fill = null,
+    column_height: ??f32 = null,
+    column_wrap: ?style.columns.Wrap = null,
+    column_span: ?style.columns.Span = null,
+    column_rule_width: ?f32 = null,
+    column_rule_style: ?style.BorderStyle = null,
+    column_rule_color: ??Color = null,
+    column_ink: ?Color = null,
+    break_before: ?style.columns.Break = null,
+    break_after: ?style.columns.Break = null,
+    break_inside: ?style.columns.Inside = null,
+    orphans: ??i32 = null,
+    widows: ??i32 = null,
+    box_decoration_break: ?style.columns.Decoration = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -742,6 +764,13 @@ pub const Longhands = struct {
         .scroll_behavior,   .overscroll_behavior_x, .overscroll_behavior_y, .scroll_snap_type,      .scroll_snap_align,
         .scroll_snap_stop,  .scroll_padding_top,    .scroll_padding_right,  .scroll_padding_bottom, .scroll_padding_left,
         .scroll_margin_top, .scroll_margin_right,   .scroll_margin_bottom,  .scroll_margin_left,
+    };
+
+    /// The longhands of columns and breaks, which no class composes.
+    pub const of_columns = [_]Name{
+        .column_width,  .column_count, .column_em,            .column_fill, .column_span,  .column_rule_width, .column_rule_style,
+        .column_height, .column_wrap,  .column_rule_color,    .column_ink,  .break_before, .break_after,       .break_inside,
+        .orphans,       .widows,       .box_decoration_break,
     };
 
     /// The lists of a background past its images, which a class composes
@@ -2118,11 +2147,134 @@ const Builder = struct {
             }
         } else if (applyScrolling(entry, property, values)) |done| {
             return done;
+        } else if (applyColumns(entry, property, values)) |done| {
+            return done;
         } else if (eql(u8, property, "font")) {
             // Last, so that no other property compares its name with it.
             return applyFontShorthand(entry, values);
         } else unreachable;
         return true;
+    }
+
+    /// Reads a property of css-multicol-1 or css-break-3 into the
+    /// longhands. Returns null when `property` is none of them, and false
+    /// when zui cannot read the value.
+    fn applyColumns(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const at = values.declaration;
+        const name = std.meta.stringToEnum(Columnar, property) orelse return null;
+        const Named = struct { []const u8, style.columns.Break };
+        const breaks = [_]Named{
+            .{ "auto", .auto },          .{ "avoid", .avoid }, .{ "avoid-column", .avoid }, .{ "avoid-page", .other },
+            .{ "avoid-region", .other }, .{ "page", .other },  .{ "left", .other },         .{ "right", .other },
+            .{ "recto", .other },        .{ "verso", .other }, .{ "column", .column },      .{ "region", .other },
+            .{ "all", .column },
+        };
+        // css-break-4 §3.1 takes `always` as a break of the nearest kind,
+        // which `page-break-before` has only of pages (css-break-3 §3.4).
+        const own = breaks ++ [_]Named{.{ "always", .column }};
+        const of_page = breaks ++ [_]Named{.{ "always", .other }};
+        switch (name) {
+            .@"column-width", .@"column-count", .columns => {
+                var width: ?f32 = null;
+                var count: i32 = 0;
+                var autos: u2 = 0;
+                const most: u2 = if (name == .columns) 2 else 1;
+                var read: u2 = 0;
+                while (read < most and !values.isEnd() and !values.isAtDelim('/')) : (read += 1) {
+                    if (values.isKeyword("auto")) {
+                        autos += 1;
+                        continue;
+                    }
+                    const start = values.index;
+                    if (name != .@"column-width" and count == 0) {
+                        if (values.integer()) |found| {
+                            if (found > 0) {
+                                count = found;
+                                continue;
+                            }
+                            // The 0 of `columns` is a length.
+                            if (found < 0 or name == .@"column-count") return false;
+                        }
+                        values.index = start;
+                    }
+                    if (name == .@"column-count" or width != null) return false;
+                    width = values.length() orelse return false;
+                    if (width.? < 0) return false;
+                }
+                if (read == 0) return false;
+                if (name == .columns) {
+                    var height: ?f32 = null;
+                    if (values.isDelim('/')) height = values.columnHeight() orelse return false;
+                    setLonghand(entry, .column_height, height, at);
+                }
+                if (!values.isEnd()) return false;
+                if (name != .@"column-count") setLonghand(entry, .column_width, width, at);
+                if (name != .@"column-width") setLonghand(entry, .column_count, count, at);
+                if (width != null or count != 0) setLonghand(entry, .column_em, values.em() orelse return false, at);
+            },
+            .@"column-fill" => setLonghand(entry, .column_fill, values.keyword(style.columns.Fill, &.{
+                .{ "balance", .balance }, .{ "balance-all", .balance }, .{ "auto", .auto },
+            }) orelse return false, at),
+            .@"column-height" => setLonghand(entry, .column_height, values.columnHeight() orelse return false, at),
+            .@"column-wrap" => setLonghand(entry, .column_wrap, values.keyword(style.columns.Wrap, &.{
+                .{ "auto", .auto }, .{ "nowrap", .nowrap }, .{ "wrap", .wrap },
+            }) orelse return false, at),
+            .@"column-span" => setLonghand(entry, .column_span, values.keyword(style.columns.Span, &.{
+                .{ "none", .none }, .{ "all", .all },
+            }) orelse return false, at),
+            .@"column-rule" => {
+                var width: ?f32 = null;
+                var drawn: ?style.BorderStyle = null;
+                var color: ??Color = null;
+                while (!values.isEnd()) {
+                    const start = values.index;
+                    if (drawn == null) {
+                        if (values.borderStyle()) |found| {
+                            drawn = found;
+                            continue;
+                        }
+                        values.index = start;
+                    }
+                    if (width == null) {
+                        if (values.ruleWidth()) |found| {
+                            width = found;
+                            continue;
+                        }
+                        values.index = start;
+                    }
+                    if (color != null) return false;
+                    color = if (values.isKeyword("currentcolor")) @as(?Color, null) else values.color() orelse return false;
+                }
+                if (width == null and drawn == null and color == null) return false;
+                setLonghand(entry, .column_rule_width, width orelse style.columns.Columns.medium, at);
+                setLonghand(entry, .column_rule_style, drawn orelse .none, at);
+                setLonghand(entry, .column_rule_color, color orelse @as(?Color, null), at);
+                setLonghand(entry, .column_ink, values.ink() orelse return false, at);
+            },
+            .@"column-rule-width" => setLonghand(entry, .column_rule_width, values.ruleWidth() orelse return false, at),
+            .@"column-rule-style" => {
+                setLonghand(entry, .column_rule_style, values.borderStyle() orelse return false, at);
+                if (!values.isEnd()) return false;
+                setLonghand(entry, .column_ink, values.ink() orelse return false, at);
+            },
+            .@"column-rule-color" => setLonghand(entry, .column_rule_color, if (values.isKeyword("currentcolor")) null else values.color() orelse return false, at),
+            .@"break-before" => setLonghand(entry, .break_before, values.keyword(style.columns.Break, &own) orelse return false, at),
+            .@"break-after" => setLonghand(entry, .break_after, values.keyword(style.columns.Break, &own) orelse return false, at),
+            .@"page-break-before" => setLonghand(entry, .break_before, values.keyword(style.columns.Break, &of_page) orelse return false, at),
+            .@"page-break-after" => setLonghand(entry, .break_after, values.keyword(style.columns.Break, &of_page) orelse return false, at),
+            .@"break-inside", .@"page-break-inside" => setLonghand(entry, .break_inside, values.keyword(style.columns.Inside, &.{
+                .{ "auto", .auto }, .{ "avoid", .avoid }, .{ "avoid-column", .avoid }, .{ "avoid-page", .other }, .{ "avoid-region", .other },
+            }) orelse return false, at),
+            .orphans, .widows => {
+                const count = values.integer() orelse return false;
+                if (count < 1) return false;
+                if (name == .orphans) setLonghand(entry, .orphans, count, at) else setLonghand(entry, .widows, count, at);
+            },
+            .@"box-decoration-break" => setLonghand(entry, .box_decoration_break, values.keyword(style.columns.Decoration, &.{
+                .{ "slice", .slice }, .{ "clone", .clone },
+            }) orelse return false, at),
+        }
+        return values.isEnd();
     }
 
     /// Reads a flow-relative property as the physical property it names
@@ -3297,7 +3449,7 @@ const Builder = struct {
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
         // Nor a text's shadows.
@@ -3655,6 +3807,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
     if (clip_margin_longhands.get(property)) |names| return names;
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
+    if (std.meta.stringToEnum(Columnar, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -3865,6 +4018,55 @@ const Scrolling = enum {
             .@"scroll-margin-right", .@"scroll-margin-inline-end" => &.{.scroll_margin_right},
             .@"scroll-margin-bottom", .@"scroll-margin-block-end" => &.{.scroll_margin_bottom},
             .@"scroll-margin-left", .@"scroll-margin-inline-start" => &.{.scroll_margin_left},
+        };
+    }
+};
+
+/// The properties of columns and breaks, by their names in CSS, as `Layout`
+/// names those of layout. css-break-3 §3.4 keeps the `page-break-*` names
+/// as shorthands of the others.
+const Columnar = enum {
+    @"column-width",
+    @"column-count",
+    columns,
+    @"column-fill",
+    @"column-height",
+    @"column-wrap",
+    @"column-span",
+    @"column-rule",
+    @"column-rule-width",
+    @"column-rule-style",
+    @"column-rule-color",
+    @"break-before",
+    @"break-after",
+    @"break-inside",
+    @"page-break-before",
+    @"page-break-after",
+    @"page-break-inside",
+    orphans,
+    widows,
+    @"box-decoration-break",
+
+    /// The longhands the property sets, as `longhandsOf` reads them.
+    fn longhands(name: Columnar) []const Longhands.Name {
+        return switch (name) {
+            .@"column-width" => &.{ .column_width, .column_em },
+            .@"column-count" => &.{ .column_count, .column_em },
+            .columns => &.{ .column_width, .column_count, .column_em, .column_height },
+            .@"column-fill" => &.{.column_fill},
+            .@"column-height" => &.{.column_height},
+            .@"column-wrap" => &.{.column_wrap},
+            .@"column-span" => &.{.column_span},
+            .@"column-rule" => &.{ .column_rule_width, .column_rule_style, .column_rule_color, .column_ink },
+            .@"column-rule-width" => &.{.column_rule_width},
+            .@"column-rule-style" => &.{ .column_rule_style, .column_ink },
+            .@"column-rule-color" => &.{.column_rule_color},
+            .@"break-before", .@"page-break-before" => &.{.break_before},
+            .@"break-after", .@"page-break-after" => &.{.break_after},
+            .@"break-inside", .@"page-break-inside" => &.{.break_inside},
+            .orphans => &.{.orphans},
+            .widows => &.{.widows},
+            .@"box-decoration-break" => &.{.box_decoration_break},
         };
     }
 };
@@ -4493,6 +4695,36 @@ const Values = struct {
     fn length(v: *Values) ?f32 {
         const token = v.next() orelse return null;
         return v.lengthOf(token);
+    }
+
+    /// A value of `column-height`, with null for `auto`.
+    fn columnHeight(v: *Values) ??f32 {
+        if (v.isKeyword("auto")) return @as(?f32, null);
+        const height = v.length() orelse return null;
+        return if (height < 0) null else height;
+    }
+
+    /// The width of a column's rule, in the pixels that css-backgrounds-3
+    /// §3.3 suggests for the keywords.
+    fn ruleWidth(v: *Values) ?f32 {
+        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", style.columns.Columns.medium }, .{ "thick", 5 } }) orelse v.length();
+    }
+
+    /// The text color of the element, or null where only the cascade knows
+    /// it.
+    fn ink(v: *Values) ?Color {
+        if (v.current == null) v.context = true;
+        return v.current;
+    }
+
+    /// The font size of the element, or null where only the cascade knows
+    /// it.
+    fn em(v: *Values) ?f32 {
+        const font = v.font orelse {
+            v.context = true;
+            return null;
+        };
+        return @floatCast(font.size);
     }
 
     /// The size of a `font` shorthand, `<'font-size'>` of css-fonts-4 §2.5, in
@@ -6927,10 +7159,12 @@ const Values = struct {
     }
 
     /// A gap: `normal`, which is none, or a length or a percentage that is not
-    /// negative.
+    /// negative. A gap written as zero is the negative zero, by which
+    /// `style.columns.isNormal` tells it from `normal`.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
         const gap = v.mixedDistance() orelse return null;
+        if (gap.px == 0 and gap.percent == 0) return .{ .px = -0.0 };
         return if (gap.px < 0 or gap.percent < 0) null else gap;
     }
 
@@ -7780,14 +8014,14 @@ test "a sheet compiled with recovery keeps what CSS keeps of it and lists each e
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { column-count: 2; padding: 1em; width: stretch; gap: 4px; }
+        \\.a { initial-letter: 3; padding: 1em; width: stretch; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
     // `1em` waits for the font size, which the class does not set.
     try expectReasons(app, &.{ .property, .context, .value, .look });
-    try std.testing.expectEqualStrings("column-count", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
+    try std.testing.expectEqualStrings("initial-letter", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
     try std.testing.expectEqual(5, app.sheet.rules.len);
@@ -8739,6 +8973,19 @@ test "a grid's longhands wait for a class that makes a grid" {
     // part waits in the longhands.
     try expectSome(style.AlignCross, .center, app.class("items").box.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.grid_align_items.?);
+}
+
+test "columns takes a count and a width in either order, and its 0 is a width (css-multicol-1 §3.3)" {
+    const app = comptime sheet(
+        \\.a { columns: 3 100px } .b { columns: 100px 3 } .c { columns: 0 } .d { columns: auto }
+        \\.e { column-count: 0 } .f { columns: -1 }
+    );
+    const Case = struct { ?f32, i32 };
+    for ([_]Case{ .{ 100, 3 }, .{ 100, 3 }, .{ 0, 0 }, .{ null, 0 } }, app.classes[0..4]) |expected, class| {
+        try std.testing.expectEqual(expected, .{ class.longhands.column_width.?, class.longhands.column_count.? });
+    }
+    // The first four wait for a class that makes a block.
+    try expectReasons(app, &.{ .context, .context, .context, .context, .value, .value });
 }
 
 test "transform composes its functions into the box's matrix" {
