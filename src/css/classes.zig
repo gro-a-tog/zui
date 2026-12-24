@@ -1995,8 +1995,8 @@ const Builder = struct {
             box.background = values.color() orelse return false;
         } else if (eql(u8, property, "background")) {
             // The shorthand sets the color and the layers both, and resets whichever
-            // it does not name. Its layers go to the longhands. One with no image
-            // leaves them unset, so that the cascade applies only its color and its
+            // it does not name. Its layers go to the longhands. A color alone leaves
+            // them unset, so that the cascade applies only the color and the
             // gradient.
             const parsed = values.backgroundShorthand() orelse return false;
             box.background = parsed.color;
@@ -6764,8 +6764,8 @@ const Values = struct {
     /// by commas, each an image, a place with a size after a slash, a
     /// tiling and up to two boxes, in any order, and a color in the last,
     /// as css-backgrounds-3 §background reads them. One box is the origin
-    /// and the clip both, and two are the origin and then the clip. A
-    /// layer with no image draws nothing, and the lists leave it out.
+    /// and the clip both, and two are the origin and then the clip. The
+    /// lists are empty where every layer is `none` or a color alone.
     fn backgroundShorthand(v: *Values) ?BackgroundParts {
         const most = 16;
         var images_read: [most]style.paint.Image = undefined;
@@ -6777,7 +6777,9 @@ const Values = struct {
         var attachments: [most]style.paint.Attachment = undefined;
         if (v.isEnd()) return null;
         var len: usize = 0;
-        var has_image = false;
+        // Whether a layer says more than `none` and a color. The shorthand
+        // sets no layers where none does.
+        var has_layers = false;
         var final: ?Color = null;
         while (true) {
             var layer_image: ?style.paint.Image = null;
@@ -6789,6 +6791,7 @@ const Values = struct {
             var attached: style.paint.Attachment = .scroll;
             var is_text_clip = false;
             var is_area_clip = false;
+            var has_part = false;
             while (!v.isEnd() and !v.isAtComma()) {
                 if (v.isKeyword("none")) continue;
                 const token = v.peek().?;
@@ -6818,11 +6821,14 @@ const Values = struct {
                     // The color goes anywhere in the last layer, once.
                     if (final != null) return null;
                     final = v.color() orelse return null;
+                    continue;
                 }
+                has_part = true;
             }
-            // A layer with no image is `none`, which keeps its clip.
+            // A layer with no image is `none`, which keeps the rest for an
+            // image that a longhand gives it.
             if (len == most) return null;
-            has_image = has_image or layer_image != null;
+            has_layers = has_layers or has_part;
             images_read[len] = layer_image orelse .none;
             sizes[len] = size;
             positions[len] = place;
@@ -6834,9 +6840,7 @@ const Values = struct {
             if (v.isEnd()) break;
             if (final != null or !v.isDelim(',')) return null;
         }
-        // Layers of `none` alone, the bottom one clipped to the border box,
-        // paint as no layer does, and the shorthand sets none.
-        if (!has_image and clips[len - 1] == .border_box) len = 0;
+        if (!has_layers) len = 0;
         const b = v.builder;
         return .{
             .color = final orelse .transparent,
