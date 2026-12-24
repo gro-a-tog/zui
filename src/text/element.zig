@@ -1717,7 +1717,8 @@ noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped, edges: []co
         if (edge.is_start or box.first != box.end) continue;
         const after = if (box.first < shaped.glyphs.items.len) shaped.glyphs.items[box.first].cluster else bytes.len;
         const at = std.mem.findScalarPos(u8, bytes[0..after], edge.offset, '\n') orelse continue;
-        try shaped.fallbacks.append(gpa, breakOf(bytes, at, box.first, edge.box, box.bounds()));
+        // Its own bounds are those of a box on the line.
+        try shaped.fallbacks.append(gpa, breakOf(bytes, at, box.first, edge.box, .{ std.math.inf(f32), -std.math.inf(f32) }));
     }
 }
 

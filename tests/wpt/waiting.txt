@@ -120,10 +120,6 @@ css/css-tables/col-definite-max-size-001.html
 # Contradicts css-color-4 `#resolving-other-colors`: `border: inherit` is to take the parent's `currentcolor` as the color it stood for there, as CSS 2.1 said, where `currentcolor` inherits as a keyword. No browser passes. (FFF)
 css/CSS2/cascade/inherit-computed-001.html
 
-# Wait for the lines beside floats to end where the reference's do: the body comes out 25 pixels taller (CSS 2.2 §9.5). (PPP)
-css/CSS2/floats/floats-wrap-top-below-inline-003l.xht
-css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
-
 # Wait for a negative `text-indent` to count against the first line alone in the widest width of a paragraph (css-text-3 §8.1). Only Chrome passes. (FPF)
 css/CSS2/text/text-indent-intrinsic-003.xht
 css/CSS2/text/text-indent-intrinsic-004.xht
