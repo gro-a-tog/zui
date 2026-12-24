@@ -6615,7 +6615,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
         while (c < end) : (c = columns.end[c]) entries[c].is_in_flow = true;
     }
     const is_reversed = tape.hasRightToLeft();
-    const is_justified = tape.grids.items.len != 0 and markJustified(entries.items, tape.grids.items);
+    const is_justified = tape.grids.items.len != 0 and markJustified(entries, tape.grids.items);
     if (scratch.paragraphs) |paragraphs| has_float = has_float or paragraphs.has_floats;
     if (has_float or is_reversed or is_justified or (scratch.columns != null and scratch.columns.?.is_running)) {
         try prepareFloats(scratch, rare_layouts, columns, parents, tape.nodes.items(.key));
