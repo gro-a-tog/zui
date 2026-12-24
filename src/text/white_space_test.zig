@@ -383,7 +383,7 @@ test "a view as wide as its lines holds them whole, whether or not it has a grid
         const template: @import("../layout/grid.zig").Template = .{ .columns = &.{.{ .track = .auto }} };
 
         pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
-            const root = ui.open(.{ .grid = if (props.has_grid) &template else null });
+            const root = ui.open(.{ .width = .fill, .grid = if (props.has_grid) &template else null });
             defer ui.close(root);
             const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
             defer ui.closeParagraph(p);
