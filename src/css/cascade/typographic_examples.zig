@@ -204,3 +204,31 @@ test "a hover on a block's first line restyles it with no body, and a sheet with
     try window.frame();
     try testing.expectEqual(0, firstsOf(&window).len);
 }
+
+test "the rules of a first line behind @media and @container apply while their condition holds, and follow it with no body" {
+    var window = try open(
+        \\.outer { container-type: inline-size; width: 100vw }
+        \\@media (min-width: 500px) { .lead::first-line { color: #ff0000 } }
+        \\@container (width > 600px) { .outer > *::first-letter { color: #0000ff } }
+        \\@container (width > 99999px) { .outer > *::first-line { color: #00ff00 } }
+    );
+    defer window.deinit();
+    try testing.expectEqual(0, firstsOf(&window).len);
+    const renders = window.core.views.items(.renders)[Core.root];
+
+    try window.resize(.{ .w = 560, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(1, firstsOf(&window).len);
+    try testing.expectEqual(Color.rgb(0xff0000), firstsOf(&window)[0].line.?.look.color.?);
+
+    try window.resize(.{ .w = 700, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(2, firstsOf(&window).len);
+    try testing.expectEqual(null, firstsOf(&window)[1].line);
+    try testing.expectEqual(Color.rgb(0x0000ff), firstsOf(&window)[1].letter.?.look.color.?);
+
+    try window.resize(.{ .w = 400, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(0, firstsOf(&window).len);
+    try testing.expectEqual(renders, window.core.views.items(.renders)[Core.root]);
+}

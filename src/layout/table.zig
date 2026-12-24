@@ -3371,6 +3371,41 @@ test "a cell that is a paragraph takes a column of its own (css-tables-3 §2.1)"
     try testing.expectEqual(one.y, two.y);
 }
 
+/// A collapsing table whose second row has a border of `width` over its one
+/// cell, a paragraph.
+const TextUnderLine = struct {
+    pub const Props = struct { width: f32 };
+
+    pub fn render(_: *TextUnderLine, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .border_collapse = .collapse });
+        defer ui.close(table);
+        for ([_]f32{ 0, props.width }) |width| {
+            const row = ui.open(.{ .display = .table_row, .border = .{ .widths = .{ .top = width }, .color = .rgb(0xff0000) } });
+            defer ui.close(row);
+            const cell = ui.openParagraph(.{ .id = .index(@intFromBool(width != 0)), .display = .table_cell, .padding = .all(3) }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write("one", .{});
+        }
+    }
+};
+
+test "the text of a cell stands under the half of a collapsed border that lies in the cell (CSS 2.2 §17.6.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(TextUnderLine, .{ .width = 8 }, .{ .size = .{ .w = 300, .h = 200 } });
+    const cell = try driver.find(.{ .id = .index(1) });
+    const nodes = driver.window.core.views.items(.tape)[0].nodes;
+    const n = std.mem.findScalar(Tape.Key, nodes.items(.key), cell.key).?;
+    // Each layout starts from the padding that the body declared.
+    for (0..3) |_| {
+        try testing.expectEqual(3 + 4, nodes.items(.layout)[n].padding.top);
+        driver.window.invalidate();
+        try driver.window.frame();
+    }
+}
+
 /// A table 200 pixels wide with a caption of words over and one under a
 /// cell of a fixed size.
 const TextCaptions = struct {

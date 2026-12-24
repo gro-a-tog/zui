@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
+const bidi = @import("../text/bidi.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -24,7 +25,7 @@ const white: Color = .rgb(0xffffff);
 /// letters are 10 wide, of one inline box: four letters stand on its first
 /// line and two on its second.
 const Broken = struct {
-    pub const Props = struct { box: *const style.Box, renders: *u32 };
+    pub const Props = struct { box: *const style.Box, renders: *u32, direction: bidi.Direction = .left_to_right };
 
     pub fn render(_: *Broken, ui: *Ui, props: Props) !void {
         props.renders.* += 1;
@@ -32,6 +33,7 @@ const Broken = struct {
         defer ui.close(root);
         const p = ui.openParagraph(.{ .width = .{ .fixed = 40 } }, .{});
         defer ui.closeParagraph(p);
+        ui.styleDirection(props.direction);
         const box = ui.open(props.box.*);
         defer ui.close(box);
         ui.write("aaaa bb", .{ .size = 20, .line_height = 20, .color = .transparent });
@@ -39,7 +41,11 @@ const Broken = struct {
 };
 
 fn open(gpa: std.mem.Allocator, box: *const style.Box, renders: *u32) !Window {
-    var window: Window = try .init(gpa, testing.io, Broken, .{ .box = box, .renders = renders }, .{ .size = .{ .w = width, .h = 60 } });
+    return openOf(gpa, .{ .box = box, .renders = renders });
+}
+
+fn openOf(gpa: std.mem.Allocator, props: Broken.Props) !Window {
+    var window: Window = try .init(gpa, testing.io, Broken, props, .{ .size = .{ .w = width, .h = 60 } });
     errdefer window.deinit();
     window.core.scene.background = white;
     try window.frame();
@@ -64,6 +70,17 @@ test "the background of a broken inline box goes on from one line to the next (c
     }
     try testing.expectEqual(white, at(&window, 50, 20));
     try testing.expectEqual(white, at(&window, 30, 40));
+}
+
+test "a broken inline box that reads right to left goes on from the right end of its background (css-break-3 §5.4)" {
+    var renders: u32 = 0;
+    var window = try openOf(testing.allocator, .{ .box = &.{ .backgrounds = &ramp }, .renders = &renders, .direction = .right_to_left });
+    defer window.deinit();
+    for ([_]struct { usize, usize, f32 }{ .{ 10, 20, 20 }, .{ 49, 20, 59 }, .{ 30, 40, 0 }, .{ 49, 40, 19 } }) |case| {
+        const x, const y, const along = case;
+        try testing.expectApproxEqAbs((along + 0.5) * 4, @as(f32, @floatFromInt(at(&window, x, y).r)), 1.5);
+    }
+    try testing.expectEqual(white, at(&window, 28, 40));
 }
 
 test "a shadow of a broken inline box stands past the edges that are its own" {
