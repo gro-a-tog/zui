@@ -2358,6 +2358,7 @@ css/CSS2/normal-flow/inline-block-zorder-005.xht
 css/CSS2/normal-flow/inline-box-border-line-break.html
 css/CSS2/normal-flow/inline-box-padding-line-break.html
 css/CSS2/normal-flow/inline-table-002a.xht
+css/CSS2/normal-flow/inline-table-002b.xht
 css/CSS2/normal-flow/inline-table-003.xht
 css/CSS2/normal-flow/inline-table-height-001.xht
 css/CSS2/normal-flow/inline-table-height-002.xht
