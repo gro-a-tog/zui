@@ -2296,9 +2296,10 @@ fn distanceOf(length: grid.Length) style.Distance {
 }
 
 /// The value of `property`, a property of the text's spacing group, of its
-/// wrapping group, `padding` or a side of it with a calculation. Each is built on the stack, so `get`
-/// reaches them through this one call: two such arms in `get` made LLVM set
-/// up a frame in `get`, six instructions for every property compared.
+/// wrapping group, `padding` or a side of it with a calculation. Each is
+/// built on the stack, so `get` reaches them through this one call: two such
+/// arms in `get` made LLVM set up a frame in `get`, six instructions for every
+/// property compared.
 noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
