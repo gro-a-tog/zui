@@ -1,6 +1,6 @@
 //! `text-transform` capitalizes the first letter of a word across the boxes in it,
-//! drops the accents of Greek capitals, and shows a small kana in its full-size form
-//! (css-text-3 §2.1).
+//! drops the accents of Greek capitals, keeps the dot of a capital İ in lowercase,
+//! and shows a small kana in its full-size form (css-text-3 §2.1).
 
 const zui = @import("zui");
 
@@ -44,5 +44,6 @@ pub fn declare(ui: *zui.Ui) void {
         defer ui.closeParagraph(p);
         ui.write("Άθλος και ρολόι", .{});
     }
+    paragraph(ui, classes(&.{ "line", "lower" }), "İSTANBUL ve İzmir");
     paragraph(ui, classes(&.{ "line", "kana" }), "ぁァゃャっッ");
 }
