@@ -578,7 +578,15 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 /// the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     const parents = tape.nodes.items(.parent);
-    if (!scratch.has_containers) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
+    if (scratch.has_containers) return containedAround(scratch, tape, n, position);
+    return if (position == .absolute) positionedAround(scratch, parents, n) else null;
+}
+
+/// `containerAround` for a tape that declares some of CSS's 3D space or has a
+/// filter. Out of line, since most tapes have neither, and in line its calls
+/// cost each absolute box of those the registers they save.
+noinline fn containedAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
+    const parents = tape.nodes.items(.parent);
     if (n == 0) return null;
     const has_filter = tape.hasFilter();
     var at = parents[n];
@@ -2626,25 +2634,9 @@ const Planner = struct {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
         if (stacked.proxy != none) return planner.proxy(stacked, around, alpha);
-        const mark = scratch.pending.items.len;
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
-        if (planner.tape.clips.items.len != 0) {
-            var walk: Applying = .init(scratch, planner.tape, stacked.node);
-            while (walk.next()) |outer| {
-                if (outer.node == around) break;
-                const clip = scratch.clip_of.items[outer.node];
-                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
-            }
-        }
-        var opened: u32 = 0;
-        var i = scratch.pending.items.len;
-        while (i > mark) {
-            i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
-            opened += 1;
-        }
-        scratch.pending.shrinkRetainingCapacity(mark);
+        var opened: u32 = if (planner.tape.clips.items.len != 0) try planner.copyClips(stacked.node, around, false) else 0;
         if (stacked.sticky != none) {
             try planner.step(.sticky, stacked.sticky);
             opened += 1;
@@ -2661,6 +2653,30 @@ const Planner = struct {
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
     }
 
+    /// Opens copies of the clips between element `n` and `around` that apply
+    /// to `n`, the outermost first, and with `with_own` of its own clip, and
+    /// returns how many. Out of line, so that the stacked elements of a tape
+    /// with no clip pay for none of it.
+    noinline fn copyClips(planner: *Planner, n: u32, around: u32, with_own: bool) Allocator.Error!u32 {
+        const scratch = planner.scratch;
+        const mark = scratch.pending.items.len;
+        defer scratch.pending.shrinkRetainingCapacity(mark);
+        if (with_own and scratch.clip_of.items[n] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[n]);
+        var walk: Applying = .init(scratch, planner.tape, n);
+        while (walk.next()) |outer| {
+            if (outer.node == around) break;
+            const clip = scratch.clip_of.items[outer.node];
+            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+        }
+        const clips = scratch.pending.items[mark..];
+        var i = clips.len;
+        while (i > 0) {
+            i -= 1;
+            try planner.step(.copy, clips[i]);
+        }
+        return @intCast(clips.len);
+    }
+
     /// Places what a mounted view hands, the proxy `stacked`, among the
     /// stacked elements of stacking context `around`, inside copies of the
     /// clips that apply to its slot's content: the slot's own, when the
@@ -2669,24 +2685,7 @@ const Planner = struct {
     fn proxy(planner: *Planner, stacked: Stacked, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const slot = stacked.node;
-        const mark = scratch.pending.items.len;
-        if (stacked.position != .fixed and slot != around) {
-            if (scratch.clip_of.items[slot] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[slot]);
-            var walk: Applying = .init(scratch, planner.tape, slot);
-            while (walk.next()) |outer| {
-                if (outer.node == around) break;
-                const clip = scratch.clip_of.items[outer.node];
-                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
-            }
-        }
-        var opened: u32 = 0;
-        var i = scratch.pending.items.len;
-        while (i > mark) {
-            i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
-            opened += 1;
-        }
-        scratch.pending.shrinkRetainingCapacity(mark);
+        var opened: u32 = if (stacked.position != .fixed and slot != around) try planner.copyClips(slot, around, true) else 0;
         scratch.proxy_rank.items[stacked.proxy] = planner.next_rank;
         planner.next_rank += 1;
         try scratch.steps.append(scratch.gpa, .{ .kind = .lift, .index = stacked.proxy, .alpha = alpha });
