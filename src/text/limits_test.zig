@@ -305,6 +305,35 @@ test "a line grows to a fallback face only where the text it draws has the line 
     }
 }
 
+/// A paragraph 16 wide of "WW" and "aa" under an annotation "1" 8 tall.
+const Annotated = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Annotated, ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{ .display = .block, .width = .{ .fixed = 16 } });
+        defer ui.close(outer);
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("WW ", .{});
+        const ruby = ui.open(.{ .display = .ruby });
+        defer ui.close(ruby);
+        ui.write("aa", .{});
+        const annotation = ui.openParagraph(.{ .display = .ruby_text }, .{});
+        defer ui.closeParagraph(annotation);
+        ui.styleText(.{ .size = 8 });
+        ui.write("1", .{});
+    }
+};
+
+test "an annotation takes no room that a fallback face of the line before fills (css-ruby-1 §3.4)" {
+    var window: Core.Window(FallbackBackend) = try .init(testing.allocator, testing.io, Annotated, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // 24 for the face of "W", 8 for the annotation and 16 for the font.
+    try testing.expectEqual(48, window.core.views.items(.tape)[Core.root].nodes.items(.rect)[1].h);
+}
+
 /// A paragraph 160 wide that a float 100 wide and 8 tall starts, then
 /// "aaaaaaaaaaaa bb", whose first word is 96 wide: too wide for the 60
 /// beside the float. The paragraph is element 1, the float element 2.

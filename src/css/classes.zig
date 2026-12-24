@@ -365,6 +365,11 @@ pub const Display = enum(u5) {
     inline_flex,
     table,
     inline_table,
+    ruby,
+    ruby_base,
+    ruby_text,
+    ruby_base_container,
+    ruby_text_container,
     table_row_group,
     table_header_group,
     table_footer_group,
@@ -597,6 +602,8 @@ pub const Longhands = struct {
     text_autospace_size: ?f32 = null,
     /// css-text-3's `hanging-punctuation` (§8.2).
     hanging_punctuation: ?style.text_spacing.Hanging = null,
+    ruby_position: ?style.text_spacing.Ruby.Position = null,
+    ruby_align: ?style.text_spacing.Ruby.Align = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -747,7 +754,8 @@ pub const Longhands = struct {
         .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
         .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
         .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
-        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .wrap_inside,
+        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .ruby_position,
+        .ruby_align,          .wrap_inside,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2751,6 +2759,10 @@ const Builder = struct {
             setLonghand(entry, .text_autospace_size, size, at);
         } else if (eql(u8, property, "hanging-punctuation")) {
             setLonghand(entry, .hanging_punctuation, values.hangingPunctuation() orelse return false, at);
+        } else if (eql(u8, property, "ruby-position")) {
+            setLonghand(entry, .ruby_position, values.keyword(style.text_spacing.Ruby.Position, &.{ .{ "over", .over }, .{ "under", .under } }) orelse return false, at);
+        } else if (eql(u8, property, "ruby-align")) {
+            setLonghand(entry, .ruby_align, values.keyword(style.text_spacing.Ruby.Align, &.{ .{ "start", .start }, .{ "center", .center }, .{ "space-between", .space_between }, .{ "space-around", .space_around } }) orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -4093,6 +4105,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
     .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
     .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
+    .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
+    .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
@@ -6991,7 +7005,7 @@ const Values = struct {
             .none => .none,
             .flow => .block,
             .math => .@"inline",
-            inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
+            inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .ruby, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
         };
         const inner = v.next() orelse return null;
         if (inner.tag != .ident) return null;
@@ -7004,6 +7018,7 @@ const Values = struct {
                 .flex => .inline_flex,
                 .grid => .inline_grid,
                 .table => .inline_table,
+                .ruby => .ruby,
                 else => null,
             };
         }
@@ -7071,6 +7086,11 @@ const Values = struct {
         inline_grid,
         table,
         inline_table,
+        ruby,
+        ruby_base,
+        ruby_text,
+        ruby_base_container,
+        ruby_text_container,
         table_row_group,
         table_header_group,
         table_footer_group,

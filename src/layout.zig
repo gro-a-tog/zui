@@ -22,6 +22,7 @@ const css_position = @import("layout/position.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
 const phantom = @import("layout/phantom.zig");
+const ruby = @import("layout/ruby.zig");
 const margin_trim = @import("layout/margin_trim.zig");
 const wrap = @import("text/wrap.zig");
 const LineCache = @import("text/LineCache.zig");
@@ -4771,10 +4772,12 @@ fn sizeFloats(
         const counted = if (is_float) &met else &met_atomics;
         if (counted.* >= list.len or list[counted.*] != offset) kept.is_shaped = false;
         counted.* += 1;
+        if (record.display == .ruby_text) paragraphs.noteRuby();
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         const extent = kept.float_extents.items[offset - 1];
         if (!std.meta.eql(had, extent)) kept.is_shaped = false;
         if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = extent.size();
+        if (record.display == .ruby_text and !is_float) ruby.noteLayouts(paragraphs, tape, kept, n, offset);
     }
     if (current) |done| {
         if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
@@ -4916,7 +4919,7 @@ fn sizeFloat(
             extent.clear = record.clear;
             record.float = .none;
             record.display = switch (record.display) {
-                .@"inline", .inline_block, .block => .flow_root,
+                .@"inline", .inline_block, .block, .ruby, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .flow_root,
                 .inline_flex => .flex,
                 .inline_table => .table,
                 else => |display| display,
@@ -5207,8 +5210,7 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         if (before[flexbox.node + 1] == before[flexbox.node]) continue;
         var record = flexbox;
         record.node = before[flexbox.node];
-        if (record.display == .@"inline" and isInBlock(tape, flexbox.node)) record.display = .block;
-        if (record.display == .inline_block) record.display = .flow_root;
+        if (record.display.isInlineContainer()) record.display = displayOutside(tape, flexbox.node, record.display);
         try copy.rare_layouts.append(gpa, record);
     }
     for (tape.grids.items) |grid| {
@@ -5218,6 +5220,16 @@ fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Alloc
         try copy.grids.append(gpa, record);
     }
     try copy.copyDirections(gpa, tape, .{ .nodes = kept.items });
+}
+
+/// What element `n` of `tape`, an inline kind that no paragraph holds, lays
+/// out as (css-display-3 §2.7).
+fn displayOutside(tape: *const Tape, n: u32, display: style.Display) style.Display {
+    return switch (display) {
+        .@"inline" => if (isInBlock(tape, n)) .block else .@"inline",
+        .inline_block, .ruby_text => .flow_root,
+        else => .block,
+    };
 }
 
 /// Whether the parent of element `n` is a block container, or an inline box
@@ -5230,7 +5242,7 @@ noinline fn isInBlock(tape: *const Tape, n: u32) bool {
         at = parents[at];
         const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return false;
         const display = tape.rare_layouts.items[found].display;
-        if (display != .@"inline" and display != .contents) return display.isBlockContainer();
+        if (!display.isInlineBox() and display != .contents) return display.isBlockContainer();
     }
     // The root is a block, whatever it displays as (css-display-3 §2.8).
     return true;
@@ -5591,6 +5603,7 @@ fn placeParagraphs(
             const placed: geometry.Rect = if (offset < kept.placed.items.len) kept.placed.items[offset] else .{};
             to.* = .{ .x = x + placed.x, .y = y + placed.y, .w = placed.w, .h = placed.h };
         }
+        if (kept.lines.rubies.items.len != 0) ruby.noteCorners(tape, kept, n);
     }
 }
 

@@ -15,6 +15,7 @@ const Styles = @import("Styles.zig");
 const geometry = @import("../../geometry.zig");
 const inherit = @import("../../inherit.zig");
 const inline_layout = @import("../../layout/inline.zig");
+const ruby = @import("../../layout/ruby.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
@@ -130,7 +131,8 @@ pub fn styleElement(
     while (scratch.open.items.len != 0 and scratch.open.items[scratch.open.items.len - 1].end <= node) scratch.open.items.len -= 1;
     const paragraphs = tape.paragraphScratch();
     const is_paragraph = if (paragraphs) |found| found.paragraphOfNode(node) != null else false;
-    if (!is_paragraph and !isBlockContainer(tape, node)) return .empty;
+    // An annotation is no block container, and has neither.
+    if (if (is_paragraph) ruby.isAnnotation(tape, node) else !isBlockContainer(tape, node)) return .empty;
     const around = core.groups.get(groups[node]);
     const own = try styleOf(styles, core, element, around, customs);
     if (!is_paragraph) {
@@ -335,6 +337,7 @@ fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, vari
         .letter_spacing = text_group.letter_spacing,
         .word_spacing = text_group.word_spacing,
         .text_transform = transform,
+        .ruby_position = text_group.ruby_position,
     };
 }
 

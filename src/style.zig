@@ -109,7 +109,9 @@ pub const Sizing = union(enum) {
 /// The inline kinds (css-display-3 §2.1) matter inside a paragraph: there
 /// `inline` makes an inline box, and `inline_block`, `inline_flex` and
 /// `inline_table` an atomic inline whose inside is a flow root, a flex
-/// container or a table, on the line by its baseline. Anywhere else zui
+/// container or a table, on the line by its baseline. The kinds of ruby
+/// (css-ruby-1 §2.1) are inline boxes too, but for `ruby_text`, which
+/// `layout/ruby.zig` places over or under its base. Anywhere else zui
 /// has no inline formatting context to put them in, and lays each out as
 /// the block-level box of the same inside, as css-display-3 §2.7
 /// blockifies the children of a flex or a grid container.
@@ -161,6 +163,16 @@ pub const Display = enum(u5) {
     table,
     /// A table that is an atomic inline, which lays out as `table` does.
     inline_table,
+    /// An inline box around bases and the annotations that read them.
+    ruby,
+    /// A base of its own.
+    ruby_base,
+    /// An annotation, whose inside is a flow root.
+    ruby_text,
+    /// A row of bases.
+    ruby_base_container,
+    /// A row of annotations, or one that spans every base.
+    ruby_text_container,
     /// A group of rows: CSS's `table-row-group`.
     table_row_group,
     /// A group of rows that goes above the others, whichever place it has
@@ -200,7 +212,22 @@ pub const Display = enum(u5) {
     /// Whether inside a paragraph it is an atomic inline, which the line
     /// places whole by its baseline (css-display-3 §2.1, CSS 2.2 §10.8.1).
     pub inline fn isAtomicInline(display: Display) bool {
-        return display == .inline_block or display == .inline_flex or display == .inline_table;
+        return display == .inline_block or display == .inline_flex or display == .inline_table or display == .ruby_text;
+    }
+
+    /// Whether inside a paragraph it is an inline box, which its lines may
+    /// split.
+    pub inline fn isInlineBox(display: Display) bool {
+        return switch (display) {
+            .@"inline", .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => true,
+            else => false,
+        };
+    }
+
+    /// Whether it is an inline kind that lays out as a block container
+    /// outside a paragraph.
+    pub inline fn isInlineContainer(display: Display) bool {
+        return display.isInlineBox() or display == .inline_block or display == .ruby_text;
     }
 
     /// Whether layout stacks its children as blocks where no table places
@@ -1783,7 +1810,8 @@ pub const Box = struct {
     empty_cells: ?EmptyCells = null,
     /// How many columns a cell spans, as HTML's `colspan`, or how many a
     /// column or a group of columns with no column inside stands for, as
-    /// HTML's `span`. CSS has no property for either.
+    /// HTML's `span`, or how many bases a ruby annotation stands over. CSS
+    /// has no property for any.
     column_span: u16 = 1,
     /// How many rows a cell spans, as HTML's `rowspan`, within its group
     /// of rows.
