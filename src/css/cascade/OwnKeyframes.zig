@@ -1,0 +1,238 @@
+//! The keyframes of the elements that run a `@keyframes` rule whose values
+//! need the element: `var()`, `em`, `vh` or `currentcolor`. The rule is
+//! written out with what the element knows in place, and read as the
+//! sheet's own are. A memo keyed by what was written keeps each, so that a
+//! steady frame allocates nothing.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Motions = @import("../Motions.zig");
+const style = @import("../../style.zig");
+const Styles = @import("Styles.zig");
+const Rules = @import("Rules.zig");
+const OwnKeyframes = @This();
+
+memo: std.hash_map.Auto(Key, *const style.Animation) = .empty,
+/// What `memo` holds.
+arena: std.heap.ArenaAllocator.State = .init,
+/// What `forget` took from `arena`, which running animations point into
+/// until the restyle that follows it.
+forgotten: std.heap.ArenaAllocator.State = .init,
+/// Room for the rules written out for one element.
+text: std.ArrayList(u8) = .empty,
+/// How many animations `memo` holds before `isFull`.
+limit: u32 = 256,
+
+/// What tells the animation of one element from another's.
+const Key = struct {
+    /// The animation the sheet gives them.
+    animation: *const style.Animation,
+    /// A hash of its keyframes' rules, as written out, and of the element's
+    /// zoom.
+    digest: u64,
+};
+
+pub fn deinit(kept: *OwnKeyframes, gpa: Allocator) void {
+    kept.reset(gpa);
+    kept.memo.deinit(gpa);
+    kept.text.deinit(gpa);
+    kept.* = undefined;
+}
+
+/// Forgets every animation, whose keyframes belong to a sheet that went.
+pub fn reset(kept: *OwnKeyframes, gpa: Allocator) void {
+    kept.memo.clearRetainingCapacity();
+    kept.arena.promote(gpa).deinit();
+    kept.arena = .init;
+    kept.forgotten.promote(gpa).deinit();
+    kept.forgotten = .init;
+}
+
+/// Whether values that changed from frame to frame filled the memo, after
+/// which the cascade forgets it and restyles every view.
+pub fn isFull(kept: *const OwnKeyframes) bool {
+    return kept.memo.count() > kept.limit;
+}
+
+/// Forgets every animation while the sheet stays. What the last call forgot
+/// is freed.
+pub fn forget(kept: *OwnKeyframes, gpa: Allocator) void {
+    kept.memo.clearRetainingCapacity();
+    kept.forgotten.promote(gpa).deinit();
+    kept.forgotten = kept.arena;
+    kept.arena = .init;
+}
+
+/// `animation`, a list that `styles.motions` built, or where some of its
+/// keyframes need the element, a list whose keyframes hold what they compute
+/// to for the element of `parent`, whose zoom is `zoom`. It lives until `reset` or the second
+/// `forget`.
+pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *Styles.Parent, animation: *const style.Animation, zoom: f32) Allocator.Error!*const style.Animation {
+    const motions = &styles.motions;
+    kept.text.clearRetainingCapacity();
+    var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
+    defer kept.text = out.toArrayList();
+    var at: ?*const style.Animation = animation;
+    while (at) |item| : (at = item.next) {
+        const waiting = motions.waiting.get(item) orelse continue;
+        try writeRule(gpa, &out, styles, parent, waiting.rule);
+        out.writer.writeByte(0) catch return error.OutOfMemory;
+    }
+    if (out.written().len == 0) return animation;
+    const key: Key = .{ .animation = animation, .digest = std.hash.Wyhash.hash(@as(u32, @bitCast(zoom)), out.written()) };
+    if (kept.memo.get(key)) |found| return found;
+    try kept.memo.ensureUnusedCapacity(gpa, 1);
+    var arena = kept.arena.promote(gpa);
+    defer kept.arena = arena.state;
+    const made = try read(gpa, &arena, styles, animation, zoom, out.written());
+    kept.memo.putAssumeCapacity(key, made);
+    return made;
+}
+
+/// Writes the `@keyframes` rule `rule` of the sheet with what `parent`'s
+/// element knows in the place of what its values need.
+fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, parent: *Styles.Parent, rule: u32) Allocator.Error!void {
+    const sheet = &styles.rules.sheet;
+    out.writer.writeAll("@keyframes own { ") catch return error.OutOfMemory;
+    var inside = sheet.children(rule);
+    while (inside.next()) |k| {
+        const keyframe = sheet.rules[k];
+        if (keyframe.kind != .keyframe) continue;
+        out.writer.print("{s} {{ ", .{sheet.rangeText(keyframe.prelude)}) catch return error.OutOfMemory;
+        for (sheet.declarations[keyframe.declarations.start..keyframe.declarations.end], keyframe.declarations.start..) |declaration, d| {
+            if (declaration.important or declaration.property == .custom) continue;
+            const contextual: Rules.Contextual = .{
+                .declaration = @intCast(d),
+                // `currentcolor` in `color` is the parent's color.
+                .property = if (std.ascii.eqlIgnoreCase(sheet.propertyName(declaration), "color")) .color else .background,
+                .needs = styles.rules.keyframe_needs,
+            };
+            const context = parent.contextOf(styles, contextual);
+            try styles.resolver.writeDeclaration(gpa, out, sheet, &styles.customs, contextual, context, parent.around.font.weight);
+        }
+        out.writer.writeAll("} ") catch return error.OutOfMemory;
+    }
+    out.writer.writeAll("}") catch return error.OutOfMemory;
+}
+
+/// A copy of `animation` whose items that wait run through the keyframes of
+/// `written`, a rule and a NUL for each.
+fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, animation: *const style.Animation, zoom: f32, written: []const u8) Allocator.Error!*const style.Animation {
+    var rest = written;
+    var first: ?*style.Animation = null;
+    var last: ?*style.Animation = null;
+    var at: ?*const style.Animation = animation;
+    while (at) |item| : (at = item.next) {
+        const copy = try arena.allocator().create(style.Animation);
+        copy.* = item.*;
+        copy.next = null;
+        if (styles.motions.waiting.get(item)) |waiting| {
+            const len = std.mem.findScalar(u8, rest, 0).?;
+            copy.keyframes = try Motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, zoom, waiting.fixed);
+            rest = rest[len + 1 ..];
+        }
+        if (last) |previous| previous.next = copy else first = copy;
+        last = copy;
+    }
+    return first.?;
+}
+
+const testing = std.testing;
+const examples = @import("examples.zig");
+const Color = @import("../../geometry.zig").Color;
+const Tape = @import("../../Tape.zig");
+const TestWindow = @import("../../testing.zig").Window;
+
+const pair: examples.Element = .{ .children = &.{
+    .{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{ "box", "a" }) } },
+    .{ .box = .{ .id = .named("b"), .classes = examples.classes(&.{ "box", "b" }) } },
+} };
+
+/// The background that the element named `id` shows.
+fn background(window: *const TestWindow, id: Tape.Id) ?Color {
+    const nodes = window.core.views.items(.tape)[0].nodes.slice();
+    return nodes.items(.paint)[examples.find(window, id)].background;
+}
+
+test "var(), em, currentcolor and calc() of a keyframe are those of each element that runs it (css-animations-1 §keyframes)" {
+    var window = try examples.open(&pair,
+        \\@keyframes grow {
+        \\  from { width: 0px; height: 0px; background-color: currentcolor; transform: none }
+        \\  to { width: var(--to); height: calc(4em + 2px); background-color: currentcolor; transform: translateX(2em) }
+        \\}
+        \\.box { animation: grow 4s linear -2s paused }
+        \\.a { --to: 100px; font-size: 10px; color: #ff0000 }
+        \\.b { --to: calc(3em); font-size: 20px; color: #0000ff }
+    );
+    defer window.deinit();
+    const a = examples.rect(&window, .named("a"));
+    const b = examples.rect(&window, .named("b"));
+    try testing.expectEqual(@as([2]f32, .{ 50, 21 }), .{ a.w, a.h });
+    try testing.expectEqual(@as([2]f32, .{ 30, 41 }), .{ b.w, b.h });
+    try testing.expectEqual(@as(Color, .rgb(0xff0000)), background(&window, .named("a")));
+    try testing.expectEqual(@as(Color, .rgb(0x0000ff)), background(&window, .named("b")));
+}
+
+test "a later declaration at the same offset wins, an invalid var() sets nothing, and an important declaration holds" {
+    var window = try examples.open(&pair,
+        \\@keyframes grow {
+        \\  from { width: 0px; height: 10px }
+        \\  to { width: var(--to); height: var(--none); min-width: 8em }
+        \\  100% { width: 40px }
+        \\}
+        \\.box { height: 30px; font-size: 10px; --to: 100px; animation: grow 4s linear -2s paused }
+        \\.b { min-width: 0px !important }
+        \\.a { min-width: 0px }
+    );
+    defer window.deinit();
+    const a = examples.rect(&window, .named("a"));
+    const b = examples.rect(&window, .named("b"));
+    try testing.expectEqual(@as([2]f32, .{ 40, 20 }), .{ a.w, a.h });
+    try testing.expectEqual(@as([2]f32, .{ 20, 20 }), .{ b.w, b.h });
+}
+
+test "a keyframe in vw follows the window, and a memo that filled up is made again" {
+    var window = try examples.open(&pair,
+        \\@keyframes grow { from { width: 0px } to { width: 50vw } }
+        \\.box { height: 10px; animation: grow 4s linear -2s paused }
+    );
+    defer window.deinit();
+    const kept = &window.core.styles.?.own_keyframes;
+    const width = window.core.scene.viewport.w;
+    try testing.expectEqual(width / 4, examples.rect(&window, .named("a")).w);
+    // Two elements that read the same share what was read.
+    try testing.expectEqual(@as(u32, 1), kept.memo.count());
+    kept.limit = 1;
+    for ([_]f32{ 400, 200, 600, 200 }) |next| {
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = next, .h = 200 }, .scale = 1 } });
+        try window.frame();
+        try testing.expectEqual(next / 4, examples.rect(&window, .named("a")).w);
+        try testing.expectEqual(next / 4, examples.rect(&window, .named("b")).w);
+        window.core.invalidate(@import("../../Window.zig").root);
+        try window.frame();
+        try testing.expectEqual(next / 4, examples.rect(&window, .named("a")).w);
+        try testing.expect(kept.memo.count() <= 2);
+    }
+}
+
+test "zoom multiplies the lengths of a keyframe and what calc() and matrix() move by, and no percentage (css-viewport-1 §zoom-property)" {
+    var window = try examples.open(&pair,
+        \\@keyframes grow {
+        \\  from { width: 0px; height: 0%; transform: translate(calc(50% + 2px), 4px) }
+        \\  to { width: calc(4px + 1em); height: 100%; transform: matrix(0, 2, -2, 0, 10, 20) }
+        \\}
+        \\.box { height: 30px; font-size: 10px; animation: grow 4s linear -2s paused }
+        \\.b { zoom: 2 }
+    );
+    defer window.deinit();
+    try testing.expectEqual(@as(f32, 7), examples.rect(&window, .named("a")).w);
+    try testing.expectEqual(@as(f32, 14), examples.rect(&window, .named("b")).w);
+    const list = window.core.styles.?.views.items[0].motions.items;
+    for (list, [_]f32{ 1, 2 }) |declared, zoom| {
+        const frames = declared.animation.?.keyframes.frames;
+        const from = frames[0].transform.?;
+        try testing.expectEqual([4]f32{ 2 * zoom, 4 * zoom, 0.5, 0 }, .{ from.translate.x, from.translate.y, from.translate_fraction.x, from.translate_fraction.y });
+        const to = frames[1].transform.?;
+        try testing.expectEqual([5]f32{ 10 * zoom, 20 * zoom, 90, 2, 2 }, .{ to.translate.x, to.translate.y, to.rotate.z, to.scale.x, to.scale.y });
+    }
+}

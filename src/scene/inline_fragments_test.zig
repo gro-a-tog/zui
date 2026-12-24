@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
+const bidi = @import("../text/bidi.zig");
 const Ui = @import("../Ui.zig");
 const clamp_test = @import("../text/clamp_test.zig");
 const Color = geometry.Color;
@@ -25,7 +26,7 @@ const white: Color = .rgb(0xffffff);
 /// letters are 10 wide, of one inline box: four letters stand on its first
 /// line and two on its second.
 const Broken = struct {
-    pub const Props = struct { box: *const style.Box, renders: *u32 };
+    pub const Props = struct { box: *const style.Box, renders: *u32, direction: bidi.Direction = .left_to_right };
 
     pub fn render(_: *Broken, ui: *Ui, props: Props) !void {
         props.renders.* += 1;
@@ -33,6 +34,7 @@ const Broken = struct {
         defer ui.close(root);
         const p = ui.openParagraph(.{ .width = .{ .fixed = 40 } }, .{});
         defer ui.closeParagraph(p);
+        ui.styleDirection(props.direction);
         const box = ui.open(props.box.*);
         defer ui.close(box);
         ui.write("aaaa bb", .{ .size = 20, .line_height = 20, .color = .transparent });
@@ -40,7 +42,11 @@ const Broken = struct {
 };
 
 fn open(gpa: std.mem.Allocator, box: *const style.Box, renders: *u32) !Window {
-    var window: Window = try .init(gpa, testing.io, Broken, .{ .box = box, .renders = renders }, .{ .size = .{ .w = width, .h = 60 } });
+    return openOf(gpa, .{ .box = box, .renders = renders });
+}
+
+fn openOf(gpa: std.mem.Allocator, props: Broken.Props) !Window {
+    var window: Window = try .init(gpa, testing.io, Broken, props, .{ .size = .{ .w = width, .h = 60 } });
     errdefer window.deinit();
     window.core.scene.background = white;
     try window.frame();
@@ -65,6 +71,17 @@ test "the background of a broken inline box goes on from one line to the next (c
     }
     try testing.expectEqual(white, at(&window, 50, 20));
     try testing.expectEqual(white, at(&window, 30, 40));
+}
+
+test "a broken inline box that reads right to left goes on from the right end of its background (css-break-3 §5.4)" {
+    var renders: u32 = 0;
+    var window = try openOf(testing.allocator, .{ .box = &.{ .backgrounds = &ramp }, .renders = &renders, .direction = .right_to_left });
+    defer window.deinit();
+    for ([_]struct { usize, usize, f32 }{ .{ 10, 20, 20 }, .{ 49, 20, 59 }, .{ 30, 40, 0 }, .{ 49, 40, 19 } }) |case| {
+        const x, const y, const along = case;
+        try testing.expectApproxEqAbs((along + 0.5) * 4, @as(f32, @floatFromInt(at(&window, x, y).r)), 1.5);
+    }
+    try testing.expectEqual(white, at(&window, 28, 40));
 }
 
 test "a shadow of a broken inline box stands past the edges that are its own" {
@@ -144,8 +161,12 @@ test "a look repaints every fragment of a broken inline box, and a steady frame 
 /// A window on a paragraph, 10 from each edge, of one inline box of class `b`
 /// around `written`, under `sheet`, whose letters are 10 wide.
 fn openSheet(comptime written: []const u8, comptime sheet: []const u8) !Window {
-    const Page = clamp_test.Page(&.{ .{ .paragraph = "c" }, .{ .inside = "b" }, .{ .text = written }, .close, .close });
-    var window: Window = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = ".c { padding: 10px; width: 80px; font-size: 20px; line-height: 20px; color: transparent; white-space: pre-line } " ++ sheet, .size = .{ .w = width, .h = 60 } });
+    return openItems(&.{ .{ .paragraph = "c" }, .{ .inside = "b" }, .{ .text = written }, .close, .close }, sheet);
+}
+
+/// `openSheet` for a page of `items`, whose paragraph is of class `c`.
+fn openItems(comptime items: []const clamp_test.Item, comptime sheet: []const u8) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, clamp_test.Page(items), .{}, .{ .sheet = ".c { padding: 10px; width: 80px; font-size: 20px; line-height: 20px; color: transparent; white-space: pre-line } " ++ sheet, .size = .{ .w = width, .h = 60 } });
     errdefer window.deinit();
     window.core.scene.background = white;
     try window.frame();
@@ -160,6 +181,17 @@ test "a broken inline box that reads right to left starts at the right of its fi
         try testing.expectApproxEqAbs((along + 0.5) * 4, @as(f32, @floatFromInt(at(&window, x, y).g)), 1.5);
     }
     for ([_]struct { usize, usize, Color }{ .{ 28, 20, white }, .{ 71, 20, red }, .{ 48, 45, red }, .{ 71, 45, white } }) |case| {
+        const x, const y, const color = case;
+        try testing.expectEqual(color, at(&window, x, y));
+    }
+}
+
+test "each part of an inline box that bidi reordering cuts on one line has its shadow (css-writing-modes-4 §2.4.5)" {
+    const items: []const clamp_test.Item = &.{ .{ .paragraph = "c" }, .{ .inside = "b" }, .{ .text = "a\u{5d0}" }, .close, .{ .text = "\u{5d1}b" }, .close };
+    var window = try openItems(items, ".b { box-shadow: 0 0 0 4px #ff0000 }");
+    defer window.deinit();
+    // The letters are a, bet, alef and b.
+    for ([_]struct { usize, usize, Color }{ .{ 8, 20, red }, .{ 15, 8, red }, .{ 25, 8, white }, .{ 35, 8, red }, .{ 42, 20, red }, .{ 45, 8, white } }) |case| {
         const x, const y, const color = case;
         try testing.expectEqual(color, at(&window, x, y));
     }

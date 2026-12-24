@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A border with no style is not drawn and takes no room, one with no width
+   is medium, one with no color takes the element's color, also where the
+   element inherits currentcolor, and a declaration with a wrong part is
+   dropped whole (css-backgrounds-3 §3). An outline follows the same rules
+   (css-ui-4 §3). */
+.page { flex-direction: row; flex-wrap: wrap; padding: 16px; gap: 16px; width: 400px; color: #1d4ed8; border-color: #ef4444 }
+.tile { width: 76px; height: 56px; border-style: none; background-color: #e5e7eb }
+.in { width: 24px; height: 24px; background-color: #94a3b8 }
+.unstyled { border-width: 12px; border-color: #ef4444 }
+.medium { border: solid }
+.current { color: #16a34a; border: 6px solid }
+.inherited { border: 6px solid; border-color: inherit }
+.follows { border: 6px solid currentcolor; color: #7c3aed }
+.dropped { border: 6px solid #0f172a; border: 10px solid #ef4444 bogus; border-width: 2px -2px }
+.sides { border-style: solid none; border-width: 8px; color: #ea580c }
+.thick { border: thick solid #0f172a }
+.outlined { color: #db2777; outline: 4px solid }
+.medium-outline { outline: solid #0891b2 }
+.initial { border: 6px solid #ef4444; border: initial }
+.hidden { border: 8px hidden #ef4444 }
+</style>
+<div class="page">
+  <div class="tile unstyled"><div class="in"></div></div>
+  <div class="tile medium"><div class="in"></div></div>
+  <div class="tile current"><div class="in"></div></div>
+  <div class="tile inherited"><div class="in"></div></div>
+  <div class="tile follows"><div class="in"></div></div>
+  <div class="tile dropped"><div class="in"></div></div>
+  <div class="tile sides"><div class="in"></div></div>
+  <div class="tile thick"><div class="in"></div></div>
+  <div class="tile outlined"><div class="in"></div></div>
+  <div class="tile medium-outline"><div class="in"></div></div>
+  <div class="tile initial"><div class="in"></div></div>
+  <div class="tile hidden"><div class="in"></div></div>
+</div>

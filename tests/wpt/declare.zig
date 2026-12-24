@@ -11,6 +11,7 @@ const style = zui.style;
 const Tape = zui.Tape;
 const Document = @import("Document.zig");
 const Page = @import("Page.zig");
+const namespaces = @import("namespaces.zig");
 
 const ComputedDisplay = @FieldType(zui.css.cascade.Style, "display");
 
@@ -97,7 +98,7 @@ const tag_displays = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "td", .table_cell },               .{ "th", .table_cell },            .{ "details", .block },
     .{ "summary", .list_item },           .{ "search", .block },             .{ "ruby", .ruby },
     .{ "rb", .ruby_base },                .{ "rt", .ruby_text },             .{ "rtc", .ruby_text_container },
-    .{ "rp", .none },
+    .{ "rp", .none },                     .{ "slot", .contents },
 });
 
 /// The elements of a page as zui declares them, and what the walk takes
@@ -149,6 +150,9 @@ pub const Plan = struct {
     /// Whether the viewport has taken the `overflow` of the root or the body,
     /// if one gives it any.
     is_viewport_known: bool = false,
+    /// Whether the page's sheet names `:empty`, which white space that no
+    /// line shows keeps from matching.
+    asks_empty: bool,
     /// What the lists of a declaration live in.
     arena: Allocator,
 
@@ -213,13 +217,17 @@ pub const Plan = struct {
             display.* = .{ .outer = .inline_box };
             if (document.kind(node) != .element) continue;
             box.* = try boxOf(arena, document, node);
+            if (page.has_namespaces) try namespaces.declare(arena, document, node, box);
             display.* = guess(document, node);
         }
+        if (page.language) |language| if (document.attribute(0, "lang") == null) {
+            boxes[0].attributes = try std.mem.concat(arena, style.Attribute, &.{ boxes[0].attributes, &.{.{ .name = .fromName("lang"), .value = language }} });
+        };
         // CSS gives the root the viewport's width less its margins (CSS 2.2
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .trials = trials, .arena = arena };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .trials = trials, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -583,9 +591,11 @@ fn span(value: ?[]const u8, zero: u16, max: u16) u16 {
 }
 
 /// What `node` displays as by its tag and its `style` attribute, before the
-/// cascade says.
+/// cascade says. An element that is not HTML's is guessed a block, which
+/// stands in no anonymous paragraph, so that a sheet's `>` and `+` see it
+/// where the document has it when they first say what it displays as.
 fn guess(document: *const Document, node: Document.Index) Display {
-    var display: ComputedDisplay = if (document.namespace(node) == .html) tag_displays.get(document.name(node)) orelse .@"inline" else .@"inline";
+    var display: ComputedDisplay = if (document.namespace(node) == .html) tag_displays.get(document.name(node)) orelse .@"inline" else .block;
     var float: style.Float = .none;
     var position: style.Position = .static;
     if (document.attribute(node, "style")) |declarations| {
@@ -769,7 +779,10 @@ const Walk = struct {
                 if (walk.plan.clears[child] != .none) has_block = true;
             },
             .block_level => has_block = true,
-            .space, .neutral => {},
+            .space => if (walk.plan.asks_empty) {
+                has_inline = true;
+            },
+            .neutral => {},
         };
         if (has_inline and !has_block) {
             const opened = walk.openParagraph(node);

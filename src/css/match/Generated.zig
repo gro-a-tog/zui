@@ -207,7 +207,8 @@ pub fn keyOf(index: *const Index, start: u32, end: u32) Key {
     var i = start;
     while (i < end) : (i = index.prepared[i].next) {
         const prepared = index.prepared[i];
-        const candidate: ?Key = switch (prepared.kind) {
+        if (index.sheet.selectors[i] == .attribute and index.sheet.selectors[i].attribute.namespace == .any) continue;
+        const candidate: ?Key = switch (prepared.tested()) {
             .id => .{ .kind = .id, .atom = prepared.atom },
             .class => .{ .kind = .class, .atom = prepared.atom },
             .attribute => .{ .kind = .attribute, .atom = prepared.atom },

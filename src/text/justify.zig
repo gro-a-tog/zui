@@ -108,7 +108,7 @@ pub noinline fn spread(
     const positions = lines.positions.items[line.first..line.end];
     for (lines.fragments.items[first_fragment..]) |*fragment| {
         const box = content.boxes[fragment.box];
-        const sides = sidesOf(positions, box.first, box.end, line) orelse continue;
+        const sides: [2]usize = if (fragment.glyphs) |ends| .{ ends[0], ends[1] } else sidesOf(positions, box.first, box.end, line) orelse continue;
         const is_first = std.meta.eql(lines.box_rects.items[fragment.box], fragment.rect);
         fragment.rect.x += shifts[sides[0]];
         fragment.rect.w += shifts[sides[1]] - shifts[sides[0]];

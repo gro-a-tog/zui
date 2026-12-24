@@ -25,7 +25,7 @@ pub const Piece = struct {
     band: Rect,
     /// The fragment's own rectangle.
     rect: Rect,
-    /// Whether the fragment has the box's left and its right edge.
+    /// Whether it has the left and the right edge of the box.
     has_left: bool,
     has_right: bool,
 
@@ -52,7 +52,8 @@ pub const Piece = struct {
 /// thousandth of a pixel.
 const far = 1 << 14;
 
-/// Iterates over the fragments of a box, in the order of its lines.
+/// Iterates over the fragments of a box, in the order of its lines and, on
+/// one, from the side where the box's direction starts.
 pub const Iterator = struct {
     fragments: inline_layout.Fragments,
     /// The corner of the paragraph's content box.
@@ -72,28 +73,28 @@ pub const Iterator = struct {
         const all = fragments.all;
         while (it.index < all.len and all[it.index].box != fragments.box) it.index += 1;
         if (it.index == all.len) return null;
-        const f = it.index;
-        const rect = it.rectOf(f);
+        const fragment = &all[it.index];
+        const rect = it.rectOf(it.index);
         it.index += 1;
         defer it.passed += rect.w;
-        const is_last = it.passed + rect.w >= it.length and !fragments.is_open;
-        const has_left, const has_right = fragments.lines.sidesOfFragment(f, fragments.direction, it.passed == 0, is_last);
         const is_reversed = fragments.direction == .right_to_left;
         // A cloned fragment is a box of its own, which the string of
         // `text-overflow` may cut.
-        const is_cut = !(has_left and has_right);
+        const is_cut = !(fragment.has_left and fragment.has_right);
         const passed, const length = if (!it.is_cloned)
             .{ it.passed, it.length + if (fragments.is_open) it.hidden else 0 }
         else
             .{ 0, rect.w + if (is_cut) it.hidden else 0 };
-        const left: f32 = if (has_left) far else 0;
-        const right: f32 = if (has_right) far else 0;
+        // How much of the whole box stands on the fragment's left.
+        const past = if (is_reversed) length - passed - rect.w else passed;
+        const before: f32 = if (fragment.has_left) far else 0;
+        const after: f32 = if (fragment.has_right) far else 0;
         return .{
-            .whole = .{ .x = rect.x - if (is_reversed) length - passed - rect.w else passed, .y = rect.y, .w = length, .h = rect.h },
-            .band = .{ .x = rect.x - left, .y = rect.y - far, .w = left + rect.w + right, .h = far + rect.h + far },
+            .whole = .{ .x = rect.x - past, .y = rect.y, .w = length, .h = rect.h },
+            .band = .{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far },
             .rect = rect,
-            .has_left = has_left,
-            .has_right = has_right,
+            .has_left = fragment.has_left,
+            .has_right = fragment.has_right,
         };
     }
 
@@ -141,7 +142,8 @@ pub noinline fn hasBroken(tape: *const Tape) bool {
         const count = kept.lines.fragments.items.len;
         if (count == 0) continue;
         const lines = kept.lines.lines.items;
-        if ((lines.len > 1 and count > 1) or lines[lines.len - 1].end < kept.shaped.glyphs.items.len) break;
+        const is_cut = lines.len > 1 or kept.shaped.levels.items.len != 0;
+        if ((is_cut and count > 1) or lines[lines.len - 1].end < kept.shaped.glyphs.items.len) break;
     } else return false;
     for (tape.decors.items) |*decor| if (iterate(tape, decor.node, 1) != null) return true;
     return false;

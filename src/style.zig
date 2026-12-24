@@ -30,6 +30,8 @@ pub const DropShadow = paint.DropShadow;
 pub const Blend = paint.Blend;
 pub const text_decoration = @import("style/text_decoration.zig");
 pub const TextDecoration = text_decoration.TextDecoration;
+pub const Calculation = @import("style/calculation.zig").Calculation;
+pub const Calculations = @import("style/calculation.zig").Calculations;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// How the content of a box breaks into columns, and how the box breaks.
@@ -575,6 +577,20 @@ pub fn Mixed(comptime T: type) type {
         /// The logical pixels that a `percent` adds to its fraction. Any
         /// other length ignores it.
         offset: f32 = 0,
+        /// What gives the length in place of the two, or null. The length
+        /// is then 0 percent and the offset `Calculation.placeholder`.
+        calculation: ?*const Calculation = null,
+
+        const Self = @This();
+
+        pub fn calculated(calculation: *const Calculation) Self {
+            return .{ .length = .{ .percent = 0 }, .offset = Calculation.placeholder, .calculation = calculation };
+        }
+
+        /// The size of content `length` as `calculation` makes it.
+        pub fn calculatedOf(length: T, calculation: *const Calculation) Self {
+            return .{ .length = length, .offset = Calculation.placeholder, .calculation = calculation };
+        }
     };
 }
 
@@ -625,6 +641,8 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
+    /// What gives a size in place of its percentage and what that adds.
+    calculations: Calculations = .{},
     /// What the content of a box counts for along an axis whose size is
     /// contained.
     contained: IntrinsicSize = .{},
@@ -640,6 +658,13 @@ pub const Lengths = struct {
     /// opens the element.
     pub fn hasPaddingShare(lengths: *const Lengths) bool {
         return !std.meta.eql(lengths.padding, geometry.Edges{});
+    }
+
+    /// `ratio`, the aspect ratio beside these lengths, as a rare layout
+    /// record holds it: `Tape.RareLayout.calculated_ratio` where there is
+    /// none and a calculation is over a size of content.
+    pub fn markRatio(lengths: *const Lengths, ratio: f32) f32 {
+        return if (ratio == 0 and lengths.calculations.areOverContent()) Tape.RareLayout.calculated_ratio else ratio;
     }
 
     /// Whether an origin of a transform or of a perspective adds a length.
@@ -1398,6 +1423,8 @@ pub const Individual = struct {
     /// How far along the path: CSS's `offset-distance`, a share of the
     /// path's length, which a motion moves.
     distance: paint.Distance = .{},
+    /// What `will-change` makes the element, which transforms nothing.
+    will_change: WillChange = .none,
 
     pub const none: Individual = .{};
 
@@ -1416,6 +1443,69 @@ pub const Individual = struct {
         if (individual.scale) |scale| result = result.times(.scaling(.{ .x = scale.x, .y = scale.y, .z = scale.z }));
         return result;
     }
+};
+
+/// What the properties that CSS's `will-change` names make an element before
+/// any of them changes: each what a value of the property other than its
+/// initial one would (css-will-change-1 §will-change).
+pub const WillChange = bitpack struct(u8) {
+    /// A stacking context.
+    makes_context: bool = false,
+    /// A stacking context where the element's box takes a transform.
+    transforms: bool = false,
+    /// A stacking context where `z-index` applies to the element.
+    levels: bool = false,
+    /// The containing block of the `absolute` elements inside it.
+    contains_absolute: bool = false,
+    /// The containing block of the `absolute` and `fixed` elements inside it.
+    contains_fixed: bool = false,
+    _: u3 = 0,
+
+    pub const none: WillChange = .{};
+
+    /// What naming `property`, a name in any case, makes an element.
+    pub fn of(property: []const u8) WillChange {
+        return names.get(property) orelse .none;
+    }
+
+    const effect: WillChange = .{ .makes_context = true };
+    const filter: WillChange = .{ .makes_context = true, .contains_fixed = true };
+    const transform: WillChange = .{ .transforms = true };
+
+    const names = std.StaticStringMapWithEql(WillChange, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+        .{ "opacity", effect },
+        .{ "mix-blend-mode", effect },
+        .{ "isolation", effect },
+        .{ "clip-path", effect },
+        .{ "mask", effect },
+        .{ "mask-image", effect },
+        .{ "mask-border", effect },
+        .{ "mask-border-source", effect },
+        .{ "view-transition-name", effect },
+        .{ "-webkit-mask", effect },
+        .{ "-webkit-mask-image", effect },
+        .{ "-webkit-mask-box-image", effect },
+        .{ "-webkit-mask-box-image-source", effect },
+        .{ "filter", filter },
+        .{ "-webkit-filter", filter },
+        .{ "backdrop-filter", filter },
+        .{ "-webkit-backdrop-filter", filter },
+        .{ "contain", transform },
+        .{ "content-visibility", transform },
+        .{ "transform", transform },
+        .{ "-webkit-transform", transform },
+        .{ "transform-style", transform },
+        .{ "-webkit-transform-style", transform },
+        .{ "perspective", transform },
+        .{ "-webkit-perspective", transform },
+        .{ "translate", transform },
+        .{ "rotate", transform },
+        .{ "scale", transform },
+        .{ "offset", transform },
+        .{ "offset-path", transform },
+        .{ "position", WillChange{ .makes_context = true, .contains_absolute = true } },
+        .{ "z-index", WillChange{ .levels = true } },
+    });
 };
 
 /// A path that an element follows, as css-motion-1's `offset-path`,

@@ -34,18 +34,16 @@ pub const Name = enum(u16) {
 /// null when CSS defines no such property.
 pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
+    if (raw.len >= 2 and (raw[0] == '\\' or raw[1] == '\\') and isDashed(raw)) return .custom;
     if (raw.len >= 2 and raw[0] == '-') {
         // css-overflow-4 §webkit-line-clamp keeps the two for the pages that
         // clamp with them.
         inline for (.{ "-webkit-line-clamp", "-webkit-box-orient" }) |name| {
             if (tokenizer.eqlKeyword(raw, name)) return @fromBackingInt(@as(u16, comptime indexOf(name)));
         }
-        // css-ui-4 §6.2 keeps `-webkit-user-select` as an alias of
-        // `user-select`.
-        if (tokenizer.eqlKeyword(raw, "-webkit-user-select")) return @fromBackingInt(@as(u16, comptime indexOf("user-select")));
-        // Every browser reads this one too, and the tests of css-break ask
-        // for it.
-        if (tokenizer.eqlKeyword(raw, "-webkit-box-decoration-break")) return @fromBackingInt(@as(u16, comptime indexOf("box-decoration-break")));
+        if (std.ascii.startsWithIgnoreCase(raw, webkit_prefix)) if (lookup(raw[webkit_prefix.len..])) |name| {
+            if (std.mem.findScalar(Name, &webkit_aliases, name) != null) return name;
+        };
         return .vendor;
     }
     var buffer: [64]u8 = undefined;
@@ -64,6 +62,12 @@ pub fn lookup(raw: []const u8) ?Name {
     return @fromBackingInt(@intCast(index));
 }
 
+/// Whether `raw` starts with two dashes once its escapes are decoded.
+fn isDashed(raw: []const u8) bool {
+    var it: tokenizer.CodePoints = .{ .raw = raw };
+    return it.next() == '-' and it.next() == '-';
+}
+
 /// The place of `name` in `names`, which holds it.
 fn indexOf(comptime name: []const u8) usize {
     @setEvalBranchQuota(100_000);
@@ -79,6 +83,33 @@ const aliases = [_]struct { []const u8, []const u8 }{
     .{ "grid-row-gap", "row-gap" },
     // css-text-3 §5.5 keeps `word-wrap` as an alias of `overflow-wrap`.
     .{ "word-wrap", "overflow-wrap" },
+};
+
+const webkit_prefix = "-webkit-";
+
+/// The properties that a name of WebKit's prefix is an alias of: the legacy
+/// name aliases of the Compatibility Standard §css-simple-aliases, and
+/// `-webkit-user-select`, which css-ui-4 §6.2 keeps.
+const webkit_aliases = list: {
+    const all = [_][]const u8{
+        "align-content",             "align-items",          "align-self",                 "animation",
+        "animation-delay",           "animation-direction",  "animation-duration",         "animation-fill-mode",
+        "animation-iteration-count", "animation-name",       "animation-play-state",       "animation-timing-function",
+        "backface-visibility",       "background-clip",      "background-origin",          "background-size",
+        "border-bottom-left-radius", "border-radius",        "border-top-left-radius",     "border-bottom-right-radius",
+        "border-top-right-radius",   "box-decoration-break", "box-shadow",                 "box-sizing",
+        "filter",                    "flex",                 "flex-basis",                 "flex-direction",
+        "flex-flow",                 "flex-grow",            "flex-shrink",                "flex-wrap",
+        "justify-content",           "mask",                 "mask-clip",                  "mask-image",
+        "mask-origin",               "mask-position",        "mask-repeat",                "mask-size",
+        "order",                     "perspective",          "perspective-origin",         "transform",
+        "transform-origin",          "transform-style",      "transition",                 "transition-delay",
+        "transition-duration",       "transition-property",  "transition-timing-function", "user-select",
+    };
+    @setEvalBranchQuota(1000 * all.len);
+    var result: [all.len]Name = undefined;
+    for (&result, all) |*to, name| to.* = @fromBackingInt(@as(u16, indexOf(name)));
+    break :list result;
 };
 
 fn orderName(key: []const u8, name: []const u8) std.math.Order {
@@ -230,6 +261,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "break-inside", .target = .box, .fields = &.{} },
     .{ .property = "caption-side", .target = .box, .fields = &.{"caption_side"} },
     .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
+    .{ .property = "clip", .target = .box, .fields = &.{} },
     .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "column-count", .target = .box, .fields = &.{} },
@@ -540,6 +572,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "visibility", .target = .box, .fields = &.{} },
     .{ .property = "white-space", .target = .box, .fields = &.{} },
     .{ .property = "white-space-collapse", .target = .box, .fields = &.{} },
+    .{ .property = "will-change", .target = .box, .fields = &.{} },
     .{ .property = "white-space-trim", .target = .box, .fields = &.{} },
     .{ .property = "widows", .target = .box, .fields = &.{} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
@@ -547,6 +580,8 @@ pub const mapped = [_]Mapping{
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
     .{ .property = "wrap-inside", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
+    // The cascade multiplies the lengths of the element by it.
+    .{ .property = "zoom", .target = .box, .fields = &.{} },
 };
 
 /// The properties that name an element for a view transition
@@ -738,7 +773,12 @@ test lookup {
     try std.testing.expectEqualStrings("color", lookup("c\\6flor").?.text().?);
     try std.testing.expectEqualStrings("box-decoration-break", lookup("-Webkit-box-decoration-break").?.text().?);
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
+    try std.testing.expectEqual(Name.custom, lookup("-\\2d accent"));
+    try std.testing.expectEqual(Name.custom, lookup("\\2d\\-accent"));
+    try std.testing.expectEqual(Name.vendor, lookup("-\\61 ccent"));
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
+    try std.testing.expectEqualStrings("flex-basis", lookup("-WebKit-flex-basis").?.text().?);
+    try std.testing.expectEqual(Name.vendor, lookup("-webkit-color"));
     try std.testing.expectEqual(null, lookup("colour"));
     try std.testing.expectEqualStrings("gap", lookup("grid-gap").?.text().?);
     try std.testing.expectEqualStrings("row-gap", lookup("Grid-Row-Gap").?.text().?);
