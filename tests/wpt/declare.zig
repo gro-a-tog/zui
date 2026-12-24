@@ -553,9 +553,11 @@ const display_names = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "table-caption", .table_caption }, .{ "table-row-group", .table_row_group },
 });
 
-/// The box of an anonymous paragraph: a block whose box properties are
-/// their initial values, set so that they beat a sheet's `*` rule.
+/// The box of an anonymous paragraph, which no selector counts: a block
+/// whose box properties are their initial values, set so that they beat a
+/// sheet's `*` rule.
 const anonymous: style.Box = (style.Box{}).with(.{
+    .tag = zui.css.tree.anonymous,
     .display = .block,
     .margin = .{},
     .padding = .{},

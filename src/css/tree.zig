@@ -5,7 +5,9 @@
 //! walks and sibling counts pass over both.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.safety.assert;
+const options = @import("debug_options");
 const Tape = @import("../Tape.zig");
 const view = @import("../view.zig");
 const Core = @import("../Window.zig");
@@ -18,6 +20,35 @@ pub const Element = struct {
     /// The element, as an index into that view's tape.
     node: u32,
 };
+
+/// Whether the build sees through a box whose tag is `anonymous`, whose
+/// children stand in its place to selectors. The runner of
+/// web-platform-tests is built with it, and declares such a box around the
+/// inline content between two blocks, where a browser has an anonymous
+/// block (CSS 2.2 §9.2.1.1). No program pays for it.
+pub const has_anonymous = options.anonymous_boxes or builtin.is_test;
+
+pub const anonymous: Tape.Tag = .named("zui-anonymous");
+
+/// Whether no selector sees the box at `node` of `tape`.
+pub inline fn isAnonymous(tape: *const Tape, node: u32) bool {
+    return has_anonymous and tape.nodes.items(.kind)[node] == .box and tape.declaredBy(node).tag == anonymous;
+}
+
+/// The element around the one at `node` of `tape` to selectors, or `node`
+/// for the first of the tape.
+pub inline fn parentNode(tape: *const Tape, parents: []const u32, node: u32) u32 {
+    var up = parents[node];
+    if (has_anonymous) while (isAnonymous(tape, up)) {
+        up = parents[up];
+    };
+    return up;
+}
+
+/// The element that a walk over siblings meets after the one at `node`.
+pub inline fn nodeAfter(tape: *const Tape, ends: []const u32, node: u32) u32 {
+    return if (isAnonymous(tape, node)) node + 1 else ends[node];
+}
 
 /// What `element` declares for selectors. The slices are good until its
 /// view renders again.
@@ -32,8 +63,9 @@ pub fn parent(core: *const Core, element: Element) ?Element {
     return parentIn(core.views.slice(), element);
 }
 
-fn parentIn(views: Rows.Slice, element: Element) ?Element {
-    const up = views.items(.tape)[element.view].nodes.items(.parent)[element.node];
+pub inline fn parentIn(views: Rows.Slice, element: Element) ?Element {
+    const tape = &views.items(.tape)[element.view];
+    const up = parentNode(tape, tape.nodes.items(.parent), element.node);
     if (up != element.node) return .{ .view = element.view, .node = up };
     if (element.view == Core.root) return null;
     return .{ .view = views.items(.parent)[element.view], .node = views.items(.slot)[element.view] };
@@ -62,16 +94,17 @@ pub const Ancestors = struct {
 /// The nearest sibling declared after `element` that is no text, or null
 /// when none is.
 pub fn nextSibling(core: *const Core, element: Element) ?Element {
-    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    const tape = &core.views.items(.tape)[element.view];
+    const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     const ends = nodes.items(.end);
     const kinds = nodes.items(.kind);
-    const up = parents[element.node];
+    const up = parentNode(tape, parents, element.node);
     // The first element of a view is the only child of its slot.
     if (up == element.node) return null;
     var at = ends[element.node];
-    while (at < ends[up]) : (at = ends[at]) {
-        if (kinds[at] == .text) continue;
+    while (at < ends[up]) : (at = nodeAfter(tape, ends, at)) {
+        if (kinds[at] == .text or isAnonymous(tape, at)) continue;
         if (ends[at] == ends[up] and generates(core) and isGenerated(nodes, at)) return null;
         return .{ .view = element.view, .node = at };
     }
@@ -111,18 +144,19 @@ fn isGeneratedFirst(core: *const Core, nodes: std.MultiArrayList(Tape.Element).S
 /// The nearest sibling declared before `element` that is no text, or null
 /// when none is.
 pub fn previousSibling(core: *const Core, element: Element) ?Element {
-    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    const tape = &core.views.items(.tape)[element.view];
+    const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     const kinds = nodes.items(.kind);
-    const up = parents[element.node];
+    const up = parentNode(tape, parents, element.node);
     if (up == element.node) return null;
     var at = element.node;
     while (at - 1 != up) {
         // What was declared just before `at` is its previous sibling or the
         // last element inside that sibling.
         var before = at - 1;
-        while (parents[before] != up) before = parents[before];
-        if (kinds[before] != .text) {
+        while (parentNode(tape, parents, before) != up) before = parents[before];
+        if (kinds[before] != .text and !isAnonymous(tape, before)) {
             if (isGeneratedFirst(core, nodes, up, before)) return null;
             return .{ .view = element.view, .node = before };
         }
@@ -173,29 +207,30 @@ pub const Siblings = struct {
     /// Counts the siblings of `element`, itself among them. Inline, as the
     /// matching of `:nth-child()` counts them for each parent.
     pub inline fn init(core: *const Core, element: Element) Siblings {
-        const nodes = core.views.items(.tape)[element.view].nodes.slice();
+        const tape = &core.views.items(.tape)[element.view];
+        const nodes = tape.nodes.slice();
         const parents = nodes.items(.parent);
         const ends = nodes.items(.end);
         const kinds = nodes.items(.kind);
-        const first = firstSibling(parents, element.node);
+        const up = parentNode(tape, parents, element.node);
+        const first = if (up == element.node) up else up + 1;
         // The first element of a view is its own parent, so this is its end.
-        const end = ends[parents[element.node]];
+        const end = ends[up];
         var count: u32 = 0;
         var at = first;
-        while (at < end) : (at = ends[at]) {
-            if (kinds[at] != .text) count += 1;
+        while (at < end) : (at = nodeAfter(tape, ends, at)) {
+            if (kinds[at] != .text and !isAnonymous(tape, at)) count += 1;
         }
         var siblings: Siblings = .{ .view = element.view, .first = first, .count = count, .cursor = first, .before = 0 };
-        if (generates(core)) siblings.leaveOutGenerated(nodes, element.node);
+        if (generates(core)) siblings.leaveOutGenerated(nodes, element.node, up);
         return siblings;
     }
 
     /// Leaves out of the count the boxes that `::marker`, `::before` and
-    /// `::after` generate among the siblings of the element at `node`: the
-    /// first two that are no text, and the last. Out of line, as few sheets
-    /// make one.
-    noinline fn leaveOutGenerated(siblings: *Siblings, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) void {
-        const up = nodes.items(.parent)[node];
+    /// `::after` generate among the siblings of the element at `node`, all
+    /// inside the one at `up`: the first two that are no text, and the last.
+    /// Out of line, as few sheets make one.
+    noinline fn leaveOutGenerated(siblings: *Siblings, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32, up: u32) void {
         if (up == node) return;
         const boxes = Tape.generatedBoxes(nodes, up);
         for ([_]Tape.Generated{ .marker, .before }) |leading| {
@@ -213,14 +248,16 @@ pub const Siblings = struct {
     /// Whether `element` is one of these siblings.
     pub fn has(siblings: Siblings, core: *const Core, element: Element) bool {
         if (element.view != siblings.view) return false;
-        const parents = core.views.items(.tape)[element.view].nodes.items(.parent);
-        return firstSibling(parents, element.node) == siblings.first;
+        const tape = &core.views.items(.tape)[element.view];
+        const up = parentNode(tape, tape.nodes.items(.parent), element.node);
+        return (if (up == element.node) up else up + 1) == siblings.first;
     }
 
     /// The place of `element`, which is one of these siblings and no text.
     pub fn positionOf(siblings: *Siblings, core: *const Core, element: Element) Position {
         assert(siblings.has(core, element));
-        const nodes = core.views.items(.tape)[element.view].nodes.slice();
+        const tape = &core.views.items(.tape)[element.view];
+        const nodes = tape.nodes.slice();
         const ends = nodes.items(.end);
         const kinds = nodes.items(.kind);
         assert(kinds[element.node] != .text);
@@ -228,17 +265,11 @@ pub const Siblings = struct {
             siblings.cursor = siblings.first;
             siblings.before = siblings.start;
         }
-        while (siblings.cursor < element.node) : (siblings.cursor = ends[siblings.cursor]) {
-            if (kinds[siblings.cursor] != .text) siblings.before +%= 1;
+        while (siblings.cursor < element.node) : (siblings.cursor = nodeAfter(tape, ends, siblings.cursor)) {
+            if (kinds[siblings.cursor] != .text and !isAnonymous(tape, siblings.cursor)) siblings.before +%= 1;
         }
         assert(siblings.cursor == element.node);
         return .{ .index = siblings.before +% 1, .count = siblings.count };
-    }
-
-    /// The first sibling of the element at `node`, given its tape's parents.
-    fn firstSibling(parents: []const u32, node: u32) u32 {
-        const up = parents[node];
-        return if (up == node) node else up + 1;
     }
 };
 
