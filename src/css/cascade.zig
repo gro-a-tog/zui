@@ -34,6 +34,7 @@ test {
     _ = @import("cascade/generated_examples.zig");
     _ = @import("cascade/border_examples.zig");
     _ = @import("cascade/will_change_examples.zig");
+    _ = @import("cascade/input_examples.zig");
     _ = @import("cascade/zoom_examples.zig");
     _ = @import("cascade/clip_examples.zig");
     _ = @import("cascade/logical_examples.zig");
