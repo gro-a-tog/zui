@@ -63,7 +63,7 @@ pub fn parent(core: *const Core, element: Element) ?Element {
     return parentIn(core.views.slice(), element);
 }
 
-pub inline fn parentIn(views: Rows.Slice, element: Element) ?Element {
+fn parentIn(views: Rows.Slice, element: Element) ?Element {
     const tape = &views.items(.tape)[element.view];
     const up = parentNode(tape, tape.nodes.items(.parent), element.node);
     if (up != element.node) return .{ .view = element.view, .node = up };

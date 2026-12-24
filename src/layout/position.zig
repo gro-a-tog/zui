@@ -418,6 +418,17 @@ fn lengthsOf(tape: *const Tape, flexbox: *const Tape.RareLayout) *const style.Le
 
 const no_lengths: style.Lengths = .{};
 
+/// What the insets of `record` add in a containing block of `size`. Most
+/// records name no lengths, and ask for no calculation.
+fn insetsIn(tape: *const Tape, record: *const Tape.RareLayout, size: geometry.Size) geometry.Edges {
+    return if (tape.lengthsOf(record)) |lengths| lengths.insetIn(size) else .{};
+}
+
+/// What the margins of `record` add in a containing block `width` wide.
+fn marginsIn(tape: *const Tape, record: *const Tape.RareLayout, width: f32) geometry.Edges {
+    return if (tape.lengthsOf(record)) |lengths| lengths.marginIn(width) else .{};
+}
+
 /// Where the clip of element `n` of `tape` cuts, for one that says so.
 pub fn clipMarginOf(tape: *const Tape, n: u32) style.ClipMargin {
     const record = rareLayoutOf(tape, n);
@@ -441,7 +452,7 @@ pub fn tableWrapperOf(tape: *const Tape, n: u32) Rect {
             continue;
         }
         if (caption.display == .table_caption) {
-            const offsets = lengthsOf(tape, &caption).marginIn(grid.w);
+            const offsets = marginsIn(tape, &caption, grid.w);
             const left = rects[c].x - (resolveLength(caption.margin.left, offsets.left, grid.w) orelse 0);
             const top = rects[c].y - (resolveLength(caption.margin.top, offsets.top, grid.w) orelse 0);
             const right = rects[c].x + rects[c].w + (resolveLength(caption.margin.right, offsets.right, grid.w) orelse 0);
@@ -1395,13 +1406,13 @@ fn placeOut(
     // left its fields as they come.
     const inset = if (is_top) topInset(record.inset) else record.inset;
     const margin = if (is_top) topMargin(flexbox.margin) else flexbox.margin;
-    const offsets = lengthsOf(tape, &flexbox).insetIn(.{ .w = cb.w, .h = cb.h });
+    const offsets = insetsIn(tape, &flexbox, .{ .w = cb.w, .h = cb.h });
     const left = resolveLength(inset.left, offsets.left, cb.w);
     const right = resolveLength(inset.right, offsets.right, cb.w);
     const top = resolveLength(inset.top, offsets.top, cb.h);
     const bottom = resolveLength(inset.bottom, offsets.bottom, cb.h);
     // A percent margin is of the containing block's width, along both axes.
-    const margins = lengthsOf(tape, &flexbox).marginIn(cb.w);
+    const margins = marginsIn(tape, &flexbox, cb.w);
     const margin_left = resolveLength(margin.left, margins.left, cb.w);
     const margin_right = resolveLength(margin.right, margins.right, cb.w);
     const margin_top = resolveLength(margin.top, margins.top, cb.w);
@@ -1697,7 +1708,7 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
     const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
-    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).insetIn(.{ .w = cb.w, .h = cb.h });
+    const offsets = insetsIn(tape, &rareLayoutOf(tape, n), .{ .w = cb.w, .h = cb.h });
     const left = resolveLength(record.inset.left, offsets.left, cb.w);
     const right = resolveLength(record.inset.right, offsets.right, cb.w);
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
@@ -1807,7 +1818,7 @@ fn passBlocks(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32, 
         if (scratch.positionOf(c).isOutOfFlow() or flexbox.float != .none or scratch.isHidden(ends, c)) continue;
         const rect = nodes.items(.rect)[c];
         const own = &nodes.items(.layout)[c];
-        const offsets = lengthsOf(tape, &flexbox).marginIn(width);
+        const offsets = marginsIn(tape, &flexbox, width);
         const is_open = flexbox.isInContext(own.scroll) and own.height != .fixed and own.height != .percent;
         const inner: Passed = if (is_open and own.padding.bottom == 0) passBlocks(scratch, tape, c + 1, ends[c], inside(rect, own.padding).w) else .{};
         var margins: Strut = .of(resolveLength(flexbox.margin.bottom, offsets.bottom, width) orelse 0);
@@ -1834,7 +1845,7 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
         const flexbox = rareLayoutOf(tape, c);
         if (flexbox.float == .none) continue;
         const rect = nodes.items(.rect)[c];
-        const lengths = lengthsOf(tape, &flexbox).marginIn(content.w);
+        const lengths = marginsIn(tape, &flexbox, content.w);
         if (rect.y > y or rect.y + rect.h + (resolveLength(flexbox.margin.bottom, lengths.bottom, content.w) orelse 0) <= y) continue;
         if (flexbox.float == .left) {
             left = @max(left, rect.x + rect.w + (resolveLength(flexbox.margin.right, lengths.right, content.w) orelse 0));
@@ -1958,7 +1969,7 @@ noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, paren
             continue;
         }
         if (!scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and flexbox.float == .none) {
-            return rects[c].y - (resolveLength(flexbox.margin.top, lengthsOf(tape, &flexbox).marginIn(content.w).top, content.w) orelse 0);
+            return rects[c].y - (resolveLength(flexbox.margin.top, marginsIn(tape, &flexbox, content.w).top, content.w) orelse 0);
         }
         c = ends[c];
     }
@@ -2014,7 +2025,7 @@ inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *con
     };
     const has_percent = record.inset.top == .percent or record.inset.bottom == .percent;
     const height = if (has_percent and n != 0) heightBasis(scratch, tape, boxParent(tape, n)) else basis.h;
-    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).insetIn(.{ .w = basis.w, .h = height orelse 0 });
+    const offsets = insetsIn(tape, &rareLayoutOf(tape, n), .{ .w = basis.w, .h = height orelse 0 });
     const left = resolveLength(record.inset.left, offsets.left, basis.w);
     const right = resolveLength(record.inset.right, offsets.right, basis.w);
     const top = if (record.inset.top == .percent and height == null) null else resolveLength(record.inset.top, offsets.top, height orelse 0);

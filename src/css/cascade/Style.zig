@@ -2296,12 +2296,16 @@ fn distanceOf(length: grid.Length) style.Distance {
 }
 
 /// The value of `property`, a property of the text's spacing group, of its
-/// wrapping group or `padding`. Each is built on the stack, so `get`
+/// wrapping group, `padding` or a side of it with a calculation. Each is built on the stack, so `get`
 /// reaches them through this one call: two such arms in `get` made LLVM set
 /// up a frame in `get`, six instructions for every property compared.
 noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
+        .padding_top => .ofPadding(.top, s.padding, s.lengths),
+        .padding_right => .ofPadding(.right, s.padding, s.lengths),
+        .padding_bottom => .ofPadding(.bottom, s.padding, s.lengths),
+        .padding_left => .ofPadding(.left, s.padding, s.lengths),
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => s.getEmphasis(property),
@@ -2413,10 +2417,8 @@ inline fn getLength(s: *const Style, comptime property: Property) Value {
             .offset = @field(lengths.margin, sideOf(property)),
             .calculation = @field(lengths.calculations.margin, sideOf(property)),
         } },
-        .padding_top => .ofPadding(.top, s.padding, s.lengths),
-        .padding_right => .ofPadding(.right, s.padding, s.lengths),
-        .padding_bottom => .ofPadding(.bottom, s.padding, s.lengths),
-        .padding_left => .ofPadding(.left, s.padding, s.lengths),
+        // `get` reads a side with a calculation through `getWide`.
+        .padding_top, .padding_right, .padding_bottom, .padding_left => .{ .gap = .{ .px = @field(s.padding, sideOf(property)), .percent = @field(lengths.padding, sideOf(property)) } },
         else => comptime unreachable,
     };
 }
@@ -2554,7 +2556,7 @@ fn setLengths(s: *Style, arena: Allocator, lengths: style.Lengths) Allocator.Err
 
 /// The value of `property` in this style.
 pub fn get(s: *const Style, property: Property) Value {
-    return switch (property) {
+    return read: switch (property) {
         // An inherited property no sheet set reads as what it inherits.
         .color => if (s.color) |color| .{ .color = color } else .inherit,
         .font_size => if (s.font_size) |size| .{ .length = size } else .inherit,
@@ -2575,7 +2577,11 @@ pub fn get(s: *const Style, property: Property) Value {
             return .{ .matrix = transforms.transform };
         },
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
-        inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
+        inline .width, .height, .flex_basis, .aspect_ratio => |tag| s.getLength(tag),
+        inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| {
+            if (s.lengths) |lengths| if (@field(lengths.calculations.padding, sideOf(tag)) != null) continue :read .padding;
+            return s.getLength(tag);
+        },
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)

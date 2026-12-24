@@ -274,7 +274,11 @@ pub const Context = struct {
     }
 
     fn parentOf(context: *const Context, element: tree.Element) ?tree.Element {
-        return tree.parentIn(context.views, element);
+        const tape = &context.views.items(.tape)[element.view];
+        const up = tree.parentNode(tape, tape.nodes.items(.parent), element.node);
+        if (up != element.node) return .{ .view = element.view, .node = up };
+        if (element.view == Core.root) return null;
+        return .{ .view = context.views.items(.parent)[element.view], .node = context.views.items(.slot)[element.view] };
     }
 
     /// Where `&` and `:has()` point while a selector is matched: the style
