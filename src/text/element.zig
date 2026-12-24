@@ -1633,6 +1633,7 @@ fn buildParagraph(
     if (paragraphs.has_avoids) try paragraphs.gatherAvoids(p);
     kept.lines.clones.clearRetainingCapacity();
     if (paragraphs.has_clones) try paragraphs.gatherClones(p);
+    kept.lines.noteRare(shaped.tailored);
 }
 
 /// Keeps in the content of paragraph `p` each tab of a run that a sheet
@@ -2077,6 +2078,7 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
         marks.ellipsis = try marks.append(paragraphs.gpa, shaped);
         marks.ellipsis_hang = value.hanging.ofString(string.mark().string, shaped.glyphs);
     }
+    if (marks.cutsOff()) paragraphs.paints_anchors = true;
     if (overflow == .string and autospace.isOn(tape)) {
         marks.overflow_room = try .of(system, gpa, overflow.string, value.autospaceIn(), value.autospace_size, anchor.font, px);
     }
@@ -2441,12 +2443,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.lines.has_ideographs = justifies and justify.holdsIdeograph(kept.shaped.text.items);
     if (justifies) try justify.noteRuns(tape, declared, kept, own_gpa, kept.lines.wrapping.justify) else kept.lines.reaches.clearRetainingCapacity();
     if (kept.lines.has_ideographs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
-    // Content with a break after a solidus takes the rare path, whose
-    // cutters rank it below the others, and so does a first line whose look
-    // changes the metrics of its boxes, a mark that hangs, a box that avoids a
-    // break inside, and one whose edges every line repeats.
-    kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
-    if (kept.lines.has_after_solidus or kept.lines.first_boxes.items.len != 0 or kept.lines.hangs.items.len != 0 or kept.lines.start_hang != 0 or kept.lines.avoids.items.len != 0 or kept.lines.clones.items.len != 0) kept.lines.is_rare = true;
+    if (kept.lines.is_content_rare) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);
     const content_view = kept.shaped.content();

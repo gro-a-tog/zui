@@ -820,10 +820,11 @@ pub const Lines = struct {
     /// paragraph that has none.
     has_patterns: bool = false,
     /// Whether the breaks hold one of the kind `after_solidus`, as
-    /// `Shaped.tailored` says, which `text/element.zig` sets with
-    /// `is_rare`, since only `cutWrapped` and `Cutter.nextWrapped` rank it
-    /// below the others.
+    /// `Shaped.tailored` says, which `noteRare` keeps, since only
+    /// `cutWrapped` and `Cutter.nextWrapped` rank it below the others.
     has_after_solidus: bool = false,
+    /// Whether the content needs `is_rare` at any width, as `noteRare` says.
+    is_content_rare: bool = false,
     /// Whether `indent` or `wrapping` asks anything, a fallback face drew
     /// in the content, or a break follows a solidus, which
     /// `text/element.zig` sets with them, so that `layOut` tells a plain
@@ -863,6 +864,17 @@ pub const Lines = struct {
     natural_count: u32 = 0,
 
     pub const empty: Lines = .{};
+
+    /// Keeps what of the content just shaped, whose breaks are `tailored`,
+    /// takes the lines down the rare path at any width: a break after a
+    /// solidus, a first line whose look changes the metrics of its boxes, a
+    /// mark that hangs, a box that avoids a break inside, and one whose edges
+    /// every line repeats.
+    pub fn noteRare(lines: *Lines, tailored: Tailored) void {
+        lines.has_after_solidus = tailored.after_solidus;
+        lines.is_content_rare = tailored.after_solidus or lines.first_boxes.items.len != 0 or lines.hangs.items.len != 0 or
+            lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0;
+    }
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
         lines.lines.deinit(gpa);
@@ -3869,6 +3881,9 @@ pub const Scratch = struct {
     has_rubies: bool = false,
     /// The elements of the paragraph being built whose forced breaks are spaces.
     unbroken: std.ArrayList(ruby.Unbroken) = .empty,
+    /// Whether a paragraph ever had one of `firsts`, or a mark for what its
+    /// block cuts off, either of which its anchor paints.
+    paints_anchors: bool = false,
     /// What a sheet gives the first lines and the first letters of the
     /// paragraphs, by paragraph in declaration order, which the cascade
     /// writes after each restyle of the tape's view and layout and paint

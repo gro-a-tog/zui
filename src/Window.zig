@@ -47,6 +47,7 @@ const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
 const readyHost = @import("scene.zig").readyHost;
 const dropLifts = @import("scene.zig").dropLifts;
+const holdInk = @import("scene.zig").holdInk;
 const moveScenePlane = @import("scene.zig").movePlane;
 const shownRecord = @import("scene.zig").shownRecord;
 const composeScene = @import("scene.zig").compose;
@@ -1012,13 +1013,14 @@ fn keepDrawn(core: *Self, index: u32) void {
     drawn.is_painted = true;
 }
 
-/// Counts a paint of segment `index` that ended. The lists that the next
-/// paint swaps in get the capacity this one needed, so that a steady frame
-/// allocates nothing.
+/// Counts a paint of segment `index` that ended, and takes the ink of its
+/// texts into its bounds. The lists that the next paint swaps in get the
+/// capacity this one needed, so that a steady frame allocates nothing.
 fn notePainted(core: *Self, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
     drawn.paints += 1;
+    holdInk(&core.scene, index);
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
