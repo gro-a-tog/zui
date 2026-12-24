@@ -6818,32 +6818,42 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
 }
 
 /// Grows the bounds that a paint of the view whose segment is `index` left
-/// by what its glyphs draw past the line boxes of their texts, which are
-/// lower than the font where `line-height` is: those of its segment and of
-/// each segment it hands on. Only a window that keeps damage asks, before
-/// `compose`, so that a frame which paints no text again reads the bounds.
-pub noinline fn holdInk(scene: *Scene, index: u32) void {
+/// by `overhang`, the farthest that a text draws past its own rectangle:
+/// those of its segment and of each segment it hands on. Only a window that
+/// keeps damage asks, before `compose`, once after each paint.
+pub noinline fn holdInk(scene: *Scene, index: u32, overhang: f32) void {
     const segments = scene.segments.items;
     const segment = &segments[index];
-    segment.bounds = withInk(segment.bounds, segment.records.items);
+    segment.bounds = withInk(segment.bounds, segment.records.items.len, overhang);
     if (index < scene.lifted.items.len) for (scene.lifted.items[index].segments.items) |lifted| {
-        segments[lifted].bounds = withInk(segments[lifted].bounds, segments[lifted].records.items);
+        segments[lifted].bounds = withInk(segments[lifted].bounds, segments[lifted].records.items.len, overhang);
     };
     // A plane that moves without a paint starts from these again.
     if (index < scene.spatial.items.len) {
         const spatial = &scene.spatial.items[index];
-        if (spatial.gpa != null) spatial.flat_bounds = withInk(spatial.flat_bounds, segment.records.items);
+        if (spatial.gpa != null) spatial.flat_bounds = withInk(spatial.flat_bounds, segment.records.items.len, overhang);
     }
 }
 
-/// `bounds` grown to hold the glyphs of `records`.
-fn withInk(bounds: Rect, records: []const Record) Rect {
-    var grown = bounds;
-    for (records) |record| switch (record.kind) {
-        .glyph, .image => grown = hull(grown, record.rect),
-        else => {},
-    };
-    return grown;
+/// `bounds`, which hold the rectangles of the texts among `count` records,
+/// grown to hold their glyphs.
+fn withInk(bounds: Rect, count: usize, overhang: f32) Rect {
+    if (count == 0) return bounds;
+    return .{ .x = bounds.x - overhang, .y = bounds.y - overhang, .w = bounds.w + 2 * overhang, .h = bounds.h + 2 * overhang };
+}
+
+/// How far `records`, the glyphs of a text, reach out of `rect` at most.
+pub fn overhangOf(records: []const Record, rect: Rect) f32 {
+    const Sides = @Vector(4, f32);
+    // The right and the bottom edges negated, so that the least of each lane is
+    // the farthest out.
+    var ink: Sides = .{ rect.x, rect.y, -rect.x - rect.w, -rect.y - rect.h };
+    const inside = ink;
+    for (records) |record| {
+        const glyph: Sides = .{ record.rect.x, record.rect.y, -record.rect.x - record.rect.w, -record.rect.y - record.rect.h };
+        ink = @select(f32, glyph < ink, glyph, ink);
+    }
+    return @reduce(.Max, inside - ink);
 }
 
 /// Adds to the damage the part of the window that each run of segment

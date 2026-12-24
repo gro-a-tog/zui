@@ -13,8 +13,9 @@ against itself with a change on top that no commit holds.
 
 A scene is named as bench-check names it, such as "sheet hover", "grid
 small one-cell styled", "paragraph cold", "gradients radius", "boxes
-resize", "pictures advance", "seek glide 6" or "blocks resize", and "table" for both kinds of the table's frames together. Quote
-a name of more than one word.
+resize", "pictures advance", "seek glide 6", "blocks resize" or "damage rows",
+and "table" for both kinds of the table's frames together. Quote a name of more
+than one word.
 
 The count per frame is the difference between two runs of the same scene
 that differ only in their number of frames, divided by that number, so the
@@ -83,6 +84,7 @@ FRAMES = {
     "pictures": (100, 30),
     "seek": (100, 30),
     "blocks": (50, 10),
+    "damage": (100, 30),
 }
 
 # Parts of a function's name that differ from one build to the next: the
@@ -244,7 +246,7 @@ def arguments(scene, frames, warmup):
         return [words[1], words[2], str(frames), str(warmup), words[3]]
     if kind == "table" and len(words) == 1:
         return ["table", str(frames), str(warmup)]
-    if kind in ("paragraph", "sheet") and len(words) == 2:
+    if kind in ("paragraph", "sheet", "damage") and len(words) == 2:
         return [kind, words[1], str(frames), str(warmup)]
     if kind == "gradients" and len(words) <= 2:
         return ["gradients", str(frames), str(warmup)]

@@ -2678,6 +2678,7 @@ pub fn paintRun(
         !kept.records_corner.eql(kept.corner))
     {
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
+        if (target.has_damage) noteOverhang(system, kept);
     }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
     const element = n - paragraphs.declared.items[p].node;
@@ -2690,6 +2691,20 @@ pub fn paintRun(
     try out.ensureTotalCapacity(gpa, out.items.len + records.len);
     text_system.placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);
+}
+
+/// Has `system` note how far the glyphs of each run of a paragraph reach out of
+/// the run's rectangle, once the paragraph's records are made.
+noinline fn noteOverhang(system: anytype, kept: *const inline_layout.Kept) void {
+    const units = kept.shaped.units.items;
+    const placed = kept.placed.items;
+    for (units, kept.unit_records.items) |unit, range| {
+        if (range[0] != range[1]) system.noteOverhang(kept.records.items[range[0]..range[1]], placed[unit.element - 1]);
+    }
+    const first_letter = &kept.typographic;
+    if (!first_letter.isLetterFloating()) return;
+    const range = first_letter.letter_records;
+    system.noteOverhang(kept.records.items[range[0]..range[1]], placed[units[first_letter.letter_unit].element - 1]);
 }
 
 /// The unit of the paragraph whose element is `element`. Paint takes the

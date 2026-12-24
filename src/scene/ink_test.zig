@@ -9,6 +9,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
 const Window = @import("../testing.zig").Window;
+const declared = @import("../text/clamp_test.zig");
 const Color = geometry.Color;
 const Rect = geometry.Rect;
 
@@ -130,4 +131,43 @@ test "a view keeps the ink of its texts when a plane beside them moves" {
         }
     }
     try testing.expectEqual(3, texts);
+}
+
+test "the bounds of a view hold each glyph of its texts, however a sheet puts it past them" {
+    const items: []const declared.Item = &.{
+        .{ .block = "b" },     .{ .text = "(abc def," },
+        .{ .paragraph = "c" }, .{ .text = "(abc " },
+        .{ .inside = "i" },    .{ .text = "def" },
+        .close,                .{ .text = " ghi\u{ad}jkl," },
+        .close,                .close,
+    };
+    inline for (.{
+        ".b { line-height: 4px }",
+        ".b { letter-spacing: -12px }",
+        ".b { text-indent: -20px }",
+        ".b { hanging-punctuation: first last }",
+        ".b { hanging-punctuation: force-end; text-align: right }",
+        ".b { width: 20px; direction: rtl; white-space: nowrap }",
+        ".b { width: 60px; hyphens: manual }",
+        ".b { width: 40px; line-height: 4px } .c { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }",
+        ".b { line-height: 4px; text-emphasis: dot }",
+        ".b { line-height: 4px; text-shadow: 9px 9px red }",
+        ".i { position: relative; left: 90px; line-height: 4px }",
+        ".i { vertical-align: 20px; font-size: 30px; line-height: 4px }",
+        ".c::first-letter { float: left; font-size: 40px; line-height: 4px }",
+        ".c::first-line { font-size: 30px; line-height: 4px }",
+    }) |sheet| {
+        errdefer std.debug.print("sheet {s}\n", .{sheet});
+        var window: Window = try .init(testing.allocator, testing.io, declared.Page(items), .{}, .{ .has_damage = true, .size = .{ .w = 400, .h = 200 }, .sheet = ".b { font-size: 16px; padding: 20px }" ++ sheet });
+        defer window.deinit();
+        try window.frame();
+        const segment = window.core.scene.segments.items[0];
+        var glyphs: usize = 0;
+        for (segment.records.items) |record| {
+            if (record.kind != .glyph) continue;
+            glyphs += 1;
+            try testing.expectEqual(segment.bounds, scene.hull(segment.bounds, record.rect));
+        }
+        try testing.expect(glyphs > 5);
+    }
 }

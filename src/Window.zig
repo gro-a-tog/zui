@@ -1032,14 +1032,14 @@ fn keepDrawn(core: *Self, index: u32) void {
     drawn.is_painted = true;
 }
 
-/// Counts a paint of segment `index` that ended, and takes the ink of its
-/// texts into its bounds. The lists that the next paint swaps in get the
+/// Counts a paint of `tape` into segment `index` that ended, and takes the ink
+/// of its texts into its bounds. The lists that the next paint swaps in get the
 /// capacity this one needed, so that a steady frame allocates nothing.
-fn notePainted(core: *Self, index: u32) Allocator.Error!void {
+fn notePainted(core: *Self, system: anytype, tape: *const Tape, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
     drawn.paints += 1;
-    holdInk(&core.scene, index);
+    if (tape.texts.items.len != 0 and system.overhang != 0) holdInk(&core.scene, index, system.overhang);
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
@@ -1716,7 +1716,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (!marks.paint) continue;
         if (core.scene.has_damage) core.keepDrawn(segments[index]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
-        if (core.scene.has_damage) try core.notePainted(segments[index]);
+        if (core.scene.has_damage) try core.notePainted(system, &views.items(.tape)[index], segments[index]);
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
@@ -1754,7 +1754,7 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         try readyHost(core.gpa, tape);
         if (core.scene.has_damage) core.keepDrawn(segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
-        if (core.scene.has_damage) try core.notePainted(segments[parent]);
+        if (core.scene.has_damage) try core.notePainted(system, tape, segments[parent]);
         views.items(.dirty)[parent].paint = false;
         core.stats.segments_painted += 1;
         at = parent;
@@ -1799,7 +1799,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
     const segments = core.views.items(.segment);
     if (core.scene.has_damage) core.keepDrawn(segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
-    if (core.scene.has_damage) try core.notePainted(segments[index]);
+    if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
     core.stats.segments_painted += 1;
 }
 
@@ -1814,7 +1814,7 @@ fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*)
     const segments = core.views.items(.segment);
     if (core.scene.has_damage) core.keepDrawn(segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, core.tapeOf(index), segments[index], segments);
-    if (core.scene.has_damage) try core.notePainted(segments[index]);
+    if (core.scene.has_damage) try core.notePainted(system, core.tapeOf(index), segments[index]);
     core.stats.segments_painted += 1;
     if (!store.wants.is_starved) return;
     store.wants.is_starved = false;
@@ -1869,7 +1869,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
             if (tape.texts.items.len == 0 and tape.icons.items.len == 0 and !tape.hasImages()) continue;
             if (core.scene.has_damage) core.keepDrawn(segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
-            if (core.scene.has_damage) try core.notePainted(segments[index]);
+            if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {
