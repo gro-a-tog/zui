@@ -205,9 +205,13 @@ pub const Draw = struct {
     /// Where the record draws, in window coordinates, for the renderer to
     /// cull it by.
     box: geometry.Rect,
-    /// The record's rectangle, in its segment's coordinates.
+    /// The box that cuts the picture, in its segment's coordinates, and the
+    /// part of the video that would fill it, which ends before 0 or after 1
+    /// where the box is larger than the picture.
     rect: geometry.Rect,
     part: [4]f32,
+    /// The record's rectangle where `rect` is larger: only its pixels draw.
+    within: ?geometry.Rect,
     /// In logical pixels.
     radii: [4]f32,
     alpha: f32,
@@ -241,6 +245,8 @@ pub const Options = struct {
     instance: vk.Instance,
     device: vk.Device,
     sampler: vk.Sampler,
+    /// The renderer's pipeline of the records.
+    records: *const vk.Pipeline,
     target_format: vk.Format,
     /// The lock the renderer holds while it submits to the device's queue,
     /// which a decoder on the device takes too. It outlives every player.
@@ -270,6 +276,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     if (video.pipeline == null) video.pipeline = try .init(device, .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
+        .records = options.records,
         .target_format = options.target_format,
         .sets = max_sets,
     });
@@ -410,12 +417,14 @@ fn listDraws(gpa: Allocator, frame: *Frame, drawn: *const scene.Scene, at: zui.v
         if (item.segment != at.segment or at.record < item.first or at.record - item.first >= item.len) continue;
         const offset = drawn.placements.items[item.placement].offset;
         const steps: f32 = scene.Record.fixed_steps;
+        const cut = shown.videoCut();
         try frame.draws.append(gpa, .{
             .item = @intCast(item_index),
             .record = at.record,
             .box = .{ .x = shown.rect.x + offset.x, .y = shown.rect.y + offset.y, .w = shown.rect.w, .h = shown.rect.h },
-            .rect = shown.rect,
-            .part = .{ fraction(shown.b[0]), fraction(shown.b[1]), fraction(shown.b[2]), fraction(shown.b[3]) },
+            .rect = cut.box,
+            .part = if (cut.is_larger) partIn(cut, shown.rect) else cut.part,
+            .within = if (cut.is_larger) shown.rect else null,
             .radii = .{
                 @as(f32, @floatFromInt(shown.a[0])) / steps,
                 @as(f32, @floatFromInt(shown.a[1])) / steps,
@@ -430,8 +439,40 @@ fn listDraws(gpa: Allocator, frame: *Frame, drawn: *const scene.Scene, at: zui.v
     }
 }
 
-fn fraction(part: u16) f32 {
-    return @as(f32, @floatFromInt(part)) / 65535;
+/// The part of the video that would fill the box of `cut`, whose own part
+/// fills `rect`.
+fn partIn(cut: scene.Record.VideoCut, rect: geometry.Rect) [4]f32 {
+    const share = .{ (cut.part[2] - cut.part[0]) / rect.w, (cut.part[3] - cut.part[1]) / rect.h };
+    return .{
+        cut.part[0] - (rect.x - cut.box.x) * share[0],
+        cut.part[1] - (rect.y - cut.box.y) * share[1],
+        cut.part[2] + (cut.box.x + cut.box.w - rect.x - rect.w) * share[0],
+        cut.part[3] + (cut.box.y + cut.box.h - rect.y - rect.h) * share[1],
+    };
+}
+
+test partIn {
+    // Half of the video in a box that is twice as high as what it shows.
+    const cut: scene.Record.VideoCut = .{ .box = .{ .x = 10, .y = 0, .w = 50, .h = 40 }, .part = .{ 0.5, 0, 1, 1 }, .is_larger = true };
+    try std.testing.expectEqual([4]f32{ 0.5, -0.5, 1, 1.5 }, partIn(cut, .{ .x = 10, .y = 10, .w = 50, .h = 20 }));
+}
+
+/// The pixels of a target `size` device pixels large whose centers lie in
+/// `rect`, which is in device pixels too, as a triangle of it covers them.
+fn pixelsIn(rect: geometry.Rect, size: [2]u32) scene.PixelRect {
+    const left = edge(rect.x, size[0]);
+    const top = edge(rect.y, size[1]);
+    return .{ .x = left, .y = top, .w = edge(rect.x + rect.w, size[0]) - left, .h = edge(rect.y + rect.h, size[1]) - top };
+}
+
+/// The first pixel whose center is at or past `at`, of `count` in a row.
+fn edge(at: f32, count: u32) u32 {
+    return @intFromFloat(std.math.clamp(@ceil(at - 0.5), 0, @as(f32, @floatFromInt(count))));
+}
+
+test pixelsIn {
+    try std.testing.expectEqual(scene.PixelRect{ .x = 1, .y = 1, .w = 3, .h = 4 }, pixelsIn(.{ .x = 0.6, .y = 1.5, .w = 3.4, .h = 4 }, .{ 10, 10 }));
+    try std.testing.expectEqual(scene.PixelRect{ .x = 0, .y = 0, .w = 10, .h = 10 }, pixelsIn(.{ .x = -5, .y = -5, .w = 50, .h = 50 }, .{ 10, 10 }));
 }
 
 /// Retires the texture of each video that is gone, and destroys the
@@ -596,6 +637,15 @@ pub const Placed = struct {
     offset: geometry.Point,
     scale: f32,
     opacity: f32,
+    /// The curves of the rounded clips that cut the item: `curve_count` of
+    /// them from `first_curve` in the buffer of set `set` of `records`, the
+    /// renderer's pipeline of the records.
+    records: *const vk.Pipeline,
+    set: u32,
+    first_curve: u32,
+    curve_count: u32,
+    /// The scissor that is set, which stays set.
+    scissor: vk.Area,
 };
 
 /// Records draw `index` of the frame with `pipeline`, the renderer's, inside
@@ -610,10 +660,9 @@ pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const
     const matrix = draw.color.matrix();
     const constants: ffi.Constants = .{
         .rect = .{ (draw.rect.x + placed.offset.x) * s, (draw.rect.y + placed.offset.y) * s, draw.rect.w * s, draw.rect.h * s },
-        .target = .{ @floatFromInt(placed.size[0]), @floatFromInt(placed.size[1]) },
-        // Four more than the turns says that the picture is stored as
-        // RGBA.
-        .turns = @floatFromInt(@as(u8, draw.turns) + @as(u8, if (draw.is_rgba) 4 else 0)),
+        .target = .{ .width = @intCast(placed.size[0]), .height = @intCast(placed.size[1]) },
+        .curves = placed.first_curve,
+        .how = .{ .turns = draw.turns, .is_rgba = draw.is_rgba, .curves = @intCast(placed.curve_count) },
         .alpha = alpha,
         .part = draw.part,
         .radii = .{ draw.radii[0] * s, draw.radii[1] * s, draw.radii[2] * s, draw.radii[3] * s },
@@ -622,5 +671,12 @@ pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const
         .from_red = matrix.columns[2] ++ .{draw.lies[0]},
         .offset = matrix.offset ++ .{draw.lies[1]},
     };
-    pipeline.?.draw(commands, draw.set, &constants);
+    const within = draw.within orelse return pipeline.?.draw(commands, draw.set, placed.records, placed.set, &constants);
+    const outer = placed.scissor;
+    const shown = pixelsIn(.{ .x = (within.x + placed.offset.x) * s, .y = (within.y + placed.offset.y) * s, .w = within.w * s, .h = within.h * s }, placed.size)
+        .intersect(.{ .x = outer.x, .y = outer.y, .w = outer.w, .h = outer.h });
+    if (shown.isEmpty()) return;
+    commands.setScissor(.{ .x = shown.x, .y = shown.y, .w = shown.w, .h = shown.h });
+    pipeline.?.draw(commands, draw.set, placed.records, placed.set, &constants);
+    commands.setScissor(outer);
 }

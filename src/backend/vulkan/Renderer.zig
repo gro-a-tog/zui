@@ -305,7 +305,8 @@ const PushConstants = extern struct {
     /// Multiplies the alpha of every record.
     opacity: f32,
     /// For a run of a 3D context, where its map starts in the frame's
-    /// buffer of planes, and how many half-planes follow. For a flat draw,
+    /// buffer of planes, and how many half-planes follow. The map names the
+    /// curves of the rounded clips that cut the run. For a flat draw,
     /// where the curves of the rounded clips that cut it start there, and
     /// how many there are, which are zero where none cuts.
     plane: u32 = 0,
@@ -1318,7 +1319,8 @@ fn noteNoGroup(renderer: *Renderer) void {
 /// Writes the curves of the rounded clips that cut the placements of
 /// `drawn` into the frame's buffer of planes, each followed by the curves
 /// around it, and keeps where each placement's start. A curve is three
-/// vectors: the center and half size of its padding box, then its radii.
+/// vectors: the center and half size of its padding box, then its radii,
+/// or for a traced edge a first radius of -1 and where its lines are.
 fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.placement_cuts.clearRetainingCapacity();
@@ -1335,13 +1337,19 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.curves.items) |curve| {
         // A curve comes after the one around it, whose chain it ends with.
         const around: Snapshot.Cuts = if (curve.parent == scene.Curve.none) .{} else chains.items[curve.parent];
+        const lines: ?u32 = if (curve.traced == scene.Curve.none) null else try appendTraced(vectors, gpa, drawn, curve);
         const first: u32 = @intCast(vectors.items.len);
         try vectors.ensureUnusedCapacity(gpa, 3 * (1 + around.len));
         const padding = curve.padding().scaled(drawn.scale);
         const box = padding.box;
         vectors.appendAssumeCapacity(.{ box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2 });
-        vectors.appendAssumeCapacity(padding.across);
-        vectors.appendAssumeCapacity(padding.down);
+        if (lines) |at| {
+            vectors.appendAssumeCapacity(.{ -1, @floatFromInt(at), @floatFromInt(curve.is_outside), 0 });
+            vectors.appendAssumeCapacity(@splat(0));
+        } else {
+            vectors.appendAssumeCapacity(padding.across);
+            vectors.appendAssumeCapacity(padding.down);
+        }
         for (around.first..around.first + 3 * around.len) |at| vectors.appendAssumeCapacity(vectors.items[at]);
         chains.appendAssumeCapacity(.{ .first = first, .len = 1 + around.len });
     }
@@ -1349,10 +1357,50 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.placement_curves.items) |curve| {
         snapshot.placement_cuts.appendAssumeCapacity(if (curve == scene.Curve.none) .{} else chains.items[curve]);
     }
+    for (snapshot.contexts.items) |context| {
+        const cuts = snapshot.cutsOf(drawn.items.items[context.item].placement);
+        if (cuts.len != 0) nameCurves(vectors.items, snapshot.runs.items[context.first_run..context.end_run], cuts);
+    }
     if (frame.plan.draws.items.len != 0) try renderer.placeGroupCurves(frame, drawn);
     const bytes = std.mem.sliceAsBytes(vectors.items);
     try renderer.ensureCapacity(&frame.planes, bytes.len, .storage);
     @memcpy(frame.planes.bytes[0..bytes.len], bytes);
+}
+
+/// Writes into the map of each of `runs` in `vectors` where the curves that
+/// cut the run start and how many there are, as `shaders/record.vert` says.
+fn nameCurves(vectors: [][4]f32, runs: []const Snapshot.PlaneDraw, cuts: Snapshot.Cuts) void {
+    for (runs) |run| {
+        vectors[run.plane][3] = @floatFromInt(cuts.first);
+        vectors[run.plane + 1][3] = @floatFromInt(cuts.len);
+    }
+}
+
+/// Appends to `vectors` what the traced edge of `curve` cuts out of each
+/// corner, and returns where: how far the corner's line reaches across and
+/// down, where its pieces start and how many it has, for the four corners
+/// in turn, and then every piece as its two ends, from the corner into the
+/// box, in device pixels.
+fn appendTraced(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const scene.Scene, curve: scene.Curve) Allocator.Error!u32 {
+    const traces = &drawn.contours.items[curve.traced];
+    const cuts = traces.shapes.items[curve.edge].cuts;
+    const at: u32 = @intCast(vectors.items.len);
+    var len: u32 = cuts.len;
+    for (cuts) |cut| len += cut.len -| 1;
+    try vectors.ensureUnusedCapacity(gpa, len);
+    var next = at + @as(u32, cuts.len);
+    for (cuts) |cut| {
+        const pieces = cut.len -| 1;
+        vectors.appendAssumeCapacity(.{ cut.reach[0] * drawn.scale, cut.reach[1] * drawn.scale, @floatFromInt(next), @floatFromInt(pieces) });
+        next += pieces;
+    }
+    for (cuts) |cut| {
+        const points = traces.points.items[cut.first..][0..cut.len];
+        for (points[0..points.len -| 1], points[@min(points.len, 1)..]) |from, to| {
+            vectors.appendAssumeCapacity(.{ from[0] * drawn.scale, from[1] * drawn.scale, to[0] * drawn.scale, to[1] * drawn.scale });
+        }
+    }
+    return at;
 }
 
 /// Writes after the curves of `placeCurves` those that cut what the plan's
@@ -1380,7 +1428,8 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
     // chain.
     var last: struct { owner: u32 = Effects.none, curve: u32 = scene.Curve.none, cuts: Snapshot.Cuts = .{} } = .{};
     for (plan.runs.items) |run| {
-        if (run.part != .records and run.part != .mask) {
+        const is_context = run.part == .context or run.part == .mask_context;
+        if (run.part != .records and run.part != .mask and run.part != .video and !is_context) {
             snapshot.run_cuts.appendAssumeCapacity(.{});
             continue;
         }
@@ -1390,6 +1439,7 @@ fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scen
             last = .{ .owner = run.owner, .curve = curve, .cuts = try renderer.appendCurveChain(drawn, curve, drawn.curveOf(items[group.open_item].placement), group) };
         }
         snapshot.run_cuts.appendAssumeCapacity(last.cuts);
+        if (is_context and last.cuts.len != 0) nameCurves(renderer.plane_vectors.items, snapshot.runs.items[run.first..run.end], last.cuts);
     }
 }
 
@@ -1423,6 +1473,7 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
         .instance = renderer.context.instance,
         .device = renderer.device,
         .sampler = renderer.sampler,
+        .records = &renderer.pipeline,
         .target_format = renderer.target.format(),
         .queue_lock = &renderer.context.queue_lock,
         .image_failures = renderer.image_failures,
@@ -1499,9 +1550,9 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         var behind: u64 = undefined;
         if (found == null or found.?.stamp != backdrop.stamp) {
             backdrop.mode = .whole;
-            damage.add(backdrop.reads);
+            damage.add(backdrop.box);
             behind = Effects.behindStamp(drawn, group.*, size);
-        } else if (!touches(damage, backdrop.reads)) {
+        } else if (!touches(damage, backdrop.box)) {
             backdrop.mode = .keep;
             behind = found.?.behind;
         } else {
@@ -1510,7 +1561,7 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
             if (backdrop.mode == .patch) {
                 const changed = damage.*;
                 for (changed.rects()) |rect| {
-                    if (rect.overlaps(backdrop.reads)) damage.add(backdrop.grow(rect, 2));
+                    if (rect.overlaps(backdrop.box)) damage.add(backdrop.grow(rect, 2));
                 }
             }
         }
@@ -1527,8 +1578,11 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         for (plan.draws.items) |group| {
             if (group.end_backdrop == group.first_backdrop or group.parent != Effects.none or group.backdrop.mode != .none) continue;
             const behind = plan.steps.items[group.first_backdrop].rect;
-            if (!touches(damage, behind) or damage.holds(behind)) continue;
+            // A texture that holds the picture draws all of itself again.
+            const reaches = touches(damage, behind) or (group.holds_backdrop and touches(damage, group.rect));
+            if (!reaches or (damage.holds(behind) and (!group.holds_backdrop or damage.holds(group.rect)))) continue;
             damage.add(behind);
+            if (group.holds_backdrop) damage.add(group.rect);
             is_widened = true;
         }
     }
@@ -1553,7 +1607,7 @@ fn placeGroupContexts(renderer: *Renderer, frame: *Frame) Allocator.Error!void {
     const snapshot = &frame.snapshot;
     const plan = &frame.plan;
     for (plan.runs.items) |*run| {
-        if (run.part != .context) continue;
+        if (run.part != .context and run.part != .mask_context) continue;
         const group = plan.draws.items[run.owner];
         const shift_x: f32 = @floatFromInt(@as(i64, group.home.x) - group.rect.x);
         const shift_y: f32 = @floatFromInt(@as(i64, group.home.y) - group.rect.y);
@@ -2418,13 +2472,15 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
     const backdrop = steps[group.first_backdrop..group.end_backdrop];
     if (group.backdrop.mode != .none) {
         renderer.recordKeptBackdrop(commands, frame, drawn, index, size, area);
-    } else if (backdrop.len != 0 and (backdrop[backdrop.len - 1].to != null or meetArea(areaOf(backdrop[backdrop.len - 1].rect), area) != null)) {
+    } else if (backdrop.len != 0 and (group.holds_backdrop or backdrop[backdrop.len - 1].to != null or meetArea(areaOf(backdrop[backdrop.len - 1].rect), area) != null)) {
         // A picture into the target that the area does not meet draws
         // nothing there, and nothing else reads what its filters draw.
-        for (backdrop, 1..) |step, n| {
-            renderer.recordStep(commands, frame, drawn, step, if (n == backdrop.len) cuts else .{}, size, area);
-            if (step.what == .pass and n != backdrop.len) frame.pixels_filtered += step.rect.pixels();
+        const filters = if (group.holds_backdrop) backdrop else backdrop[0 .. backdrop.len - 1];
+        for (filters) |step| {
+            renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
+            if (step.what == .pass) frame.pixels_filtered += step.rect.pixels();
         }
+        if (!group.holds_backdrop) renderer.recordStep(commands, frame, drawn, backdrop[backdrop.len - 1], cuts, size, area);
     }
     if (!effects.isKept(group)) {
         if (renderer.isPatched(frame, index)) {
@@ -2475,7 +2531,7 @@ fn recordKeptBackdrop(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         .none => unreachable,
         .keep => {},
         .whole => {
-            renderer.recordBackdropFilters(commands, frame, drawn, group.*, backdrop.reads, backdrop.box);
+            renderer.recordBackdropFilters(commands, frame, drawn, group.*, backdrop.box, backdrop.box);
             // The other areas of the frame draw the picture this one
             // filtered.
             backdrop.mode = .keep;
@@ -2498,7 +2554,7 @@ fn recordBackdropFilters(renderer: *Renderer, commands: vk.CommandBuffer, frame:
     const backdrop = group.backdrop;
     const steps = frame.plan.steps.items[group.first_backdrop..group.end_backdrop];
     renderer.copyBehind(commands, steps[0].to, reads);
-    const at_home: scene.PixelRect = .{ .x = reads.x - backdrop.reads.x + backdrop.home.x, .y = reads.y - backdrop.reads.y + backdrop.home.y, .w = reads.w, .h = reads.h };
+    const at_home: scene.PixelRect = .{ .x = reads.x - backdrop.box.x + backdrop.home.x, .y = reads.y - backdrop.box.y + backdrop.home.y, .w = reads.w, .h = reads.h };
     for (steps[1 .. steps.len - 1]) |step| {
         const cut = if (step.to == .kept) out else at_home;
         renderer.recordLayerPass(commands, frame, drawn, step, .{}, areaOf(cut));
@@ -2535,6 +2591,12 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             try renderer.recordGroupSteps(commands, frame, drawn, run.first, size, area);
             continue;
         }
+        if (run.part == .backdrop) {
+            if (drawing) |layer| renderer.endLayer(commands, layer);
+            drawing = null;
+            renderer.recordStep(commands, frame, drawn, frame.plan.steps.items[run.first], .{}, size, area);
+            continue;
+        }
         if (run.part == .fold or run.part == .folded) {
             // The layer of the mask drawn before folds into the mask, from
             // the mask's home, cleared where the layer drew nothing.
@@ -2555,7 +2617,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             is_mask_clear = run.part == .folded;
             continue;
         }
-        const layer: Effects.Layer = if (run.part == .mask) .third else group.records;
+        const layer: Effects.Layer = if (run.part == .mask or run.part == .mask_context) .third else group.records;
         if (drawing != layer) {
             if (drawing) |open| renderer.endLayer(commands, open);
             renderer.beginLayer(commands, frame, layer);
@@ -2584,12 +2646,13 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             .w = @as(f32, @floatFromInt(layer_size[0])) / drawn.scale,
             .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
         };
-        if (run.part == .context) {
+        if (run.part == .context or run.part == .mask_context) {
             renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
             continue;
         }
         if (run.part == .video) {
             if (run.first == Video.none) continue;
+            const cuts = drawn.runCutsOf(run_index);
             Video.record(renderer.video.pipeline, commands, &frame.video, run.first, .{
                 .size = layer_size,
                 .offset = .{
@@ -2598,6 +2661,11 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                 },
                 .scale = drawn.scale,
                 .opacity = placement.opacity,
+                .records = &renderer.pipeline,
+                .set = frame.set,
+                .first_curve = cuts.first,
+                .curve_count = cuts.len,
+                .scissor = shown,
             });
             commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
             continue;
@@ -2756,7 +2824,19 @@ fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     const reach: scene.PixelRect = .of(context.box, drawn.scale, size);
     if (!reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) return;
     if (context.video != Video.none) {
-        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{ .size = size, .offset = constants.offset, .scale = constants.scale, .opacity = constants.opacity });
+        const placement = drawn.placements.items[drawn.items.items[context.item].placement];
+        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{
+            .size = size,
+            .offset = constants.offset,
+            .scale = constants.scale,
+            .opacity = constants.opacity,
+            .records = &renderer.pipeline,
+            .set = frame.set,
+            .first_curve = constants.plane,
+            .curve_count = constants.half_planes,
+            // The item shows, so the two meet.
+            .scissor = meetArea(scissor(placement.clip, drawn.scale, size).?, area).?,
+        });
         commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
         commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         return;

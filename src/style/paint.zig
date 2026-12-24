@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
+const space = @import("../space.zig");
 const images = @import("../image.zig");
 const Color = geometry.Color;
 
@@ -143,6 +144,9 @@ pub const Stop = struct {
     color: Color,
     at: ?Distance = null,
     is_hint: bool = false,
+    /// The color before it was fitted into `color`, for one that eight bits
+    /// of sRGB cannot hold. The gradient mixes this one.
+    exact: ?*const ExactColor = null,
 
     /// A transition hint at `at`.
     pub fn hint(at: Distance) Stop {
@@ -176,6 +180,16 @@ pub const ColorSpace = enum(u4) {
             else => false,
         };
     }
+};
+
+/// A color as a sheet gives it: three components in `space` and an alpha, any
+/// of which may be missing, as `none` is, and then takes the value of the
+/// color it mixes with (css-color-4 §12.2).
+pub const ExactColor = struct {
+    space: ColorSpace,
+    components: [3]f32,
+    alpha: f32 = 1,
+    missing: [4]bool = @splat(false),
 };
 
 /// Which way a hue goes round between two colors, as css-color-4 §12.4
@@ -280,6 +294,49 @@ pub const Image = union(enum) {
     /// path of a file, which `image.Store.named` loads. The text outlives
     /// the frame, as the sheet's does. One that is not ready draws nothing.
     url: []const u8,
+    /// The images of an `image-set()`, of which `resolved` takes one. None of
+    /// them is a set. A set of none draws nothing.
+    set: []const SetOption,
+
+    /// The image that a window of `scale` device pixels to a logical one
+    /// draws, never a set, and how many of its pixels lie in a logical one:
+    /// of a set, the option of the lowest resolution that `scale` does not
+    /// pass, or else the one of the highest (css-images-4
+    /// §image-set-notation).
+    pub fn resolved(image: Image, scale: f32) Resolved {
+        if (image != .set) return .{ .image = image, .resolution = 1 };
+        var best: ?SetOption = null;
+        for (image.set) |option| {
+            const chosen = best orelse {
+                best = option;
+                continue;
+            };
+            const is_closer = if (option.resolution < scale) option.resolution > chosen.resolution else chosen.resolution < scale or option.resolution < chosen.resolution;
+            if (is_closer) best = option;
+        }
+        const option = best orelse return .{ .image = .none, .resolution = 0 };
+        return .{ .image = option.image, .resolution = option.resolution };
+    }
+
+    pub const Resolved = struct { image: Image, resolution: f32 };
+
+    /// Whether it names a picture by `url()`, or an image of its set does.
+    pub fn namesPicture(image: Image) bool {
+        return switch (image) {
+            .url => true,
+            .set => |options| for (options) |option| {
+                if (option.image == .url) break true;
+            } else false,
+            else => false,
+        };
+    }
+};
+
+/// One image of an `image-set()`, and how many of its pixels lie in a logical
+/// one. At a resolution of 0 it draws nothing.
+pub const SetOption = struct {
+    image: Image,
+    resolution: f32 = 1,
 };
 
 /// One side of the size of a background layer's image.
@@ -485,11 +542,50 @@ pub const BorderImage = struct {
     mode: MaskMode = .alpha,
 };
 
-/// The images an element paints past its background layers, which few
-/// elements have, behind one pointer of `style.Box`: the image that draws
-/// its border, and its mask, whose layers' mask values multiply the alpha
-/// of it and everything inside it, as css-masking-1 §the-mask makes them,
-/// with the border image of the mask, which masks too.
+/// The corners of a box past what `Box.radius` says of them. Each list goes
+/// top-left, top-right, bottom-right, bottom-left.
+pub const Contour = struct {
+    /// The radii of each corner across and down, a percent of each being of
+    /// the border box's width and height, or null for a corner that
+    /// `Box.radius` gives its radius.
+    radii: [4]?Radius = @splat(null),
+    /// The superellipse parameter of each corner, css-borders-4
+    /// §corner-shape-value: `round`, `square`, `bevel`, `scoop`, `notch`,
+    /// `squircle` or a number between.
+    shapes: [4]f32 = @splat(round),
+    /// `border-shape`, which gives the element its edge in place of its
+    /// corners.
+    border_shape: ?*const BorderShape = null,
+
+    pub const Radius = struct { x: Distance = .{}, y: Distance = .{} };
+
+    pub const round: f32 = 1;
+    pub const squircle: f32 = 2;
+    pub const square: f32 = std.math.inf(f32);
+    pub const bevel: f32 = 0;
+    pub const scoop: f32 = -1;
+    pub const notch: f32 = -std.math.inf(f32);
+};
+
+/// The edges of an element's border as `border-shape` of css-borders-4
+/// §border-shape-prop gives them: the border fills what is between `outer`
+/// and `inner`, or with no `inner` is a stroke along `outer`.
+pub const BorderShape = struct {
+    outer: Edge,
+    inner: ?Edge = null,
+
+    /// A shape that is no polygon, and the box it is of.
+    pub const Edge = struct { shape: ClipPath, box: Box };
+
+    pub const Box = enum { border_box, padding_box, content_box, half_border_box };
+};
+
+/// The images an element paints past its background layers, and the corners
+/// that cut all it paints, which few elements have, behind one pointer of
+/// `style.Box`: the image that draws its border, how the pictures of every
+/// layer are drawn, and its mask, whose layers' mask values multiply the
+/// alpha of it and everything inside it, as css-masking-1 §the-mask makes
+/// them, with the border image of the mask, which masks too.
 pub const Images = struct {
     /// `border-image`.
     border: ?BorderImage = null,
@@ -498,6 +594,25 @@ pub const Images = struct {
     mask: []const Background = &.{},
     /// `mask-border`.
     mask_border: ?BorderImage = null,
+    /// `image-rendering`, of every picture these and the background name.
+    rendering: Rendering = .auto,
+    /// `image-orientation`, of every picture they name by `url()`.
+    turn: images.Store.Turn = .from_image,
+    contour: ?Contour = null,
+
+    /// Whether it says nothing that an element without one does not do.
+    pub fn isEmpty(group: Images) bool {
+        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null;
+    }
+
+    /// Whether it says the radii of corners and nothing else.
+    pub fn isRadiiAlone(group: Images) bool {
+        const contour = group.contour orelse return false;
+        if (!std.meta.eql(contour.shapes, (Contour{}).shapes)) return false;
+        var rest = group;
+        rest.contour = null;
+        return rest.isEmpty();
+    }
 
     /// Whether it masks the element, which then draws into a texture
     /// first.
@@ -511,7 +626,48 @@ pub const Images = struct {
 pub const ShapeRadius = union(enum) {
     closest_side,
     farthest_side,
+    closest_corner,
+    farthest_corner,
     length: Distance,
+
+    /// The radius of a circle whose center is at `center` of a box of
+    /// `size`.
+    pub fn ofCircle(radius: ShapeRadius, center: geometry.Point, size: geometry.Size) f32 {
+        return switch (radius) {
+            .closest_side => @min(near(center.x, size.w), near(center.y, size.h)),
+            .farthest_side => @max(far(center.x, size.w), far(center.y, size.h)),
+            // A share is of the diagonal over the square root of two,
+            // css-shapes-1 §funcdef-basic-shape-circle.
+            .length => |length| length.resolve(@sqrt(size.w * size.w + size.h * size.h) / std.math.sqrt2),
+            .closest_corner, .farthest_corner => radius.toCorner(center, size),
+        };
+    }
+
+    /// The radius across, or down when `is_down`, of an ellipse whose center
+    /// is at `center` of a box of `size`.
+    pub fn ofEllipse(radius: ShapeRadius, is_down: bool, center: geometry.Point, size: geometry.Size) f32 {
+        const at = if (is_down) center.y else center.x;
+        const length = if (is_down) size.h else size.w;
+        return switch (radius) {
+            .closest_side => near(at, length),
+            .farthest_side => far(at, length),
+            .length => |given| given.resolve(length),
+            .closest_corner, .farthest_corner => radius.toCorner(center, size),
+        };
+    }
+
+    fn toCorner(radius: ShapeRadius, center: geometry.Point, size: geometry.Size) f32 {
+        if (radius == .closest_corner) return std.math.hypot(near(center.x, size.w), near(center.y, size.h));
+        return std.math.hypot(far(center.x, size.w), far(center.y, size.h));
+    }
+
+    fn near(at: f32, length: f32) f32 {
+        return @min(@abs(at), @abs(length - at));
+    }
+
+    fn far(at: f32, length: f32) f32 {
+        return @max(@abs(at), @abs(length - at));
+    }
 };
 
 /// The shape that cuts an element and everything it paints, as `clip-path`
@@ -526,8 +682,6 @@ pub const ClipPath = union(enum) {
         left: Distance = .{},
         radius: geometry.Corners = .{},
     },
-    /// A share of a circle's radius is of the box's diagonal over the
-    /// square root of two.
     circle: struct { radius: ShapeRadius = .closest_side, center: Position = .center },
     ellipse: struct { x: ShapeRadius = .closest_side, y: ShapeRadius = .closest_side, center: Position = .center },
     /// The points, in order, filled by the nonzero rule.
@@ -543,6 +697,11 @@ pub const DropShadow = struct {
     /// The standard deviation of the Gaussian, in logical pixels.
     blur: f32 = 0,
     color: Color = .rgb(0x000000),
+    /// For the shadow of an element that a perspective bends, which each
+    /// place in the window moves by its own offset, takes a place of the
+    /// shadow to the one that casts it, in logical pixels of the window, in
+    /// place of `offset`. The scene sets it.
+    bend: ?*const space.Homography = null,
 };
 
 /// The matrix of SVG's `feColorMatrix type="matrix"`, filter-effects-1
@@ -654,8 +813,8 @@ pub const Rendering = enum(u2) {
 };
 
 /// How a group mixes with what is under it, as `mix-blend-mode` of
-/// compositing-1 names the separable modes.
-pub const Blend = enum(u4) {
+/// compositing-1 and `plus-lighter` of compositing-2 name the modes.
+pub const Blend = enum(u8) {
     normal,
     multiply,
     screen,
@@ -668,6 +827,21 @@ pub const Blend = enum(u4) {
     soft_light,
     difference,
     exclusion,
+    hue,
+    saturation,
+    color,
+    luminosity,
+    /// Adds the two, each times its alpha, and holds each channel at 1
+    /// (compositing-2 §plus-lighter).
+    plus_lighter,
+    /// `normal`, of an element that `isolation: isolate` makes a stacking
+    /// context, whose descendants mix with nothing behind it.
+    isolate,
+
+    /// Whether it draws a group otherwise than over what is under it.
+    pub fn mixes(blend: Blend) bool {
+        return blend != .normal and blend != .isolate;
+    }
 };
 
 test "a line to a corner points into its quarter at right angles to the diagonal through the corners beside it" {
@@ -682,6 +856,39 @@ test "a line to a corner points into its quarter at right angles to the diagonal
     try std.testing.expectApproxEqAbs(180 + across, (Linear{ .to_corner = .bottom_left, .stops = &stops }).angleIn(200, 100), 1e-4);
     try std.testing.expectApproxEqAbs(360 - across, (Linear{ .to_corner = .top_left, .stops = &stops }).angleIn(200, 100), 1e-4);
     try std.testing.expectEqual(30, (Linear{ .angle = 30, .stops = &stops }).angleIn(200, 100));
+}
+
+test "a set takes its lowest resolution that is no less than the window's, and else its highest" {
+    const options = [_]SetOption{
+        .{ .image = .{ .url = "3x" }, .resolution = 3 },
+        .{ .image = .{ .url = "1x" } },
+        .{ .image = .{ .url = "2x" }, .resolution = 2 },
+    };
+    const set: Image = .{ .set = &options };
+    for ([_]f32{ 0.5, 1, 1.5, 2, 4 }, [_][]const u8{ "1x", "1x", "2x", "2x", "3x" }) |scale, name| {
+        try std.testing.expectEqualStrings(name, set.resolved(scale).image.url);
+    }
+    try std.testing.expectEqual(3, set.resolved(4).resolution);
+    try std.testing.expectEqual(.none, (Image{ .set = &.{} }).resolved(1).image);
+}
+
+test "a shape's radius reaches a side or a corner of its box, in a circle and in an ellipse (css-shapes-1 §typedef-shape-radius)" {
+    const size: geometry.Size = .{ .w = 300, .h = 400 };
+    const center: geometry.Point = .{ .x = 60, .y = 80 };
+    const cases = [_]struct { ShapeRadius, f32, f32, f32 }{
+        .{ .closest_side, 60, 60, 80 },
+        .{ .farthest_side, 320, 240, 320 },
+        .{ .closest_corner, 100, 100, 100 },
+        .{ .farthest_corner, 400, 400, 400 },
+        .{ .{ .length = .pixels(7) }, 7, 7, 7 },
+    };
+    for (cases) |case| {
+        const radius, const circle, const across, const down = case;
+        try std.testing.expectEqual(circle, radius.ofCircle(center, size));
+        try std.testing.expectEqual(across, radius.ofEllipse(false, center, size));
+        try std.testing.expectEqual(down, radius.ofEllipse(true, center, size));
+    }
+    try std.testing.expectApproxEqAbs(25 * @sqrt(2.0), (ShapeRadius{ .length = .share(0.1) }).ofCircle(center, size), 0.001);
 }
 
 test "a distance adds its pixels to its share of the basis" {

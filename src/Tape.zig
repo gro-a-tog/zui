@@ -21,6 +21,7 @@ const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const Paths = @import("path/Declared.zig");
+const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
 const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
@@ -916,7 +917,13 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend != .normal;
+        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+    }
+
+    /// Whether it makes the element a stacking context, as an effect that
+    /// is a group does and `isolation` too (compositing-1 §isolation).
+    pub fn isContext(effect: Effect) bool {
+        return effect.isGroup() or effect.blend == .isolate;
     }
 };
 
@@ -929,6 +936,9 @@ pub const Position = struct {
     position: style.Position,
     inset: style.Inset,
     z_index: ?i32,
+    /// The alignment of the lines around it, which its static position
+    /// follows where it is inline-level in a block container.
+    text_align: inline_layout.TextAlign = .start,
 
     /// What `box` declares for the element at `node`.
     pub inline fn init(node: u32, box: style.Box) Position {
@@ -967,13 +977,16 @@ pub const Transform = struct {
     node: u32,
     /// The element's transform, about `origin`, or null for none.
     matrix: ?space.Mat4,
-    origin: style.Origin,
+    /// The whole transform where it takes shares of the element's box, of
+    /// which `matrix` holds the functions before the first.
+    sized: ?*const style.SizedTransform = null,
+    origin: style.Pivot,
     /// The style it is drawn with, which is `flat` for an element that clips
     /// or whose opacity is under one, whatever it declared, as CSS's
     /// grouping properties make it.
     style: style.TransformStyle,
     perspective: ?f32,
-    perspective_origin: style.Origin,
+    perspective_origin: style.Pivot,
     backface: style.BackfaceVisibility,
     /// Whether layout or paint containment makes it a stacking context and the
     /// containing block of what is placed inside it (css-contain-2
@@ -1020,13 +1033,14 @@ pub const Transform = struct {
     /// What `box` declares for the element at `node`.
     pub fn init(node: u32, box: style.Box) Transform {
         const groups = box.isClip() or box.opacity != 1;
+        const lengths = box.lengths orelse &style.Lengths{};
         return .{
             .node = node,
             .matrix = box.transform,
-            .origin = box.transform_origin,
+            .origin = .init(box.transform_origin, lengths.transform_origin),
             .style = if (groups) .flat else box.transform_style,
             .perspective = box.perspective,
-            .perspective_origin = box.perspective_origin,
+            .perspective_origin = .init(box.perspective_origin, lengths.perspective_origin),
             .backface = box.backface_visibility,
             .transition = box.transition,
             .animation = box.animation,
@@ -1197,6 +1211,8 @@ pub const Clip = struct {
         kind: enum(u2) {
             /// Its element's padding edge.
             padding,
+            /// The box around its table and the captions of the table.
+            table,
             /// Where its element's `style.Lengths.clip_margin` says.
             margin,
             /// It cuts everything inside it away.
@@ -1757,7 +1773,14 @@ fn writtenBy(comptime T: type) []const []const u8 {
 /// `Clip.isInCurve` for a clip that cuts along a curve. Out of line, as most
 /// clips have square corners.
 noinline fn isInCurveOf(tape: *const Tape, clip: *const Clip, point: geometry.Point) bool {
-    return @import("scene.zig").ClipShape.of(tape, clip).curve().holds(point);
+    return @import("scene.zig").ClipShape.of(tape, clip).holds(point);
+}
+
+/// The corners that element `n` declares past its radii, or null.
+pub fn contourOf(tape: *const Tape, n: u32) ?style.paint.Contour {
+    const found = tape.decorOf(n) orelse return null;
+    const images = tape.decors.items[found].effect.images orelse return null;
+    return images.contour;
 }
 
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
@@ -1917,10 +1940,10 @@ pub const LayoutScratch = struct {
     /// limit that is a size of content, so that a flex container looks
     /// for maxima to note only on a tape that has one.
     has_content_limit: bool = false,
-    /// Written by layout: whether an element measured in this layout
-    /// takes a size from its aspect ratio, so that a flex container looks
-    /// for the sizes a ratio gives its items only on a tape that has one.
-    has_ratio: bool = false,
+    /// Written by layout: which flex container has an item whose main size
+    /// its aspect ratio has a say in, so that no other looks for the sizes a
+    /// ratio gives its items.
+    ratio_container: OneOrSeveral = .none,
     /// Written by layout: whether an element measured in this layout has a
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
@@ -1974,6 +1997,9 @@ pub const LayoutScratch = struct {
     /// which from then on paints and hit tests the tape in the order of its
     /// stacking contexts, as `markRoundClip` says.
     has_round_clip: bool = false,
+    /// Whether paint takes the tape through the steps of `position.plan`
+    /// whatever it positions, as `markStepped` says.
+    is_stepped: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -1985,6 +2011,25 @@ pub const LayoutScratch = struct {
 
     /// A flex item and its largest main size.
     pub const ContentMaximum = struct { node: u32, size: f32 };
+
+    /// Which element of a tape something holds for: none, one, or several,
+    /// which it does not tell apart from all of them.
+    pub const OneOrSeveral = enum(u32) {
+        none = std.math.maxInt(u32),
+        several = std.math.maxInt(u32) - 1,
+        _,
+
+        /// Adds element `n`.
+        pub fn add(held: *OneOrSeveral, n: u32) void {
+            const added: OneOrSeveral = @fromBackingInt(@intCast(n));
+            if (held.* != added) held.* = if (held.* == .none) added else .several;
+        }
+
+        /// Whether it may hold for element `n`, as it does for one added.
+        pub fn includes(held: OneOrSeveral, n: usize) bool {
+            return held == .several or @backingInt(held) == n;
+        }
+    };
 
     /// What a tape does with columns. A number, so that layout asks for grids
     /// and columns in one test.
@@ -2179,16 +2224,32 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 
 /// Gives a tape one of whose clips rounds its padding edge a list of
 /// transforms, as `markTable` does, and sets `LayoutScratch.has_round_clip`,
-/// so that paint and the hit test take the tape out of the common walk.
-/// Out of line, as it runs once for a tape.
+/// so that paint and the hit test take the tape out of the common walk. Out
+/// of line, as it runs once for a tape.
 pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);
     tape.layout_scratch.?.has_round_clip = true;
 }
 
-/// Whether a clip of `tape` rounded its padding edge in a paint, as
-/// `markRoundClip` says.
+/// `markRoundClip` for a tape that paints an element in the steps of
+/// `position.plan` whether or not it positions one: one with an element that
+/// has a `style.paint.Contour`, that lines cut or that has a layer attached
+/// to something else, which takes runs of its own, or with one that blends
+/// or isolates, whose stacking context draws into a texture.
+pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.markRoundClip(gpa);
+    tape.layout_scratch.?.is_stepped = true;
+}
+
+/// Whether `markStepped` marked the tape.
+pub fn isStepped(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.is_stepped;
+}
+
+/// Whether a clip of `tape` rounded its padding edge in a paint, or
+/// `markStepped` marked the tape.
 pub fn hasRoundClip(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return scratch.has_round_clip;
