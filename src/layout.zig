@@ -5716,6 +5716,12 @@ fn sizeFloats(
             }
             if (at == 0) break;
             if (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomicInPart(tape, at)) {
+                // The paragraph around a ruby places the floats of its
+                // annotations.
+                if (record.float != .none and !is_past_part and ruby.isAnnotation(tape, at)) {
+                    paragraph = null;
+                    continue;
+                }
                 if (paragraph == null) break;
                 is_past_part = true;
             }
@@ -5795,11 +5801,12 @@ fn boundParts(
         kept.part_height = height;
         kept.is_shaped = false;
         is_sized = true;
-        for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
         for (kept.atomics.items) |offset| {
             try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
             kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
         }
+        // After the annotations of a ruby, which may hold some.
+        for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
     }
     return is_sized;
 }
@@ -5873,6 +5880,7 @@ fn sizeFloat(
     part.grids.clearRetainingCapacity();
     try part.nodes.ensureTotalCapacity(gpa, end - n);
     var holds_paragraph = false;
+    var is_annotation = false;
     var extent: inline_layout.PartSize = .{};
     for (n..end) |at| {
         var element = nodes.get(at);
@@ -5893,6 +5901,7 @@ fn sizeFloat(
         if (record.node == 0) {
             extent.float = record.float;
             extent.clear = record.clear;
+            is_annotation = record.display == .ruby_text and record.float == .none;
             record.float = .none;
             record.display = switch (record.display) {
                 .@"inline", .inline_block, .block, .ruby, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .flow_root,
@@ -5903,6 +5912,7 @@ fn sizeFloat(
         }
         try part.rare_layouts.append(gpa, record);
     }
+    if (is_annotation) ruby.dropFloats(part, tape, n);
     for (tape.grids.items) |grid| {
         if (grid.node < n or grid.node >= end) continue;
         var record = grid;
@@ -6176,7 +6186,7 @@ noinline fn noteFloat(paragraphs: *inline_layout.Scratch, tape: *const Tape, n: 
     while (before[at + 1] == before[at]) : (at = parents[at]) {
         const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return;
         const display = tape.rare_layouts.items[found].display;
-        if (!display.isInlineBox() and display != .contents) return;
+        if (!display.isInlineBox() and display != .contents and display != .ruby_text) return;
     }
     // Its record is the last one copied, as what is inside it comes after it.
     const records = paragraphs.copy.rare_layouts.items;

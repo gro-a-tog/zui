@@ -244,6 +244,45 @@ pub fn isAnnotation(tape: *const Tape, n: u32) bool {
     return displayOf(tape, n) == .ruby_text;
 }
 
+/// The floats among the runs of annotation `n` of `tape`, which the lines of the
+/// paragraph around the ruby place, since no block is between them (CSS 2.2
+/// §9.5).
+pub fn floatsOf(tape: *const Tape, n: u32) FloatIterator {
+    return .{ .tape = tape, .next_node = n + 1, .end = tape.nodes.items(.end)[n] };
+}
+
+pub const FloatIterator = struct {
+    tape: *const Tape,
+    next_node: u32,
+    end: u32,
+
+    pub fn next(it: *FloatIterator) ?u32 {
+        const kinds = it.tape.nodes.items(.kind);
+        const ends = it.tape.nodes.items(.end);
+        while (it.next_node < it.end) {
+            const n = it.next_node;
+            it.next_node += 1;
+            if (kinds[n] != .box) continue;
+            const is_float = inline_layout.floatOf(it.tape, n) != .none;
+            // Any other block container keeps its own floats.
+            if (is_float or inline_layout.isOutOfFlow(it.tape, n) or (inline_layout.isAtomic(it.tape, n) and !isAnnotation(it.tape, n))) it.next_node = ends[n];
+            if (is_float) return n;
+        }
+        return null;
+    }
+};
+
+/// Has `part`, a copy of annotation `n` of `tape`, lay out none of the floats
+/// that the paragraph around the ruby places.
+pub noinline fn dropFloats(part: *Tape, tape: *const Tape, n: u32) void {
+    var floats = floatsOf(tape, n);
+    while (floats.next()) |float| {
+        const found = std.sort.binarySearch(Tape.RareLayout, part.rare_layouts.items, float - n, orderRareLayout).?;
+        part.rare_layouts.items[found].float = .none;
+        part.rare_layouts.items[found].display = .none;
+    }
+}
+
 /// Hands `sink` what each box of paragraph `declared` is to a ruby, which says
 /// what the paragraph's content is built of.
 pub noinline fn visitInputs(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) void {

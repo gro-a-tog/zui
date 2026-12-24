@@ -7,6 +7,7 @@ const clamp_test = @import("../text/clamp_test.zig");
 const Item = clamp_test.Item;
 const Color = @import("../geometry.zig").Color;
 const Point = @import("../geometry.zig").Point;
+const Rect = @import("../geometry.zig").Rect;
 const Record = @import("../scene.zig").Record;
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
@@ -164,6 +165,23 @@ test "a first line hands its look to the annotations on it, which have none of t
         try testing.expectEqual(expected[0], [2]f32{ glyph.rect.x, glyph.rect.y });
         try testing.expectEqual(Color.rgb(expected[1]), glyph.color);
     }
+}
+
+test "a float inside an annotation stands beside the lines of the paragraph around the ruby (CSS 2.2 §9.5)" {
+    const annotation = [_]Item{ .{ .paragraph_kind = .{ "t", .ruby_text } }, .{ .text = "1" }, .{ .block = "f" }, .close, .{ .text = "2" }, .close };
+    const page = comptime [_]Item{ .{ .block = "r" }, .{ .paragraph = "c" } } ++ inside(.ruby, &([_]Item{.{ .text = "aa" }} ++ annotation)) ++ [_]Item{ .{ .text = "b" }, .close, .{ .paragraph = "c" }, .{ .text = "d" }, .close, .close };
+    var window = try clamp_test.open(page, sheet ++ ".f { float: left; width: 10px; height: 40px }");
+    defer window.deinit();
+    for (0..2) |_| {
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 10, .h = 40 }, clamp_test.rectOf(&window, 8));
+        try expectGlyphs(&window, &.{ .{ 14, 0 }, .{ 18, 0 }, .{ 10, 8 }, .{ 18, 8 }, .{ 26, 8 }, .{ 10, 24 } });
+        try window.frame();
+    }
+    // A share of the width is of that paragraph's.
+    var share = try clamp_test.open(page, sheet ++ ".f { float: right; width: 25%; height: 40px }");
+    defer share.deinit();
+    try testing.expectEqual(Rect{ .x = 150, .y = 0, .w = 50, .h = 40 }, clamp_test.rectOf(&share, 8));
+    try expectGlyphs(&share, &.{ .{ 4, 0 }, .{ 8, 0 }, .{ 0, 8 }, .{ 8, 8 }, .{ 16, 8 }, .{ 0, 24 } });
 }
 
 test "text that ::after generates is an annotation too" {

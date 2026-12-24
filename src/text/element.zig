@@ -1446,20 +1446,7 @@ fn buildParagraph(
             .box => {
                 const side = inline_layout.floatOf(tape, n);
                 if (side != .none) {
-                    // A float leaves the line, whose layout places it where
-                    // this unit stands (CSS 2.2 §9.5).
-                    try shaped.units.append(own_gpa, .{
-                        .element = n - first,
-                        .box = box,
-                        .first = 0,
-                        .end = 0,
-                        .is_atomic = true,
-                        .float = side,
-                        .text_start = offset,
-                        .text_end = offset + @as(u32, object_replacement.len),
-                    });
-                    try shaped.text.appendSlice(own_gpa, object_replacement);
-                    try kept.floats.append(own_gpa, n - first);
+                    if (!paragraphs.has_rubies or !ruby.isAnnotation(tape, first)) try appendFloat(own_gpa, kept, n - first, box, side);
                     floated_end = ends[n];
                     continue;
                 }
@@ -2111,6 +2098,25 @@ fn markGlyphs(system: anytype, gpa: Allocator, font: text.Font, px: f32, mark: [
     return .fromGlyphs(glyphs);
 }
 
+/// Appends the unit of the float `offset` elements into its paragraph, inside
+/// inline box `box`. It leaves the line, whose layout places it where the unit stands
+/// (CSS 2.2 §9.5).
+fn appendFloat(gpa: Allocator, kept: *inline_layout.Kept, offset: u32, box: u32, side: style.Float) Allocator.Error!void {
+    const start: u32 = @intCast(kept.shaped.text.items.len);
+    try kept.shaped.units.append(gpa, .{
+        .element = offset,
+        .box = box,
+        .first = 0,
+        .end = 0,
+        .is_atomic = true,
+        .float = side,
+        .text_start = start,
+        .text_end = start + @as(u32, object_replacement.len),
+    });
+    try kept.shaped.text.appendSlice(gpa, object_replacement);
+    try kept.floats.append(gpa, offset);
+}
+
 /// Appends the unit of box `n`, an atomic inline inside the innermost
 /// inline box `box` of the paragraph at element `first`, as large as layout
 /// sized its margin box and on its baseline (CSS 2.2 §10.8.1).
@@ -2126,7 +2132,11 @@ fn appendAtomic(
     scale: f32,
 ) @TypeOf(system.*).Error!void {
     const own_gpa = paragraphs.gpa;
-    if (ruby.isAnnotation(tape, n)) return kept.atomics.append(own_gpa, n - first);
+    if (ruby.isAnnotation(tape, n)) {
+        var floats = ruby.floatsOf(tape, n);
+        while (floats.next()) |f| try appendFloat(own_gpa, kept, f - first, box, inline_layout.floatOf(tape, f));
+        return kept.atomics.append(own_gpa, n - first);
+    }
     const shaped = &kept.shaped;
     const offset: u32 = @intCast(shaped.text.items.len);
     const size = if (n - first - 1 < kept.sizes.items.len) kept.sizes.items[n - first - 1] else geometry.Size{};
@@ -2561,6 +2571,11 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
 /// there. The content box of `p` stands `at` from its device pixel.
 noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32, at: geometry.Point) Allocator.Error!void {
     const kept = &paragraphs.kept.items[p];
+    if (kept.lines.rubies.items.len != 0) {
+        try ruby.place(tape, paragraphs, p, scale, at);
+        // The annotations took the floats inside them along.
+        if (kept.floats.items.len != 0) placeFloats(tape, kept, paragraphs.declared.items[p].node, scale, at);
+    }
     const letter = &kept.typographic;
     const has_letter = letter.isLetterFloating();
     const own = kept.lines.own.items;
@@ -2577,7 +2592,6 @@ noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p:
         if (corner.w < 0) continue;
         try shiftPart(tape, paragraphs, p, offset, scale, .{ .x = corner.x + at.x, .y = corner.y + at.y });
     }
-    if (kept.lines.rubies.items.len != 0) try ruby.place(tape, paragraphs, p, scale, at);
 }
 
 /// `shiftParts` for the float or the atomic inline at `offset` from the
