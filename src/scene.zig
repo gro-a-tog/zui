@@ -5886,16 +5886,20 @@ fn curveRun(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, segme
 /// the elements after it as the paint reserved it.
 fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32, shape: ClipShape) Allocator.Error!void {
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
-    segment.records.appendAssumeCapacity(if (shape.edge) |edge|
-        try contoured.cut(scene, gpa, index, edge.corners, edge.widths, .{}, false, .{
-            .x = shape.rect.x + shape.widths.left,
-            .y = shape.rect.y + shape.widths.top,
-            .w = @max(shape.rect.w - shape.widths.left - shape.widths.right, 0),
-            .h = @max(shape.rect.h - shape.widths.top - shape.widths.bottom, 0),
-        })
-    else
-        .curve(shape.rect, shape.radii, shape.widths));
+    segment.records.appendAssumeCapacity(if (shape.edge != null) try contourRecord(scene, gpa, index, &shape) else .curve(shape.rect, shape.radii, shape.widths));
     scene.extras.curves = true;
+}
+
+/// The curve record of a clip of segment `index` that cuts along the contour
+/// of `shape`. Out of line, as few clips follow one.
+noinline fn contourRecord(scene: *Scene, gpa: Allocator, index: u32, shape: *const ClipShape) Allocator.Error!Record {
+    const edge = &shape.edge.?;
+    return contoured.cut(scene, gpa, index, edge.corners, edge.widths, .{}, false, .{
+        .x = shape.rect.x + shape.widths.left,
+        .y = shape.rect.y + shape.widths.top,
+        .w = @max(shape.rect.w - shape.widths.left - shape.widths.right, 0),
+        .h = @max(shape.rect.h - shape.widths.top - shape.widths.bottom, 0),
+    });
 }
 
 /// The box along whose padding edge a clip cuts: its element's own, or one
@@ -7637,6 +7641,60 @@ fn hiddenOf(tape: *const Tape) []const u32 {
     return scratch.block.hidden.items;
 }
 
+/// Moves clip `clip` of `tape`, an element's inside a plane, which
+/// `paintPlanes` just opened in the view's segment `index` and which cuts to
+/// `rect`, to the view's plane segment. Out of line, as `closeHeldClip` is,
+/// since few planes hold a clip, and in line it would cost every element of
+/// the walk registers.
+noinline fn holdClip(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, clip: u32, rect: Rect) Allocator.Error!void {
+    const spatial = &scene.spatial.items[index];
+    const view = &scene.segments.items[index];
+    const held = &scene.segments.items[spatial.segment];
+    // The clip's records and children go to the plane segment, and its run
+    // in the view's segment holds nothing. That run reaches everywhere, so
+    // that a scroll, which moves it, damages all the view shows: the plane
+    // draws what the clip holds through a matrix that a transition changes
+    // with no paint, and compose passes over a run with no records whatever
+    // it cuts.
+    const kept = &view.clips.items[view.clips.items.len - 1];
+    // Only a run of the view's own takes its curve.
+    view.records.shrinkRetainingCapacity(kept.first);
+    const is_slot = tape.nodes.items(.kind)[tape.clips.items[clip].node] == .slot;
+    const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[clip], is_slot);
+    spatial.clip_runs.items[clip] = @intCast(spatial.runs.items.len);
+    try spatial.runs.append(gpa, .{
+        .first = @intCast(held.records.items.len),
+        .end = 0,
+        .first_child = @intCast(held.children.items.len - @intFromBool(is_slot)),
+        .end_child = 0,
+        .end_run = 0,
+        .kind = .clip,
+        .index = clip,
+        .rect = rect,
+        .group = group,
+    });
+    kept.* = .{
+        .first = kept.first,
+        .end = kept.first,
+        .first_child = @intCast(view.children.items.len),
+        .end_child = @intCast(view.children.items.len),
+        .end_clip = @intCast(view.clips.items.len),
+        .origin = kept.origin,
+        .rect = everywhere,
+    };
+}
+
+/// Ends what clip `clip` of `tape`, which `holdClip` moved, holds.
+noinline fn closeHeldClip(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, clip: u32) Allocator.Error!void {
+    const spatial = &scene.spatial.items[index];
+    const held = &scene.segments.items[spatial.segment];
+    const closed = &spatial.runs.items[spatial.clip_runs.items[clip]];
+    closed.end = @intCast(held.records.items.len);
+    closed.end_child = @intCast(held.children.items.len);
+    closed.end_run = @intCast(spatial.runs.items.len);
+    if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
+}
+
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
 /// with decors, which writes what is inside a plane to the view's plane
 /// segment. A copy of its own, so that the walk of a tape with no plane
@@ -7743,53 +7801,16 @@ fn paintPlanes(
                 const clip: u32 = @intCast(run.start);
                 const rect = try openCurvedClip(scene, gpa, tape, view, index, clip);
                 if (is_held) {
-                    // The clip's records and children go to the plane
-                    // segment, and its run in the view's segment holds
-                    // nothing. That run reaches everywhere, so that a
-                    // scroll, which moves it, damages all the view shows:
-                    // the plane draws what the clip holds through a matrix
-                    // that a transition changes with no paint, and compose
-                    // passes over a run with no records whatever it cuts.
-                    const kept = &view.clips.items[view.clips.items.len - 1];
-                    // Only a run of the view's own takes its curve.
-                    view.records.shrinkRetainingCapacity(kept.first);
-                    const is_slot = kinds[tape.clips.items[clip].node] == .slot;
-                    const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[clip], is_slot);
-                    spatial.clip_runs.items[clip] = @intCast(spatial.runs.items.len);
-                    try spatial.runs.append(gpa, .{
-                        .first = @intCast(held.records.items.len),
-                        .end = 0,
-                        .first_child = @intCast(held.children.items.len - @intFromBool(is_slot)),
-                        .end_child = 0,
-                        .end_run = 0,
-                        .kind = .clip,
-                        .index = clip,
-                        .rect = rect,
-                        .group = group,
-                    });
-                    kept.* = .{
-                        .first = kept.first,
-                        .end = kept.first,
-                        .first_child = @intCast(view.children.items.len),
-                        .end_child = @intCast(view.children.items.len),
-                        .end_clip = @intCast(view.clips.items.len),
-                        .origin = kept.origin,
-                        .rect = everywhere,
-                    };
+                    try holdClip(scene, gpa, tape, index, clip, rect);
                 } else {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
             },
             .close => {
-                const clip = run.start;
-                const held_run = spatial.clip_runs.items[clip];
-                if (held_run != Plane.none) {
-                    const closed = &spatial.runs.items[held_run];
-                    closed.end = @intCast(held.records.items.len);
-                    closed.end_child = @intCast(held.children.items.len);
-                    closed.end_run = @intCast(spatial.runs.items.len);
-                    if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
+                const clip: u32 = @intCast(run.start);
+                if (spatial.clip_runs.items[clip] != Plane.none) {
+                    try closeHeldClip(scene, gpa, tape, index, clip);
                 } else {
                     const closed = &view.clips.items[clip];
                     closed.end = @intCast(view.records.items.len);
