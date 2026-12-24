@@ -599,6 +599,8 @@ css/CSS2/box/negative-margin-inline-007.html
 css/CSS2/box/rtl-basic.xht
 css/CSS2/box/rtl-ib.xht
 css/CSS2/box/rtl-linebreak.xht
+css/CSS2/box/rtl-span-only-ib.xht
+css/CSS2/box/rtl-span-only.xht
 css/CSS2/cascade/at-import-002.xht
 css/CSS2/cascade/at-import-003.xht
 css/CSS2/cascade/at-import-004.xht
@@ -795,6 +797,7 @@ css/CSS2/floats-clear/floats-041.xht
 css/CSS2/floats-clear/floats-101.xht
 css/CSS2/floats-clear/floats-111.xht
 css/CSS2/floats-clear/floats-112.xht
+css/CSS2/floats-clear/floats-114.xht
 css/CSS2/floats-clear/floats-115.xht
 css/CSS2/floats-clear/floats-116.xht
 css/CSS2/floats-clear/floats-117.xht
@@ -955,6 +958,8 @@ css/CSS2/floats/floats-wrap-top-below-inline-001l.xht
 css/CSS2/floats/floats-wrap-top-below-inline-001r.xht
 css/CSS2/floats/floats-wrap-top-below-inline-002l.xht
 css/CSS2/floats/floats-wrap-top-below-inline-002r.xht
+css/CSS2/floats/floats-wrap-top-below-inline-003l.xht
+css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
 css/CSS2/floats/floats-zero-height-wrap-001.xht
 css/CSS2/floats/floats-zero-height-wrap-002.xht
 css/CSS2/floats/negative-block-margin-pushing-float-out-of-block-formatting-context.html
@@ -11735,7 +11740,10 @@ css/css-text/word-break/word-break-min-content-004.html
 css/css-text/word-break/word-break-min-content-005.html
 css/css-text/word-break/word-break-min-content-006.html
 css/css-text/word-break/word-break-min-content-007.html
+css/css-text/word-break/word-break-normal-002.html
+css/css-text/word-break/word-break-normal-003.html
 css/css-text/word-break/word-break-normal-ethiopic.html
+css/css-text/word-break/word-break-normal-th-001.html
 css/css-text/word-space-transform/word-space-transform-020.html
 css/css-text/word-space-transform/word-space-transform-021.html
 css/css-text/word-space-transform/word-space-transform-022.html
