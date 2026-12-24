@@ -516,8 +516,8 @@ pub const Needs = std.EnumSet(Need);
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
 /// resolves, a system color, `light-dark()`, `var()` and `if()`, and the
-/// window that a `media()` test of `if()` reads. A shadow or an outline
-/// that names no color takes the element's.
+/// window that a `media()` test of `if()` reads. A shadow, an outline or a
+/// column rule that names no color takes the element's.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     // `column-gap: normal` is the font size of the container.
     var needs: Needs = if (takesOwnColor(property)) .initOne(.color) else if (property == .column_em) .initOne(.font) else .empty;
@@ -564,7 +564,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
 /// element's own color.
 pub fn takesOwnColor(property: Style.Property) bool {
     return switch (property) {
-        .shadow, .more_shadows, .outline_color => true,
+        .shadow, .more_shadows, .outline_color, .column_ink => true,
         else => false,
     };
 }
