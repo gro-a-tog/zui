@@ -178,7 +178,7 @@ test "an inline box that goes on past a clamp has no end on its last line" {
 
 test "a cloned inline box that text-overflow cuts has no end on that line, and both edges on the next" {
     inline for (.{ "", ".b { box-shadow: 0 0 0 2px #ff0000 }" }, .{ white, red }) |shadow, around| {
-        var window = try openSheet("aaaaaa\nbb", ".c { white-space: pre; width: 48px; overflow: hidden; text-overflow: ellipsis } .b { box-decoration-break: clone; border: 2px solid #0000ff } " ++ shadow);
+        var window = try openSheet("aaaaaa\nbb", ".c { white-space: pre; width: 68px; overflow: hidden; text-overflow: ellipsis } .b { box-decoration-break: clone; border: 2px solid #0000ff } " ++ shadow);
         defer window.deinit();
         for ([_]struct { usize, usize, Color }{ .{ 9, 20, around }, .{ 11, 20, blue }, .{ 39, 20, white }, .{ 41, 20, white }, .{ 43, 20, white }, .{ 9, 45, around }, .{ 11, 45, blue }, .{ 33, 45, blue }, .{ 35, 45, around } }) |case| {
             const x, const y, const color = case;
