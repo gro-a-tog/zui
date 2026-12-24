@@ -1641,7 +1641,7 @@ fn buildParagraph(
         if (hanging.isOn(tape)) try hanging.gather(own_gpa, tape, paragraphs, p);
     }
     if (paragraphs.has_rubies) ruby.holdBases(shaped, paragraphs.unbroken.items);
-    if (kept.lines.rubies.items.len != 0) try ruby.widenBases(system, tape, paragraphs, p);
+    if (kept.lines.rubies.items.len != 0) try ruby.widenBases(tape, paragraphs, p);
     kept.lines.avoids.clearRetainingCapacity();
     if (paragraphs.has_avoids) try paragraphs.gatherAvoids(p);
     kept.lines.clones.clearRetainingCapacity();

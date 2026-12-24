@@ -620,7 +620,7 @@ fn edgeAt(boxes: []const Box, edges: []const Edge, from: usize, offset: u32, ind
 /// wider, spreading its text by its `ruby-align` (css-ruby-1 §4.3), takes from
 /// it the places a line may end, and notes what its lines need. The paragraph
 /// is shaped, and its glyphs stand on one long line.
-pub noinline fn widenBases(system: anytype, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) Allocator.Error!void {
+pub noinline fn widenBases(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) Allocator.Error!void {
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const shaped = &kept.shaped;
@@ -631,7 +631,7 @@ pub noinline fn widenBases(system: anytype, tape: *const Tape, paragraphs: *inli
         c -= 1;
         const column = &columns[c];
         const box = &shaped.boxes.items[column.box];
-        const size = sizeOf(system, tape, paragraphs, declared, kept, column);
+        const size = sizeOf(paragraphs, declared, kept, column);
         column.extent = size.w;
         const look = lookOfBase(tape, paragraphs, declared, shaped, column.*);
         column.position = look.position;
@@ -654,20 +654,11 @@ pub noinline fn widenBases(system: anytype, tape: *const Tape, paragraphs: *inli
 /// The size in device pixels of the margin box of the annotation of `column` in
 /// paragraph `kept`, or none where the annotation is the text of its base and
 /// hides (css-ruby-1 §2.5).
-fn sizeOf(system: anytype, tape: *const Tape, paragraphs: *const inline_layout.Scratch, declared: Tape.Paragraph, kept: *const Kept, column: *Column) geometry.Size {
+fn sizeOf(paragraphs: *const inline_layout.Scratch, declared: Tape.Paragraph, kept: *const Kept, column: *Column) geometry.Size {
     const shaped = &kept.shaped;
     if (column.annotation - 1 >= kept.sizes.items.len) return .{};
     const size = kept.sizes.items[column.annotation - 1];
-    var whole: geometry.Size = .{ .w = size.w * shaped.scale, .h = size.h * shaped.scale };
-    const n = declared.node + column.annotation;
-    if (isText(tape, n)) {
-        // Layout snaps the width of a text of its own to device pixels.
-        const line = tape.texts.items[tape.nodes.items(.payload)[n + 1]].line;
-        const margins = element.horizontalMargins(tape, n);
-        const padding = tape.nodes.items(.layout)[n].padding;
-        const exact = (if (system.lines.isLive(line)) system.lines.at(line).content_width else 0) + (margins[0] + padding.left + padding.right + margins[1]) * shaped.scale;
-        if (@abs(exact - whole.w) <= 0.5) whole.w = exact;
-    }
+    const whole: geometry.Size = .{ .w = size.w * shaped.scale, .h = size.h * shaped.scale };
     const inner = &paragraphs.kept.items[paragraphs.paragraphOfNode(declared.node + column.annotation) orelse return whole];
     const base = shaped.text.items[offsetOf(shaped, column.base[0])..offsetOf(shaped, column.base[1])];
     // An atomic inline is no text, and has the same character as another.
