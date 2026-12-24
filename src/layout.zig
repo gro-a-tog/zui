@@ -1654,12 +1654,10 @@ fn Pass(
             const node: Tape.Node = @fromBackingInt(@intCast(i));
             return switch (axis) {
                 .horizontal => switch (layout.width) {
-                    .fit => (try leafSize(context, node, null)).w,
-                    // Passes of plain rows and columns give a share of a
-                    // width that fits its content nothing, and only an
-                    // element with a rare layout record has a size of
-                    // content, so that their switch tests one tag.
-                    .percent => if (flexible) (try leafSize(context, node, null)).w else 0,
+                    .fit, .percent => (try leafSize(context, node, null)).w,
+                    // Only an element with a rare layout record has a size
+                    // of content, and passes of rows and columns lay out
+                    // none.
                     .min_content, .max_content, .fit_content => if (flexible) (try leafSize(context, node, null)).w else unreachable,
                     .grow, .fixed => 0,
                 },
@@ -7517,12 +7515,12 @@ fn noLeaf(_: void, _: Tape.Node, _: ?f32) Allocator.Error!geometry.Size {
 
 /// Lays out a tape that has no slot, and then its mirror image across the
 /// diagonal, which must come out as the mirror image of its rectangles.
-/// Only a slot, a baseline, a percent margin and an aspect ratio tell one
-/// axis from the other, so every other rule a test checks this way holds
-/// along both. Each of the two is laid out once more with every element
-/// given a flexbox of defaults, which sends every container through the
-/// flexbox code, and must come out the same: rows and columns are what
-/// flexbox does with them.
+/// Only a slot, a baseline, a percent margin, an aspect ratio and a percent
+/// size in a parent that fits tell one axis from the other, so every other
+/// rule a test checks this way holds along both. Each of the two is laid
+/// out once more with every element given a flexbox of defaults, which
+/// sends every container through the flexbox code, and must come out the
+/// same: rows and columns are what flexbox does with them.
 fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
     const gpa = std.testing.allocator;
     const size = try runAsFlexbox(tape, space);
@@ -7745,6 +7743,25 @@ test "a share of a width that fits counts as its content, and one of a height th
                 try std.testing.expectEqual(geometry.Rect{ .y = 30, .w = 20, .h = 5 }, rects[@backingInt(share)]);
             },
         }
+    }
+}
+
+test "a slot of a percent width counts as its content in a row that fits it, with a flexbox and without (css-sizing-3 §5.2.1)" {
+    for ([_]style.Flex{ .{}, .{ .shrink = 1 } }) |flex| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{ .direction = .row, .gap = 10 });
+        _ = try append(&tape, .box, root, fixed(20, 20));
+        const share = try append(&tape, .slot, root, .{ .width = .{ .percent = 0.5 }, .flex = flex });
+        var calls: [4]Paragraph.Call = undefined;
+        var paragraph: Paragraph = .{ .line = .{ .w = 40, .h = 5 }, .calls = .initBuffer(&calls) };
+
+        const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+
+        // The root counts the 40 of the line, and the slot takes half of the
+        // root's 70, where the line breaks once.
+        try std.testing.expectEqual(geometry.Size{ .w = 70, .h = 20 }, size);
+        try std.testing.expectEqual(geometry.Rect{ .x = 30, .w = 35, .h = 10 }, tape.nodes.items(.rect)[@backingInt(share)]);
     }
 }
 
@@ -8317,8 +8334,10 @@ test "a slot with a height of its own is still told its width" {
         .{ .x = 0, .y = 0, .w = 100, .h = 50 },
         .{ .x = 0, .y = 50, .w = 50, .h = 5 },
     }, tape);
-    // Heights go up, so the later slot is asked first.
+    // A percent width first counts as `auto` (css-sizing-3 §5.2.1). Heights
+    // go up, so the later slot is asked first.
     try std.testing.expectEqualSlices(Paragraph.Call, &.{
+        .{ .node = second, .width = null },
         .{ .node = second, .width = 50 },
         .{ .node = first, .width = 100 },
     }, paragraph.calls.items);
