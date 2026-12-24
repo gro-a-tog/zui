@@ -55,7 +55,10 @@ pub const Sizing = union(enum) {
     grow: f32,
     /// A length in logical pixels.
     fixed: f32,
-    /// A fraction of the parent's content box, from 0 to 1.
+    /// A fraction of the parent's content box, from 0 to 1. It counts as
+    /// the content's size in what the parent fits, and where a flexbox or
+    /// a sheet lays the element out, a share of a height that nothing makes
+    /// definite is that size too, as in CSS.
     percent: f32,
     /// Its min-content size: the least its content and padding can take
     /// without the content running out, as css-sizing-3 §2.1 defines it,
@@ -190,6 +193,13 @@ pub const Display = enum(u5) {
         return display == .block or display == .@"inline";
     }
 
+    /// The `display` that a box whose content goes by `alignment` lays out
+    /// as: a block container that aligns its content starts a block
+    /// formatting context (css-align-3 §5.1.1).
+    pub inline fn aligned(display: Display, alignment: AlignContent) Display {
+        return if (alignment != .stretch and display == .block) .flow_root else display;
+    }
+
     /// Whether it is a block container: its children stack as blocks,
     /// which a table cell's and a caption's do too (CSS 2.2 section 17.4),
     /// and an `inline` and an `inline_block` outside a paragraph.
@@ -311,10 +321,13 @@ pub const Direction = enum(u1) { column, row };
 
 /// Where children go along the direction when free space is left over:
 /// CSS's `justify-content`. `start` is the start of the direction, which
-/// `reverse` turns around, as CSS's `flex-start` is. Children that do not
-/// fit start at the start whatever the alignment, as CSS's `safe` keyword
-/// has it.
-pub const AlignMain = enum(u3) {
+/// `reverse` turns around, as CSS's `flex-start` is.
+///
+/// Children that do not fit go from where the text starts, as CSS's `safe`
+/// keyword has it, so that a scroll reaches all of them. `start` keeps them
+/// at its own start, and an alignment that ends in `unsafe` lets them run
+/// past either edge, as CSS's `center` and `end` do.
+pub const AlignMain = enum(u5) {
     start,
     center,
     end,
@@ -326,41 +339,124 @@ pub const AlignMain = enum(u3) {
     space_around,
     /// The space at either end and between any two children is the same.
     space_evenly,
+    center_unsafe,
+    end_unsafe,
+    /// `start` for children that fit.
+    start_safe,
+    /// CSS's `start`: where the text or the blocks start, which `reverse`
+    /// does not turn around.
+    flow_start,
+    flow_end,
+    flow_end_unsafe,
+    /// The left edge of a row, and `flow_start` in a column.
+    left,
+    left_unsafe,
+    right,
+    right_unsafe,
+
+    /// Whether it takes more than the direction of its container to
+    /// resolve, which only an element with a rare layout does.
+    pub fn isRare(alignment: AlignMain) bool {
+        return @backingInt(alignment) >= @backingInt(AlignMain.center_unsafe);
+    }
 };
 
 /// Where a child goes across the direction: CSS's `align-items`. `stretch`
 /// gives a child that fits its content the whole of its line, and never
-/// makes it smaller than its content.
-pub const AlignCross = enum(u3) {
+/// makes it smaller than its content. `unsafe` is as `AlignMain` says. CSS's
+/// own `stretch` is `fill`.
+pub const AlignCross = enum(u5) {
+    // Less than a byte wide, since LLVM extends a whole byte twice where
+    // the loop over the children of a row switches on it.
     start,
     center,
     end,
     stretch,
+    center_unsafe,
+    end_unsafe,
+    /// As `stretch`, and in a line smaller than the child's content the child
+    /// is as small as the line.
+    fill,
     /// The first baselines of the children that ask for it line up. Only a
-    /// row has baselines across it, so in a column this is `start`.
+    /// row has baselines across it, so in a column this is `self_start`.
     baseline,
     /// The last baselines line up, and the children go to the end of the
     /// line.
     last_baseline,
+    /// `start` for a child that fits.
+    start_safe,
+    /// CSS's `start`: where the text or the blocks start, which
+    /// `wrap_reverse` does not turn around.
+    flow_start,
+    flow_end,
+    flow_end_unsafe,
+    /// Where the child's own text starts.
+    self_start,
+    self_start_unsafe,
+    self_end,
+    self_end_unsafe,
+
+    /// Whether only an element with a rare layout resolves it.
+    pub fn isRare(alignment: AlignCross) bool {
+        return @backingInt(alignment) >= @backingInt(AlignCross.center_unsafe);
+    }
+
+    /// Whether the child lines up with others by a baseline.
+    pub inline fn isBaseline(alignment: AlignCross) bool {
+        comptime std.safety.assert(@backingInt(AlignCross.last_baseline) == @backingInt(AlignCross.baseline) + 1);
+        return @backingInt(alignment) -% @backingInt(AlignCross.baseline) <= 1;
+    }
+
+    /// Whether a child that fits its content takes the whole of its line.
+    pub inline fn isStretch(alignment: AlignCross) bool {
+        return alignment == .stretch or alignment == .fill;
+    }
 };
 
 /// Where one child goes across the direction, over its parent's
 /// `align_cross`: CSS's `align-self`.
-pub const AlignSelf = enum(u3) {
+pub const AlignSelf = enum(u5) {
     /// As its parent's `align_cross` says.
     auto,
     start,
     center,
     end,
     stretch,
+    center_unsafe,
+    end_unsafe,
+    fill,
     baseline,
     last_baseline,
+    start_safe,
+    flow_start,
+    flow_end,
+    flow_end_unsafe,
+    self_start,
+    self_start_unsafe,
+    self_end,
+    self_end_unsafe,
+
+    /// Whether the child takes the whole of its line whatever its parent says.
+    pub inline fn isStretch(alignment: AlignSelf) bool {
+        return alignment == .stretch or alignment == .fill;
+    }
+
+    /// The `align_cross` of a child of a container whose own is `outer`.
+    pub inline fn over(alignment: AlignSelf, outer: AlignCross) AlignCross {
+        comptime for (@typeInfo(AlignCross).@"enum".field_names) |name| {
+            std.safety.assert(@backingInt(@field(AlignSelf, name)) == @backingInt(@field(AlignCross, name)) + 1);
+        };
+        return if (alignment == .auto) outer else @fromBackingInt(@backingInt(alignment) - 1);
+    }
 };
 
 /// Where the lines of a container that wraps go across the direction when
 /// free space is left over: CSS's `align-content`. A container with one
 /// line, or that does not wrap, gives the line the whole of its content box.
-pub const AlignContent = enum(u3) {
+/// `unsafe` is as `AlignMain` says. It moves all of the content of a block
+/// container down as one box, which any but `stretch` makes a `flow_root`,
+/// and so the lines of a text and of a paragraph.
+pub const AlignContent = enum(u5) {
     start,
     center,
     end,
@@ -369,6 +465,19 @@ pub const AlignContent = enum(u3) {
     space_evenly,
     /// The free space goes to the lines in equal shares.
     stretch,
+    center_unsafe,
+    end_unsafe,
+    /// `start` for lines that fit.
+    start_safe,
+    /// CSS's `start`, which `wrap_reverse` does not turn around.
+    flow_start,
+    flow_end,
+    flow_end_unsafe,
+    /// CSS's `center` with neither `safe` nor `unsafe`, which lines take as
+    /// `unsafe` and a block container as `safe`.
+    center_auto,
+    end_auto,
+    flow_end_auto,
 };
 
 /// Whether children that do not fit along the direction start a new line:
@@ -485,6 +594,9 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
+    /// What the content of a box counts for along an axis whose size is
+    /// contained.
+    contained: IntrinsicSize = .{},
     /// The columns the box lays its content out in, and what it asks of the
     /// breaks around and inside it.
     columns: columns.Columns = .{},
@@ -518,6 +630,13 @@ pub const Lengths = struct {
         if (lengths.is_ratio_auto and partial.aspect_ratio != null) return false;
         return true;
     }
+};
+
+/// The explicit intrinsic inner size of a box, which `contain-intrinsic-size`
+/// gives it, or null for none (css-sizing-4 §5).
+pub const IntrinsicSize = struct {
+    w: ?f32 = null,
+    h: ?f32 = null,
 };
 
 /// Where each side of a box that clips and does not scroll cuts what is
@@ -1880,8 +1999,9 @@ pub const Box = struct {
     /// predicate keeps the record" in Tape.zig fails when one is left out.
     ///
     /// Three more terms keep a record for what it holds under another name
-    /// or not at all. Baselines are part of flexbox, though `align_cross`
-    /// is in every layout. A clip takes away an item's automatic minimum,
+    /// or not at all. Baselines and the alignments that read more than the
+    /// direction are part of flexbox, though `align_cross` and `align_main`
+    /// are in every layout. A clip takes away an item's automatic minimum,
     /// as the record's `context` says. A size of content is laid out by
     /// flexbox's code, though the record holds no size.
     pub inline fn hasRareLayout(box: Box) bool {
@@ -1899,7 +2019,7 @@ pub const Box = struct {
             // says, and every other tag is below 4, so one test of the two tags
             // together finds it, for less than a test of each.
             (@backingInt(@as(Sizing.Kind, box.width)) | @backingInt(@as(Sizing.Kind, box.height))) >= @backingInt(Sizing.Kind.min_content) or
-            box.align_cross == .baseline or box.align_cross == .last_baseline;
+            box.align_cross.isRare() or box.align_main.isRare();
     }
 
     /// Whether the element declares any of CSS grid, which is whether the
