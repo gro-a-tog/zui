@@ -10534,6 +10534,7 @@ css/css-text/boundary-shaping/boundary-shaping-009.html
 css/css-text/boundary-shaping/boundary-shaping-010.html
 css/css-text/hanging-punctuation/hanging-punctuation-allow-end-001.xht
 css/css-text/hanging-punctuation/hanging-punctuation-allow-end-basic.html
+css/css-text/hanging-punctuation/hanging-punctuation-allow-end-inlines.html
 css/css-text/hanging-punctuation/hanging-punctuation-allow-end.html
 css/css-text/hanging-punctuation/hanging-punctuation-block-bound-001.html
 css/css-text/hanging-punctuation/hanging-punctuation-first-002.html
