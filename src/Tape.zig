@@ -296,10 +296,10 @@ pub const RareLayout = struct {
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
-    /// Written by layout: what the shares of its padding added to the padding in
-    /// its `Layout`, which layout and the cascade take away to read what the body
-    /// declared. It lives in the record since a copy of a tape shares its
-    /// `LayoutScratch`.
+    /// Written by layout: what the shares of its padding, and the borders of a
+    /// table that collapse, added to the padding in its `Layout`, which layout
+    /// and the cascade take away to read what the body declared. It lives in the
+    /// record since a copy of a tape shares its `LayoutScratch`.
     padding_added: geometry.Edges = .{},
     /// The fractions of its content box that its gaps add, as
     /// `style.Box.gap_percent` and `line_gap_percent` say.
@@ -307,11 +307,8 @@ pub const RareLayout = struct {
     line_gap_percent: f32 = 0,
     /// What a table, a part of one or a caption declares, as the fields of
     /// `style.Box` of the same names say.
-    table_layout: style.TableLayout = .auto,
-    border_collapse: style.BorderCollapse = .separate,
+    table: Table = .{},
     border_spacing: style.BorderSpacing = .{},
-    caption_side: ?style.CaptionSide = null,
-    empty_cells: ?style.EmptyCells = null,
     column_span: u16 = 1,
     row_span: u16 = 1,
     vertical_align: style.VerticalAlign = .baseline,
@@ -332,6 +329,44 @@ pub const RareLayout = struct {
         inline for (@typeInfo(geometry.Edges).@"struct".field_names) |side| @field(declared, side) -= @field(record.padding_added, side);
         return declared;
     }
+
+    /// Makes `used` of the padding in `layout`, of which the body declared
+    /// `declared`, and notes what that adds.
+    pub fn addPadding(record: *RareLayout, layout: *Layout, used: geometry.Edges, declared: geometry.Edges) void {
+        inline for (@typeInfo(geometry.Edges).@"struct".field_names) |side| {
+            @field(record.padding_added, side) = @field(used, side) - @field(declared, side);
+            @field(layout.padding, side) = @field(declared, side) + @field(record.padding_added, side);
+        }
+    }
+
+    /// What an element declares of the tables in it, with a bit for each
+    /// property that CSS inherits which tells whether the element sets it. It
+    /// is one byte, since every restyle copies and compares the record.
+    pub const Table = bitpack struct(u8) {
+        layout: style.TableLayout = .auto,
+        has_border_collapse: bool = false,
+        border_collapse: style.BorderCollapse = .separate,
+        /// Whether `border_spacing` of the record is the element's own.
+        has_border_spacing: bool = false,
+        has_caption_side: bool = false,
+        caption_side: style.CaptionSide = .top,
+        has_empty_cells: bool = false,
+        empty_cells: style.EmptyCells = .show,
+
+        /// What `source` declares, a `style.Box` or a `Table` of the cascade.
+        pub inline fn init(source: anytype) Table {
+            return .{
+                .layout = source.table_layout,
+                .has_border_collapse = source.border_collapse != null,
+                .border_collapse = source.border_collapse orelse .separate,
+                .has_border_spacing = source.border_spacing != null,
+                .has_caption_side = source.caption_side != null,
+                .caption_side = source.caption_side orelse .top,
+                .has_empty_cells = source.empty_cells != null,
+                .empty_cells = source.empty_cells orelse .show,
+            };
+        }
+    };
 
     pub const Context = enum(u2) {
         /// The one around it.
@@ -461,11 +496,8 @@ pub const RareLayout = struct {
             .context = if (box.clip) .scroll_container else .around,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,
-            .table_layout = box.table_layout,
-            .border_collapse = box.border_collapse,
-            .border_spacing = box.border_spacing,
-            .caption_side = box.caption_side,
-            .empty_cells = box.empty_cells,
+            .table = .init(box),
+            .border_spacing = box.border_spacing orelse .{},
             .column_span = box.column_span,
             .row_span = box.row_span,
             .vertical_align = box.vertical_align,
@@ -2015,6 +2047,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether an element of the last layout has an
     /// `order`, which paint follows too.
     is_ordered: bool = false,
+    /// Whether an element of the tape was ever a table or a part of one, for
+    /// which layout and paint look only on a tape that has had one.
+    has_tables: bool = false,
     /// Whether an element of the tape ever had a negative margin above or below,
     /// for which `position.isLayered` looks only on a tape that has had one.
     may_overlap: bool = false,
@@ -2172,7 +2207,7 @@ pub fn cornerOf(tape: *const Tape, n: usize) text.LineCache.Corner {
 /// that the records of the render before named.
 pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, lengths: ?*const style.Lengths) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
-    if (flexbox.display.isTable()) try tape.markTable(gpa);
+    if (flexbox.display.isTableKind()) try tape.noteTable(gpa);
     const scratch = tape.layout_scratch.?;
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
@@ -2259,7 +2294,14 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
     return scratch.lengths.items;
 }
 
-/// Gives a tape that declares a table a list of transforms, as
+/// Notes on a tape with a rare layout record that an element of it is a table
+/// or a part of one, and marks the tape as `markTable` does.
+pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    tape.layout_scratch.?.has_tables = true;
+    try tape.markTable(gpa);
+}
+
+/// Gives a tape that declares a table or a part of one a list of transforms, as
 /// `appendPosition` does, so that paint takes it out of the common walk
 /// into one where collapsed borders paint, at no cost to other tapes.
 pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
@@ -2802,10 +2844,35 @@ pub const Sources = union(enum) {
 };
 
 /// Gives each element of `copy`, which layout runs in the place of `tape`
-/// or of a part of it, the direction its source reads in.
+/// or of a part of it, the direction its source reads in, and the parts of
+/// a table what else a table reads of them.
 pub inline fn copyDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
     copy.inherited.clearRetainingCapacity();
     if (tape.hasRightToLeft()) try copy.gatherDirections(gpa, tape, sources);
+    if (tape.layout_scratch) |scratch| if (scratch.has_tables) try copy.gatherTableParts(gpa, tape, sources);
+}
+
+/// Gives the parts of a table in `copy` the visibility their sources have,
+/// where one is `collapse`, and the borders of theirs that do not draw.
+noinline fn gatherTableParts(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {
+    const visibilityOf = @import("visibility.zig").visibilityOf;
+    copy.decors.clearRetainingCapacity();
+    const has_collapse = for (tape.inherited.items) |record| {
+        if (record.visibility == .collapse) break true;
+    } else false;
+    if (!has_collapse and tape.decors.items.len == 0) return;
+    for (copy.rare_layouts.items) |record| {
+        if (!record.display.isTableKind()) continue;
+        const source = sources.of(record.node);
+        if (has_collapse) try copy.declareVisibility(gpa, record.node, visibilityOf(tape, source));
+        const decor = tape.decors.items[tape.decorOf(source) orelse continue];
+        const styles = decor.effect.border_styles;
+        if (!styles.top.isNone() and !styles.right.isNone() and !styles.bottom.isNone() and !styles.left.isNone()) continue;
+        // The copy may be copied in turn.
+        try copy.markTable(gpa);
+        const at = std.sort.lowerBound(Decor, copy.decors.items, record.node, orderDecor);
+        try copy.decors.insert(gpa, at, .{ .node = record.node, .shadow = null, .gradient = null, .opacity = 1, .effect = .{ .border_styles = styles } });
+    }
 }
 
 noinline fn gatherDirections(copy: *Tape, gpa: Allocator, tape: *const Tape, sources: Sources) Allocator.Error!void {

@@ -444,6 +444,12 @@ pub const Display = enum(u5) {
         return @backingInt(display) >= @backingInt(Display.grid);
     }
 
+    /// Whether it is a table or the columns, rows and groups of one, which
+    /// scroll nowhere (css-tables-3 §global-style-overrides).
+    pub fn isTableBox(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.table) and @backingInt(display) <= @backingInt(Display.table_column);
+    }
+
     /// The display a box of `display` takes once it holds a grid template.
     pub fn withGrid(display: Display) Display {
         return switch (display) {

@@ -4542,7 +4542,7 @@ noinline fn inheritedByName(rules: *const Rules, property: Style.Property, paren
 /// initial value.
 pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, parent: *Parent) ?Style.Value {
     const styles = parent.styles orelse return null;
-    const passes = property.isInherited() or property == .border_spacing or property == .border_collapse;
+    const passes = property.isInherited();
     var above = parent.*;
     // An `em` of the element above measures the font that the element inherits.
     above.font_size = null;
