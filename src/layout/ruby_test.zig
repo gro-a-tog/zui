@@ -6,9 +6,11 @@ const testing = std.testing;
 const clamp_test = @import("../text/clamp_test.zig");
 const Item = clamp_test.Item;
 const Color = @import("../geometry.zig").Color;
+const Point = @import("../geometry.zig").Point;
 const Record = @import("../scene.zig").Record;
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
+const Harness = @import("../testing.zig").Harness;
 const Window = @import("../testing.zig").Window;
 
 const sheet = ".c { white-space: normal } .t { font-size: 8px; white-space: nowrap }";
@@ -306,4 +308,83 @@ test "an annotation comes and goes with its display, and a frame that changes no
         try testing.expectEqual(before.allocations, failing.allocations);
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
+}
+
+/// Four characters 10 wide on a line of 20 under readings of 20, two of 5 over
+/// the second and one over the third, and a text below.
+const Read = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Read, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.styleText(.{ .size = 20, .line_height = 20 });
+        {
+            const words = ui.openParagraph(.{}, .{});
+            defer ui.closeParagraph(words);
+            ui.write("\u{524d}", .{});
+            {
+                const ruby = ui.open(.{ .display = .ruby });
+                defer ui.close(ruby);
+                for ([_][2][]const u8{ .{ "\u{6f22}", "\u{304b}\u{3093}" }, .{ "\u{5b57}", "\u{3058}" } }) |pair| {
+                    ui.write(pair[0], .{});
+                    const reading = ui.openParagraph(.{ .display = .ruby_text }, .{});
+                    defer ui.closeParagraph(reading);
+                    ui.write(pair[1], .{ .size = 10, .line_height = 10 });
+                }
+            }
+            ui.write("\u{5f8c}", .{});
+        }
+        ui.write("below", .{});
+    }
+};
+
+/// Drags from `from` to `to`, and returns what is on the primary selection then.
+fn dragged(driver: *Harness.Driver, from: Point, to: Point) ![]const u8 {
+    try driver.act(&.{
+        .{ .pointer_move = from },
+        .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
+        .{ .pointer_move = to },
+        .{ .pointer_button = .{ .position = to, .button = .left, .pressed = false } },
+    });
+    return driver.takeCopy(.primary) orelse error.TestExpectedCopy;
+}
+
+test "a selection holds an annotation where it holds the text on both sides, and a copy has it after its base" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Read, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    for ([_]struct { Point, Point, []const u8 }{
+        .{ .{ .x = 1, .y = 30 }, .{ .x = 39, .y = 30 }, "\u{524d}\u{6f22}\u{304b}\u{3093}\u{5b57}\u{3058}\u{5f8c}" },
+        .{ .{ .x = 1, .y = 30 }, .{ .x = 21, .y = 30 }, "\u{524d}\u{6f22}" },
+        .{ .{ .x = 21, .y = 30 }, .{ .x = 39, .y = 30 }, "\u{5b57}\u{3058}\u{5f8c}" },
+        .{ .{ .x = 16, .y = 5 }, .{ .x = 19, .y = 5 }, "\u{3093}" },
+        .{ .{ .x = 39, .y = 30 }, .{ .x = 16, .y = 5 }, "\u{3093}\u{5b57}\u{3058}\u{5f8c}" },
+        .{ .{ .x = 16, .y = 5 }, .{ .x = 39, .y = 30 }, "\u{3093}\u{5b57}\u{3058}\u{5f8c}" },
+        .{ .{ .x = 11, .y = 30 }, .{ .x = 21, .y = 50 }, "\u{6f22}\u{304b}\u{3093}\u{5b57}\u{3058}\u{5f8c}\nbe" },
+    }) |case| {
+        errdefer std.debug.print("{any} to {any}\n", .{ case[0], case[1] });
+        try testing.expectEqualStrings(case[2], try dragged(driver, case[0], case[1]));
+    }
+}
+
+test "a screen reader reads an annotation after its base" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Read, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    try driver.enableAccessibility();
+    try driver.expectAccessible(
+        \\window '' [active] at 0,0 200x100
+        \\  label '' [] at 0,0 40x40
+        \\  label '前' [] at 0,20 10x20
+        \\  label '漢' [] at 10,20 10x20
+        \\  label '' [] at 10,0 10x20
+        \\  label 'かん' [] at 10,7 10x11
+        \\  label '字' [] at 20,20 10x20
+        \\  label '' [] at 20,0 10x20
+        \\  label 'じ' [] at 23,7 5x11
+        \\  label '後' [] at 30,20 10x20
+        \\  label 'below' [] at 0,40 50x20
+        \\
+    );
 }
