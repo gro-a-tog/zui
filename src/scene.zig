@@ -3875,7 +3875,7 @@ pub fn appendDecorated(
     var drawn: ?Rect = null;
     if (shadow) |cast| {
         if (cast.inset) return appendInsetDecorated(out, rect, look, cast, gradient);
-        drawn = appendShadow(out, rect, look, cast, false, isOpaque(look, gradient));
+        drawn = appendOuterShadow(out, rect, look, cast, gradient);
     }
     const shows = gradient != null or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
     if (always or shows) {
@@ -4647,6 +4647,13 @@ inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
 /// color to its own box.
 inline fn isOpaqueUnder(look: Tape.Paint, decor: Tape.Decor) bool {
     return decor.effect.backgrounds.len == 0 and isOpaque(look, decor.gradient);
+}
+
+/// `appendShadow` for the first shadow of an element whose background is
+/// `gradient` or else the color of `look`. Out of line, so that an element
+/// with no shadow saves no register for it.
+noinline fn appendOuterShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, gradient: ?style.Gradient) Rect {
+    return appendShadow(out, rect, look, cast, false, isOpaque(look, gradient));
 }
 
 /// Appends an element's outer shadow `cast`, the element's border box
@@ -7307,7 +7314,7 @@ inline fn placePlanes(tape: *Tape) void {
 /// Whether the element at `node` is an inline box of a paragraph, which no
 /// transform applies to (css-transforms-1 §terminology).
 fn isInlineBox(tape: *const Tape, node: u32) bool {
-    return displayOf(tape, node) == .@"inline" and lineHolderOf(tape, node) == .paragraph;
+    return tape.declaredParagraphs().len != 0 and displayOf(tape, node) == .@"inline" and lineHolderOf(tape, node) == .paragraph;
 }
 
 fn displayOf(tape: *const Tape, node: u32) style.Display {
@@ -8001,6 +8008,14 @@ const PlaneRuns = struct {
         runs.start = stop;
     }
 
+    /// Whether the innermost clip or plane that is open is inside the
+    /// innermost group, which one is.
+    fn isGroupHolding(runs: *const PlaneRuns) bool {
+        const group = runs.decors[runs.group].node;
+        if (runs.innermost != Tape.Clip.none and runs.clips[runs.innermost].node >= group) return true;
+        return runs.inner_plane != Tape.Transform.none and runs.transforms[runs.inner_plane].node > group;
+    }
+
     fn next(runs: *PlaneRuns, record: usize) ?Run {
         const start = runs.start;
         const none = Tape.Transform.none;
@@ -8019,11 +8034,7 @@ const PlaneRuns = struct {
             return .{ .kind = .open, .start = clip, .end = clip };
         }
         // A clip or a plane inside the group that ends with it ends first.
-        const holds_clip = runs.group != Tape.Decor.none and runs.innermost != Tape.Clip.none and
-            runs.clips[runs.innermost].node >= runs.decors[runs.group].node;
-        const holds_plane = runs.group != Tape.Decor.none and runs.inner_plane != none and
-            runs.transforms[runs.inner_plane].node > runs.decors[runs.group].node;
-        if (group_end == start and !holds_clip and !holds_plane) {
+        if (group_end == start and !runs.isGroupHolding()) {
             const group = runs.group;
             runs.group = runs.decors[group].parent;
             runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;

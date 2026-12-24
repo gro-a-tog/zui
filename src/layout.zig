@@ -1199,6 +1199,15 @@ fn spreadLines(alignment: style.AlignContent, free: f32, count: u32) Spread {
     };
 }
 
+/// Whether the size that its aspect ratio gives a box of `flexbox` and
+/// `layout` along `axis` is no smaller than its content, as the automatic
+/// minimum of css-sizing-4 §5.1 ("Automatic content-based minimum sizes") has
+/// it: where the minimum along `axis` is `auto` and the box is no scroll
+/// container and clips nothing. Out of line, as few boxes have a ratio.
+noinline fn hasContentFloor(comptime axis: Axis, flexbox: *const Tape.RareLayout, layout: *const Tape.Layout) bool {
+    return axis.minimum(flexbox) == .auto and layout.scroll == .none and flexbox.context != .scroll_container;
+}
+
 /// The passes over one tape, with the leaf callback and its context. With
 /// `flexible` false they never look for a flexbox, which a tape that
 /// declares none does not need.
@@ -1383,7 +1392,7 @@ fn Pass(
         noinline fn ratioExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             pass.scratch.has_ratio = true;
             const ratio = pass.transferred(axis, i) orelse (if (axis == .horizontal) pass.stretchedInRow(i) else null) orelse return extent;
-            return if (pass.hasContentFloor(axis, i)) @max(extent, ratio) else ratio;
+            return if (hasContentFloor(axis, pass.columns.rareLayoutOf(i), &pass.columns.layout[i])) @max(extent, ratio) else ratio;
         }
 
         /// The width that the aspect ratio of element `i` makes of the height its
@@ -1417,7 +1426,8 @@ fn Pass(
         noinline fn ratioIntrinsic(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             if (axis == .vertical) return pass.ratioExtent(.vertical, i, extent);
             const ratio = pass.transferred(.horizontal, i) orelse return extent;
-            const is_floored = pass.columns.layout[i].width == .min_content and pass.hasContentFloor(.horizontal, i);
+            const layout = &pass.columns.layout[i];
+            const is_floored = layout.width == .min_content and hasContentFloor(.horizontal, pass.columns.rareLayoutOf(i), layout);
             return if (is_floored) @max(extent, ratio) else ratio;
         }
 
@@ -1433,19 +1443,7 @@ fn Pass(
                 .grow, .fixed, .percent => return own,
             }
             const ratio = pass.transferred(.horizontal, i) orelse return own;
-            return if (pass.hasContentFloor(.horizontal, i)) @max(own, ratio) else ratio;
-        }
-
-        /// Whether the size that the aspect ratio of element `i` gives it
-        /// along `axis` is no smaller than its content, as the automatic
-        /// minimum of css-sizing-4 §5.1 ("Automatic content-based minimum
-        /// sizes") has it: where the minimum along `axis` is `auto` and the
-        /// box is no scroll container and clips nothing. Out of line, as
-        /// few boxes have a ratio.
-        noinline fn hasContentFloor(pass: Self, comptime axis: Axis, i: usize) bool {
-            const columns = pass.columns;
-            const flexbox = columns.rareLayoutOf(i);
-            return axis.minimum(flexbox) == .auto and columns.layout[i].scroll == .none and flexbox.context != .scroll_container;
+            return if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(i), &pass.columns.layout[i])) @max(own, ratio) else ratio;
         }
 
         /// The extent that the aspect ratio of element `i` gives it along
@@ -1756,7 +1754,7 @@ fn Pass(
         fn automaticHeight(pass: Self, c: usize) Error!f32 {
             const content = try pass.contentOf(.vertical, c);
             const ratio = pass.transferred(.vertical, c) orelse return content;
-            return if (pass.hasContentFloor(.vertical, c)) @max(content, ratio) else ratio;
+            return if (hasContentFloor(.vertical, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) @max(content, ratio) else ratio;
         }
 
         /// Cuts text `c`, a block-level box of a block container, as CSS cuts a
@@ -1974,7 +1972,7 @@ fn Pass(
             if (pass.columns.layout[c].width == .fit) {
                 if (pass.transferred(.horizontal, c)) |width| {
                     declared.width = width;
-                    if (pass.hasContentFloor(.horizontal, c)) declared.least = @max(declared.least, @min(try pass.minContent(c), declared.most));
+                    if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) declared.least = @max(declared.least, @min(try pass.minContent(c), declared.most));
                 }
             }
             pass.transferLimits(c, declared);
@@ -3261,8 +3259,10 @@ fn Pass(
                     .auto => axis.sizing(layout) == .fit,
                     .fixed, .percent, .min_content, .max_content, .fit_content => false,
                 };
+                // Without a floor, a size that the item declares stands.
+                const has_floor = hasContentFloor(axis, flexbox, layout);
+                if (!is_automatic and !has_floor) continue;
                 const rect = &columns.rect[c];
-                const has_floor = pass.hasContentFloor(axis, c);
                 const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
                 const most = resolveLimit(axis.maximum(flexbox), axis.maximumOffset(columns.lengthsOf(flexbox)), extra, inner, std.math.inf(f32));
                 const given = pass.transferred(axis, c) orelse if (axis == .horizontal) pass.stretchedWidth(n, c, basis) else null;
@@ -3274,7 +3274,7 @@ fn Pass(
                     // §4.5).
                     const size = given orelse continue;
                     const specified = if (flexbox.flex.basis == .auto) axis.position(rect).* else std.math.inf(f32);
-                    if (has_floor) axis.extent(rect).* = @max(axis.extent(rect).*, @min(specified, size, most));
+                    axis.extent(rect).* = @max(axis.extent(rect).*, @min(specified, size, most));
                     continue;
                 }
                 if (given) |size| {
@@ -3336,7 +3336,7 @@ fn Pass(
             const fit = axis.sizing(&pass.columns.layout[c]).fit;
             const extent = @max(@min(try pass.contentOf(axis, c), fit.max), fit.min);
             const ratio = pass.transferred(axis, c) orelse return extent;
-            return if (pass.hasContentFloor(axis, c)) @max(extent, ratio) else ratio;
+            return if (hasContentFloor(axis, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) @max(extent, ratio) else ratio;
         }
 
         /// The least main size that a minimum of `auto` gives child `c`: the
@@ -5171,6 +5171,10 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
     const kept = &paragraphs.copy_nodes;
     kept.clearRetainingCapacity();
     paragraphs.found.clearRetainingCapacity();
+    // Each node goes in once, and a part of a table twice.
+    const declared = paragraphs.declared.items.len;
+    try kept.ensureTotalCapacity(gpa, nodes.len + declared);
+    try paragraphs.found.ensureTotalCapacity(gpa, declared);
     try paragraphs.before.resize(gpa, nodes.len + 1);
     const before = paragraphs.before.items;
     if (tabled) {
@@ -5184,12 +5188,12 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
         const is_part = tabled and before[i] == 1;
         before[i] = @intCast(kept.items.len);
         if (i < inside_end) continue;
-        try kept.append(gpa, @intCast(i));
+        kept.appendAssumeCapacity(@intCast(i));
         if (kinds[i] != .box or i + 1 >= ends[i] or kinds[i + 1] != .text) continue;
         const p = paragraphs.paragraphOfAnchor(payloads[i + 1]) orelse continue;
         if (paragraphs.declared.items[p].key != keys[i]) continue;
-        if (is_part) try kept.append(gpa, @intCast(i));
-        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p, .is_table_part = is_part });
+        if (is_part) kept.appendAssumeCapacity(@intCast(i));
+        paragraphs.found.appendAssumeCapacity(.{ .node = @intCast(i), .paragraph = p, .is_table_part = is_part });
         inside_end = ends[i];
     }
     before[nodes.len] = @intCast(kept.items.len);
