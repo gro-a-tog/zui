@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Subgrids with gaps of their own, one inside another, and one whose edges
+   hold no item (css-grid-2 §9), a grid whose maximum height cuts its rows
+   (§12.6), and items that overlap in the order of `order`, one out of flow
+   among them (css-flexbox-1 §5.4). */
+.page { flex-direction: row; flex-wrap: wrap; gap: 16px 30px; padding: 16px; width: 400px }
+.grid { display: grid; grid-template-columns: 50px 50px 50px; gap: 10px; background: #cbd5e1 }
+.sub { display: grid; grid-column: span 3; grid-template-columns: subgrid; background: #bae6fd }
+.wide { column-gap: 30px }
+.none { column-gap: 0 }
+.item { height: 14px; background: #0f766e }
+.auto { display: grid; grid-template-columns: auto auto; justify-content: start; background: #cbd5e1 }
+.edges { display: grid; grid-column: span 2; grid-template-columns: subgrid; padding: 6px 20px 6px 30px; background: #bae6fd }
+.one { width: 40px; height: 14px; background: #0f766e }
+.cut { display: grid; align-items: stretch; justify-items: stretch; width: 60px; max-height: 50px; grid-template-rows: minmax(10px, 40px) minmax(10px, 40px); background: #cbd5e1 }
+.top { background: #f59e0b80 }
+.over { position: relative; flex-direction: row; width: 120px; height: 40px; background: #cbd5e1 }
+.a { width: 50px; height: 24px; margin-right: -20px; background: #ef4444; order: 2 }
+.b { width: 50px; height: 24px; margin-right: -20px; background: #22c55e }
+.c { width: 50px; height: 24px; background: #3b82f6; order: 1 }
+.out { position: absolute; top: 12px; left: 20px; width: 60px; height: 20px; background: #a855f7; order: 3 }
+</style>
+<div class="page">
+  <div class="grid">
+    <div class="sub">
+      <div class="item"></div>
+      <div class="item"></div>
+      <div class="item"></div>
+    </div>
+    <div class="sub wide">
+      <div class="item"></div>
+      <div class="item"></div>
+      <div class="item"></div>
+    </div>
+    <div class="sub wide">
+      <div class="sub wide">
+        <div class="item"></div>
+        <div class="item"></div>
+        <div class="item"></div>
+      </div>
+    </div>
+    <div class="sub none">
+      <div class="item"></div>
+      <div class="item"></div>
+      <div class="item"></div>
+    </div>
+  </div>
+  <div class="auto">
+    <div class="edges">
+      <div class="one"></div>
+    </div>
+  </div>
+  <div class="cut">
+    <div class="top"></div>
+    <div class="item"></div>
+  </div>
+  <div class="over">
+    <div class="a"></div>
+    <div class="b"></div>
+    <div class="c"></div>
+    <div class="out"></div>
+  </div>
+</div>

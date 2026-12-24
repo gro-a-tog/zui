@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Flex containers on the baseline of a line and of a row (css-flexbox-1
+   §8.5): of the items that share one, of the first item in order, of a
+   column that centers its items, and of the first line of one that wraps
+   either way. */
+.page { padding: 12px 20px; gap: 16px; width: 400px }
+.text { width: 360px; background: #f1f5f9 }
+.flex { display: inline-flex; flex-direction: row; align-items: flex-start; background: #bae6fd }
+.row { flex-direction: row; gap: 8px; align-items: baseline; background: #f1f5f9 }
+.last { align-items: last baseline }
+.across { flex-direction: row; background: #bae6fd }
+.down { height: 60px; justify-content: center; background: #bae6fd }
+.up { flex-direction: column-reverse; background: #bae6fd }
+.left { flex-direction: row-reverse; background: #bae6fd }
+.wraps { flex-direction: row; flex-wrap: wrap; width: 20px; background: #bae6fd }
+.back { flex-direction: row; flex-wrap: wrap-reverse; width: 20px; background: #bae6fd }
+.mark { width: 20px; height: 40px; background: #94a3b8 }
+.low { width: 20px; height: 10px; background: #f59e0b }
+.high { width: 20px; height: 30px; background: #0f766e }
+.late { order: 1 }
+.shared { align-self: baseline }
+</style>
+<div class="page">
+  <p class="text">On <span class="flex"><span class="low late"></span><span class="high"></span></span> a line <span class="flex"><span class="high"></span><span class="low shared"></span></span> of text</p>
+  <div class="row">
+    <div class="mark"></div>
+    <div class="across">
+      <div class="low"></div>
+      <div class="high shared"></div>
+    </div>
+    <div class="across">
+      <div class="low late"></div>
+      <div class="high"></div>
+    </div>
+    <div class="down">
+      <div class="low"></div>
+      <div class="low"></div>
+    </div>
+    <div class="up">
+      <div class="low"></div>
+      <div class="high"></div>
+    </div>
+    <div class="left">
+      <div class="low"></div>
+      <div class="high"></div>
+    </div>
+    <div class="wraps">
+      <div class="low"></div>
+      <div class="high"></div>
+    </div>
+    <div class="back">
+      <div class="low"></div>
+      <div class="high"></div>
+    </div>
+  </div>
+  <div class="row last">
+    <div class="mark"></div>
+    <div class="across">
+      <div class="high"></div>
+      <div class="low"></div>
+    </div>
+    <div class="down">
+      <div class="low"></div>
+      <div class="low"></div>
+    </div>
+    <div class="wraps">
+      <div class="low"></div>
+      <div class="high"></div>
+    </div>
+  </div>
+</div>
