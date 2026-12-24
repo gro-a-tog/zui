@@ -591,7 +591,7 @@ pub const Ratio = struct {
 };
 
 /// A property the cascade sets, one for each field.
-pub const Property = enum(u8) {
+pub const Property = enum(u16) {
     direction,
     align_main,
     align_cross,
