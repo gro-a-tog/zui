@@ -2276,10 +2276,12 @@ const Walk = struct {
         cut.floats.shrinkRetainingCapacity(mark[1]);
         var end: End = .{ .bottom = bottom, .column = last.outer };
         const inner = top + padding.top;
+        // A row is as high as the content of a cell needs, whatever height the
+        // cell declares (CSS 2.2 §17.5.3).
+        if (!walk.hasOwnHeight(n) or walk.displayOf(n) == .table_cell) c.held = held;
         if (walk.hasOwnHeight(n)) {
             end = .{ .bottom = inner + height, .column = k };
         } else {
-            c.held = held;
             end.bottom = @max(end.bottom, inner + walk.leastHeight(n));
         }
         end = try walk.slide(end);
@@ -2695,6 +2697,11 @@ fn noteHeights(walk: *const Walk, out: u32) void {
         // The walk moves what is under a container in a column, but the line
         // or the row that holds one takes its height from layout.
         if (container.outer != none and walk.scratch.all()[container.outer].out == out and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
+        if (walk.displayOf(n) == .table_cell) {
+            // The other cells of its row may make it higher than its content.
+            if (@abs(held - container.laid) > tolerance) walk.scratch.is_changed = true;
+            continue;
+        }
         const padding = walk.layouts[n].padding;
         const now = walk.rects[n].h - padding.top - padding.bottom;
         if (!walk.hasOwnHeight(n) and @abs(@max(held, walk.leastHeight(n)) - now) > tolerance) walk.scratch.is_changed = true;
@@ -2830,10 +2837,12 @@ fn baselinesIn(walk: *const Walk, container: *const Container) ?[2]f32 {
 }
 
 /// Whether a line of a flex container or a row of a grid or a table holds
-/// `n`, or a box around it that is inside `around`.
+/// `n`, or a box around it that is inside `around`. CSS makes a table around
+/// a cell or a caption that has none (CSS 2.2 §17.2.1).
 fn isInLine(walk: *const Walk, n: u32, around: u32) bool {
     var at = n;
     while (at != around) {
+        if (walk.displayOf(at).isTablePart()) return true;
         at = walk.parents[at];
         if (!walk.isBlockContainer(walk.displayOf(at)) or walk.isGrid(at)) return true;
     }
@@ -3835,6 +3844,16 @@ test "a table goes to the next column with the caption above it" {
         &.{.{ 100, 20, 100, 30 }},
         &.{.{ 100, 20, 100, 30 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(45), .{ .box = .{ .display = .table, .width = .{ .fixed = 100 } }, .of = &.{ caption, row } } }));
+}
+
+test "a cell with a height of its own goes by the height that its columns make of its content" {
+    const cell: Tree = .{ .box = .{ .display = .table_cell, .width = .{ .fixed = 90 }, .height = .{ .fixed = 100 }, .lengths = &two }, .of = &.{.high(150)} };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{ .{ 0, 50, 90, 50 }, .{ 100, 0, 90, 50 } },
+        &.{ .{ 0, 50, 45, 50 }, .{ 45, 50, 45, 50 }, .{ 100, 0, 45, 25 }, .{ 145, 0, 45, 25 } },
+        &.{.{ 100, 50, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{ .high(50), cell, .high(20) }));
 }
 
 test "a cell with no table around it goes on in the next column" {
