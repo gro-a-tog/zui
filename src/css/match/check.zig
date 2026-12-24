@@ -8,6 +8,7 @@ const std = @import("std");
 const Index = @import("Index.zig");
 const Input = @import("Input.zig");
 const Matched = @import("Matched.zig");
+const namespaces = @import("namespaces.zig");
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
 const tree = @import("../tree.zig");
@@ -227,11 +228,11 @@ pub const Context = struct {
         return null;
     }
 
-    /// Whether the user action pseudo-classes of `compound` are left to the
-    /// cascade while it is checked against `element`.
-    fn isDeferred(context: *const Context, compound: Index.Compound, element: tree.Element) bool {
+    /// Whether the user action pseudo-classes of the compound that starts at
+    /// `start` are left to the cascade while it is checked against `element`.
+    fn isDeferred(context: *const Context, start: u32, element: tree.Element) bool {
         const deferred = context.deferred orelse return false;
-        return deferred.compound == compound.start and std.meta.eql(deferred.element, element);
+        return deferred.compound == start and std.meta.eql(deferred.element, element);
     }
 
     /// What `element` declares for selectors.
@@ -387,37 +388,88 @@ pub const Context = struct {
         var i = compound.start;
         while (i < compound.end) {
             const prepared = &context.index.prepared[i];
-            switch (prepared.kind) {
-                .any => {},
-                .never => return false,
-                .tag => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (@backingInt(declared.?.tag) != prepared.atom) return false;
-                },
-                .id => if (@backingInt(context.idOf(element)) != prepared.atom) return false,
-                .class => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (!hasClass(declared.?.classes, prepared.atom)) return false;
-                },
-                .attribute => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (!context.matchesAttribute(parts[i].attribute, prepared.*, declared.?)) return false;
-                },
-                .state => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (!declared.?.states.contains(prepared.state)) return false;
-                },
-                .not_state => {
-                    if (declared == null) declared = context.declaredOf(element);
-                    if (declared.?.states.contains(prepared.state)) return false;
-                },
-                .user_state => if (!context.isDeferred(compound, element) and !context.input.has(element, prepared.user_state)) return false,
-                .pseudo => if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false,
-                .nesting => if (!context.matchesNesting(element, scope)) return false,
+            tested: {
+                // The kinds that end here share the one call of
+                // `matchesPseudo`, which LLVM then takes into this loop.
+                pseudo: {
+                    switch (prepared.kind) {
+                        .any => {},
+                        .never => return false,
+                        .tag => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (@backingInt(declared.?.tag) != prepared.atom) return false;
+                        },
+                        .id => if (@backingInt(context.idOf(element)) != prepared.atom) return false,
+                        .class => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (!hasClass(declared.?.classes, prepared.atom)) return false;
+                        },
+                        .attribute => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (!context.matchesAttribute(parts[i].attribute, prepared.*, declared.?)) return false;
+                        },
+                        .state => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (!declared.?.states.contains(prepared.state)) return false;
+                        },
+                        .not_state => {
+                            if (declared == null) declared = context.declaredOf(element);
+                            if (declared.?.states.contains(prepared.state)) return false;
+                        },
+                        .user_state => if (!context.isDeferred(compound.start, element) and !context.input.has(element, prepared.user_state)) return false,
+                        .nesting => if (!context.matchesNesting(element, scope)) return false,
+                        .pseudo => break :pseudo,
+                        .namespaced => switch (context.matchesNamespaced(compound.start, i, element)) {
+                            .no => return false,
+                            .yes => {},
+                            .pseudo => break :pseudo,
+                        },
+                    }
+                    break :tested;
+                }
+                if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false;
             }
             i = prepared.next;
         }
         return true;
+    }
+
+    /// Whether `element` is in the namespace that part `i` of the compound
+    /// that starts at `start` asks for and meets the rest of the part, where
+    /// `pseudo` leaves a pseudo-class to test. Out of line, as few sheets
+    /// name a namespace. It takes no pointer to the compound, for which LLVM
+    /// would pass the compound in memory to `matchesCompound` too.
+    noinline fn matchesNamespaced(context: *Context, start: u32, i: u32, element: tree.Element) enum { no, yes, pseudo } {
+        const tests = context.index.namespace_tests;
+        const asked = tests[std.sort.binarySearch(namespaces.Test, tests, i, namespaces.Test.order).?];
+        const declared = context.declaredOf(element);
+        if (asked.class != .none) {
+            const is_in = if (hasClass(declared.classes, @backingInt(namespaces.declared))) hasClass(declared.classes, @backingInt(asked.class)) else asked.is_default;
+            if (!is_in) return .no;
+        }
+        var prepared = context.index.prepared[i];
+        const is_met = switch (prepared.inner) {
+            .any => true,
+            .never => false,
+            .tag => @backingInt(declared.tag) == prepared.atom,
+            .id => @backingInt(context.idOf(element)) == prepared.atom,
+            .class => hasClass(declared.classes, prepared.atom),
+            .state => declared.states.contains(prepared.state),
+            .not_state => !declared.states.contains(prepared.state),
+            .user_state => context.isDeferred(start, element) or context.input.has(element, prepared.user_state),
+            .pseudo => return .pseudo,
+            // `[*|name]` is met by the attribute in a namespace too.
+            .attribute => met: {
+                const attribute = context.index.sheet.selectors[i].attribute;
+                if (context.matchesAttribute(attribute, prepared, declared)) break :met true;
+                if (asked.attribute == .none) break :met false;
+                prepared.atom = @backingInt(asked.attribute);
+                break :met context.matchesAttribute(attribute, prepared, declared);
+            },
+            // `Resolver.visitCompound` asks no nesting selector.
+            .nesting, .namespaced => unreachable,
+        };
+        return if (is_met) .yes else .no;
     }
 
     fn matchesAttribute(context: *const Context, attribute: selector.Attribute, prepared: Index.Prepared, declared: Tape.Declared) bool {
@@ -601,8 +653,9 @@ pub const Context = struct {
 
     /// Which siblings `placeAmong` counts.
     const Among = union(enum) {
-        /// Those of the element's tag, as the `-of-type` pseudo-classes
-        /// count. An element with no tag is of one type with every other.
+        /// Those of the element's tag and namespace, as the `-of-type`
+        /// pseudo-classes count. An element with no tag is of one type with
+        /// every other.
         type,
         /// Those that match a selector list, as `:nth-child(An+B of S)`
         /// counts.
@@ -619,7 +672,7 @@ pub const Context = struct {
         const up = parents[element.node];
         // The first element of a view is the only child of its slot.
         if (up == element.node) return 1;
-        const tag = if (among == .type) context.declaredOf(element).tag else Tape.Tag.none;
+        const declared: Tape.Declared = if (among == .type) context.declaredOf(element) else .{};
         var place: u32 = 1;
         var at = up + 1;
         while (at < ends[up]) : (at = ends[at]) {
@@ -633,7 +686,7 @@ pub const Context = struct {
             if (from_end and at < element.node) continue;
             const sibling: tree.Element = .{ .view = element.view, .node = at };
             const counts = switch (among) {
-                .type => context.declaredOf(sibling).tag == tag,
+                .type => isSameType(declared, context.declaredOf(sibling)),
                 .list => |list| context.matchesList(list.range, sibling, list.scope),
             };
             if (counts) place += 1;
@@ -641,8 +694,16 @@ pub const Context = struct {
         return place;
     }
 
-    /// Whether `element` has no children but texts of white space, as
-    /// `:empty` asks. A slot has the first element of its view.
+    /// Whether two elements that declare `a` and `b` are of one type: of one
+    /// name in one namespace.
+    fn isSameType(a: Tape.Declared, b: Tape.Declared) bool {
+        return a.tag == b.tag and namespaces.of(a.classes) == namespaces.of(b.classes);
+    }
+
+    /// Whether `element` has no children but texts of no bytes, as `:empty`
+    /// asks. This departs from Selectors Level 4, where white space counts as
+    /// nothing, since no browser does that. A slot has the first element of
+    /// its view.
     fn isEmpty(context: *const Context, element: tree.Element) bool {
         const tape = &context.views.items(.tape)[element.view];
         const nodes = tape.nodes.slice();
@@ -654,9 +715,7 @@ pub const Context = struct {
                 if (context.isGenerated(nodes, at)) continue;
                 return false;
             }
-            const text = tape.texts.items[nodes.items(.payload)[at]];
-            const bytes = tape.bytes.items[text.start..][0..text.len];
-            if (std.mem.findNone(u8, bytes, Index.whitespace) != null) return false;
+            if (tape.texts.items[nodes.items(.payload)[at]].len != 0) return false;
         }
         return true;
     }

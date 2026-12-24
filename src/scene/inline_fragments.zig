@@ -25,20 +25,20 @@ pub const Piece = struct {
     band: Rect,
     /// The fragment's own rectangle.
     rect: Rect,
-    /// Whether the box starts and whether it ends on this fragment.
-    is_first: bool,
-    is_last: bool,
+    /// Whether it has the left and the right edge of the box.
+    has_left: bool,
+    has_right: bool,
 
     /// `look`, the box's, with no border and no round corners at an edge
     /// where a line cut the fragment.
     pub fn slice(piece: Piece, look: Tape.Paint) Tape.Paint {
         var cut = look;
-        if (!piece.is_first) {
+        if (!piece.has_left) {
             cut.border_widths.left = 0;
             cut.radius.top_left = 0;
             cut.radius.bottom_left = 0;
         }
-        if (!piece.is_last) {
+        if (!piece.has_right) {
             cut.border_widths.right = 0;
             cut.radius.top_right = 0;
             cut.radius.bottom_right = 0;
@@ -52,7 +52,8 @@ pub const Piece = struct {
 /// thousandth of a pixel.
 const far = 1 << 14;
 
-/// Iterates over the fragments of a box, in the order of its lines.
+/// Iterates over the fragments of a box, in the order of its lines and, on
+/// one, from the side where the box's direction starts.
 pub const Iterator = struct {
     fragments: inline_layout.Fragments,
     /// The corner of the paragraph's content box.
@@ -63,31 +64,34 @@ pub const Iterator = struct {
     passed: f32 = 0,
     index: usize = 0,
     is_cloned: bool,
+    /// Whether the box starts on its right.
+    is_reversed: bool,
 
     pub fn next(it: *Iterator) ?Piece {
         const all = it.fragments.all;
         while (it.index < all.len and all[it.index].box != it.fragments.box) it.index += 1;
         if (it.index == all.len) return null;
         const rect = it.rectOf(it.index);
+        const fragment = &all[it.index];
         it.index += 1;
         if (it.is_cloned) return .{
             .whole = rect,
             .band = .{ .x = rect.x - far, .y = rect.y - far, .w = far + rect.w + far, .h = far + rect.h + far },
             .rect = rect,
-            .is_first = true,
-            .is_last = true,
+            .has_left = true,
+            .has_right = true,
         };
         defer it.passed += rect.w;
-        const is_first = it.passed == 0;
-        const is_last = it.passed + rect.w >= it.length;
-        const before: f32 = if (is_first) far else 0;
-        const after: f32 = if (is_last) far else 0;
+        // How much of the whole box stands on the fragment's left.
+        const past = if (it.is_reversed) it.length - it.passed - rect.w else it.passed;
+        const before: f32 = if (fragment.has_left) far else 0;
+        const after: f32 = if (fragment.has_right) far else 0;
         return .{
-            .whole = .{ .x = rect.x - it.passed, .y = rect.y, .w = it.length, .h = rect.h },
+            .whole = .{ .x = rect.x - past, .y = rect.y, .w = it.length, .h = rect.h },
             .band = .{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far },
             .rect = rect,
-            .is_first = is_first,
-            .is_last = is_last,
+            .has_left = fragment.has_left,
+            .has_right = fragment.has_right,
         };
     }
 
@@ -105,9 +109,13 @@ pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     if (fragments.count() < 2) return null;
     const box = tape.nodes.items(.rect)[fragments.paragraph];
     const padding = tape.nodes.items(.layout)[fragments.paragraph].padding;
-    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0, .is_cloned = block_fragments.isCloned(tape, n) };
+    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0, .is_cloned = block_fragments.isCloned(tape, n), .is_reversed = false };
+    var is_first = true;
     for (fragments.all, 0..) |fragment, i| {
-        if (fragment.box == fragments.box) it.length += it.rectOf(i).w;
+        if (fragment.box != fragments.box) continue;
+        if (is_first) it.is_reversed = fragment.has_right and !fragment.has_left;
+        is_first = false;
+        it.length += it.rectOf(i).w;
     }
     return it;
 }
@@ -146,8 +154,8 @@ pub fn paint(gpa: Allocator, tape: *Tape, segment: *Segment, n: u32, given: Iter
         rect.* = if (has_runs) piece.whole else piece.rect;
         if (!has_runs) {
             look.* = piece.slice(whole_look);
-            if (!piece.is_first) padding.left = 0;
-            padding.right = if (piece.is_last) insets.right else 0;
+            if (!piece.has_left) padding.left = 0;
+            padding.right = if (piece.has_right) insets.right else 0;
         }
         // Not `ensureUnusedCapacity`, for the reason `scene.paintInlineText`
         // gives.

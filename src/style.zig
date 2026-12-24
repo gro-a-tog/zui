@@ -30,6 +30,8 @@ pub const DropShadow = paint.DropShadow;
 pub const Blend = paint.Blend;
 pub const text_decoration = @import("style/text_decoration.zig");
 pub const TextDecoration = text_decoration.TextDecoration;
+pub const Calculation = @import("style/calculation.zig").Calculation;
+pub const Calculations = @import("style/calculation.zig").Calculations;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// How the content of a box breaks into columns, and how the box breaks.
@@ -120,6 +122,10 @@ pub const Display = enum(u5) {
     /// zui's default, which is not CSS's: a flex container, whose children
     /// are flex items, as rows and columns are.
     flex,
+    /// An atomic inline inside a paragraph whose inside is a flex
+    /// container: CSS's `inline-flex`, and with a grid template,
+    /// `inline-grid`. Anywhere else it is a `flex`.
+    inline_flex,
     /// A block container, whose children stack down its content box with
     /// their vertical margins collapsed, as CSS 2.2 sections 9.4.1 and
     /// 8.3.1 lay out a block formatting context. In such a container it is
@@ -131,39 +137,22 @@ pub const Display = enum(u5) {
     /// so that no margin of its children collapses with its own: CSS's
     /// `flow-root`.
     flow_root,
-    /// A cell of a table row: a block container that starts a block
-    /// formatting context of its own, and spans `column_span` columns and
-    /// `row_span` rows. It comes after the two block containers before it,
-    /// so that layout tells all four from the rest in one compare.
-    table_cell,
-    /// A block that goes above or below the table box, as `caption_side`
-    /// says.
-    table_caption,
     /// An inline box inside a paragraph, around the runs and boxes inside
-    /// it: CSS's `inline`. Anywhere else it is a `block`. It comes after the
-    /// block containers above, so that `isBlockContainer` stays one compare.
+    /// it: CSS's `inline`. Anywhere else it is a `block`.
     @"inline",
     /// An atomic inline inside a paragraph whose inside is a flow root:
     /// CSS's `inline-block`. Anywhere else it is a `flow_root`.
     inline_block,
-    /// No box of its own: layout takes its children for its parent's, a
-    /// flex or a grid container's included, and it paints no background,
-    /// border, shadow or opacity and clips nothing. Selectors still see it.
-    /// On the first element of a view it is `block`, as css-display-3
-    /// makes it on the root.
-    contents,
-    /// No box for it or anything inside it: they take no space, paint
-    /// nothing and take no pointer, and keep what they declared.
-    none,
-    /// An atomic inline inside a paragraph whose inside is a flex
-    /// container: CSS's `inline-flex`, and with a grid template,
-    /// `inline-grid`. Anywhere else it is a `flex`.
-    inline_flex,
-    /// A block-level table: a table wrapper box around its captions and
-    /// the table box, which holds the grid of its rows and columns.
-    table,
-    /// A table that is an atomic inline, which lays out as `table` does.
-    inline_table,
+    /// A cell of a table row: a block container that starts a block
+    /// formatting context of its own, and spans `column_span` columns and
+    /// `row_span` rows. It and the caption stand between the other block
+    /// containers and the other parts of a table, so that
+    /// `isBlockContainer`, `isTablePart` and `isTableKind` are one compare
+    /// each.
+    table_cell,
+    /// A block that goes above or below the table box, as `caption_side`
+    /// says.
+    table_caption,
     /// A group of rows: CSS's `table-row-group`.
     table_row_group,
     /// A group of rows that goes above the others, whichever place it has
@@ -179,11 +168,26 @@ pub const Display = enum(u5) {
     /// A column, which gives its width and paints a background under its
     /// cells. Its children make no box.
     table_column,
+    /// A block-level table: a table wrapper box around its captions and
+    /// the table box, which holds the grid of its rows and columns.
+    table,
+    /// A table that is an atomic inline, which lays out as `table` does.
+    inline_table,
+    /// No box of its own: layout takes its children for its parent's, a
+    /// flex or a grid container's included, and it paints no background,
+    /// border, shadow or opacity and clips nothing. Selectors still see it.
+    /// On the first element of a view it is `block`, as css-display-3
+    /// makes it on the root. It and `none` come after the tables, so that
+    /// `mayNeedCopy` is one compare.
+    contents,
+    /// No box for it or anything inside it: they take no space, paint
+    /// nothing and take no pointer, and keep what they declared.
+    none,
 
     /// Whether its children stack as blocks in a block formatting context
     /// that its parent's margins may reach.
     pub inline fn isBlock(display: Display) bool {
-        return display == .block or display == .flow_root or display == .@"inline" or display == .inline_block;
+        return isBetween(display, .block, .inline_block);
     }
 
     /// Whether it is a block in flow whose margins may collapse with those
@@ -204,7 +208,7 @@ pub const Display = enum(u5) {
     /// which a table cell's and a caption's do too (CSS 2.2 section 17.4),
     /// and an `inline` and an `inline_block` outside a paragraph.
     pub inline fn isBlockContainer(display: Display) bool {
-        return @backingInt(display) -% 1 < 6;
+        return isBetween(display, .block, .table_caption);
     }
 
     /// Whether inside a paragraph it is an atomic inline, which the line
@@ -216,9 +220,6 @@ pub const Display = enum(u5) {
     /// Whether layout stacks its children as blocks where no table places
     /// them: a block container, or a part of a table, which css-display-3
     /// §2.7 makes a block where its parent is a flex or a grid container.
-    /// A part that a table places is laid out by the table, and only one
-    /// whose parent is a block container and holds other boxes too is a
-    /// block here where CSS makes a table around it.
     pub inline fn isBlockOrPart(display: Display) bool {
         const set: std.EnumSet(Display) = comptime .initMany(&.{
             .block,              .flow_root,          .table_cell, .table_caption,      .table_row_group,
@@ -237,12 +238,24 @@ pub const Display = enum(u5) {
     /// 17.2.1 wraps in the boxes it lacks where its parent is not the box
     /// it belongs in.
     pub inline fn isTablePart(display: Display) bool {
-        return display == .table_cell or display == .table_caption or @backingInt(display) >= @backingInt(Display.table_row_group);
+        return isBetween(display, .table_cell, .table_column);
     }
 
     /// Whether it is a table or one of the boxes inside one.
     pub inline fn isTableKind(display: Display) bool {
-        return display == .table_cell or display == .table_caption or @backingInt(display) >= @backingInt(Display.table);
+        return isBetween(display, .table_cell, .inline_table);
+    }
+
+    /// Whether layout may run on a copy of a tape that declares it: it makes
+    /// no box of its own, or it is of a table, around whose parts CSS may
+    /// make a box.
+    pub inline fn mayNeedCopy(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.table_cell);
+    }
+
+    /// Whether it is `first`, `last` or one declared between them.
+    inline fn isBetween(display: Display, comptime first: Display, comptime last: Display) bool {
+        return @backingInt(display) -% @backingInt(first) <= @backingInt(last) - @backingInt(first);
     }
 
     /// Whether it is a group of rows of one of the three kinds.
@@ -548,6 +561,20 @@ pub fn Mixed(comptime T: type) type {
         /// The logical pixels that a `percent` adds to its fraction. Any
         /// other length ignores it.
         offset: f32 = 0,
+        /// What gives the length in place of the two, or null. The length
+        /// is then 0 percent and the offset `Calculation.placeholder`.
+        calculation: ?*const Calculation = null,
+
+        const Self = @This();
+
+        pub fn calculated(calculation: *const Calculation) Self {
+            return .{ .length = .{ .percent = 0 }, .offset = Calculation.placeholder, .calculation = calculation };
+        }
+
+        /// The size of content `length` as `calculation` makes it.
+        pub fn calculatedOf(length: T, calculation: *const Calculation) Self {
+            return .{ .length = length, .offset = Calculation.placeholder, .calculation = calculation };
+        }
     };
 }
 
@@ -598,6 +625,8 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
+    /// What gives a size in place of its percentage and what that adds.
+    calculations: Calculations = .{},
     /// What the content of a box counts for along an axis whose size is
     /// contained.
     contained: IntrinsicSize = .{},
@@ -613,6 +642,13 @@ pub const Lengths = struct {
     /// opens the element.
     pub fn hasPaddingShare(lengths: *const Lengths) bool {
         return !std.meta.eql(lengths.padding, geometry.Edges{});
+    }
+
+    /// `ratio`, the aspect ratio beside these lengths, as a rare layout
+    /// record holds it: `Tape.RareLayout.calculated_ratio` where there is
+    /// none and a calculation is over a size of content.
+    pub fn markRatio(lengths: *const Lengths, ratio: f32) f32 {
+        return if (ratio == 0 and lengths.calculations.areOverContent()) Tape.RareLayout.calculated_ratio else ratio;
     }
 
     /// Whether an origin of a transform or of a perspective adds a length.
@@ -1371,6 +1407,8 @@ pub const Individual = struct {
     /// How far along the path: CSS's `offset-distance`, a share of the
     /// path's length, which a motion moves.
     distance: paint.Distance = .{},
+    /// What `will-change` makes the element, which transforms nothing.
+    will_change: WillChange = .none,
 
     pub const none: Individual = .{};
 
@@ -1389,6 +1427,69 @@ pub const Individual = struct {
         if (individual.scale) |scale| result = result.times(.scaling(.{ .x = scale.x, .y = scale.y, .z = scale.z }));
         return result;
     }
+};
+
+/// What the properties that CSS's `will-change` names make an element before
+/// any of them changes: each what a value of the property other than its
+/// initial one would (css-will-change-1 §will-change).
+pub const WillChange = bitpack struct(u8) {
+    /// A stacking context.
+    makes_context: bool = false,
+    /// A stacking context where the element's box takes a transform.
+    transforms: bool = false,
+    /// A stacking context where `z-index` applies to the element.
+    levels: bool = false,
+    /// The containing block of the `absolute` elements inside it.
+    contains_absolute: bool = false,
+    /// The containing block of the `absolute` and `fixed` elements inside it.
+    contains_fixed: bool = false,
+    _: u3 = 0,
+
+    pub const none: WillChange = .{};
+
+    /// What naming `property`, a name in any case, makes an element.
+    pub fn of(property: []const u8) WillChange {
+        return names.get(property) orelse .none;
+    }
+
+    const effect: WillChange = .{ .makes_context = true };
+    const filter: WillChange = .{ .makes_context = true, .contains_fixed = true };
+    const transform: WillChange = .{ .transforms = true };
+
+    const names = std.StaticStringMapWithEql(WillChange, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+        .{ "opacity", effect },
+        .{ "mix-blend-mode", effect },
+        .{ "isolation", effect },
+        .{ "clip-path", effect },
+        .{ "mask", effect },
+        .{ "mask-image", effect },
+        .{ "mask-border", effect },
+        .{ "mask-border-source", effect },
+        .{ "view-transition-name", effect },
+        .{ "-webkit-mask", effect },
+        .{ "-webkit-mask-image", effect },
+        .{ "-webkit-mask-box-image", effect },
+        .{ "-webkit-mask-box-image-source", effect },
+        .{ "filter", filter },
+        .{ "-webkit-filter", filter },
+        .{ "backdrop-filter", filter },
+        .{ "-webkit-backdrop-filter", filter },
+        .{ "contain", transform },
+        .{ "content-visibility", transform },
+        .{ "transform", transform },
+        .{ "-webkit-transform", transform },
+        .{ "transform-style", transform },
+        .{ "-webkit-transform-style", transform },
+        .{ "perspective", transform },
+        .{ "-webkit-perspective", transform },
+        .{ "translate", transform },
+        .{ "rotate", transform },
+        .{ "scale", transform },
+        .{ "offset", transform },
+        .{ "offset-path", transform },
+        .{ "position", WillChange{ .makes_context = true, .contains_absolute = true } },
+        .{ "z-index", WillChange{ .levels = true } },
+    });
 };
 
 /// A path that an element follows, as css-motion-1's `offset-path`,
@@ -1937,11 +2038,14 @@ pub const Box = struct {
     /// their places, and a table reads them from its own element.
     table_layout: TableLayout = .auto,
     /// Whether a table's cells share their borders: CSS's
-    /// `border-collapse`.
-    border_collapse: BorderCollapse = .separate,
+    /// `border-collapse`, or null for what the element around it hands
+    /// down, as CSS inherits it (CSS 2.2 §17.6). A table inside no element
+    /// that sets it keeps them apart.
+    border_collapse: ?BorderCollapse = null,
     /// The space between a table's cells, in the separated model: CSS's
-    /// `border-spacing`.
-    border_spacing: BorderSpacing = .{},
+    /// `border-spacing`, or null for what the element around it hands down,
+    /// as CSS inherits it (CSS 2.2 §17.6.1), and none at the outermost.
+    border_spacing: ?BorderSpacing = null,
     /// Which side of the table a caption goes: CSS's `caption-side`, or
     /// null for what the element around it hands down, as CSS inherits it
     /// (CSS 2.2 §17.4.1). A caption inside no element that sets it goes on
@@ -1999,7 +2103,7 @@ pub const Box = struct {
         &.{"blend"},               &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
         &.{"backface_visibility"}, &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
         &.{"position"},            &.{"float"},            &.{"clear"},            &.{"table_layout"},
-        &.{"border_collapse"},     &.{"border_spacing"},   &.{"vertical_align"},
+        &.{"vertical_align"},
     };
 
     /// The bit of `attached` that stands for `path`, a field of the box or
@@ -2050,8 +2154,9 @@ pub const Box = struct {
     /// here. The test "a field that changes a box's record is one whose
     /// predicate keeps the record" in Tape.zig fails when one is left out.
     ///
-    /// Three more terms keep a record for what it holds under another name
-    /// or not at all. Baselines and the alignments that read more than the
+    /// Four more terms keep a record for what it holds under another name
+    /// or not at all. `Tape.RareLayout.Table` packs what a table takes from
+    /// its element. Baselines and the alignments that read more than the
     /// direction are part of flexbox, though `align_cross` and `align_main`
     /// are in every layout. A clip takes away an item's automatic minimum,
     /// as the record's `context` says. A size of content is laid out by
@@ -2067,6 +2172,8 @@ pub const Box = struct {
             if (!isSame(@field(box, name), @field(default, name))) return true;
         }
         return box.clip or
+            // The fields that `Tape.RareLayout.Table` packs.
+            box.table_layout != .auto or box.border_collapse != null or box.caption_side != null or box.empty_cells != null or
             // A size of content in either size: its tag is 4 to 6, as `Sizing.Kind`
             // says, and every other tag is below 4, so one test of the two tags
             // together finds it, for less than a test of each.

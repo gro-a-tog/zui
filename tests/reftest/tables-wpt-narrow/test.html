@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A column is as narrow as the inline blocks in its cells go, and so is a
+   float (CSS 2.2 §17.5.2.2, §10.3.5). A table out of flow takes no more room
+   than its containing block has (css-tables-3 §abspos). */
+.page { padding: 10px; gap: 10px }
+.narrow { display: flow-root; width: 90px; background-color: #e2e8f0 }
+.block { display: block; position: relative; width: 90px; height: 60px; margin-left: 90px; background-color: #e2e8f0 }
+.table { display: table; border-spacing: 0; background-color: #94a3b8 }
+.placed { position: absolute; top: 0; left: -90px }
+.row { display: table-row }
+.cell { display: table-cell; vertical-align: top }
+.plain { background-color: #fbbf24 }
+.float { display: block; float: left; background-color: #fbbf24 }
+.inline { display: inline-block; background-color: #a5b4fc }
+</style>
+<div class="page">
+<div class="narrow"><div class="table"><div class="row"><div class="cell"><div class="inline">aa bb cc</div></div><div class="cell plain">aa bb cc</div></div></div></div>
+<div class="narrow"><div class="float"><div class="inline">aa bb cc dd ee ff</div></div></div>
+<div class="block"><div class="table placed"><div class="row"><div class="cell plain">aa bb cc dd ee ff gg hh</div></div></div></div>
+</div>

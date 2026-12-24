@@ -10,6 +10,7 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const values = @import("../values.zig");
+const Style = @import("Style.zig");
 const query = @import("../query.zig");
 const Rules = @import("Rules.zig");
 const Token = tokenizer.Token;
@@ -726,7 +727,22 @@ pub fn step(customs: *Customs, gpa: Allocator, sheet_source: []const u8, parent:
         }
         if (substitution == null) substitution = try customs.substitutionOver(gpa, sheet_source, customs.scratch.items);
         switch (substitution.?.computed(declared.name)) {
-            .tokens => |tokens| customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = tokens }),
+            .tokens => |tokens| {
+                const keyword = keywordOf(tokens, source) orelse {
+                    customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = tokens });
+                    continue;
+                };
+                // A CSS-wide keyword alone acts as if it had been written
+                // (css-variables-1 §substitute-a-var), and no origin or
+                // layer below holds a value for `revert` to find.
+                const inherits = switch (keyword) {
+                    .initial => false,
+                    .inherit => true,
+                    else => if (customs.registrationOf(declared.name)) |registration| registration.inherits else true,
+                };
+                if (!inherits) continue;
+                if (valueIn(inherited, declared.name)) |value_above| customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = value_above });
+            },
             // A registered property that is invalid at computed-value time
             // inherits, or takes its initial value (§2.4).
             .invalid, .context => if (customs.registrationOf(declared.name)) |registration| if (registration.inherits) {
@@ -878,6 +894,18 @@ fn substitutionOver(customs: *Customs, gpa: Allocator, sheet_source: []const u8,
 
 fn ensureRoom(customs: *Customs, gpa: Allocator) Allocator.Error!void {
     if (customs.buffer.len == 0) customs.buffer = try gpa.alloc(Token, max_substituted);
+}
+
+/// The CSS-wide keyword that `tokens`, which point into `source`, are
+/// alone, or null for any other value.
+pub fn keywordOf(tokens: []const Token, source: []const u8) ?Style.Value {
+    var only: ?Token = null;
+    for (tokens) |token| {
+        if (token.tag == .whitespace) continue;
+        if (token.tag != .ident or only != null) return null;
+        only = token;
+    }
+    return Style.Value.keyword((only orelse return null).loc.slice(source));
 }
 
 /// `tokens` without the whitespace at either end, as `values.Substitution`

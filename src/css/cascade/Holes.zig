@@ -11,7 +11,7 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const geometry = @import("../../geometry.zig");
-const ComposedImage = @import("../../style.zig").paint.ComposedImage;
+const style = @import("../../style.zig");
 const Resolver = @import("Resolver.zig");
 const Customs = @import("Customs.zig");
 const Rules = @import("Rules.zig");
@@ -91,8 +91,11 @@ pub fn isFillable(comptime tag: std.meta.Tag(Style.Value)) bool {
 }
 
 /// Whether a value of type `T` holds a pointer, through its optionals,
-/// arrays, structs and unions, as std/hash/auto_hash.zig walks a type.
+/// arrays, structs and unions, as std/hash/auto_hash.zig walks a type. One
+/// to the calculation of a size counts for none, since few sizes have one:
+/// `Style.Value.calculation` tells.
 pub fn holdsPointer(comptime T: type) bool {
+    if (T == *const style.Calculation) return false;
     return switch (@typeInfo(T)) {
         .pointer => true,
         .optional => |info| holdsPointer(info.child),
@@ -292,7 +295,7 @@ const Prober = struct {
                 if (comptime !isFillable(tag)) return null;
                 try scan.take(payload);
                 if (keep) |slot| {
-                    slot.* = @unionInit(Style.Value, @tagName(tag), try copy(prober.arena, payload));
+                    slot.* = @unionInit(Style.Value, @tagName(tag), try copy(.cascade, prober.arena, payload));
                 }
             },
         }
@@ -309,6 +312,7 @@ const Prober = struct {
         var i: usize = 0;
         while (i < tokens.len) : (i += 1) {
             const token = tokens[i];
+            if (i != 0 and tokens[i - 1].loc.end != token.loc.start) try writer.writeAll("/**/");
             if (isVar(token, sheet.source)) {
                 const name = nameOf(tokens, i, sheet.source).?;
                 const at = for (prober.holes, 0..) |hole, h| {
@@ -590,14 +594,17 @@ pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered
 }
 
 /// A copy of `value` with every list it points into copied into
-/// `allocator`.
-pub fn copy(allocator: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
-    var filler: Fill(.cascade) = .{ .arena = allocator };
+/// `allocator`. Each `caller` has functions of its own, since LLVM takes
+/// into its caller one that a single place calls.
+pub fn copy(comptime caller: Caller, allocator: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    var filler: Fill(caller) = .{ .arena = allocator };
     return filler.copy(value);
 }
 
-/// What copies a value, each with functions of its own.
-const Caller = enum { cascade, composed };
+/// What copies a value: the cascade, for each frame of a motion, `zoom`,
+/// which few sheets set, or the copy of an image made of others, which few
+/// layers name.
+pub const Caller = enum { cascade, zoom, composed };
 
 /// Reads the leaves of a value, and hashes the rest of it, its shape.
 const Scan = struct {
@@ -661,9 +668,9 @@ fn Fill(comptime caller: Caller) type {
         /// `copy` of an image made of others. Out of line, as `copyPlain` is,
         /// and with functions of its own, since LLVM takes the copy of an
         /// image into its caller only while one place calls it.
-        noinline fn copyComposed(filler: *@This(), value: *const ComposedImage) Allocator.Error!*const ComposedImage {
+        noinline fn copyComposed(filler: *@This(), value: *const style.paint.ComposedImage) Allocator.Error!*const style.paint.ComposedImage {
             var inner: Fill(.composed) = .{ .arena = filler.arena, .compiled = filler.compiled, .values = filler.values, .leaf = filler.leaf, .cursor = filler.cursor };
-            const out = try filler.arena.create(ComposedImage);
+            const out = try filler.arena.create(style.paint.ComposedImage);
             out.* = try inner.copy(value.*);
             filler.leaf = inner.leaf;
             filler.cursor = inner.cursor;
@@ -684,7 +691,7 @@ fn Fill(comptime caller: Caller) type {
 
         fn copy(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
             const T = @TypeOf(value);
-            if (T == *const ComposedImage) return filler.copyComposed(value);
+            if (T == *const style.paint.ComposedImage) return filler.copyComposed(value);
             if (T == Color or T == f32 or T == i32) {
                 const l = filler.leaf;
                 filler.leaf += 1;

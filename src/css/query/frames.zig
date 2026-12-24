@@ -10,7 +10,9 @@ const Ui = @import("../../Ui.zig");
 const classes = @import("../classes.zig");
 const query = @import("../query.zig");
 const style = @import("../../style.zig");
+const Style = @import("../cascade/Style.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("../cascade/examples.zig");
 const Color = geometry.Color;
 
 /// A list of three cards, each a view of its own, whose bodies count their
@@ -426,6 +428,34 @@ test "container query units with no container measure the window" {
     try testing.expectEqual(0, window.core.styles.?.rules.skipped.len);
 }
 
+test "a gradient, a clamp(), a var() and a length beside an em in container query units follow the container" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.panel { container-type: inline-size; width: 50%; flex-direction: column }
+        \\.item { --pad: 1cqw; font-size: 10px; padding: var(--pad); width: clamp(10px, 50cqw, 120px); height: calc(1em + 10cqw); background: linear-gradient(red 25cqw, blue) }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_]u32{ 0, 1 }, [_]u32{ 2, 0 }) |view, node| {
+        const found = try Style.declared(window.core.styles.?.rare.allocator(), &window.core.views.items(.tape)[view], node);
+        try testing.expectEqual(geometry.Edges.all(2), found.padding);
+        try testing.expectEqual(50, found.rare(.layers).backgrounds[0].image.linear.stops[0].at.?.px);
+    }
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 100, .h = 30 }, itemRect(&window, 2));
+
+    try resize(&window, 600, 300, 1);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 120, .h = 40 }, itemRect(&window, 2));
+    try testing.expectEqual(120, innerItemRect(&window).w);
+    const found = try Style.declared(window.core.styles.?.rare.allocator(), &window.core.views.items(.tape)[0], 2);
+    try testing.expectEqual(75, found.rare(.layers).backgrounds[0].image.linear.stops[0].at.?.px);
+    // Only the custom property is passed over.
+    for (window.core.styles.?.rules.skipped) |skipped| try testing.expectEqual(.custom, skipped.reason);
+}
+
 test "min() of container query units takes the smaller of its arguments as the container changes" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
         .size = .{ .w = 400, .h = 300 },
@@ -745,4 +775,22 @@ test "a warm frame allocates nothing while bodies pick the outcomes of compiled 
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
     try testing.expectEqual(2, window.core.picked.items.len);
+}
+
+test "the last of the @keyframes rules of a name whose @media holds applies, and a new width picks another (css-conditional-3 §contents-of)" {
+    const root: examples.Element = .{ .children = &.{.{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{"a"}) } }} };
+    var window = try examples.open(&root,
+        \\@keyframes grow { from, to { width: 10px } }
+        \\@media (width >= 500px) { @keyframes grow { from, to { width: 20px } } }
+        \\@media (width >= 600px) { @layer low { @keyframes grow { from, to { width: 30px } } } @keyframes other { from, to { width: 40px } } }
+        \\@media print { @keyframes grow { from, to { width: 50px } } }
+        \\@container (width > 90000px) { @keyframes last { from, to { height: 7px } } }
+        \\.a { height: 5px; animation: grow 4s paused, last 4s paused, other 4s paused }
+    );
+    defer window.deinit();
+    for ([_]f32{ 400, 550, 700, 550, 400 }, [_]f32{ 10, 20, 40, 20, 10 }) |width, shown| {
+        try resize(&window, width, 300, 1);
+        const rect = examples.rect(&window, .named("a"));
+        try testing.expectEqual([2]f32{ shown, 7 }, .{ rect.w, rect.h });
+    }
 }

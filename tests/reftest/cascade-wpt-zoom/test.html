@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each tile is 40px wide with an inner bar, at a zoom of its own. The last
+   row holds a zoom inside a zoom, a share of a zoomed box, an inset taken by
+   name from an element that it does nothing on, and a zoom of 0. */
+.page { position: relative; width: 400px; height: 300px }
+.tile { position: absolute; width: 40px; height: 40px; padding: 4px; border: 2px solid #1d4ed8; border-radius: 6px 0 12px 0; background-color: #bfdbfe }
+.bar { width: 20px; height: 8px; margin: 3px 0 0 5px; background-color: #ea580c }
+.whole { left: 10px; top: 10px }
+.twice { left: 40px; top: 5px; zoom: 2 }
+.percent { left: 120px; top: 8px; zoom: 150% }
+.half { left: 560px; top: 20px; zoom: 0.5 }
+.around { left: 5px; top: 60px; zoom: 2 }
+.inner { zoom: 1.5; width: 12px; height: 8px; background-color: #15803d }
+.share { left: 60px; top: 60px; zoom: 2 }
+.half-wide { width: 50%; height: 10px; background-color: #15803d }
+.static { left: 110px; width: 1px; height: 1px }
+.named { position: absolute; left: inherit; top: 65px; zoom: 2; width: 20px; height: 20px; outline: 3px solid #a21caf; outline-offset: 2px; background-color: #fbcfe8 }
+.none { left: 310px; top: 120px; zoom: 0; box-shadow: 4px 4px #94a3b8 }
+.shadow { left: 170px; top: 105px; zoom: 2; box-shadow: 4px 4px #94a3b8 }
+</style>
+<div class="page">
+  <div class="tile whole"><div class="bar"></div></div>
+  <div class="tile twice"><div class="bar"></div></div>
+  <div class="tile percent"><div class="bar"></div></div>
+  <div class="tile half"><div class="bar"></div></div>
+  <div class="tile around"><div class="inner"></div></div>
+  <div class="tile share"><div class="half-wide"></div></div>
+  <div class="tile none"><div class="bar"></div></div>
+  <div class="tile shadow"><div class="bar"></div></div>
+  <div class="static"><div class="named"></div></div>
+</div>

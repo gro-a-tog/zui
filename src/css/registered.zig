@@ -32,8 +32,13 @@ pub const Syntax = enum {
     /// The syntax the string token `raw`, quotes and all, defines, or null
     /// for one zui does not read (§5.4).
     pub fn parse(raw: []const u8) ?Syntax {
-        if (raw.len < 2) return null;
-        const inner = std.mem.trim(u8, raw[1 .. raw.len - 1], " \t\n\r\x0c");
+        return if (raw.len < 2) null else parseText(raw[1 .. raw.len - 1]);
+    }
+
+    /// The syntax that `text`, what a syntax string or `type()` holds,
+    /// defines, or null for one zui does not read.
+    pub fn parseText(text: []const u8) ?Syntax {
+        const inner = std.mem.trim(u8, text, " \t\n\r\x0c");
         if (std.mem.eql(u8, inner, "*")) return .universal;
         if (inner.len < 3 or inner[0] != '<' or inner[inner.len - 1] != '>') return null;
         const names = [_]struct { []const u8, Syntax }{

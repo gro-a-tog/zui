@@ -65,6 +65,41 @@ test "a class a body changes restyles what its sets reach in the views it mounts
     try testing.expectEqual(2, styles.stats.alone);
 }
 
+/// A root that declares a field, whose text comes and goes, beside a view of
+/// its own.
+const Field = struct {
+    pub const Props = struct { text: *const []const u8, runs: *u32 };
+
+    pub fn render(_: *Field, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{});
+        defer ui.close(root);
+        const field = ui.open(.{ .classes = &.{Tape.Class.fromName("field")} });
+        ui.write(props.text.*, .{});
+        ui.close(field);
+        _ = ui.mount(Toggle.Leaf, .{ .class = "hint", .runs = props.runs }, .{});
+    }
+};
+
+test "a text that an element gains or loses restyles what :empty reaches in a view that does not run" {
+    var text: []const u8 = "";
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Field, .{ .text = &text, .runs = &runs }, .{
+        .sheet = ".field:empty ~ * > .hint { padding: 3px }",
+    });
+    defer window.deinit();
+    for ([_][]const u8{ "", "typed", "more", "" }) |now| {
+        errdefer std.debug.print("with the text \"{s}\"\n", .{now});
+        text = now;
+        window.invalidate();
+        try window.frame();
+        const tapes = window.core.views.items(.tape);
+        const nodes = tapes[Core.root].nodes.slice();
+        const hint = nodes.items(.payload)[nodes.items(.end)[1]];
+        try testing.expectEqual(@as(f32, if (now.len == 0) 3 else 0), tapes[hint].nodes.items(.layout)[0].padding.top);
+    }
+    try testing.expectEqual(1, runs);
+}
+
 /// `source` with a declaration in each rule's braces, which differs from
 /// rule to rule, so that a rule that matches changes what it styles.
 fn withDeclarations(gpa: Allocator, source: []const u8) ![:0]u8 {
