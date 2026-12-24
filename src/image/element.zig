@@ -45,13 +45,10 @@ pub fn paint(
         .h = @max(rect.h - insets.top - insets.bottom, 0),
     };
     const size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
-    var placed: Rect = undefined;
-    var cut = content;
-    if (view_box) |shape| {
+    const placed, const cut = if (view_box) |shape| viewed: {
         const viewed = fit.placeView(entry.fit, entry.position, size, shape.viewOf(size), content);
-        placed = viewed.whole;
-        cut = scene.intersect(viewed.view, content);
-    } else placed = fit.place(entry.fit, entry.position, size, content);
+        break :viewed .{ viewed.whole, scene.intersect(viewed.view, content) };
+    } else .{ fit.place(entry.fit, entry.position, size, content), content };
     const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
     const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;

@@ -84,8 +84,9 @@ pub fn place(fit: Fit, position: Position, size: Size, box: Rect) Rect {
 pub const Viewed = struct { whole: Rect, view: Rect };
 
 /// `place` for `view`, a rectangle of a picture of `size` in the picture's
-/// own pixels, as if it were the picture: CSS's `object-view-box`.
-pub fn placeView(fit: Fit, position: Position, size: Size, view: Rect, box: Rect) Viewed {
+/// own pixels, as if it were the picture: CSS's `object-view-box`. Out of
+/// line, as few pictures have one.
+pub noinline fn placeView(fit: Fit, position: Position, size: Size, view: Rect, box: Rect) Viewed {
     const placed = place(fit, position, .{ .w = view.w, .h = view.h }, box);
     const across = placed.w / view.w;
     const down = placed.h / view.h;

@@ -21,8 +21,9 @@ pub const none = std.math.maxInt(u32);
 /// Opens the group that cuts by the curve of `clip` what comes next in
 /// `held`, the plane segment `index` of the view that `tape` declares, and
 /// returns its index for `close`, or `none` for a clip that does not curve.
-/// With `is_slot`, the clip holds the child just added to `held`.
-pub fn open(target: *Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, clip: *const Tape.Clip, is_slot: bool) Allocator.Error!u32 {
+/// With `is_slot`, the clip holds the child just added to `held`. Out of
+/// line, so that the walk over a plane's elements keeps its registers.
+pub noinline fn open(target: *Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, clip: *const Tape.Clip, is_slot: bool) Allocator.Error!u32 {
     const shape: scenes.ClipShape = .of(tape, clip);
     if (shape.edge == null and !scenes.hasPaddingCurve(shape.radii, shape.widths)) return none;
     if (scenes.inlineBoxOf(tape, clip.node) != null or readsBehind(tape, clip.node)) return none;
@@ -36,9 +37,9 @@ pub fn open(target: *Scene, gpa: Allocator, tape: *const Tape, held: *Segment, i
     return group;
 }
 
-/// Closes `group`, which `open` returned, after everything its clip holds.
-pub fn close(target: *const Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, group: u32) Allocator.Error!void {
-    if (group == none) return;
+/// Closes `group`, which `open` returned and which is not `none`, after
+/// everything its clip holds. Out of line, as `open` is.
+pub noinline fn close(target: *const Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, group: u32) Allocator.Error!void {
     try appendMark(gpa, tape, held, .group(group, target.effects.items[index].groups.items[group].box, .close));
 }
 

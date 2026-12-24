@@ -3259,7 +3259,7 @@ fn paintHeldStep(
             closed.end = @intCast(held.records.items.len);
             closed.end_child = @intCast(held.children.items.len);
             closed.end_run = @intCast(spatial.runs.items.len);
-            try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
+            if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
         .plane_open => try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
@@ -7468,8 +7468,12 @@ noinline fn paintSpatial(
     // something, walks the steps of `position.plan`, and so does one that
     // `Tape.markStepped` marked. The rest walk in declaration order, where a
     // scroll moves this segment's runs by their indices again.
-    if (isUnmarkedBroken(tape) or isOutOfTreeOrder(tape)) try tape.markStepped(gpa);
-    const is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
+    if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
+    var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
+    if (!is_stacked and isOutOfTreeOrder(tape)) {
+        try tape.markStepped(gpa);
+        is_stacked = true;
+    }
     if (is_stacked) {
         _ = try readyPositions(tape);
     } else {
@@ -7598,6 +7602,8 @@ fn isAfterPlane(transforms: []const Tape.Transform, joined: u32, around: u32) bo
 /// a paragraph (css-transforms-1 §terminology), or an element that makes no
 /// box, whose `display` is `contents`.
 fn isUntransformable(tape: *const Tape, node: u32) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    if (!scratch.lacks_boxes and tape.declaredParagraphs().len == 0) return false;
     return switch (displayOf(tape, node)) {
         .@"inline" => lineHolderOf(tape, node) == .paragraph,
         .contents => true,
@@ -7781,7 +7787,7 @@ fn paintPlanes(
                     closed.end = @intCast(held.records.items.len);
                     closed.end_child = @intCast(held.children.items.len);
                     closed.end_run = @intCast(spatial.runs.items.len);
-                    try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
+                    if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
                 } else {
                     const closed = &view.clips.items[clip];
                     closed.end = @intCast(view.records.items.len);

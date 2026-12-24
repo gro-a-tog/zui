@@ -41,13 +41,10 @@ pub fn paint(
     };
     const width, const height = player.size();
     const size: geometry.Size = .{ .w = @floatFromInt(width), .h = @floatFromInt(height) };
-    var placed: Rect = undefined;
-    var cut = content;
-    if (view_box) |shape| {
+    const placed, const cut = if (view_box) |shape| viewed: {
         const viewed = fit.placeView(entry.fit, entry.position, size, shape.viewOf(size), content);
-        placed = viewed.whole;
-        cut = scene.intersect(viewed.view, content);
-    } else placed = fit.place(entry.fit, entry.position, size, content);
+        break :viewed .{ viewed.whole, scene.intersect(viewed.view, content) };
+    } else .{ fit.place(entry.fit, entry.position, size, content), content };
     const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
 

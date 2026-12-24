@@ -6822,6 +6822,7 @@ fn BoxLeaf(
 /// that is inside no other, which paint passes over.
 fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const gpa = scratch.gpa;
+    scratch.lacks_boxes = true;
     const kept = &scratch.block;
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
