@@ -218,6 +218,9 @@ pub const Table = struct {
     /// with the spacing around and between its columns.
     min: f32 = 0,
     max: f32 = 0,
+    /// Written by the caller of `measure`: the least width the captions
+    /// take, with their margins.
+    caption_min: f32 = 0,
     /// Written by `sizeRows`: the height of the grid, with its spacing.
     height: f32 = 0,
     /// The columns the grid has, once `finish` ran.
@@ -269,6 +272,7 @@ pub const Table = struct {
         table.used = .{};
         table.min = 0;
         table.max = 0;
+        table.caption_min = 0;
         table.height = 0;
         table.column_count = 0;
         table.collapsed_rows = 0;
@@ -587,6 +591,17 @@ pub const Table = struct {
     pub fn measure(table: *Table) void {
         if (table.options.layout == .fixed) table.measureFixed() else table.measureAuto();
         if (table.collapsed_columns != 0) table.measureCollapsed();
+    }
+
+    /// The least width of the table's border box, whose edges take `around`.
+    pub fn leastWidth(table: *const Table, around: f32) f32 {
+        return @max(table.min + around, table.caption_min);
+    }
+
+    /// The width that the table's border box takes where there is room for
+    /// every cell on one line, with `around` as in `leastWidth`.
+    pub fn mostWidth(table: *const Table, around: f32) f32 {
+        return @max(table.max + around, table.caption_min);
     }
 
     /// `measure` for automatic layout.
@@ -2706,9 +2721,9 @@ test "a cell that is a paragraph takes a column of its own (css-tables-3 §2.1)"
 /// A table 200 pixels wide with a caption of words over and one under a
 /// cell of a fixed size.
 const TextCaptions = struct {
-    pub const Props = struct {};
+    pub const Props = struct { cell_width: f32 = 200 };
 
-    pub fn render(_: *TextCaptions, ui: *Ui, _: Props) !void {
+    pub fn render(_: *TextCaptions, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
         defer ui.close(root);
         const table = ui.open(.{ .id = .named("table"), .display = .table });
@@ -2721,7 +2736,7 @@ const TextCaptions = struct {
         }
         const row = ui.open(.{ .display = .table_row });
         defer ui.close(row);
-        ui.close(ui.open(.{ .id = .named("cell"), .display = .table_cell, .width = .{ .fixed = 200 }, .height = .{ .fixed = 50 } }));
+        ui.close(ui.open(.{ .id = .named("cell"), .display = .table_cell, .width = .{ .fixed = props.cell_width }, .height = .{ .fixed = 50 } }));
     }
 };
 
@@ -2738,6 +2753,21 @@ test "a caption that is a paragraph goes over the table box or under it, as wide
     try testing.expectEqual(over.h, cell.y);
     try testing.expectEqual(cell.y + cell.h, under.y);
     try testing.expectEqual(200, under.w);
+}
+
+test "a table is no narrower than the longest word of its captions (css-tables-3 §computing-the-table-width)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const wide = try harness.openWindow(TextCaptions, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const line = (try wide.find(.{ .id = .named("under") })).rect.h;
+    const driver = try harness.openWindow(TextCaptions, .{ .cell_width = 10 }, .{ .size = .{ .w = 300, .h = 200 } });
+    const over = (try driver.find(.{ .id = .named("over") })).rect;
+    const under = (try driver.find(.{ .id = .named("under") })).rect;
+    const cell = (try driver.find(.{ .id = .named("cell") })).rect;
+    try testing.expect(under.w > 20 and under.w < 200);
+    try testing.expectEqual(under.w, over.w);
+    try testing.expectEqual(under.w, cell.w);
+    try testing.expectEqual(line, under.h);
 }
 
 const Spans = struct {

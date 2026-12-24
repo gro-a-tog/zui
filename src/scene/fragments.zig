@@ -341,7 +341,9 @@ pub noinline fn repaint(
     return is_changed;
 }
 
-fn isCloned(tape: *const Tape, n: u32) bool {
+/// Whether each fragment of element `n` has the edges of a box of its own
+/// (css-break-3 §5.4).
+pub fn isCloned(tape: *const Tape, n: u32) bool {
     const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
     const lengths = tape.lengthsOf(&tape.rare_layouts.items[found]) orelse return false;
     return lengths.columns.box_decoration_break == .clone;

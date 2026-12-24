@@ -3974,7 +3974,7 @@ pub fn appendDecorated(
     var drawn: ?Rect = null;
     if (shadow) |cast| {
         if (cast.inset) return appendInsetDecorated(out, rect, look, cast, gradient);
-        drawn = appendShadow(out, rect, look, cast, false, isOpaque(look, gradient));
+        drawn = appendOuterShadow(out, rect, look, cast, gradient);
     }
     const shows = gradient != null or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
     if (always or shows) {
@@ -4804,6 +4804,13 @@ inline fn isOpaqueUnder(look: Tape.Paint, decor: Tape.Decor) bool {
     return decor.effect.backgrounds.len == 0 and isOpaque(look, decor.gradient);
 }
 
+/// `appendShadow` for the first shadow of an element whose background is
+/// `gradient` or else the color of `look`. Out of line, so that an element
+/// with no shadow saves no register for it.
+noinline fn appendOuterShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, gradient: ?style.Gradient) Rect {
+    return appendShadow(out, rect, look, cast, false, isOpaque(look, gradient));
+}
+
 /// Appends an element's outer shadow `cast`, the element's border box
 /// moved, grown by the spread and blurred, as css-backgrounds-3
 /// §shadow-shape draws one, to `out`, which has room, and returns a
@@ -5618,7 +5625,8 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Rec
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
 /// css-break-3 §5.4 slices a box across lines: the start edge's border and
-/// corners only on the first fragment, and the end edge's only on the last.
+/// corners only on the first fragment, and the end edge's only on the last,
+/// unless `box-decoration-break` clones the box.
 /// With `always`, the box has a look, and its first fragment has a record
 /// even when it shows nothing, which the look rewrites. Returns a rectangle
 /// that holds the quads, or null when there are none.
@@ -5652,6 +5660,7 @@ noinline fn paintInlineBox(
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + count + nodes.len - n + tape.decors.items.len);
     // Where each quad goes, for `orderLines`.
     try kept.fragment_records.resize(paragraphs.gpa, kept.lines.fragments.items.len);
+    const is_cloned = count > 1 and scene_fragments.isCloned(tape, @intCast(n));
     var drawn: ?Rect = null;
     var seen: usize = 0;
     for (kept.lines.fragments.items, kept.fragment_records.items) |fragment, *record| {
@@ -5662,7 +5671,7 @@ noinline fn paintInlineBox(
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first or is_cloned, is_last or is_cloned));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;
@@ -8272,6 +8281,14 @@ const PlaneRuns = struct {
         runs.start = stop;
     }
 
+    /// Whether the innermost clip or plane that is open is inside the
+    /// innermost group, which one is.
+    fn isGroupHolding(runs: *const PlaneRuns) bool {
+        const group = runs.decors[runs.group].node;
+        if (runs.innermost != Tape.Clip.none and runs.clips[runs.innermost].node >= group) return true;
+        return runs.inner_plane != Tape.Transform.none and runs.transforms[runs.inner_plane].node > group;
+    }
+
     fn next(runs: *PlaneRuns, record: usize) ?Run {
         const start = runs.start;
         const none = Tape.Transform.none;
@@ -8290,11 +8307,7 @@ const PlaneRuns = struct {
             return .{ .kind = .open, .start = clip, .end = clip };
         }
         // A clip or a plane inside the group that ends with it ends first.
-        const holds_clip = runs.group != Tape.Decor.none and runs.innermost != Tape.Clip.none and
-            runs.clips[runs.innermost].node >= runs.decors[runs.group].node;
-        const holds_plane = runs.group != Tape.Decor.none and runs.inner_plane != none and
-            runs.transforms[runs.inner_plane].node > runs.decors[runs.group].node;
-        if (group_end == start and !holds_clip and !holds_plane) {
+        if (group_end == start and !runs.isGroupHolding()) {
             const group = runs.group;
             runs.group = runs.decors[group].parent;
             runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
