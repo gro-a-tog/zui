@@ -2058,7 +2058,10 @@ noinline fn followFirsts(
 /// it, so that a side or a limit the sheet sets takes the other side along
 /// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
 /// the picture within limits loses its limits, which the tape does not keep.
+/// A line holds a picture whole, so an inline one is an atomic inline
+/// (css-display-3 §inner-model).
 fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+    if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
     // `isLeft` keeps it in line on the path every element takes.
