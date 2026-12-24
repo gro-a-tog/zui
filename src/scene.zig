@@ -1083,6 +1083,15 @@ pub const AtlasUpload = struct {
     start: u32,
 };
 
+/// Grows `records` so that it can hold at least `additional_count` more,
+/// as std's `ensureUnusedCapacity` does, which it is but for the inlining:
+/// paint asks for room for every text, and LLVM makes std's a call there
+/// once anything else in the program calls it too.
+pub inline fn ensureUnusedRecords(records: *std.ArrayList(Record), gpa: Allocator, additional_count: usize) Allocator.Error!void {
+    if (records.capacity - records.items.len >= additional_count) return;
+    return records.ensureUnusedCapacity(gpa, additional_count);
+}
+
 /// What one view painted, in its own coordinates.
 ///
 /// What a scroll container or a box that clips holds is a run of the same
@@ -4147,9 +4156,7 @@ pub noinline fn appendBlended(
     const box = boxes.border;
     try groups.append(gpa, .{ .box = box, .radii = .{} });
     const outer: u32 = @intCast(groups.items.len - 1);
-    // Not `ensureUnusedCapacity`, which `paintText` calls for every text:
-    // a second caller keeps LLVM from inlining it there.
-    try records.ensureTotalCapacity(gpa, records.items.len + 2);
+    try records.ensureUnusedCapacity(gpa, 2);
     records.appendAssumeCapacity(.group(outer, box, .open));
     var drawn: ?Rect = null;
     const bottom = backgrounds[backgrounds.len - 1].clip;
@@ -5277,7 +5284,7 @@ noinline fn paintText(
     const run = &tape.texts.items[index];
     run.first_record = @intCast(first);
     run.end_record = @intCast(segment.records.items.len);
-    try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
+    try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
@@ -5479,9 +5486,7 @@ noinline fn paintInlineText(
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
-    // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
-    // second caller keeps LLVM from inlining it there.
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+    try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return rect;
 }
 

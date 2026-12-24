@@ -690,7 +690,8 @@ pub fn System(comptime Stack: type) type {
                 try system.makeRecords(gpa, cached, options.scale, options.corner, target);
             }
             const records = cached.records[0..cached.record_count];
-            placeRecords(try out.addManyAsSlice(gpa, records.len), records, options.origin, options.color);
+            try scene.ensureUnusedRecords(out, gpa, records.len);
+            placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, options.origin, options.color);
         }
 
         /// A line height in device pixels as a line's key holds it, at the

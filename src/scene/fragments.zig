@@ -614,8 +614,7 @@ fn paintSlice(gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.P
         radii.bottom_left = 0;
         radii.bottom_right = 0;
     }
-    // Not `ensureUnusedCapacity`, as in `scene.paintInlineText`.
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
+    try segment.records.ensureUnusedCapacity(gpa, 1 + tape.nodes.len + tape.decors.items.len);
     segment.records.appendAssumeCapacity(.quad(.{
         .rect = fragment.rect,
         .background = look.background,
