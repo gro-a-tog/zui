@@ -366,6 +366,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
+    if (contextual.property == .column_em) try writer.print("font-size: {d}px; ", .{context.font.size});
     if (Rules.takesOwnColor(contextual.property)) {
         try writer.writeAll("color: ");
         try writeColor(writer, context.color);
