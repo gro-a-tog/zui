@@ -4071,7 +4071,7 @@ fn appendEffect(
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
-    quad.is_blended = layer_paint != .plain and mixes(effect.backgrounds);
+    quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
     if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .images = effect.images };
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
@@ -4096,7 +4096,7 @@ fn appendEffect(
     if (has_layers) {
         const painted = switch (layer_paint) {
             .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
-            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, null),
+            .clipped_to_text, .clipped_and_blended => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, null),
             .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
             .attached => try attached_layers.append(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes }, effect.backgrounds),
         };
@@ -4160,6 +4160,8 @@ pub const LayerPaint = enum {
     /// css-backgrounds-4 §background-clip's `text` and `border-area` do,
     /// and `appendClippedToText` draws them, each layer normally.
     clipped_to_text,
+    /// `clipped_to_text` where a layer blends too.
+    clipped_and_blended,
     /// A layer blends with the layers and the color under it, as
     /// compositing-1 §background-blend-mode says, and `appendBlended` draws
     /// them.
@@ -4178,14 +4180,15 @@ pub const LayerPaint = enum {
     /// `of` for layers of which one is not plain. Out of line, as few
     /// elements have any.
     noinline fn ofRare(backgrounds: []const style.Background) LayerPaint {
-        var blends = false;
+        var is_clipped = false;
         var is_attached = false;
         for (backgrounds) |layer| {
-            if (layer.clip.isShape()) return .clipped_to_text;
-            blends = blends or layer.blend != .normal;
+            is_clipped = is_clipped or layer.clip.isShape();
             is_attached = is_attached or layer.attachment != .scroll;
         }
-        if (blends) return .blended;
+        const is_blended = mixes(backgrounds);
+        if (is_clipped) return if (is_blended) .clipped_and_blended else .clipped_to_text;
+        if (is_blended) return .blended;
         return if (is_attached) .attached else .plain;
     }
 };

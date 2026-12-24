@@ -214,10 +214,21 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
 /// Appends the records of one layer placed and sized in `area`, which
 /// paints inside `painted`, a box whose corners have `radii`.
 pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    return appendTiles(false, gpa, records, pictures, layer, area, painted, radii);
+}
+
+/// `appendPlaced` for an image made of others. Out of line, since what it
+/// hands `composed_image.zig` would cost every layer registers.
+noinline fn appendComposed(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    return appendTiles(true, gpa, records, pictures, layer, area, painted, radii);
+}
+
+inline fn appendTiles(comptime is_composed: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
     const image, const found = find(pictures, layer.image);
     if (found == .missing) return null;
+    if (!is_composed and found == .composed) return appendComposed(gpa, records, pictures, layer, area, painted, radii);
     var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
     if (layer.repeat_x == .round or layer.repeat_y == .round) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
     if (!(tile.w > 0 and tile.h > 0)) return null;
@@ -230,9 +241,7 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
     if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, found, area, painted, position, &tile, &across, &down);
 
-    var prepared: Prepared = undefined;
-    if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) {
-        if (found != .composed) return null;
+    if (is_composed) {
         const placement: composed_image.Placement = .{
             .first = .{ .x = across.first, .y = down.first, .w = tile.w, .h = tile.h },
             .step = .{ .w = across.step, .h = down.step },
@@ -244,6 +253,8 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
         };
         return placement.append(gpa, records, pictures, image, found);
     }
+    var prepared: Prepared = undefined;
+    if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
     for (0..down.count) |row| {
         for (0..across.count) |column| {

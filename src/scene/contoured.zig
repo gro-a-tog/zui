@@ -482,7 +482,7 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
                 painter.close(run);
             }
         },
-        .clipped_to_text => {
+        .clipped_to_text, .clipped_and_blended => {
             // The border's area ends at the edge, which would cut the pixels
             // on it twice.
             const is_area = for (backgrounds) |layer| {

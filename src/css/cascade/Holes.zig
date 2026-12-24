@@ -582,7 +582,7 @@ pub fn isInside(compiled: *const Holes, values: []const registered.Typed) bool {
 /// `arena`, or null when a hole lies past where the moves hold.
 pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered.Typed) Allocator.Error!?Style.Value {
     if (!compiled.isInside(values)) return null;
-    var filler: Fill = .{ .arena = arena, .compiled = compiled, .values = values };
+    var filler: Fill(.cascade) = .{ .arena = arena, .compiled = compiled, .values = values };
     return switch (compiled.prototype) {
         .images => |images| .{ .images = try filler.copy(images) },
         else => try filler.copyPlain(&compiled.prototype),
@@ -592,9 +592,12 @@ pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered
 /// A copy of `value` with every list it points into copied into
 /// `allocator`.
 pub fn copy(allocator: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
-    var filler: Fill = .{ .arena = allocator };
+    var filler: Fill(.cascade) = .{ .arena = allocator };
     return filler.copy(value);
 }
+
+/// What copies a value, each with functions of its own.
+const Caller = enum { cascade, composed };
 
 /// Reads the leaves of a value, and hashes the rest of it, its shape.
 const Scan = struct {
@@ -644,75 +647,86 @@ const Scan = struct {
 
 /// Writes a copy of a value, its lists in `arena`, with each leaf that a
 /// move of `compiled` names set from `values`.
-const Fill = struct {
-    arena: Allocator,
-    compiled: ?*const Holes = null,
-    values: []const registered.Typed = &.{},
-    leaf: u32 = 0,
-    cursor: usize = 0,
+fn Fill(comptime caller: Caller) type {
+    return struct {
+        /// Keeps the type of one caller from being that of another.
+        const owner = caller;
 
-    /// `copy` of a value that is no list of images. Out of line, so that a
-    /// gradient, whose every frame fills its images, pays for no other kind.
-    noinline fn copyPlain(filler: *Fill, value: *const Style.Value) Allocator.Error!Style.Value {
-        switch (value.*) {
-            inline else => |payload, tag| {
-                if (comptime tag == .images or !isFillable(tag)) unreachable;
-                return @unionInit(Style.Value, @tagName(tag), try filler.copy(payload));
-            },
+        arena: Allocator,
+        compiled: ?*const Holes = null,
+        values: []const registered.Typed = &.{},
+        leaf: u32 = 0,
+        cursor: usize = 0,
+
+        /// `copy` of an image made of others. Out of line, as `copyPlain` is,
+        /// and with functions of its own, since LLVM takes the copy of an
+        /// image into its caller only while one place calls it.
+        noinline fn copyComposed(filler: *@This(), value: *const ComposedImage) Allocator.Error!*const ComposedImage {
+            var inner: Fill(.composed) = .{ .arena = filler.arena, .compiled = filler.compiled, .values = filler.values, .leaf = filler.leaf, .cursor = filler.cursor };
+            const out = try filler.arena.create(ComposedImage);
+            out.* = try inner.copy(value.*);
+            filler.leaf = inner.leaf;
+            filler.cursor = inner.cursor;
+            return out;
         }
-    }
 
-    /// `copy` of an image made of others. Out of line, as `copyPlain` is.
-    noinline fn copyComposed(filler: *Fill, value: *const ComposedImage) Allocator.Error!*const ComposedImage {
-        const out = try filler.arena.create(ComposedImage);
-        out.* = try filler.copy(value.*);
-        return out;
-    }
-
-    fn copy(filler: *Fill, value: anytype) Allocator.Error!@TypeOf(value) {
-        const T = @TypeOf(value);
-        if (T == *const ComposedImage) return filler.copyComposed(value);
-        if (T == Color or T == f32 or T == i32) {
-            const l = filler.leaf;
-            filler.leaf += 1;
-            const compiled = filler.compiled orelse return value;
-            // Most leaves have no move.
-            if (filler.cursor == compiled.moves.len or compiled.moves[filler.cursor].leaf != l) return value;
-            const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
-            const leaf = compiled.leafAt(l, was, filler.values, &filler.cursor);
-            return if (T == Color) leaf.color else if (T == f32) leaf.number else leaf.integer;
+        /// `copy` of a value that is no list of images. Out of line, so that
+        /// a gradient, whose every frame fills its images, pays for no other
+        /// kind.
+        noinline fn copyPlain(filler: *@This(), value: *const Style.Value) Allocator.Error!Style.Value {
+            switch (value.*) {
+                inline else => |payload, tag| {
+                    if (comptime tag == .images or !isFillable(tag)) unreachable;
+                    return @unionInit(Style.Value, @tagName(tag), try filler.copy(payload));
+                },
+            }
         }
-        switch (@typeInfo(T)) {
-            .void, .bool, .int, .@"enum", .float => return value,
-            .optional => return if (value) |inner| try filler.copy(inner) else null,
-            .array => {
-                var out: T = undefined;
-                for (value, &out) |element, *slot| slot.* = try filler.copy(element);
-                return out;
-            },
-            .pointer => |info| switch (info.size) {
-                .slice => {
-                    const out = try filler.arena.alloc(info.child, value.len);
-                    for (value, out) |element, *slot| slot.* = try filler.copy(element);
+
+        fn copy(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
+            const T = @TypeOf(value);
+            if (T == *const ComposedImage) return filler.copyComposed(value);
+            if (T == Color or T == f32 or T == i32) {
+                const l = filler.leaf;
+                filler.leaf += 1;
+                const compiled = filler.compiled orelse return value;
+                // Most leaves have no move.
+                if (filler.cursor == compiled.moves.len or compiled.moves[filler.cursor].leaf != l) return value;
+                const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
+                const leaf = compiled.leafAt(l, was, filler.values, &filler.cursor);
+                return if (T == Color) leaf.color else if (T == f32) leaf.number else leaf.integer;
+            }
+            switch (@typeInfo(T)) {
+                .void, .bool, .int, .@"enum", .float => return value,
+                .optional => return if (value) |inner| try filler.copy(inner) else null,
+                .array => {
+                    var out: T = undefined;
+                    for (value, &out) |element, *slot| slot.* = try filler.copy(element);
                     return out;
                 },
-                .one => {
-                    const out = try filler.arena.create(info.child);
-                    out.* = try filler.copy(value.*);
+                .pointer => |info| switch (info.size) {
+                    .slice => {
+                        const out = try filler.arena.alloc(info.child, value.len);
+                        for (value, out) |element, *slot| slot.* = try filler.copy(element);
+                        return out;
+                    },
+                    .one => {
+                        const out = try filler.arena.create(info.child);
+                        out.* = try filler.copy(value.*);
+                        return out;
+                    },
+                    else => @compileError("no copy of " ++ @typeName(T)),
+                },
+                .@"struct" => |info| {
+                    if (info.backing_integer != null) return value;
+                    var out: T = value;
+                    inline for (info.field_names) |name| @field(out, name) = try filler.copy(@field(value, name));
                     return out;
+                },
+                .@"union" => switch (value) {
+                    inline else => |payload, tag| return @unionInit(T, @tagName(tag), try filler.copy(payload)),
                 },
                 else => @compileError("no copy of " ++ @typeName(T)),
-            },
-            .@"struct" => |info| {
-                if (info.backing_integer != null) return value;
-                var out: T = value;
-                inline for (info.field_names) |name| @field(out, name) = try filler.copy(@field(value, name));
-                return out;
-            },
-            .@"union" => switch (value) {
-                inline else => |payload, tag| return @unionInit(T, @tagName(tag), try filler.copy(payload)),
-            },
-            else => @compileError("no copy of " ++ @typeName(T)),
+            }
         }
-    }
-};
+    };
+}
