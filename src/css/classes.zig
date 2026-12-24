@@ -6286,10 +6286,6 @@ const Values = struct {
                 if (v.peek()) |token| if (token.tag == .percentage) {
                     v.index += 1;
                     return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
-                } else if (token.tag == .function) {
-                    v.index += 1;
-                    const turned = v.numericOf(.{ .dimension = .angle, .percentages = .dimension }, 360) orelse return null;
-                    return .pixels(@floatCast(turned.value));
                 };
                 const token = v.next() orelse return null;
                 if (token.tag == .number and tokenizer.numberValue(v.textOf(token)) == 0) return .{};
