@@ -4782,6 +4782,8 @@ css/css-break/box-decoration-break-clone-031.html
 css/css-break/box-decoration-break-clone-033.html
 css/css-break/box-decoration-break-clone-034.html
 css/css-break/box-decoration-break-clone-037.html
+css/css-break/box-decoration-break-clone-inline-001.html
+css/css-break/box-decoration-break-clone-split-inline.html
 css/css-break/box-shadow-001.html
 css/css-break/br-clear-all.html
 css/css-break/break-at-end-container-edge-003.html
@@ -5467,6 +5469,7 @@ css/css-break/transform-017.html
 css/css-break/transform-018.html
 css/css-break/transform-020.html
 css/css-break/transform-021.html
+css/css-break/webkit-box-decoration-break-clone-inline-001.html
 css/css-break/widows-001.html
 css/css-break/widows-block-in-inline-001.html
 css/css-break/widows-orphans-001.html
@@ -9391,17 +9394,22 @@ css/css-text-decor/text-decoration-inset-008.html
 css/css-text-decor/text-decoration-inset-009.html
 css/css-text-decor/text-decoration-inset-010.html
 css/css-text-decor/text-decoration-inset-011.html
+css/css-text-decor/text-decoration-inset-014.html
 css/css-text-decor/text-decoration-inset-015.html
 css/css-text-decor/text-decoration-inset-016.html
 css/css-text-decor/text-decoration-inset-017.html
+css/css-text-decor/text-decoration-inset-018.html
 css/css-text-decor/text-decoration-inset-019.html
 css/css-text-decor/text-decoration-inset-020.html
+css/css-text-decor/text-decoration-inset-021.html
 css/css-text-decor/text-decoration-inset-022.html
+css/css-text-decor/text-decoration-inset-023.html
 css/css-text-decor/text-decoration-inset-024.html
 css/css-text-decor/text-decoration-inset-025.html
 css/css-text-decor/text-decoration-inset-026.html
 css/css-text-decor/text-decoration-inset-027.html
 css/css-text-decor/text-decoration-inset-028.html
+css/css-text-decor/text-decoration-inset-029.html
 css/css-text-decor/text-decoration-inset-030.html
 css/css-text-decor/text-decoration-inset-auto.html
 css/css-text-decor/text-decoration-inset-bidi-seam.html
@@ -9410,6 +9418,7 @@ css/css-text-decor/text-decoration-inset-negative.html
 css/css-text-decor/text-decoration-inset-not-inherited.html
 css/css-text-decor/text-decoration-inset-one-value.html
 css/css-text-decor/text-decoration-inset-overline.html
+css/css-text-decor/text-decoration-inset-percentage-clone.html
 css/css-text-decor/text-decoration-inset-percentage-equivalence.html
 css/css-text-decor/text-decoration-inset-percentage-negative-layer.html
 css/css-text-decor/text-decoration-inset-percentage-negative-multiline.html
