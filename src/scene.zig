@@ -5446,7 +5446,8 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Rec
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
 /// css-break-3 §5.4 slices a box across lines: the start edge's border and
-/// corners only on the first fragment, and the end edge's only on the last.
+/// corners only on the first fragment, and the end edge's only on the last,
+/// unless `box-decoration-break` clones the box.
 /// With `always`, the box has a look, and its first fragment has a record
 /// even when it shows nothing, which the look rewrites. Returns a rectangle
 /// that holds the quads, or null when there are none.
@@ -5480,6 +5481,7 @@ noinline fn paintInlineBox(
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + count + nodes.len - n + tape.decors.items.len);
     // Where each quad goes, for `orderLines`.
     try kept.fragment_records.resize(paragraphs.gpa, kept.lines.fragments.items.len);
+    const is_cloned = count > 1 and scene_fragments.isCloned(tape, @intCast(n));
     var drawn: ?Rect = null;
     var seen: usize = 0;
     for (kept.lines.fragments.items, kept.fragment_records.items) |fragment, *record| {
@@ -5490,7 +5492,7 @@ noinline fn paintInlineBox(
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first or is_cloned, is_last or is_cloned));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;

@@ -1,13 +1,15 @@
 //! The parts of an inline box that lines cut and that paints more than its
 //! color and its border: css-break-3 §5.4 draws such a box whole, as if its
 //! fragments stood one after another on a single line, and shows of it on
-//! each line the part that the line cuts.
+//! each line the part that the line cuts. A box that `box-decoration-break`
+//! clones paints each fragment as a whole box.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
 const position = @import("../layout/position.zig");
+const block_fragments = @import("fragments.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
@@ -60,6 +62,7 @@ pub const Iterator = struct {
     length: f32,
     passed: f32 = 0,
     index: usize = 0,
+    is_cloned: bool,
 
     pub fn next(it: *Iterator) ?Piece {
         const all = it.fragments.all;
@@ -67,6 +70,13 @@ pub const Iterator = struct {
         if (it.index == all.len) return null;
         const rect = it.rectOf(it.index);
         it.index += 1;
+        if (it.is_cloned) return .{
+            .whole = rect,
+            .band = .{ .x = rect.x - far, .y = rect.y - far, .w = far + rect.w + far, .h = far + rect.h + far },
+            .rect = rect,
+            .is_first = true,
+            .is_last = true,
+        };
         defer it.passed += rect.w;
         const is_first = it.passed == 0;
         const is_last = it.passed + rect.w >= it.length;
@@ -95,7 +105,7 @@ pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     if (fragments.count() < 2) return null;
     const box = tape.nodes.items(.rect)[fragments.paragraph];
     const padding = tape.nodes.items(.layout)[fragments.paragraph].padding;
-    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0 };
+    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0, .is_cloned = block_fragments.isCloned(tape, n) };
     for (fragments.all, 0..) |fragment, i| {
         if (fragment.box == fragments.box) it.length += it.rectOf(i).w;
     }
