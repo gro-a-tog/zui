@@ -44,6 +44,6 @@ pub fn declare(ui: *zui.Ui) void {
         defer ui.closeParagraph(p);
         ui.write("Άθλος και ρολόι", .{});
     }
-    paragraph(ui, classes(&.{ "line", "lower" }), "İSTANBUL ve İzmir");
+    paragraph(ui, classes(&.{ "line", "lower" }), "İ\u{301}stanbul");
     paragraph(ui, classes(&.{ "line", "kana" }), "ぁァゃャっッ");
 }
