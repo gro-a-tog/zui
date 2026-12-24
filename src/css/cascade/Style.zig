@@ -197,6 +197,9 @@ pub const Transforms = struct {
     rotate: ?style.Rotate = null,
     scale: ?style.Scale = null,
     transform_box: style.TransformBox = .view_box,
+    will_change: style.WillChange = .none,
+    /// `zoom`, which `zoom.zig` takes up once the cascade computed the element.
+    zoom: f32 = 1,
     /// The motion path and where along it, which `style.Offset` and
     /// `style.Individual.distance` hold: null for `none`, `auto` and
     /// `normal`.
@@ -237,6 +240,8 @@ pub const MoreLayers = struct {
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
+    /// `clip`, or null for `auto`.
+    clip: ?*const style.ClipPath = null,
     image_orientation: ?pictures.Store.Turn = null,
     /// The superellipse parameter of each corner, 1 for a round one.
     corner_top_left_shape: f32 = 1,
@@ -288,7 +293,7 @@ pub const Layers = struct {
     /// The parts of an outline, which draws only with a style.
     outline_width: f32 = 3,
     outline_style: style.BorderStyle = .none,
-    outline_color: Color = .rgb(0x000000),
+    outline_color: ?Color = null,
     outline_offset: f32 = 0,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A null color is `currentcolor`, kept
@@ -579,6 +584,8 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
 pub const Size = struct {
     sizing: style.Sizing = .auto,
     offset: f32 = 0,
+    /// What gives the size in place of the two, as `style.Mixed` has it.
+    calculation: ?*const style.Calculation = null,
 };
 
 /// An aspect ratio as one declaration gives it: the ratio, which the field
@@ -654,6 +661,8 @@ pub const Property = enum(u8) {
     rotate,
     scale,
     transform_box,
+    will_change,
+    zoom,
     offset_path,
     offset_distance,
     offset_rotate,
@@ -717,6 +726,7 @@ pub const Property = enum(u8) {
     object_fit,
     object_position,
     image_rendering,
+    clip,
     image_orientation,
     corner_top_left_shape,
     corner_top_right_shape,
@@ -861,14 +871,14 @@ pub const Property = enum(u8) {
         return if (index < @backingInt(Property.radius_top_left)) .border_widths else .radius;
     }
 
-    /// The side or the corner of its field that a part sets, named as the
-    /// field of `geometry.Edges` or `geometry.Corners` that holds it.
+    /// The side or the corner that a part or a side's border style sets,
+    /// named as the field of `geometry.Edges` or `geometry.Corners` that holds it.
     fn side(property: Property) enum { top, right, bottom, left, top_left, top_right, bottom_right, bottom_left } {
         return switch (property) {
-            .padding_top, .border_top_width => .top,
-            .padding_right, .border_right_width => .right,
-            .padding_bottom, .border_bottom_width => .bottom,
-            .padding_left, .border_left_width => .left,
+            .padding_top, .border_top_width, .border_top_style => .top,
+            .padding_right, .border_right_width, .border_right_style => .right,
+            .padding_bottom, .border_bottom_width, .border_bottom_style => .bottom,
+            .padding_left, .border_left_width, .border_left_style => .left,
             .radius_top_left => .top_left,
             .radius_top_right => .top_right,
             .radius_bottom_right => .bottom_right,
@@ -1309,6 +1319,7 @@ pub const Value = union(enum) {
     rotate: ?style.Rotate,
     scale: ?style.Scale,
     transform_box: style.TransformBox,
+    will_change: style.WillChange,
     offset_path: ?*const style.Offset.Path,
     offset_rotate: style.Offset.Rotation,
     offset_anchor: ?style.paint.Position,
@@ -1366,6 +1377,14 @@ pub const Value = union(enum) {
         return switch (value) {
             .extent, .calc_size => |held| held,
             else => unreachable,
+        };
+    }
+
+    /// The calculation that gives this value of a size, or null.
+    pub fn calculation(value: Value) ?*const style.Calculation {
+        return switch (value) {
+            inline .extent, .calc_size, .mixed, .mixed_basis => |held| held.calculation,
+            else => null,
         };
     }
 
@@ -1458,7 +1477,7 @@ pub const Value = union(enum) {
             .{ style.columns.Fill, .column_fill },                              .{ style.columns.Wrap, .column_wrap },
             .{ style.columns.Span, .column_span },                              .{ style.columns.Break, .@"break" },
             .{ style.columns.Inside, .break_inside },                           .{ style.columns.Decoration, .decoration_break },
-            .{ ?text.emphasis.Skip, .text_emphasis_skip },
+            .{ ?text.emphasis.Skip, .text_emphasis_skip },                      .{ style.WillChange, .will_change },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1586,7 +1605,8 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     }
     layers.backgrounds = effect.backgrounds;
     layers.more_shadows = effect.moreShadows();
-    layers.clip_path = effect.clip_path;
+    // `clip` keeps its rectangle where `clip-path` does, and is none.
+    if (effect.clip_path) |path| layers.clip_path = if (path.isClip()) null else path;
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
     layers.images = effect.images;
@@ -1596,12 +1616,17 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 }
 
 /// The decor of the element at `node` that this style computed, which
-/// paints otherwise than `declared_style`, what its body declared. It keeps
-/// the picture and the path of `declared_decor`. A sheet's layers are kept in
-/// `rules` while the sheet stands. A decoration the sheet gives goes into
-/// `tape`'s decorations, with `current_color` beside one in `currentcolor`.
-/// `has_radii` is what `hasRadii` says of this style.
-pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!Tape.Decor {
+/// paints otherwise than `declared_style`, what its body declared, or null
+/// where only borders that draw nothing make it so. It keeps the picture and
+/// the path of `declared_decor`. A sheet's layers are kept in `rules` while
+/// the sheet stands. A decoration the sheet gives goes into `tape`'s
+/// decorations, with `current_color` beside one in `currentcolor`, which an
+/// outline takes too. `has_radii` is what `hasRadii` says of this style.
+pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
+    if (rules.sets_border_style) if (computed.withoutUndrawn()) |drawn| {
+        if (!has_radii and declared_style.paintsAs(&drawn)) return null;
+        return drawn.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared_decor, current_color);
+    };
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
         decor.image = own.image;
@@ -1613,11 +1638,11 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color, .offset = l.outline_offset },
+        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),
-        .clip_path = l.clip_path,
+        .clip_path = l.clip_path orelse if (p.clip) |shape| s.clipIfAbsolute(shape) else null,
         .filter = l.filter,
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
@@ -1727,6 +1752,30 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
     if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = own orelse return 0;
     return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
+}
+
+/// `shape`, which `clip` gives, where the element is absolutely positioned,
+/// and none elsewhere (css-masking-1 §clip-property).
+fn clipIfAbsolute(s: *const Style, shape: *const style.ClipPath) ?*const style.ClipPath {
+    return switch (s.rare(.placement).position) {
+        .absolute, .fixed => shape,
+        else => null,
+    };
+}
+
+/// This style with `solid` for the style of each side that is `none` and has
+/// no width, which draws as much and takes no decor, or null when none is.
+fn withoutUndrawn(s: *const Style) ?Style {
+    const names = .{ "top", "right", "bottom", "left" };
+    const is_undrawn = inline for (names) |name| {
+        if (@field(s, "border_" ++ name ++ "_style") == .none and @field(s.border_widths, name) == 0) break true;
+    } else false;
+    if (!is_undrawn) return null;
+    var drawn = s.*;
+    inline for (names) |name| {
+        if (@field(s, "border_" ++ name ++ "_style") == .none and @field(s.border_widths, name) == 0) @field(drawn, "border_" ++ name ++ "_style") = .solid;
+    }
+    return drawn;
 }
 
 /// Whether an element of this style paints as one of `other`: the same
@@ -2075,7 +2124,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         result.max_width = flexbox.max_width;
         result.min_height = flexbox.min_height;
         result.max_height = flexbox.max_height;
-        result.aspect_ratio = flexbox.aspect_ratio;
+        // A mark of a `calc-size()` is no ratio.
+        result.aspect_ratio = @max(flexbox.aspect_ratio, 0);
         result.box_sizing = flexbox.box_sizing;
         result.float = flexbox.float;
         result.clear = flexbox.clear;
@@ -2149,6 +2199,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .rotate = transform.individual.rotate,
             .scale = transform.individual.scale,
             .transform_box = transform.individual.box,
+            .will_change = transform.individual.will_change,
             .offset_path = if (transform.individual.offset) |offset| &offset.path else null,
             .offset_distance = transform.individual.distance,
             .offset_rotate = if (transform.individual.offset) |offset| offset.rotate else .{},
@@ -2311,11 +2362,15 @@ noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Valu
 inline fn getLength(s: *const Style, comptime property: Property) Value {
     const lengths: *const style.Lengths = s.lengths orelse &.{};
     return switch (property) {
-        .width, .height => .{ .extent = .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) } },
-        .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis } },
+        .width, .height => .{ .extent = .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)), .calculation = @field(lengths.calculations, @tagName(property)) } },
+        .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis, .calculation = lengths.calculations.basis } },
         .padding => .{ .padding = .{ .px = s.padding, .share = lengths.padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = s.aspect_ratio, .is_auto = lengths.is_ratio_auto } },
-        .min_width, .max_width, .min_height, .max_height => .{ .mixed = .{ .length = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) } },
+        .min_width, .max_width, .min_height, .max_height => .{ .mixed = .{
+            .length = @field(s, @tagName(property)),
+            .offset = @field(lengths, @tagName(property)),
+            .calculation = @field(lengths.calculations, @tagName(property)),
+        } },
         .margin_top, .margin_right, .margin_bottom, .margin_left => .{ .mixed = .{ .length = @field(s, @tagName(property)), .offset = @field(lengths.margin, sideOf(property)) } },
         .padding_top, .padding_right, .padding_bottom, .padding_left => .{ .gap = .{ .px = @field(s.padding, sideOf(property)), .percent = @field(lengths.padding, sideOf(property)) } },
         else => comptime unreachable,
@@ -2387,12 +2442,19 @@ noinline fn setOffset(s: *Style, arena: Allocator, property: Property, value: Va
     switch (property) {
         inline .width, .height => |tag| {
             @field(lengths, @tagName(tag)) = value.asSize().offset;
+            @field(lengths.calculations, @tagName(tag)) = value.asSize().calculation;
             @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = value == .calc_size;
         },
-        .flex_basis => lengths.basis = value.mixed_basis.offset,
+        .flex_basis => {
+            lengths.basis = value.mixed_basis.offset;
+            lengths.calculations.basis = value.mixed_basis.calculation;
+        },
         .padding => lengths.padding = value.padding.share,
         .aspect_ratio => lengths.is_ratio_auto = value.ratio.is_auto,
-        inline .min_width, .max_width, .min_height, .max_height => |tag| @field(lengths, @tagName(tag)) = value.mixed.offset,
+        inline .min_width, .max_width, .min_height, .max_height => |tag| {
+            @field(lengths, @tagName(tag)) = value.mixed.offset;
+            @field(lengths.calculations, @tagName(tag)) = value.mixed.calculation;
+        },
         inline .margin_top, .margin_right, .margin_bottom, .margin_left => |tag| @field(lengths.margin, sideOf(tag)) = value.mixed.offset,
         inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| @field(lengths.padding, sideOf(tag)) = value.gap.percent,
         else => unreachable,
@@ -2478,6 +2540,21 @@ pub fn inheritedOf(s: *const Style, property: Property) Value {
     };
 }
 
+/// The widths of a border's sides, each of which cascades on its own.
+pub const border_parts = [_]Property{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width };
+
+/// The width of the side of a border whose style `property` sets, or null
+/// for any other property.
+pub fn borderWidthOf(property: Property) ?Property {
+    return switch (property) {
+        .border_top_style => .border_top_width,
+        .border_right_style => .border_right_width,
+        .border_bottom_style => .border_bottom_width,
+        .border_left_style => .border_left_width,
+        else => null,
+    };
+}
+
 /// Sets `property` to `value`, which is no keyword and of the kind the
 /// property takes. `inherit` sets an inherited property back to what it
 /// inherits. A property of a rare group writes a copy of the group into
@@ -2516,6 +2593,17 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, name, group);
+        },
+        // A side of no style has no width (css-backgrounds-3
+        // §border-width). The widths are set whole before the styles, and
+        // one by one after them.
+        inline .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => |tag| {
+            @field(s, @tagName(tag)) = value.border_style;
+            if (value.border_style.isNone()) @field(s.border_widths, @tagName(tag.side())) = 0;
+        },
+        inline .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => |tag| {
+            const side = comptime @tagName(tag.side());
+            @field(s.border_widths, side) = if (@field(s, "border_" ++ side ++ "_style").isNone()) 0 else value.length;
         },
         inline else => |tag| if (comptime tag.whole() != null) {
             @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;
@@ -2797,7 +2885,6 @@ pub fn nextRecords(
         .box_sizing = s.box_sizing,
         .float = s.float,
         .clear = s.clear,
-        .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
         .is_clamped = s.isClamped(),
         .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (s.isClamped()) .own else .around,
         .table_layout = table.table_layout,
@@ -2811,6 +2898,10 @@ pub fn nextRecords(
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
+    if (s.lengths) |lengths| {
+        flexbox.aspect_ratio = lengths.markRatio(s.aspect_ratio);
+        flexbox.has_padding_share = lengths.hasPaddingShare();
+    }
     if (s.align_content != .stretch) {
         @branchHint(.unlikely);
         if (!s.display.isGrid() and Tape.RareLayout.alignsLines(s.align_content, flexbox.display, s.wrap)) flexbox.has_padding_share = true;
@@ -2875,6 +2966,7 @@ pub fn nextRecords(
             .rotate = transforms.rotate,
             .scale = transforms.scale,
             .box = transforms.transform_box,
+            .will_change = transforms.will_change,
             .offset = try offsetOf(arena, transforms),
             .distance = transforms.offset_distance,
         },
@@ -2890,7 +2982,7 @@ pub fn nextRecords(
     // A style that sets no property of the group has zui's defaults, which
     // transform nothing, so most elements stop at the first test.
     const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
-        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.offset_path != null or
+        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.offset_path != null or
         !std.meta.eql(transforms.transform_origin, style.Pivot{}) or !std.meta.eql(transforms.perspective_origin, style.Pivot{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 

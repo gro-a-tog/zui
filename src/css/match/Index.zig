@@ -13,6 +13,7 @@ const Generated = @import("Generated.zig");
 const Input = @import("Input.zig");
 const Typographic = @import("Typographic.zig");
 const scope = @import("scope.zig");
+const namespaces = @import("namespaces.zig");
 const Tape = @import("../../Tape.zig");
 const Index = @This();
 
@@ -30,6 +31,9 @@ prepared: []const Prepared,
 /// The values of the attribute selectors, with their quotes taken off and
 /// their escapes decoded.
 values: []const u8,
+/// What the parts of the kind `namespaced` ask of an element's namespace,
+/// by part.
+namespace_tests: []const namespaces.Test = &.{},
 /// For each rule of the sheet, the style rule it is nested in, which its
 /// `&` stands for, or `none`. For a group rule in `nested_groups`, it is
 /// what `&` stands for in the selectors of the style rule around it.
@@ -170,6 +174,8 @@ pub const Prepared = struct {
     /// The index past it and the arguments that follow it.
     next: u32,
     kind: Kind,
+    /// For `namespaced`, what else it tests.
+    inner: Kind = .any,
     /// For `state` and `not_state`, the state.
     state: Tape.Selectable.State = .disabled,
     /// For `user_state`, the user action pseudo-class.
@@ -195,7 +201,15 @@ pub const Prepared = struct {
         /// Another pseudo-class, which reads its part of the sheet.
         pseudo,
         nesting,
+        /// The element's namespace, which `Index.namespace_tests` holds,
+        /// and what `inner` says.
+        namespaced,
     };
+
+    /// What it tests of an element past its namespace.
+    pub fn tested(prepared: Prepared) Kind {
+        return if (prepared.kind == .namespaced) prepared.inner else prepared.kind;
+    }
 
     pub fn isNever(prepared: Prepared) bool {
         return prepared.kind == .never;
@@ -224,6 +238,7 @@ pub fn initScoped(gpa: Allocator, sheet: *const Sheet, scopes: []const scope.Sco
     try builder.prepare();
     try builder.findParents();
     try builder.fileComplexes();
+    if (builder.has_namespaces) try builder.resolveNamespaces();
     try builder.addEntries();
     var index = try builder.finish();
     errdefer index.deinit(gpa);
@@ -238,6 +253,7 @@ pub fn deinit(index: *Index, gpa: Allocator) void {
     gpa.free(index.compounds);
     gpa.free(index.prepared);
     gpa.free(index.values);
+    gpa.free(index.namespace_tests);
     gpa.free(index.parents);
     index.nested_groups.deinit(gpa);
     gpa.free(index.scopes);
@@ -414,6 +430,10 @@ const Builder = struct {
     compounds: std.ArrayList(Compound) = .empty,
     prepared: []Prepared = &.{},
     values: std.ArrayList(u8) = .empty,
+    /// Whether a `@namespace` rule or a selector's prefix may ask for the
+    /// namespace of an element.
+    has_namespaces: bool = false,
+    namespace_tests: []namespaces.Test = &.{},
     parents: []u32 = &.{},
     nested_groups: std.bit_set.Dynamic = .{},
     /// For each group rule in `nested_groups`, the style rule around it,
@@ -447,6 +467,7 @@ const Builder = struct {
         b.compounds.deinit(b.gpa);
         b.gpa.free(b.prepared);
         b.values.deinit(b.gpa);
+        b.gpa.free(b.namespace_tests);
         b.gpa.free(b.parents);
         b.nested_groups.deinit(b.gpa);
     }
@@ -459,12 +480,11 @@ const Builder = struct {
         for (parts, b.prepared, 0..) |part, *prepared, i| {
             const next = partEnd(parts, @intCast(i));
             prepared.* = switch (part) {
-                .type => |t| if (!try b.isInNamespace(t.namespace))
-                    .{ .next = next, .kind = .never }
-                else if (t.name.start == t.name.end)
-                    .{ .next = next, .kind = .any }
-                else
-                    .{ .next = next, .kind = .tag, .atom = @backingInt(Tape.Tag.fromName(try b.decode(t.name.slice(source)))) },
+                .type => |t| tag: {
+                    if (t.namespace == .none or t.namespace == .prefix) b.has_namespaces = true;
+                    if (t.name.start == t.name.end) break :tag .{ .next = next, .kind = .any };
+                    break :tag .{ .next = next, .kind = .tag, .atom = @backingInt(Tape.Tag.fromName(try b.decode(t.name.slice(source)))) };
+                },
                 .id => |loc| .{ .next = next, .kind = .id, .atom = @backingInt(idFromName(try b.decode(loc.slice(source)))) },
                 .class => |loc| .{ .next = next, .kind = .class, .atom = @backingInt(Tape.Class.fromName(try b.decode(loc.slice(source)))) },
                 .attribute => |attribute| try b.prepareAttribute(attribute, next),
@@ -493,73 +513,20 @@ const Builder = struct {
                 .complex => .{ .next = next, .kind = .any },
             };
         }
-    }
-
-    /// Whether zui's elements are in the namespace that a type selector's
-    /// prefix names. Every one is in the sheet's default namespace, or in
-    /// none when no `@namespace` rule declares a default (selectors-4
-    /// §type-nmsp): `*|` and no prefix name every element, `|` names them
-    /// when there is no default, and `prefix|` when the prefix stands for
-    /// the default's name.
-    fn isInNamespace(b: *Builder, namespace: selector.Namespace) Allocator.Error!bool {
-        switch (namespace) {
-            .default, .any => return true,
-            .none => {
-                var default: std.ArrayList(u8) = .empty;
-                defer default.deinit(b.gpa);
-                return !try b.findNamespace(null, &default);
-            },
-            .prefix => |loc| {
-                var default: std.ArrayList(u8) = .empty;
-                defer default.deinit(b.gpa);
-                if (!try b.findNamespace(null, &default)) return false;
-                var named: std.ArrayList(u8) = .empty;
-                defer named.deinit(b.gpa);
-                const prefix = try b.gpa.dupe(u8, try b.decode(loc.slice(b.sheet.source)));
-                defer b.gpa.free(prefix);
-                if (!try b.findNamespace(prefix, &named)) return false;
-                return std.mem.eql(u8, default.items, named.items);
-            },
+        for (b.sheet.rules) |rule| {
+            if (rule.kind == .at and rule.at == .namespace) b.has_namespaces = true;
         }
     }
 
-    /// Puts into `out` the name of the namespace that the last `@namespace`
-    /// rule for `prefix` declares, or for the default when `prefix` is
-    /// null, decoded, and returns whether one does.
-    fn findNamespace(b: *Builder, prefix: ?[]const u8, out: *std.ArrayList(u8)) Allocator.Error!bool {
-        const source = b.sheet.source;
-        var is_found = false;
-        var top = b.sheet.topLevel();
-        while (top.next()) |r| {
-            const rule = b.sheet.rules[r];
-            if (rule.kind != .at or rule.at != .namespace) continue;
-            var t: tokenizer.Tokenizer = .initRange(source, .{ .start = b.sheet.tokens[rule.prelude.start].loc.start, .end = b.sheet.tokens[rule.prelude.end - 1].loc.end });
-            var token = t.next();
-            while (token.tag == .whitespace) token = t.next();
-            var declared: ?[]const u8 = null;
-            if (token.tag == .ident) {
-                declared = token.loc.slice(source);
-                token = t.next();
-                while (token.tag == .whitespace) token = t.next();
-            }
-            const is_prefix = if (prefix) |wanted| declared != null and std.mem.eql(u8, try b.decode(declared.?), wanted) else declared == null;
-            if (!is_prefix) continue;
-            out.clearRetainingCapacity();
-            const raw = token.loc.slice(source);
-            switch (token.tag) {
-                .string => try decodeValue(b.gpa, out, raw),
-                // `url(x)`, its bytes between the parentheses.
-                .url => try decodeValue(b.gpa, out, std.mem.trim(u8, raw[4 .. raw.len - 1], whitespace)),
-                // `url("x")`, the string inside.
-                else => {
-                    var inner = t.next();
-                    while (inner.tag == .whitespace) inner = t.next();
-                    try decodeValue(b.gpa, out, inner.loc.slice(source));
-                },
-            }
-            is_found = true;
+    /// Works out the namespaces that the selectors of the rules and of the
+    /// scopes name. Out of line, as few sheets name any.
+    noinline fn resolveNamespaces(b: *Builder) Allocator.Error!void {
+        var lists: std.ArrayList(Sheet.Range) = .empty;
+        defer lists.deinit(b.gpa);
+        for (b.scopes) |known| {
+            if (!known.is_invalid) try lists.appendSlice(b.gpa, &.{ known.start, known.limit });
         }
-        return is_found;
+        b.namespace_tests = try namespaces.resolve(b.gpa, b.sheet, lists.items, b.prepared, b.complexes, b.compounds.items);
     }
 
     /// Keeps the language ranges of `:lang()` in `values`, decoded, each
@@ -587,7 +554,8 @@ const Builder = struct {
         const start: u32 = @intCast(b.values.items.len);
         if (attribute.matcher != .exists) try decodeValue(b.gpa, &b.values, attribute.value.slice(source));
         const value = b.values.items[start..];
-        const is_never = attribute.namespace == .prefix or switch (attribute.matcher) {
+        if (attribute.namespace == .any or attribute.namespace == .prefix) b.has_namespaces = true;
+        const is_never = switch (attribute.matcher) {
             // Selectors Level 4, section 6.2: a list item holds no
             // whitespace, and an empty substring represents nothing.
             .includes => value.len == 0 or std.mem.findAny(u8, value, whitespace) != null,
@@ -728,7 +696,6 @@ const Builder = struct {
         var is_never = false;
         var start = at + 1;
         var combinator: selector.Combinator = .descendant;
-        var has_nesting = false;
         var i = at + 1;
         while (i < end) {
             // A pseudo-element that names a generated box at the end is
@@ -746,14 +713,7 @@ const Builder = struct {
                     start = i + 1;
                     i += 1;
                 },
-                inline .pseudo_class, .pseudo_element => |pseudo| {
-                    has_nesting = has_nesting or hasNesting(parts[i + 1 .. pseudo.end]);
-                    i = pseudo.end;
-                },
-                .nesting => {
-                    has_nesting = true;
-                    i += 1;
-                },
+                inline .pseudo_class, .pseudo_element => |pseudo| i = pseudo.end,
                 else => i += 1,
             }
         }
@@ -764,7 +724,7 @@ const Builder = struct {
             .none => .none,
             .anchor => .anchor,
             .scope => if (lead_combinator != null) .parent else .none,
-            .parent => if (lead_combinator != null or !has_nesting) .parent else .none,
+            .parent => if (lead_combinator != null or !parts[at].complex.has_nesting) .parent else .none,
         };
         if (lead != .none) b.compounds.items[first].combinator = lead_combinator orelse .descendant;
         b.complexes[at] = .{
@@ -812,13 +772,6 @@ const Builder = struct {
             .backdrop => .backdrop,
             else => null,
         };
-    }
-
-    fn hasNesting(parts: []const selector.Part) bool {
-        for (parts) |part| {
-            if (part == .nesting) return true;
-        }
-        return false;
     }
 
     /// Adds an entry for each complex selector of each style rule, and of
@@ -870,7 +823,7 @@ const Builder = struct {
             const candidate: ?Key = switch (b.sheet.selectors[i]) {
                 .id => .{ .kind = .id, .atom = atom },
                 .class => .{ .kind = .class, .atom = atom },
-                .attribute => .{ .kind = .attribute, .atom = atom },
+                .attribute => |attribute| if (attribute.namespace != .any) .{ .kind = .attribute, .atom = atom } else null,
                 .type => if (atom != 0) .{ .kind = .tag, .atom = atom } else null,
                 .pseudo_class => |pseudo| if (stateOf(pseudo.kind)) |state|
                     .{ .kind = .state, .atom = @backingInt(state) }
@@ -904,9 +857,9 @@ const Builder = struct {
         const parts = b.sheet.selectors;
         var i = subject.start;
         while (i < subject.end) : (i = b.prepared[i].next) {
-            switch (b.prepared[i].kind) {
+            switch (b.prepared[i].tested()) {
                 .any, .never, .tag, .id, .class, .attribute, .state, .not_state => {},
-                .user_state, .nesting => return false,
+                .user_state, .nesting, .namespaced => return false,
                 .pseudo => switch (parts[i].pseudo_class.kind) {
                     .is, .where, .not => {
                         var at = i + 1;
@@ -926,7 +879,7 @@ const Builder = struct {
         var states: Input.States = .empty;
         var i = compound.start;
         while (i < compound.end) : (i = b.prepared[i].next) {
-            if (b.prepared[i].kind == .user_state) states.insert(b.prepared[i].user_state);
+            if (b.prepared[i].tested() == .user_state) states.insert(b.prepared[i].user_state);
         }
         return states;
     }
@@ -937,6 +890,7 @@ const Builder = struct {
         var tests: u32 = 0;
         var i = compound.start;
         while (i < compound.end) : (i = partEnd(b.sheet.selectors, i)) {
+            if (b.prepared[i].kind == .namespaced) return false;
             switch (b.sheet.selectors[i]) {
                 .type => |t| if (t.name.start != t.name.end) {
                     tests += 1;
@@ -971,7 +925,8 @@ const Builder = struct {
             while (i < compounds[k].end) : (i = partEnd(b.sheet.selectors, i)) {
                 const atom = b.prepared[i].atom;
                 switch (b.sheet.selectors[i]) {
-                    .id, .class, .attribute => {},
+                    .id, .class => {},
+                    .attribute => |attribute| if (attribute.namespace == .any) continue,
                     .type => if (atom == 0) continue,
                     else => continue,
                 }
@@ -994,6 +949,7 @@ const Builder = struct {
             .compounds = &.{},
             .prepared = b.prepared,
             .values = &.{},
+            .namespace_tests = b.namespace_tests,
             .parents = b.parents,
             .nested_groups = b.nested_groups,
             .scopes = b.scopes,

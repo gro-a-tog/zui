@@ -302,7 +302,7 @@ pub fn markLayout(core: *Core, row: u32) void {
 }
 
 /// Marks view `row` to paint again where it is, with no layout.
-fn markPaint(core: *Core, row: u32) Allocator.Error!void {
+pub fn markPaint(core: *Core, row: u32) Allocator.Error!void {
     const marks = &core.views.items(.dirty)[row];
     if (marks.paint) return;
     try core.repaint.append(core.gpa, row);

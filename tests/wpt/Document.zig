@@ -30,6 +30,8 @@ pub const Node = struct {
     /// An element's local name, or a text's bytes.
     span: Span,
     namespace: Namespace = .html,
+    /// The name of an element's namespace, when it is `.other`.
+    uri: Span = .{},
     /// An element's attributes in `attributes`.
     attributes: Span = .{},
 };
@@ -38,7 +40,29 @@ pub const Kind = enum { element, text };
 
 /// The namespaces whose elements the loader tells apart: HTML's, whose
 /// elements it maps onto zui's, and the two foreign ones a page may hold.
-pub const Namespace = enum { html, svg, mathml, other };
+pub const Namespace = enum {
+    html,
+    svg,
+    mathml,
+    other,
+
+    /// The namespace named `wanted`.
+    pub fn of(wanted: []const u8) Namespace {
+        return for ([_]Namespace{ .html, .svg, .mathml }) |known| {
+            if (std.mem.eql(u8, wanted, known.uri())) break known;
+        } else .other;
+    }
+
+    /// The name of the namespace, or empty for `.other`.
+    pub fn uri(ns: Namespace) []const u8 {
+        return switch (ns) {
+            .html => "http://www.w3.org/1999/xhtml",
+            .svg => "http://www.w3.org/2000/svg",
+            .mathml => "http://www.w3.org/1998/Math/MathML",
+            .other => "",
+        };
+    }
+};
 
 /// A stretch of `bytes`, or of `attributes`.
 pub const Span = struct {
@@ -54,6 +78,15 @@ pub const Attribute = struct {
     /// Its qualified name, as written in XML and lowercased in HTML.
     name: Span,
     value: Span,
+    /// The name of its namespace, or empty for none.
+    uri: Span = .{},
+
+    /// Its name without the prefix.
+    pub fn local(item: Attribute, bytes: []const u8) []const u8 {
+        const written = item.name.of(bytes);
+        if (item.uri.len == 0) return written;
+        return written[(std.mem.findScalar(u8, written, ':') orelse return written) + 1 ..];
+    }
 };
 
 pub fn deinit(document: *Document, gpa: Allocator) void {
@@ -94,6 +127,19 @@ pub fn text(document: *const Document, node: Index) []const u8 {
 
 pub fn namespace(document: *const Document, node: Index) Namespace {
     return document.nodes.items(.namespace)[node];
+}
+
+/// The name of element `node`'s namespace, or empty for none.
+pub fn uri(document: *const Document, node: Index) []const u8 {
+    const ns = document.namespace(node);
+    return if (ns == .other) document.nodes.items(.uri)[node].of(document.bytes) else ns.uri();
+}
+
+/// Whether every element is in HTML's namespace.
+pub fn isAllHtml(document: *const Document) bool {
+    return for (document.nodes.items(.kind), document.nodes.items(.namespace)) |node_kind, ns| {
+        if (node_kind == .element and ns != .html) break false;
+    } else true;
 }
 
 /// Whether `node` is the HTML element named `wanted`.
@@ -149,6 +195,8 @@ pub fn find(document: *const Document, wanted: []const u8) ?Index {
 pub const Raw = struct {
     name: []const u8,
     value: []const u8,
+    /// The name of its namespace, or empty for none.
+    uri: []const u8 = "",
 };
 
 /// Fills a document in document order: `open` appends an element as a child
@@ -202,7 +250,7 @@ pub const Builder = struct {
         const first: u32 = @intCast(b.attributes.items.len);
         outer: for (raw, 0..) |item, i| {
             for (raw[0..i]) |before| if (std.mem.eql(u8, before.name, item.name)) continue :outer;
-            try b.attributes.append(b.gpa, .{ .name = try b.copy(item.name), .value = try b.copy(item.value) });
+            try b.attributes.append(b.gpa, .{ .name = try b.copy(item.name), .value = try b.copy(item.value), .uri = try b.copy(item.uri) });
         }
         try b.nodes.append(b.gpa, .{
             .kind = .element,
@@ -214,6 +262,11 @@ pub const Builder = struct {
         });
         try b.stack.append(b.gpa, index);
         return index;
+    }
+
+    /// Names the namespace of element `node`, which is `.other`.
+    pub fn setUri(b: *Builder, node: Index, name_of_namespace: []const u8) Allocator.Error!void {
+        b.nodes.items(.uri)[node] = try b.copy(name_of_namespace);
     }
 
     /// Closes the current element.

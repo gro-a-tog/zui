@@ -305,6 +305,38 @@ test "a value keeps more precision than CSS asks, so a nearly opaque element and
     try testing.expect(a.flex_grow > 0);
 }
 
+test "a keyword of a size is a font size under a medium of 16px (css-fonts-4 §2.5.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{
+        .{ .box = .{ .id = .named("medium"), .classes = classes(&.{"medium"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("large"), .classes = classes(&.{"large"}) }, .text = "a" },
+    } };
+    var window = try open(&root, ".root { font-size: 4px } .medium { font-size: medium } .large { font-size: XX-Large }");
+    defer window.deinit();
+    try testing.expectEqual(16, inherited(&window, .named("medium")).size);
+    try testing.expectEqual(32, inherited(&window, .named("large")).size);
+}
+
+test "sibling-index() and sibling-count() count an element's siblings that are no text (css-values-5 §tree-counting)" {
+    const item = comptime classes(&.{"item"});
+    var window = try open(&.{ .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = item }, .text = "a" },
+        .{ .box = .{ .id = .named("b"), .classes = item } },
+        .{ .box = .{ .id = .named("c"), .classes = item }, .children = &.{.{ .box = .{ .id = .named("only"), .classes = item } }} },
+    } },
+        \\.item { --n: sibling-index(); width: calc(10px * sibling-index( )); height: calc(12px / sibling-count()); min-width: calc(1px * var(--n)) }
+        \\@supports (width: calc(1px * sibling-count())) and (not (width: sibling-count())) { .item { max-width: 7px } }
+        \\@supports (width: calc(1px * sibling-index(2))) { .item { max-width: 9px } }
+    );
+    defer window.deinit();
+    inline for (.{ "a", "b", "c", "only" }, [_]f32{ 10, 20, 30, 10 }, [_]f32{ 4, 4, 4, 12 }, [_]f32{ 1, 2, 3, 1 }) |id, width, height, least| {
+        const found = computed(&window, .named(id));
+        try testing.expectEqual(style.Sizing{ .fixed = width }, found.width);
+        try testing.expectEqual(style.Sizing{ .fixed = height }, found.height);
+        try testing.expectEqual(style.Length{ .fixed = least }, found.min_width);
+        try testing.expectEqual(style.Length{ .fixed = 7 }, found.max_width);
+    }
+}
+
 test "smaller and larger step from the parent's font size, and bolder from its weight (css-cascade-5 §computed)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"parent"}) }, .children = &.{
         .{ .box = .{ .id = .named("smaller"), .classes = classes(&.{"smaller"}) }, .text = "a" },

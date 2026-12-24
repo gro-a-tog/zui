@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A green tile is right and a red one is wrong. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 16px; gap: 16px; width: 400px; background-color: #dcfce7; --up: #16a34a; --a: orange }
+.tile { width: 76px; height: 56px; background-color: #16a34a }
+.empty-fallback { border: 6px solid #15803d; border: 6px solid var(--none,) #15803d }
+.joined { background-color: #ef4444; background-color: var(--a)red }
+.semicolon { background-color: var(--none, a;b) }
+.bang { background-color: var(--none, a!b) }
+.escaped { -\2d b: #22c55e; background-color: var(--b) }
+.inherit { background-color: #ef4444; background-color: var(--none, inherit) }
+.initial { background-color: #ef4444; background-color: var(--none, initial) }
+.unset { --up: var(--none, unset); background-color: var(--up, #ef4444) }
+.supports { background-color: #ef4444 }
+@supports (color: var(--none)) { .supports { background-color: #22c55e } }
+@supports (--none:) and (not (color: var(--none;))) { .empty-value { background-color: #22c55e } }
+.query { background-color: #ef4444 }
+@media (width > calc(20rem - 1px)) and (max-aspect-ratio: 1/0) { .query { background-color: #22c55e } }
+@media (min-width: calc(1px * 100000)) { .narrow { background-color: #ef4444 } }
+.typed { background-color: attr(data-color type(<color>), #ef4444) }
+.numbered { width: attr(data-width px, 20px) }
+.mistyped { width: attr(data-width px, 20px); --tone: attr(data-color type(<length>)); background-color: var(--tone, #22c55e) }
+</style>
+<div class="page">
+  <div class="tile empty-fallback"></div>
+  <div class="tile joined"></div>
+  <div class="tile semicolon"></div>
+  <div class="tile bang"></div>
+  <div class="tile escaped"></div>
+  <div class="tile inherit"></div>
+  <div class="tile initial"></div>
+  <div class="tile unset"></div>
+  <div class="tile supports"></div>
+  <div class="tile empty-value"></div>
+  <div class="tile query"></div>
+  <div class="tile narrow"></div>
+  <div class="tile typed" data-color="#22c55e"></div>
+  <div class="tile numbered" data-width="40"></div>
+  <div class="tile mistyped" data-width="wide" data-color="red"></div>
+</div>

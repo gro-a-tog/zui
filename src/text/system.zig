@@ -725,6 +725,18 @@ pub fn System(comptime Stack: type) type {
             return system.stack.zeroAdvance(face, px * system.text_scale) orelse half;
         }
 
+        /// The advance of "水" in `font` at `px` device pixels, from the
+        /// face that draws it, or the size, as css-values-4 takes `1ic` to
+        /// be when no face has the character.
+        pub fn waterAdvance(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
+            const face = try system.matchFont(gpa, font);
+            const scaled = px * system.text_scale;
+            system.glyphs.clearRetainingCapacity();
+            try system.stack.shape(gpa, "水", face, scaled, .left_to_right, &system.glyphs);
+            if (system.glyphs.items.len != 1 or system.glyphs.items[0].glyph == 0) return scaled;
+            return system.glyphs.items[0].advance;
+        }
+
         /// The height of the capitals of `font` at `px` device pixels: what
         /// a stack that declares `capHeight` reports, or the ascent, as
         /// css-values-4 takes `1cap` to be when a font gives none.

@@ -10,6 +10,7 @@ pub const Context = @import("match/check.zig").Context;
 pub const Index = @import("match/Index.zig");
 pub const Input = @import("match/Input.zig");
 pub const Matched = @import("match/Matched.zig");
+pub const namespaces = @import("match/namespaces.zig");
 pub const Typographic = @import("match/Typographic.zig");
 
 /// An element of a window, as matching names it.

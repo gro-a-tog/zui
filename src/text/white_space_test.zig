@@ -487,6 +487,15 @@ test "justify adds room beside each ideograph, and none between two letters (css
     for ([_]u32{ 0, 6, 9 }, [_]f32{ 0, 17, 26 }) |offset, x| try testing.expectEqual(x, penOf(&isolated, offset).x);
 }
 
+test "justify moves each part of a box that bidi reordering cut" {
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "a\u{5d0}" }, .close, .{ .text = "\u{5d1}b" } }, ".p { width: 56px; text-align: justify; text-align-last: justify; text-justify: inter-character }");
+    defer window.deinit();
+    // The line is 32 wide, so 8 go to each of its three places.
+    for (keptOf(&window).lines.fragments.items, [_][2]f32{ .{ 0, 8 }, .{ 32, 8 } }) |fragment, across| {
+        try testing.expectEqual(across, .{ fragment.rect.x, fragment.rect.w });
+    }
+}
+
 test "each run spreads by its own text-justify" {
     const words: []const Item = &.{ .{ .text = "a b " }, .{ .open = "b" }, .{ .text = "c d" }, .close, .{ .text = " eeee" } };
     const p = ".p { width: 64px; white-space: normal; text-align: justify }";
@@ -568,6 +577,26 @@ test "an outside marker hangs before the border box, wherever padding, text-alig
         try held.frame();
         try testing.expectEqual(case[1], rectOf(&held, 2).x);
     }
+}
+
+test "an outside marker draws its text on the baseline of its item's, whatever part of a pixel each line starts at (css-lists-3 §3.4)" {
+    const BlockItem = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const item = ui.open(.{ .classes = comptime &.{.fromName("item")} });
+            defer ui.close(item);
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+        }
+    };
+    // Half a pixel is above the marker's text, whose baseline goes to 13
+    // pixels from its top, and none above the item's, whose baseline is at 12.
+    var window: Window = try .init(testing.allocator, testing.io, BlockItem, .{}, .{ .sheet = ".item { display: list-item; list-style-type: decimal; font-size: 16px; line-height: 17px } .p { line-height: 16px }" });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(-1, rectOf(&window, 1).y);
 }
 
 test "an outside marker stays before the border box when the padding alone changes" {

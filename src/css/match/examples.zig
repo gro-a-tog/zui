@@ -204,10 +204,12 @@ test "the typed child-indexed pseudo-classes match as the examples of Selectors 
     }, "tr > td:last-of-type {}", &.{"2"});
 }
 
-test ":root, :scope and :empty match as Selectors Level 4 says" {
+test ":root and :scope match as Selectors Level 4 says, and white space keeps an element from :empty as Level 3 says" {
     var outline: Outline = try .init(testing.allocator, &.{
         .{ .depth = 0, .tag = "html", .name = "html" },
         .{ .depth = 1, .tag = "p", .name = "bare" },
+        .{ .depth = 1, .tag = "p", .name = "no-bytes" },
+        .{ .depth = 2, .text = "" },
         .{ .depth = 1, .tag = "p", .name = "space" },
         .{ .depth = 2, .text = " " },
         .{ .depth = 1, .tag = "p", .name = "spaces" },
@@ -226,10 +228,11 @@ test ":root, :scope and :empty match as Selectors Level 4 says" {
     // Overview.bs:2917: with no scoping root, `:scope` is `:root`.
     try outline.expect(":root {}", &.{"html"});
     try outline.expect(":scope > div {}", &.{ "text", "element", "nbsp", "slot" });
-    // §the-empty-pseudo, Overview.bs:3778 and :3789: a `p` with nothing or
-    // white space in it is empty, and a `div` with text, an element or a
-    // no-break space is not. A slot holds the first element of its view.
-    try outline.expect("p:empty {}", &.{ "bare", "space", "spaces", "inner", "mounted" });
+    // selectors-3 §empty-pseudo: a `p` with nothing in it is empty, and one
+    // with white space, or a `div` with text or an element, is not. A slot
+    // holds the first element of its view.
+    try outline.expect("p:empty {}", &.{ "bare", "no-bytes", "inner", "mounted" });
+    try outline.expect("p:not(:empty) {}", &.{ "space", "spaces" });
     try outline.expect("div:empty {}", &.{});
 }
 
@@ -411,6 +414,67 @@ test "pseudo-classes the tree cannot answer, pseudo-elements, namespaces and col
     try outline.expect(":not(:hover) > td {}", &.{"td"});
 }
 
+test "a prefix, a default namespace and *| pick elements and attributes by namespace (css-namespaces-3 §css-qnames)" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .tag = "p", .name = "program", .attributes = &.{.{ "n", "1" }} },
+        .{ .depth = 1, .tag = "p", .name = "a", .namespace = "a", .classes = &.{"c"} },
+        .{ .depth = 1, .tag = "q", .name = "aq", .namespace = "a", .namespaced_attributes = &.{.{ "b", "n", "1" }} },
+        .{ .depth = 1, .tag = "p", .name = "b", .namespace = "b", .classes = &.{"c"} },
+        .{ .depth = 1, .tag = "p", .name = "none", .namespace = "", .attributes = &.{.{ "n", "2" }} },
+    });
+    defer outline.deinit(testing.allocator);
+    // With no default, a type selector names every namespace, and an element
+    // that declares none is in the default one.
+    try outline.expect("p {}", &.{ "program", "a", "b", "none" });
+    try outline.expect("|p {}", &.{ "program", "none" });
+    try outline.expect("@namespace url(a); p {}", &.{ "program", "a" });
+    try outline.expect("@namespace url(a); *|p {}", &.{ "program", "a", "b", "none" });
+    try outline.expect("@namespace url(a); |p {}", &.{"none"});
+    // The default reaches a compound with no type selector.
+    try outline.expect("@namespace url(a); .c {}", &.{"a"});
+    try outline.expect("@namespace \"b\"; .c {}", &.{"b"});
+    try outline.expect("@namespace b url(b); b|p {}", &.{"b"});
+    try outline.expect("@namespace b url(b); b|* {}", &.{"b"});
+    // A name is compared exactly, a prefix that is not declared makes the
+    // selector invalid, and the last of two rules for one prefix holds.
+    try outline.expect("@namespace b url(B); b|p {}", &.{});
+    try testing.expectError(error.ParseCss, outline.expect("@namespace b url(b); B|p {}", &.{}));
+    try outline.expect("@namespace x url(a); @namespace x url(b); x|p {}", &.{"b"});
+    // The default is not for attributes (§prefixes).
+    try outline.expect("@namespace url(b); *|*[n] {}", &.{ "program", "none" });
+    try outline.expect("@namespace b url(b); [b|n] {}", &.{"aq"});
+    try outline.expect("[*|n=\"1\"] {}", &.{ "program", "aq" });
+    // One inside :is() or :not() takes the default only where it names a
+    // type (selectors-4 §type-nmsp).
+    try outline.expect("@namespace url(a); *|*:is(.c) {}", &.{ "a", "b" });
+    try outline.expect("@namespace url(a); *|*:not(*) {}", &.{ "b", "none" });
+}
+
+test "elements of one name in two namespaces are of two types (selectors-4 §typed-child-index)" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .tag = "div", .name = "div" },
+        .{ .depth = 1, .tag = "p", .name = "a-1", .namespace = "a" },
+        .{ .depth = 1, .tag = "p", .name = "b", .namespace = "b" },
+        .{ .depth = 1, .tag = "p", .name = "a-2", .namespace = "a", .classes = &.{"c"} },
+        .{ .depth = 1, .tag = "p", .name = "none", .namespace = "" },
+    });
+    defer outline.deinit(testing.allocator);
+    try outline.expect("p:first-of-type {}", &.{ "a-1", "b", "none" });
+    try outline.expect("p:nth-of-type(2) {}", &.{"a-2"});
+    try outline.expect("p:last-of-type {}", &.{ "b", "a-2", "none" });
+    try outline.expect("p:only-of-type {}", &.{ "b", "none" });
+}
+
+test "each sheet inside a window's text has the namespaces of its own rules (css-namespaces-3 §scope)" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .tag = "p", .name = "a", .namespace = "a" },
+        .{ .depth = 1, .tag = "p", .name = "b", .namespace = "b" },
+    });
+    defer outline.deinit(testing.allocator);
+    try outline.expect("@-zui-sheet { @namespace url(a); } @-zui-sheet { @namespace url(b); p {} }", &.{"b"});
+    try outline.expect("@-zui-sheet { @namespace url(a); } p {}", &.{ "a", "b" });
+}
+
 test ":lang() and :dir() read the language and the direction an element takes from the elements around it" {
     var outline: Outline = try .init(testing.allocator, &.{
         .{ .depth = 0, .name = "root" },
@@ -513,6 +577,11 @@ test "a nested rule matches through the rule around it, as CSS Nesting reads it"
     try outline.expect(".card { + .card {} }", &.{"raised"});
     try outline.expect(".card, .list { @media (width > 1px) { & > .card {} } }", &.{"listed-card"});
     try outline.expect(".card { .x, & .title { } }", &.{ "child-title", "deep-title" });
+    // An `&` in what a forgiving list drops still says where the rule
+    // around it goes (CSS Nesting §syntax).
+    try outline.expect(".card { :is(.list, !&) {} }", &.{"list"});
+    try outline.expect(".card { :is(.list, :unknown(div, &)) {} }", &.{"list"});
+    try outline.expect(".card { :is(.title, !) {} }", &.{ "child-title", "deep-title" });
     // At the top, `&` is `:scope`.
     try outline.expect("& > .title {}", &.{"loose-title"});
     try outline.expect("& > * > .title {}", &.{"child-title"});

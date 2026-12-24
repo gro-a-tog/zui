@@ -12,13 +12,16 @@
 
 @layer zui-user-agent {
 
-* {
+*|* {
   display: inline;
+  border-style: none;
   flex-direction: row;
   align-items: normal;
   flex-shrink: 1;
   box-sizing: content-box;
 }
+/* The root is never an inline box (css-display-3, section 2.7). */
+*|*:root { display: block; }
 ::before, ::after { display: inline; }
 ::marker {
   unicode-bidi: isolate;
@@ -32,6 +35,8 @@ area, base, basefont, datalist, head, link, meta, noembed,
 noframes, param, rp, script, style, template, title {
   display: none;
 }
+/* 15.3.2, the slot of a shadow tree */
+slot { display: contents; }
 [hidden] { display: none; }
 embed[hidden] { display: inline; height: 0; width: 0; }
 
@@ -81,6 +86,13 @@ code, kbd, samp, tt { font-family: monospace; }
 code, kbd, listing, plaintext, pre, samp, tt, xmp { text-autospace: no-autospace; }
 big { font-size: larger; }
 small { font-size: smaller; }
+font[size="1"] { font-size: x-small; }
+font[size="2"] { font-size: small; }
+font[size="3"] { font-size: medium; }
+font[size="4"] { font-size: large; }
+font[size="5"] { font-size: x-large; }
+font[size="6"] { font-size: xx-large; }
+font[size="7"] { font-size: xxx-large; }
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
 sub, sup { line-height: normal; font-size: smaller; }

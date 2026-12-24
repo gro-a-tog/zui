@@ -17,18 +17,13 @@ css/css-text/white-space/text-wrap-balance-line-clamp-003.html
 css/css-text/white-space/text-wrap-balance-line-clamp-008.html
 css/css-text/white-space/text-wrap-balance-line-clamp-011.html
 
-# The owner parked the three below on 2026-12-10, when the loader began to keep the attributes of `<html>` and to leave the canvas transparent under a root of `display: none`.
+# The owner parked the two below on 2026-12-10, when the loader began to keep the attributes of `<html>` and to leave the canvas transparent under a root of `display: none`.
 
 # Contradicts css-backgrounds-3 on the canvas's background (its §2.11, as lane backgrounds-wpt read it): the test expects a root of `display: none` to color the canvas green, where the canvas is transparent for an element that generates no box, which `css/css-backgrounds/background-color-root-propagation-001.html` tests. Chrome, Firefox and WebKitGTK all fail it.
 css/CSS2/box-display/root-box-003.xht
 
 # Needs script: the body sets the shadow in an `onload` attribute. It passed while the loader dropped the `<html style>` in which its reference sets the same shadow, so that neither page drew one.
 css/css-text-decor/text-shadow/dynamic-blur.html
-
-# The owner parked the one below on 2026-12-11, when a window began to read its sheet with the error recovery of CSS Syntax Level 3.
-
-# Waits for namespace matching in selectors: the test declares SVG as its default namespace with `@namespace` and expects `*|*:is(div)` to match no HTML `div`, where zui models no namespace and matches it. It passed while the loader threw away the whole sheet of a page for one error and drew the page with the user agent sheet alone, which is as blank as the reference.
-css/selectors/is-default-ns-001.html
 
 # The owner parked the one below on 2026-12-11, when a text began to keep the fraction of a pixel its corner stands at, as WebKitGTK does.
 
@@ -40,8 +35,9 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 # Wait for a float or a box out of flow that follows a forced break at the end of a paragraph to stand on the line after it (CSS 2.2 §9.5.1). It stands on the line before, with columns or without. (PPF and FPF.)
 css/css-break/widows-orphans-022.html
 
-# Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The second passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
+# Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The masks passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
 css/css-multicol/multicol-span-all-rule-002.html
+css/css-masking/mask-image/mask-image-ib-split.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
 
 # Wait for ruby (css-ruby-1). (rt-text-indent-001 PPP, the others FFP.)
@@ -62,9 +58,6 @@ css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
 # Waits for the baseline alignment of the items of a grid whose rows are sized by those items (css-grid-1 `#row-align`). Only Chrome passes. (FPF)
 css/css-grid/alignment/grid-baseline-align-cycles-001.html
-
-# Wait for a paragraph that is a table cell to be laid out as a cell, which `src/layout/table.zig` does not do (`table-paragraph-cell.patch` beside this file does, and gains 53 tests and loses 6), and for a table's columns to keep the fraction of a pixel that their text has. (PPP)
-css/CSS2/box-display/display-007.xht
 
 # Waits for `filter` to make its element the containing block of the boxes out of flow inside it (filter-effects-1 §5). The test passed while its reference, a relative inline box as the containing block, was placed as wrongly as it was. (PPP)
 css/filter-effects/filtered-inline-is-container-with-block-content.html
@@ -140,6 +133,40 @@ css/css-tables/col-definite-size-001.html
 css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
 
+# Contradicts css-color-4 `#resolving-other-colors`: `border: inherit` is to take the parent's `currentcolor` as the color it stood for there, as CSS 2.1 said, where `currentcolor` inherits as a keyword. No browser passes. (FFF)
+css/CSS2/cascade/inherit-computed-001.html
+
+# Wait for the lines beside floats to end where the reference's do: the body comes out 25 pixels taller (CSS 2.2 §9.5). (PPP)
+css/CSS2/floats/floats-wrap-top-below-inline-003l.xht
+css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
+
+# Wait for a negative `text-indent` to count against the first line alone in the widest width of a paragraph (css-text-3 §8.1). Only Chrome passes. (FPF)
+css/CSS2/text/text-indent-intrinsic-003.xht
+css/CSS2/text/text-indent-intrinsic-004.xht
+
+# Wait for `position-area` and `anchor-center` to place a box (css-anchor-position-1). (PPP)
+css/css-anchor-position/anchor-center-overflow-001.html
+css/css-anchor-position/anchor-center-overflow-002.html
+css/css-anchor-position/anchor-center-overflow-003.html
+css/css-anchor-position/anchor-center-overflow-004.html
+css/css-anchor-position/position-area-anchor-001.html
+
+# Waits for `position-try-fallbacks` (css-anchor-position-1), which zui does not read. zui reads the sheets of shadow trees, so the rule for `::slotted(.foo)::after` puts its box 999,999 pixels away, and a fallback is to bring it back. (PPP)
+css/css-anchor-position/position-try-tree-scoped-pseudo.html
+
+# Waits for the spacing after a letter to stand before the empty inline boxes that follow it (css-text-3 §9.2). No browser passes. (FFF)
+css/css-text/letter-spacing/letter-spacing-205.html
+
+# Waits for `word-break: auto-phrase` to break a line between phrases (css-text-4 §6.2). (PPP)
+css/css-text/word-break/auto-phrase/word-break-auto-phrase-002.html
+
+# Waits for nothing zui lacks: the reference names a class that none of its elements has, so it draws no box where the test draws one. No browser passes. (FFF)
+css/css-text/word-space-transform/word-space-transform-017.html
+
+# Wait for `shape-outside` with a circle or an ellipse to shape a float (css-shapes-1). Both sides matched only while neither was zoomed. (PPF)
+css/css-viewport/zoom/shape-outside-circle.html
+css/css-viewport/zoom/shape-outside-ellipse.html
+
 # Waits for `column-rule` and `row-rule` in the gaps of a grid (css-gaps-1): a subgrid now takes the gaps of its grid.
 css/css-gaps/grid/subgrid/subgrid-gap-decorations-001.html
 
@@ -175,6 +202,9 @@ css/css-overflow/line-clamp/line-clamp-with-floats-009.html
 
 # Waits for a darkened letter to carry its weight on both sides of its stems. FreeType's auto-hinter widens each stem on its right side alone, by about a third of a pixel for this font at 20 pixels, so the last letter of a line that reads right to left and ends at the edge of its box leaves a trace of ink in the pixel column past it.
 css/css-overflow/text-overflow-string-005.html
+
+# Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
+css/CSS2/floats-clear/floats-141.xht
 
 # Wait for `font-family: monospace` alone to take a size of 13 pixels, as browsers have it: the row of cells is 806 pixels wide here, and only the reference may break its lines. Each passed while a cell that holds only text stood below the one before it, in the reference too.
 css/CSS2/tables/table-anonymous-objects-081.xht

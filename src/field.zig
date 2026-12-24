@@ -422,6 +422,8 @@ pub const State = struct {
     /// What the selection paints by the field's `Look`, which a sheet's
     /// `::selection` stands over in `selection_color`.
     look_selection_color: Color = .transparent,
+    /// The color its `Look` gives the placeholder.
+    look_placeholder_color: Color = .transparent,
     /// The color a sheet gives the field's text, where it is not the
     /// look's, which the caret and a composition's underline then take, as
     /// CSS's `caret-color: auto` is `currentcolor` (`followSheet`).
@@ -678,6 +680,7 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
         .is_placeholder = is_placeholder,
         .is_secret = options.is_secret,
         .look_selection_color = look.selection,
+        .look_placeholder_color = look.placeholder,
         .had_focus = validity.had_focus,
         .is_interacted = validity.is_interacted,
     });
@@ -1979,7 +1982,7 @@ fn followSheet(core: *Core, styles: *Styles, tape: *Tape, payload: u32, state: *
     }
     if (state.is_placeholder) {
         const placeholder = try pseudo_cascade.fieldLookOf(styles, core, element, .placeholder);
-        if (placeholder.color) |color| tape.texts.items[payload].color = color;
+        tape.texts.items[payload].color = placeholder.color orelse state.look_placeholder_color;
     }
     const selection = try pseudo_cascade.fieldLookOf(styles, core, element, .selection);
     state.selection_color = selection.background orelse state.look_selection_color;
@@ -3388,6 +3391,26 @@ test "a sheet's caret-color and accent-color paint the caret and the selection, 
     try testing.expect(try quadOf(window, .{ .r = 0x1c, .g = 0x71, .b = 0xd8, .a = selection_alpha }) != null);
     try window.key("right");
     try testing.expect(try quadOf(window, .rgb(0x00ff00)) != null);
+}
+
+test "the rule of a placeholder behind @media applies while its condition holds, and follows the desktop's scheme with no body run" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(RequiredForm, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = "@media (prefers-color-scheme: dark) { .name::placeholder { color: #15803d } }",
+    });
+    try testing.expectEqual(0, try glyphsIn(window, .rgb(0x15803d)));
+    const runs = log.form_runs;
+    window.window.setDesktopPreferences(.{ .color_scheme = .dark });
+    try window.settle();
+    try testing.expectEqual("Your name".len - 1, try glyphsIn(window, .rgb(0x15803d)));
+    window.window.setDesktopPreferences(.{ .color_scheme = .light });
+    try window.settle();
+    try testing.expectEqual(0, try glyphsIn(window, .rgb(0x15803d)));
+    try testing.expectEqual(runs, log.form_runs);
 }
 
 /// The text record of the field `target` names, as the last restyle left

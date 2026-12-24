@@ -27,9 +27,9 @@ const ids: [id_count]Tape.Id = ids: {
 /// The values of attributes, chosen to meet each matcher of the third sheet.
 const values = [_][]const u8{ "v0", "v1", "v1-x", "v2", "V2", "w1 v3 w2", "v3", "x v0", "" };
 
-/// The texts the second generator declares: white space, which leaves an
-/// element `:empty`, and a letter, which does not.
-const texts = [_][]const u8{ " ", "x" };
+/// The texts the second generator declares: one of no bytes, which leaves an
+/// element `:empty`, and white space, which does not.
+const texts = [_][]const u8{ "", " " };
 
 pub const Options = struct {
     elements: u32 = 10_000,

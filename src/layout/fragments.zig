@@ -1396,7 +1396,10 @@ const Walk = struct {
     fn liftOf(walk: *const Walk, n: u32, content: Content, top: f32, k: u32) f32 {
         const record = walk.recordOf(n) orelse return 0;
         if (top + walk.rects[n].h <= walk.endOf(k) + tolerance) return 0;
-        if (record.display == .table_cell) return if (record.vertical_align == .baseline) walk.fallOf(n) else 0;
+        if (record.display == .table_cell) {
+            if (record.vertical_align != .baseline) return 0;
+            return if (content == .paragraph) paddedBy(record) else walk.fallOf(n);
+        }
         return if (record.align_content == .stretch) 0 else walk.alignedBy(record, content);
     }
 
@@ -1405,6 +1408,12 @@ const Walk = struct {
         if (walk.displayOf(n) != .table_cell) return 0;
         const first = walk.edgeChild(n, .first) orelse return 0;
         return @max(walk.rects[first].y - walk.topMargin(first) - walk.contentTop(n), 0);
+    }
+
+    /// How far down the padding of the cell of `record`, a paragraph, holds its
+    /// lines for its `vertical-align`, or 0 where shares of it are added too.
+    fn paddedBy(record: *const Tape.RareLayout) f32 {
+        return if (record.has_padding_share) 0 else record.padding_added.top;
     }
 
     /// How far down the `align-content` of the block container of `record`
@@ -1435,7 +1444,8 @@ const Walk = struct {
         var padding = walk.layouts[n].padding;
         if (content == .paragraph) {
             padding.top -= lift;
-            padding.bottom += lift;
+            // Layout adds to the top of a cell alone.
+            if (walk.displayOf(n) != .table_cell) padding.bottom += lift;
         }
         return padding;
     }
@@ -5096,10 +5106,45 @@ test "a cell aligns its columns by the height that they have, CSS 2.2 §17.5.3" 
     defer harness.deinit();
     const driver = try harness.openWindow(TextCell, .{ .height = 60 }, .{ .size = .{ .w = 300, .h = 200 } });
     const tape = &driver.window.core.views.items(.tape)[0];
-    const pieces = tape.columnScratch().?.cut.piecesOf(tape.paragraphScratch().?.declared.items[0].node);
+    const n = tape.paragraphScratch().?.declared.items[0].node;
+    const pieces = tape.columnScratch().?.cut.piecesOf(n);
     try testing.expectEqual(3, pieces.len);
     // Each piece is a line, which stood 20 below the one before it.
-    for (pieces, 0..) |piece, i| try testing.expectEqual(20 - 20 * @as(f32, @floatFromInt(i)), piece.by.y);
+    for (pieces, 0..) |piece, i| try testing.expectEqual(20, tape.nodes.items(.layout)[n].padding.top + 20 * @as(f32, @floatFromInt(i)) + piece.by.y);
+}
+
+/// A row in columns 50 tall, whose second cell has three lines 20 tall that
+/// stand on the baseline of the higher line in the first.
+const BaselineCells = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *BaselineCells, ui: *Ui, _: Props) !void {
+        const columns = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 50 }, .lengths = &two_filled });
+        defer ui.close(columns);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        for ([_][]const u8{ "a", "b\nb\nb" }, [_]f32{ 40, 20 }) |text, size| {
+            const cell = ui.openParagraph(.{ .display = .table_cell }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write(text, .{ .size = size, .line_height = size });
+        }
+    }
+};
+
+test "a cell of text that a break goes through starts at its top and not at the baseline of its row" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(BaselineCells, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const n = tape.paragraphScratch().?.declared.items[1].node;
+    const top = tape.nodes.items(.layout)[n].padding.top;
+    try testing.expect(top > 0);
+    const pieces = tape.columnScratch().?.cut.piecesOf(n);
+    try testing.expectEqual(2, pieces.len);
+    try testing.expectEqual(0, top + pieces[0].by.y);
+    // The third line is the first of the second column.
+    try testing.expectEqual(2, pieces[1].first);
+    try testing.expectEqual(0, top + 2 * 20 + pieces[1].by.y);
 }
 
 test "a break leaves as many lines before it as orphans asks and after it as widows asks, css-break-3 §3.3" {
