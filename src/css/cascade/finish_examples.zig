@@ -192,6 +192,28 @@ test "a style() query compares a custom property's computed value, its var() sub
     try testing.expectEqual(Edges.all(7), examples.computed(&window, .named("inner")).padding);
 }
 
+test "a style() query compares a registered property's value as its syntax computes it (css-conditional-5 §style-container)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{"outer"}) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{"inner"}) } },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\@property --ink { syntax: "<color>"; inherits: true; initial-value: white }
+        \\@property --gap { syntax: "<length>"; inherits: true; initial-value: 4px }
+        \\.outer { --ink: contrast-color(white); --gap: 4px; --word: 1 }
+        \\@container style(--ink: #000) { .inner { padding-left: 1px } }
+        \\@container style(--ink) { .inner { padding-top: 2px } }
+        \\@container style(--ink: white) { .inner { padding-top: 9px } }
+        \\@container style(--gap: calc(2px + 2px)) and style(--gap: initial) { .inner { padding-right: 3px } }
+        \\@container style(--gap) { .inner { padding-right: 9px } }
+        \\@container style(--word: 1) and style(--word) and (not style(--word: 1.0)) and style(--none: initial) { .inner { padding-bottom: 4px } }
+        \\@container style(--none) { .inner { padding-bottom: 9px } }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges{ .left = 1, .top = 2, .right = 3, .bottom = 4 }, examples.computed(&window, .named("inner")).padding);
+}
+
 /// Two cards, the second holding a content element, each with a title
 /// inside, and a title outside any card.
 const scoped_root: Element = .{ .children = &.{
