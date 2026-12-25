@@ -1610,12 +1610,8 @@ const Contained = struct {
 };
 
 /// What those of `entries` that apply to `subject` in its user action states
-/// make of it. Inline so that a sheet that contains nothing pays one branch.
-inline fn containedOf(styles: *Styles, entries: []const u32, subject: *const Rules.Subject) Allocator.Error!Contained {
-    if (styles.rules.container_applications.len == 0) return .{};
-    return styles.containedAmong(entries, subject);
-}
-
+/// make of it. Out of line, and asked only for a sheet that has
+/// `Rules.container_applications`, since most contain nothing.
 noinline fn containedAmong(styles: *Styles, entries: []const u32, subject: *const Rules.Subject) Allocator.Error!Contained {
     const rules = &styles.rules;
     const applying = if (rules.has_stated_containment) try styles.statedAmong(entries, subject) else entries;
@@ -1960,7 +1956,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
         view.customs.items[node] = own_customs;
         const subject: Rules.Subject = .{ .core = core, .element = element };
-        const contained = try styles.containedOf(entries, &subject);
+        const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
         if (contained.container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
         }
@@ -2889,7 +2885,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // every element inside it.
     if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
     const subject: Rules.Subject = .{ .core = core, .element = element };
-    const contained = try styles.containedOf(entries, &subject);
+    const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
     const has_new_container = try setContainer(gpa, core, row, view, node, contained.container);
     if (has_new_container) styles.has_container_change = true;
     const contain = contained.contain;
