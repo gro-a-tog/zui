@@ -21,14 +21,18 @@ pub fn fraction(elapsed: Duration, whole: Duration) f32 {
     return @floatCast(nanosecondsOf(elapsed) / nanosecondsOf(whole));
 }
 
-/// The nanoseconds of `duration`, converted by halves, since a conversion of
-/// the 96 bits of a `Duration` calls a function that takes forty instructions.
-fn nanosecondsOf(duration: Duration) f64 {
-    const count = @abs(duration.nanoseconds);
-    const high: f64 = @floatFromInt(@as(u32, @truncate(count >> 64)));
-    const low: f64 = @floatFromInt(@as(u64, @truncate(count)));
-    const sum = high * 0x1p64 + low;
-    return if (duration.nanoseconds < 0) -sum else sum;
+/// The nanoseconds of `duration`. The processor converts 64 bits by itself,
+/// and only a time of over 292 years needs all 96.
+pub fn nanosecondsOf(duration: Duration) f64 {
+    const short = std.math.cast(i64, duration.nanoseconds) orelse return longNanosecondsOf(duration);
+    return @floatFromInt(short);
+}
+
+/// `nanosecondsOf` by a function of compiler_rt. A call of its own, since
+/// the optimizer makes a choice of two values by computing both.
+noinline fn longNanosecondsOf(duration: Duration) f64 {
+    @branchHint(.cold);
+    return @floatFromInt(duration.nanoseconds);
 }
 
 test toSeconds {

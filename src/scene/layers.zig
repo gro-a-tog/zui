@@ -228,7 +228,8 @@ fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(R
         if (found == .missing and image != .composed) return null;
         if (found == .missing or layer.repeat_x == .round or layer.repeat_y == .round) return @call(.never_inline, appendTiles, .{ true, gpa, records, pictures, layer, area, painted, radii });
     }
-    var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
+    // A gradient that no size is given fills the area it is placed in.
+    var tile: geometry.Size = if (!is_rare and found == .gradient and layer.size.isAuto()) .{ .w = area.w, .h = area.h } else tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
     if (is_rare) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
     if (!(tile.w > 0 and tile.h > 0)) return null;
 
@@ -472,8 +473,9 @@ pub const Tiles = struct { first: f32, step: f32, count: u32 };
 
 /// The tiles along one axis of a layer that repeats as `repeat` says, in
 /// an area from `start` of `length`, whose tile at `position` is `tile`
-/// long, painted in a box from `paint_start` of `paint_length`.
-pub fn tilesAlong(repeat: style.paint.Repeat, start: f32, length: f32, position: f32, tile: f32, paint_start: f32, paint_length: f32) Tiles {
+/// long, painted in a box from `paint_start` of `paint_length`. Inlined, as
+/// each layer asks it twice.
+pub inline fn tilesAlong(repeat: style.paint.Repeat, start: f32, length: f32, position: f32, tile: f32, paint_start: f32, paint_length: f32) Tiles {
     switch (repeat) {
         .no_repeat => return .{ .first = position, .step = tile, .count = 1 },
         .space => {
@@ -487,6 +489,8 @@ pub fn tilesAlong(repeat: style.paint.Repeat, start: f32, length: f32, position:
             return .{ .first = first, .step = step, .count = @trunc(std.math.clamp(count, 0, max_tiles)) };
         },
         .repeat, .round => {
+            // One tile covers the box in most layers.
+            if (position <= paint_start and position + tile >= paint_start + paint_length) return .{ .first = position, .step = tile, .count = 1 };
             const back = @ceil((position - paint_start) / tile);
             const first = position - back * tile;
             const count = @ceil((paint_start + paint_length - first) / tile);
@@ -672,9 +676,8 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
     const stops = stopsOf(image);
     if (stops.len == 0) return;
     const count = if (expansion) |found| found.len else stops.len;
-    // `appendLayer` makes room for one piece of each tile. More pieces ask with
-    // the same call, since another `ensureUnusedCapacity` call cost the
-    // benchmark's `small text` 1.8%.
+    // `appendLayer` makes room for one piece of each tile. The call that
+    // checks the sum too costs every tile an instruction.
     if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(count, 2));
     var positions: [max_stops]f32 = undefined;
     var shape: Record.Ramp.Shape = undefined;
@@ -1281,12 +1284,20 @@ test tilesAlong {
     // A layer that repeats starts a whole number of tiles before its
     // position, at or before the box it paints in.
     try testing.expectEqual(Tiles{ .first = -5, .step = 20, .count = 6 }, tilesAlong(.repeat, 0, 100, 15, 20, 0, 100));
+    // One tile as large as the box or larger covers it, and one that starts
+    // inside it does not.
+    try testing.expectEqual(Tiles{ .first = 0, .step = 100, .count = 1 }, tilesAlong(.repeat, 0, 100, 0, 100, 0, 100));
+    try testing.expectEqual(Tiles{ .first = -30, .step = 150, .count = 1 }, tilesAlong(.repeat, 0, 100, -30, 150, 0, 100));
+    try testing.expectEqual(Tiles{ .first = -110, .step = 120, .count = 2 }, tilesAlong(.repeat, 0, 100, 10, 120, 0, 100));
+    try testing.expectEqual(Tiles{ .first = -10, .step = 100, .count = 2 }, tilesAlong(.repeat, 0, 100, -10, 100, 0, 100));
     // `space` puts whole tiles at both ends with the space between them.
     try testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 3 }, tilesAlong(.space, 0, 100, 0, 30, 0, 100));
     try testing.expectEqual(Tiles{ .first = 30, .step = 20, .count = 1 }, tilesAlong(.no_repeat, 0, 100, 30, 20, 0, 100));
     // Tiles that spread out go on under a border at the same gaps.
     const under = tilesAlong(.space, 35, 65, 35, 30, 0, 135);
     try std.testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 4 }, under);
+    // They stand there and not at the position, though one there covers the box.
+    try testing.expectEqual(Tiles{ .first = 35, .step = 35, .count = 1 }, tilesAlong(.space, 0, 100, 30, 30, 40, 10));
 }
 
 /// The color the ramps of `records`, a gradient drawn across one tile from

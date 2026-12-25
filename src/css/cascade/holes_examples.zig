@@ -9,6 +9,8 @@ const classesOf = @import("examples.zig").classes;
 const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const css_classes = @import("../classes.zig");
+const css_values = @import("../values.zig");
+const style = @import("../../style.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Customs = @import("Customs.zig");
@@ -108,6 +110,30 @@ test "a value built from holes is the value a sheet that writes it out reads, fo
             try expectSheetValue(case, sample, built);
         }
     }
+}
+
+test "a copy for a moving layer holds what the layer does and shares nothing it points to" {
+    const nodes = [_]css_values.Node{ .{ .tag = .max, .first = @fromBackingInt(1) }, .{ .tag = .value, .value = .init(40, .px) } };
+    const calculation: style.Calculation = .{ .nodes = &nodes };
+    const stops = [_]style.Stop{ .{ .color = .rgb(0xff0000), .at = .share(0.25) }, .{ .color = .transparent } };
+    const composed: style.paint.ComposedImage = .{ .filter = .{ .image = .{ .linear = .{ .stops = &stops } }, .filter = &.{.{ .blur = 2 }} } };
+    const layers = [_]style.Background{
+        .{ .image = .{ .radial = .{ .stops = &stops } }, .size = .{ .size = .{ .height = .{ .calculation = &calculation } } } },
+        .{ .image = .{ .url = "a.png" }, .size = .cover, .position = .{ .x = .pixels(3), .y = .share(1) }, .repeat_x = .space },
+        .{ .image = .{ .composed = &composed }, .size = .{ .size = .{ .width = .{ .length = .pixels(7) } } } },
+        .{ .image = .none },
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const copied = try Holes.copy(.moving, arena.allocator(), @as([]const style.Background, &layers));
+    try testing.expectEqualDeep(@as([]const style.Background, &layers), copied);
+    try testing.expect(copied.ptr != &layers);
+    try testing.expect(copied[0].image.radial.stops.ptr != &stops);
+    try testing.expect(copied[0].size.size.height.calculation != &calculation);
+    try testing.expect(copied[0].size.size.height.calculation.nodes.ptr != &nodes);
+    try testing.expect(copied[1].image.url.ptr != layers[1].image.url.ptr);
+    try testing.expect(copied[2].image.composed != &composed);
+    try testing.expect(copied[2].image.composed.filter.image.linear.stops.ptr != &stops);
 }
 
 test "a value whose leaves do not follow its holes as numbers do compiles into none, and is read from a sheet" {
@@ -249,4 +275,51 @@ test "a thousand frames of a moving registered custom property forget nothing an
     try testing.expectEqual(1, runs);
     // The transition moves the radius in `f32`.
     for (0..4) |n| try testing.expectApproxEqAbs(4 + 1001, radiusOf(&window, @intCast(n)), 0.001);
+}
+
+test "an element that a preference leaves no layers paints none and hands its pair back" {
+    // `background` gives a clip too, so `none` is a list of no layers. The
+    // first dots paint a list that the rules keep, and the second ones a list
+    // of a pair, since their radius moves.
+    const sheets = [_]struct { [:0]const u8, usize }{
+        .{
+            \\.page { width: 400px; height: 100px; flex-direction: row }
+            \\.dot { width: 40px; height: 40px; background: radial-gradient(circle 4px at 50% 50%, #ff0000, transparent) }
+            \\@media (prefers-color-scheme: dark) { .dot { background-image: none; opacity: 0.5 } }
+            ,
+            0,
+        },
+        .{
+            \\@property --r { syntax: "<length>"; inherits: false; initial-value: 4px }
+            \\.page { width: 400px; height: 100px; flex-direction: row }
+            \\.dot { width: 40px; height: 40px; --r: 4px; transition: --r 2000s linear; background: radial-gradient(circle var(--r) at 50% 50%, #ff0000, transparent) }
+            \\.on .dot { --r: 2004px }
+            \\@media (prefers-color-scheme: dark) { .dot { background-image: none; opacity: 0.5 } }
+            ,
+            3,
+        },
+    };
+    for (sheets) |entry| {
+        const sheet, const moving = entry;
+        var is_on = false;
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Dots, .{ .is_on = &is_on, .count = 3, .runs = &runs }, .{ .sheet = sheet });
+        defer window.deinit();
+        window.setPreferences(.{ .color_scheme = .light });
+        try window.frame();
+        is_on = true;
+        window.invalidate();
+        try window.frame();
+        for (1..4) |second| try frameAt(&window, @floatFromInt(second));
+        const pairs = &window.core.styles.?.rules.moving;
+        try testing.expectEqual(moving, pairs.count());
+        window.setPreferences(.{ .color_scheme = .dark });
+        for (4..7) |second| try frameAt(&window, @floatFromInt(second));
+        const tape = &window.core.views.items(.tape)[0];
+        for (0..3) |n| {
+            const decor = tape.decors.items[tape.decorOf(@intCast(1 + n)).?];
+            try testing.expectEqual(0, decor.effect.backgrounds.len);
+        }
+        try testing.expectEqual(0, pairs.count());
+    }
 }

@@ -5,9 +5,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const css_columns = @import("../layout/columns.zig");
+const animation = @import("../animation.zig");
 const css_fragments = @import("../layout/fragments.zig");
 const geometry = @import("../geometry.zig");
+const css_table = @import("../layout/table.zig");
 const inline_layout = @import("../layout/inline.zig");
+const looks = @import("../looks.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const space = @import("../space.zig");
@@ -20,80 +23,126 @@ const Record = scene.Record;
 const Scene = scene.Scene;
 const Segment = scene.Segment;
 
+/// Where paint writes an element: a segment, and for the plane segment of a
+/// view, the view's own and what it holds of its planes, which keeps the runs
+/// that a cut opens.
+pub const Target = struct {
+    segment: *Segment,
+    view: ?*Segment = null,
+    spatial: ?*scene.Spatial = null,
+
+    /// Opens a run that shows what it holds inside `band`, and returns it.
+    fn openCut(into: Target, gpa: Allocator, tape: *const Tape, band: Rect) Allocator.Error!u32 {
+        const spatial = into.spatial orelse {
+            const run: u32 = @intCast(into.segment.clips.items.len);
+            try makeRoom(gpa, tape, into.segment);
+            scene.openRun(into.segment, .{}, band);
+            into.segment.stacking.sources.appendAssumeCapacity(position.none);
+            return run;
+        };
+        const view = into.view.?;
+        const run: u32 = @intCast(view.clips.items.len);
+        try makeRoom(gpa, tape, view);
+        scene.openRun(view, .{}, band);
+        view.stacking.sources.appendAssumeCapacity(position.none);
+        view.clips.items[run].end = view.clips.items[run].first;
+        view.clips.items[run].end_child = view.clips.items[run].first_child;
+        view.clips.items[run].end_clip = run + 1;
+        try spatial.runs.append(gpa, .{
+            .first = @intCast(into.segment.records.items.len),
+            .end = 0,
+            .first_child = @intCast(into.segment.children.items.len),
+            .end_child = 0,
+            .end_run = 0,
+            .kind = .clip,
+            .index = run,
+            .rect = band,
+        });
+        return @intCast(spatial.runs.items.len - 1);
+    }
+
+    /// The walk opens the runs of the tape's clips in the room it made.
+    fn makeRoom(gpa: Allocator, tape: *const Tape, segment: *Segment) Allocator.Error!void {
+        try segment.clips.ensureUnusedCapacity(gpa, 1 + tape.clips.items.len);
+        try segment.stacking.sources.ensureUnusedCapacity(gpa, 1 + tape.clips.items.len);
+    }
+
+    fn closeCut(into: Target, run: u32) void {
+        if (into.spatial) |spatial| {
+            const held = &spatial.runs.items[run];
+            held.end = @intCast(into.segment.records.items.len);
+            held.end_child = @intCast(into.segment.children.items.len);
+            held.end_run = @intCast(spatial.runs.items.len);
+            return;
+        }
+        const clip = &into.segment.clips.items[run];
+        clip.end = @intCast(into.segment.records.items.len);
+        clip.end_child = @intCast(into.segment.children.items.len);
+        clip.end_clip = @intCast(into.segment.clips.items.len);
+    }
+};
+
 /// `scene.paintOwn` for a tape with columns.
 pub fn paintOwn(
+    comptime has_runs: bool,
     target: *Scene,
     gpa: Allocator,
     system: anytype,
     frame: u32,
     tape: *Tape,
-    segment: *Segment,
+    into: Target,
     segments: []const u32,
     n: u32,
     alpha: f32,
 ) @TypeOf(system.*).Error!?Rect {
-    const columns = tape.columnScratch() orelse return scene.paintOwn(true, target, gpa, system, frame, tape, segment, segments, n, alpha);
+    const columns = tape.columnScratch() orelse return scene.paintOwn(has_runs, target, gpa, system, frame, tape, into.segment, segments, n, alpha);
+    const shown = columns.cut.shown;
     var drawn: ?Rect = null;
-    if (hasBrokenClip(tape, columns, n)) {
-        const place = columns.cut.places.items[n];
+    const first = into.segment.records.items.len;
+    const is_cut = hasBrokenClip(tape, columns, n);
+    if (is_cut or shown != null) {
+        const place = css_fragments.placeOf(tape, n);
         for (place.first..place.last + 1) |k| {
-            const run = segment.clips.items.len;
-            const band = clipIn(tape, columns, n, @intCast(k));
-            try openCut(gpa, tape, segment, band);
-            if (try paintPart(true, target, gpa, system, frame, tape, segment, segments, n, alpha, @intCast(k))) |part| {
-                const shown = scene.intersect(part, band);
-                drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
+            if (shown) |spot| if (place.flow != css_columns.none and !spot.holds(columns, place.flow, @intCast(k))) continue;
+            const band = if (is_cut) clipIn(tape, columns, n, @intCast(k)) else undefined;
+            const run = if (is_cut) try into.openCut(gpa, tape, band) else undefined;
+            if (try paintPart(has_runs, target, gpa, system, frame, tape, into, segments, n, alpha, @intCast(k))) |part| {
+                const seen = if (is_cut) scene.intersect(part, band) else part;
+                drawn = if (drawn) |inside| scene.hull(inside, seen) else seen;
             }
-            closeCut(segment, run);
+            if (is_cut) into.closeCut(run);
         }
-    } else drawn = try paintPart(true, target, gpa, system, frame, tape, segment, segments, n, alpha, null);
-    if (columns.containerAt(n)) |m| if (try paintRules(target, gpa, tape, segment, &columns.all()[m], alpha)) |rect| {
+    } else drawn = try paintPart(has_runs, target, gpa, system, frame, tape, into, segments, n, alpha, null);
+    if (columns.containerAt(n)) |m| if (try paintRules(target, gpa, tape, into.segment, m, alpha)) |rect| {
         drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;
     };
-    return drawn;
+    if (columns.cut.repeats.items.len == 0 or shown != null) return drawn;
+    return if (drawn) |rect| try drawAgain(gpa, tape, into.segment, n, first, rect) else null;
 }
 
-/// `paintOwn` for an element that plane `plane` of `spatial` holds, whose
-/// segment takes no cut: a box that needs one, and one with a look of its
-/// own, shows whole. So does what a plane does more than move, since each
-/// fragment turns about an origin of its own (css-break-3 §5.4).
-pub fn paintHeld(
-    target: *Scene,
-    gpa: Allocator,
-    system: anytype,
-    frame: u32,
-    tape: *Tape,
-    held: *Segment,
-    spatial: *const scene.Spatial,
-    plane: u32,
-    segments: []const u32,
-    n: u32,
-    alpha: f32,
-) @TypeOf(system.*).Error!void {
-    const fragments = tape.columnScratch().?.cut.fragmentsOf(n);
-    const has_look = if (tape.targetOf(n)) |found| tape.targets.items[found].flags.hasAny(.looks) else false;
-    const look = tape.nodes.items(.paint)[n];
-    const is_whole = has_look or !isMove(spatial, plane) or (!isCloned(tape, n) and for (fragments) |fragment| {
-        if (tape.decorOf(n) != null or !fitsRadii(look, fragment)) break true;
-    } else false);
-    if (is_whole) {
-        _ = try scene.paintOwn(false, target, gpa, system, frame, tape, held, segments, n, alpha);
-        return;
+/// Draws the records from `first` on, which element `n` drew inside `drawn`,
+/// once more in each column where the header or the footer of a table around
+/// `n` stands again. Returns a rectangle around all of them.
+fn drawAgain(gpa: Allocator, tape: *const Tape, segment: *Segment, n: u32, first: usize, drawn: Rect) Allocator.Error!Rect {
+    const cut = &tape.columnScratch().?.cut;
+    const count = segment.records.items.len - first;
+    var all = drawn;
+    for (cut.repeats.items) |repeat| {
+        if (!css_fragments.isRepeatedWith(tape, n, repeat.node)) continue;
+        const to = segment.records.items.len;
+        try segment.records.ensureUnusedCapacity(gpa, count);
+        for (0..count) |i| segment.records.appendAssumeCapacity(movedBy(segment.records.items[first + i], repeat.by));
+        try cut.copies.append(gpa, .{ .node = n, .from = @intCast(first), .to = @intCast(to), .count = @intCast(count), .by = repeat.by });
+        all = scene.hull(all, .{ .x = drawn.x + repeat.by.x, .y = drawn.y + repeat.by.y, .w = drawn.w, .h = drawn.h });
     }
-    _ = try paintPart(false, target, gpa, system, frame, tape, held, segments, n, alpha, null);
-    // A look rewrites records of the view's segment.
-    for (fragments) |*fragment| fragment.record = css_columns.none;
+    return all;
 }
 
-/// Whether `plane` and the planes around it move what they hold in the plane
-/// of the view, and do no more.
-fn isMove(spatial: *const scene.Spatial, plane: u32) bool {
-    var at = plane;
-    while (at != scene.Plane.none) : (at = spatial.planes.items[at].outer) {
-        const transform = spatial.planes.items[at].transform;
-        if (!std.meta.eql(transform, .translation(.{ .x = transform.r0.w, .y = transform.r1.w, .z = 0 }))) return false;
-    }
-    return true;
+fn movedBy(record: scene.Record, by: geometry.Point) scene.Record {
+    var moved = record;
+    moved.rect.x += by.x;
+    moved.rect.y += by.y;
+    return moved;
 }
 
 /// Paints element `n`, or what of it stands in column `k` where that is not
@@ -105,7 +154,7 @@ fn paintPart(
     system: anytype,
     frame: u32,
     tape: *Tape,
-    segment: *Segment,
+    into: Target,
     segments: []const u32,
     n: u32,
     alpha: f32,
@@ -113,12 +162,13 @@ fn paintPart(
 ) @TypeOf(system.*).Error!?Rect {
     const cut = &tape.columnScratch().?.cut;
     const fragments = cut.fragmentsOf(n);
+    const segment = into.segment;
     const first = segment.records.items.len;
     const shown = if (k) |column| fragments[@min(column -| cut.places.items[n].first, fragments.len)..@min(column -| cut.places.items[n].first + 1, fragments.len)] else fragments;
     // A row of a table paints under its cells, each where it is broken.
     const is_under_cells = scene.tablePieces(tape, n) != null;
     const drawn = if (fragments.len != 0 and !is_under_cells)
-        try paintBroken(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha, shown)
+        try paintBroken(has_runs, target, gpa, system, frame, tape, into, segments, n, alpha, shown)
     else
         try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha);
     if (cut.pieces.items.len != 0) switch (scene.lineHolderOf(tape, n)) {
@@ -148,6 +198,12 @@ const Clippers = struct {
     }
 };
 
+/// Whether columns break element `n` of `tape`, or an element that cuts it.
+pub fn isBroken(tape: *const Tape, n: u32) bool {
+    const columns = tape.columnScratch() orelse return false;
+    return columns.cut.fragmentsOf(n).len != 0 or hasBrokenClip(tape, columns, n);
+}
+
 /// Whether an element that is broken cuts element `n`, or one that does so
 /// at another edge than its padding edge. `n` then shows in each column
 /// inside the fragment there alone (css-break-3 §5).
@@ -170,12 +226,10 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
     var clippers: Clippers = .{ .tape = tape, .at = n };
     while (clippers.next()) |around| {
         const clip = &tape.clips.items[tape.clipOf(around).?];
-        const place = columns.cut.places.items[around];
-        const rect = tape.nodes.items(.rect)[around];
-        const whole: Fragment = .{ .node = around, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = rect.h, .is_first = true, .is_last = true };
+        const whole = wholeOf(tape, columns, around);
         var fragments: []const Fragment = columns.cut.fragmentsOf(around);
         if (fragments.len == 0) {
-            if (clip.edge.isPlain() or place.flow == css_columns.none) continue;
+            if (clip.edge.isPlain() or whole.flow == css_columns.none) continue;
             fragments = (&whole)[0..1];
         }
         while (flow != fragments[0].flow and flow != css_columns.none) {
@@ -190,12 +244,23 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
     return band;
 }
 
+/// The one fragment of element `n`, which no column breaks.
+fn wholeOf(tape: *const Tape, columns: *const css_columns.Scratch, n: u32) Fragment {
+    const place = columns.cut.places.items[n];
+    const rect = tape.nodes.items(.rect)[n];
+    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = rect.h, .is_first = true, .is_last = true };
+}
+
 /// A rectangle around what `clip` lets show in each column where its element
-/// is broken, or null where that is whole.
+/// is broken or lets go what is past its bottom, or null where that is whole.
 pub fn hullOfClip(tape: *const Tape, clip: *const Tape.Clip) ?Rect {
     const columns = tape.columnScratch() orelse return null;
-    const fragments = columns.cut.fragmentsOf(clip.node);
-    if (fragments.len == 0) return null;
+    var fragments: []const Fragment = columns.cut.fragmentsOf(clip.node);
+    const whole = wholeOf(tape, columns, clip.node);
+    if (fragments.len == 0) {
+        if (!clip.edge.is_open_down or whole.flow == css_columns.none) return null;
+        fragments = (&whole)[0..1];
+    }
     const container = &columns.all()[fragments[0].flow];
     // What an edge that is open lets out goes on in the columns after it.
     const last: usize = if (clip.edge.is_open_down) container.columns.items.len - 1 else fragments[fragments.len - 1].column;
@@ -218,7 +283,7 @@ fn cutOf(tape: *const Tape, clip: *const Tape.Clip, container: *const css_column
     const top = shape.rect.y + shape.widths.top - box.y;
     const right = box.x + box.w - (shape.rect.x + shape.rect.w - shape.widths.right);
     const bottom = box.y + box.h - (shape.rect.y + shape.rect.h - shape.widths.bottom);
-    const is_clone = isCloned(tape, clip.node);
+    const is_clone = css_fragments.isCloned(tape, clip.node);
     var result: Rect = for (fragments) |fragment| {
         if (fragment.column != k) continue;
         const above = if (fragment.is_first or is_clone) top else 0;
@@ -253,19 +318,25 @@ fn paintBroken(
     system: anytype,
     frame: u32,
     tape: *Tape,
-    segment: *Segment,
+    into: Target,
     segments: []const u32,
     n: u32,
     alpha: f32,
     fragments: []Fragment,
 ) @TypeOf(system.*).Error!?Rect {
+    const segment = into.segment;
     const nodes = tape.nodes.slice();
     const rect = &nodes.items(.rect)[n];
     const whole = rect.*;
     defer rect.* = whole;
+    const substitute = substituteOf(tape, n);
+    const background: Rect = if (substitute) |own| own.rect else whole;
+    defer if (substitute) |own| {
+        own.rect = background;
+    };
     const look = nodes.items(.paint)[n];
-    const is_clone = isCloned(tape, n);
-    const is_plain = tape.decorOf(n) == null;
+    const is_clone = css_fragments.isCloned(tape, n);
+    const is_plain = tape.decorOf(n) == null and substitute == null;
     const pointed: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
     const has_look = if (pointed) |found| found.flags.hasAny(.looks) else false;
     var drawn: ?Rect = null;
@@ -286,16 +357,41 @@ fn paintBroken(
             continue;
         }
         rect.* = paintedRect(fragment.*, is_clone);
-        const run = segment.clips.items.len;
-        if (!is_clone) try openCut(gpa, tape, segment, bandOf(fragment.*));
+        if (substitute) |own| own.rect = .{ .x = rect.x + background.x - whole.x, .y = rect.y, .w = rect.w + background.w - whole.w, .h = rect.h };
+        const run = if (is_clone) undefined else try into.openCut(gpa, tape, bandOf(fragment.*));
         if (try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
             const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*));
             drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
         }
         if (has_look) fragment.record = pointed.?.record;
-        if (!is_clone) closeCut(segment, run);
+        if (!is_clone) into.closeCut(run);
     }
     return drawn;
+}
+
+/// The background that a table or a cell whose borders collapse paints in
+/// place of its own box, or null for any other element.
+fn substituteOf(tape: *const Tape, n: u32) ?*css_table.Substitute {
+    const tables = tape.layout_scratch.?.tables orelse return null;
+    const own = tables.substituteOf(n) orelse return null;
+    return if (own.kind == .background) own else null;
+}
+
+/// The area that a part of a table with `substitute` places its images in
+/// under the cell of `piece`, as if no column broke it (css-break-3 §5.4).
+pub fn areaAround(tape: *const Tape, substitute: *const css_table.Substitute, piece: Rect, scale: f32) Rect {
+    const columns = tape.columnScratch() orelse return substitute.rect;
+    const n = substitute.node;
+    for (columns.cut.fragmentsOf(n)) |fragment| {
+        const shown = scene.intersect(fragment.rect, piece);
+        if (shown.w > 0 and shown.h > 0) return paintedRect(fragment, css_fragments.isCloned(tape, n));
+    }
+    if (substitute.part != .column) return substitute.rect;
+    const parents = tape.nodes.items(.parent);
+    var table = parents[n];
+    while (table != 0 and !position.rareLayoutOf(tape, table).display.isTable()) table = parents[table];
+    const breaks = css_fragments.Breaks.of(tape, table, scale) orelse return substitute.rect;
+    return breaks.around(substitute.rect, piece);
 }
 
 /// The box that paint draws for `fragment`: itself where the box is cloned,
@@ -319,11 +415,17 @@ pub noinline fn repaint(
 ) ?bool {
     const columns = tape.columnScratch() orelse return null;
     const fragments = columns.cut.fragmentsOf(n);
+    if (columns.cut.repeats.items.len != 0) if (repaintCopies(tape, segment, n, look, shadow, gradient, alpha)) |is_changed| return is_changed;
     if (fragments.len == 0 or scene.tablePieces(tape, n) != null) return null;
-    const is_clone = isCloned(tape, n);
+    const is_clone = css_fragments.isCloned(tape, n);
+    const substitute = substituteOf(tape, n);
     var is_changed = false;
     for (fragments) |fragment| {
         if (fragment.record >= segment.records.items.len) continue;
+        if (substitute != null) {
+            is_changed = looks.recolorTablePart(segment, fragment.record, look, 1, alpha) or is_changed;
+            continue;
+        }
         if (!fragment.is_slice) {
             is_changed = scene.repaint(segment, fragment.record, paintedRect(fragment, is_clone), look, shadow, gradient, alpha) or is_changed;
             continue;
@@ -341,16 +443,178 @@ pub noinline fn repaint(
     return is_changed;
 }
 
-/// Whether each fragment of element `n` has the edges of a box of its own
-/// (css-break-3 §5.4).
-pub fn isCloned(tape: *const Tape, n: u32) bool {
-    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
-    const lengths = tape.lengthsOf(&tape.rare_layouts.items[found]) orelse return false;
-    return lengths.columns.box_decoration_break == .clone;
+/// `repaint` for an element that stands again with the header or the footer
+/// of a table, or null for any other.
+fn repaintCopies(tape: *const Tape, segment: *Segment, n: u32, look: Tape.Paint, shadow: ?style.Shadow, gradient: ?style.Gradient, alpha: f32) ?bool {
+    var is_changed: ?bool = null;
+    for (tape.columnScratch().?.cut.copies.items) |copy| {
+        if (copy.node != n or copy.to + copy.count > segment.records.items.len) continue;
+        if (is_changed == null) is_changed = scene.repaint(segment, copy.from, tape.nodes.items(.rect)[n], look, shadow, gradient, alpha);
+        for (0..copy.count) |i| segment.records.items[copy.to + i] = movedBy(segment.records.items[copy.from + i], copy.by);
+    }
+    return is_changed;
 }
 
-fn orderRareLayout(n: u32, record: Tape.RareLayout) std.math.Order {
-    return std.math.order(n, record.node);
+/// Has the steps of paint open a plane for each column that a transformed box,
+/// or something in it, stands in, and take what is inside it again for each:
+/// a transform applies to each fragment, about its own origin (css-break-3
+/// §5.4). Makes room in `spatial` for the planes.
+pub noinline fn repeatPlanes(gpa: Allocator, tape: *const Tape, scratch: *position.Scratch, spatial: *scene.Spatial) Allocator.Error!void {
+    const columns = tape.columnScratch().?;
+    const cut = &columns.cut;
+    cut.shown = null;
+    cut.turned = 0;
+    cut.turns.clearRetainingCapacity();
+    const steps = try gpa.dupe(position.Step, scratch.steps.items);
+    defer gpa.free(steps);
+    scratch.steps.clearRetainingCapacity();
+    const repeater: Repeater = .{ .gpa = gpa, .tape = tape, .columns = columns, .steps = steps, .made = &scratch.steps };
+    try repeater.walk(0, steps.len, null);
+    // Each plane has two turns.
+    const count = cut.turns.items.len / 2;
+    try spatial.planes.ensureTotalCapacity(gpa, count);
+    try spatial.contexts.ensureTotalCapacity(gpa, count);
+    try spatial.fragments.ensureTotalCapacity(gpa, count);
+}
+
+const Repeater = struct {
+    gpa: Allocator,
+    tape: *const Tape,
+    columns: *css_columns.Scratch,
+    steps: []const position.Step,
+    made: *std.ArrayList(position.Step),
+
+    /// Adds the steps from `from` up to `to` that draw something in `shown`.
+    fn walk(repeater: *const Repeater, from: usize, to: usize, shown: ?css_fragments.Spot) Allocator.Error!void {
+        const steps = repeater.steps;
+        const turns = &repeater.columns.cut.turns;
+        var i = from;
+        while (i < to) : (i += 1) {
+            const step = steps[i];
+            if (step.kind != .plane_open) {
+                if (repeater.isIn(step, shown)) try repeater.made.append(repeater.gpa, step) else i = repeater.endOf(i);
+                continue;
+            }
+            const end = repeater.endOf(i);
+            const node = repeater.tape.declaredTransforms()[step.index].node;
+            const flow, const first, const last = repeater.columnsOf(node, shown);
+            const is_fragment = first != last or shown != null;
+            for (first..last + 1) |k| {
+                const spot: ?css_fragments.Spot = if (is_fragment) .{ .flow = flow, .column = @intCast(k) } else null;
+                if (shown) |around| if (flow != css_columns.none and !around.holds(repeater.columns, flow, @intCast(k))) continue;
+                try repeater.made.append(repeater.gpa, step);
+                try turns.append(repeater.gpa, .{ .spot = spot, .is_fragment = is_fragment });
+                try repeater.walk(i + 1, end, spot);
+                try repeater.made.append(repeater.gpa, steps[end]);
+                try turns.append(repeater.gpa, .{ .spot = shown });
+            }
+            i = end;
+        }
+    }
+
+    /// The step that ends what step `i` opens, or `i` for one that opens
+    /// nothing.
+    fn endOf(repeater: *const Repeater, i: usize) usize {
+        var depth: usize = 0;
+        for (repeater.steps[i..], i..) |step, at| {
+            switch (step.kind) {
+                .open, .copy, .sticky, .floor, .cut, .cell, .top, .plane_open => depth += 1,
+                .close, .plane_close => depth -= 1,
+                else => {},
+            }
+            if (depth == 0) return at;
+        }
+        unreachable;
+    }
+
+    /// Whether what `step` draws or cuts has a part in `shown`.
+    fn isIn(repeater: *const Repeater, step: position.Step, shown: ?css_fragments.Spot) bool {
+        const spot = shown orelse return true;
+        const node = switch (step.kind) {
+            .own, .open => step.index,
+            .copy => repeater.tape.clips.items[step.index].node,
+            .lift => repeater.tape.positionScratch().?.proxies.items[step.index].node,
+            else => return true,
+        };
+        return css_fragments.isIn(repeater.tape, node, spot);
+    }
+
+    /// The flow that element `node` is in, and the first and the last of its
+    /// columns that the element or something inside it stands in.
+    fn columnsOf(repeater: *const Repeater, node: u32, shown: ?css_fragments.Spot) struct { u32, u32, u32 } {
+        const places = repeater.columns.cut.places.items;
+        const own = css_fragments.placeOf(repeater.tape, node);
+        if (own.flow == css_columns.none) return .{ own.flow, 0, 0 };
+        if (shown) |spot| if (spot.flow == own.flow) return .{ own.flow, spot.column, spot.column };
+        var first = own.first;
+        var last = own.last;
+        for (places[node..repeater.tape.nodes.items(.end)[node]]) |place| {
+            if (place.flow == css_columns.none or !(place.isSet() or place.is_line)) continue;
+            first = @min(first, css_fragments.columnIn(repeater.columns, place.flow, place.first, own.flow) orelse continue);
+            last = @max(last, css_fragments.columnIn(repeater.columns, place.flow, place.last, own.flow) orelse continue);
+        }
+        return .{ own.flow, first, last };
+    }
+};
+
+/// `scene.openPlane` for a tape with columns, where the plane may be that of
+/// one fragment of the element.
+pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *scene.Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
+    const cut = &tape.columnScratch().?.cut;
+    const turn = cut.turns.items[cut.turned];
+    cut.turned += 1;
+    cut.shown = turn.spot;
+    const before = tape.declaredTransforms()[index].plane;
+    spatial.fragments.appendAssumeCapacity(.{ .before = before, .spot = turn.spot });
+    const rect = &tape.nodes.items(.rect)[tape.declaredTransforms()[index].node];
+    const whole = rect.*;
+    defer rect.* = whole;
+    if (turn.is_fragment) if (turn.spot) |spot| {
+        rect.* = rectIn(tape, tape.declaredTransforms()[index].node, spot);
+    };
+    return scene.openPlane(gpa, tape, view, held, spatial, animations, index);
+}
+
+/// `scene.closePlane` for a tape with columns.
+pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *scene.Spatial, index: u32) void {
+    const cut = &tape.columnScratch().?.cut;
+    scene.closePlane(tape, held, spatial, index);
+    cut.shown = cut.turns.items[cut.turned].spot;
+    cut.turned += 1;
+}
+
+/// Marks each element of `tape` that has a plane for each of its fragments,
+/// once paint has numbered them.
+pub fn endPlanes(tape: *Tape, spatial: *const scene.Spatial) void {
+    for (tape.declaredTransforms()) |*declared| {
+        if (declared.plane == scene.Plane.none or spatial.fragments.items[declared.plane].before == scene.Plane.none) continue;
+        declared.plane |= scene.Plane.broken_mark;
+    }
+}
+
+/// Where the fragment of box `n` in column `spot` stands. A box that has none
+/// there is as if it had one with no height, at the top of the column once it
+/// has ended and before it starts where the first of what it holds stands.
+fn rectIn(tape: *const Tape, n: u32, spot: css_fragments.Spot) Rect {
+    const scratch = tape.columnScratch().?;
+    const place = css_fragments.placeOf(tape, n);
+    const fragments = scratch.cut.fragmentsOf(n);
+    for (fragments) |fragment| if (fragment.column == spot.column) return fragment.rect;
+    const whole = tape.nodes.items(.rect)[n];
+    if (place.flow != spot.flow or (fragments.len == 0 and place.first == spot.column)) return whole;
+    const columns = scratch.all()[spot.flow].columns.items;
+    const column = &columns[spot.column];
+    var top = column.start;
+    if (spot.column < place.first) {
+        top += column.height;
+        for (scratch.cut.places.items[n..tape.nodes.items(.end)[n]]) |inside| {
+            if (!inside.isSet() or inside.flow != spot.flow or spot.column < inside.first or inside.last < spot.column) continue;
+            top = @min(top, @max(inside.top, column.start));
+        }
+    }
+    const first = if (fragments.len != 0) fragments[0].rect else whole;
+    const by = columns[place.first].by;
+    return .{ .x = first.x + column.by.x - by.x, .y = first.y - place.top + top + column.by.y - by.y, .w = first.w, .h = 0 };
 }
 
 /// Whether the round corners of a box lie inside `fragment` where it has
@@ -382,8 +646,7 @@ fn paintSlice(gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.P
         radii.bottom_left = 0;
         radii.bottom_right = 0;
     }
-    // Not `ensureUnusedCapacity`, as in `scene.paintInlineText`.
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
+    try segment.records.ensureUnusedCapacity(gpa, 1 + tape.nodes.len + tape.decors.items.len);
     segment.records.appendAssumeCapacity(.quad(.{
         .rect = fragment.rect,
         .background = look.background,
@@ -410,25 +673,11 @@ fn cutTo(rect: Rect, band: Rect) Rect {
     return .{ .x = rect.x, .y = top, .w = rect.w, .h = @max(bottom - top, 0) };
 }
 
-/// Opens a run of `segment` that shows what it holds inside `band`.
-fn openCut(gpa: Allocator, tape: *const Tape, segment: *Segment, band: Rect) Allocator.Error!void {
-    // The walk opens the runs of the tape's clips in the room it made.
-    try segment.clips.ensureUnusedCapacity(gpa, 1 + tape.clips.items.len);
-    try segment.stacking.sources.ensureUnusedCapacity(gpa, 1 + tape.clips.items.len);
-    scene.openRun(segment, .{}, band);
-    segment.stacking.sources.appendAssumeCapacity(std.math.maxInt(u32));
-}
-
-fn closeCut(segment: *Segment, run: usize) void {
-    const clip = &segment.clips.items[run];
-    clip.end = @intCast(segment.records.items.len);
-    clip.end_child = @intCast(segment.children.items.len);
-    clip.end_clip = @intCast(segment.clips.items.len);
-}
-
-/// Draws the rules of `container` over its background: one in the middle of
+/// Draws the rules of container `m` over its background: one in the middle of
 /// each gap between two columns that hold content (css-multicol-1 §4.2).
-fn paintRules(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, container: *const css_columns.Container, alpha: f32) Allocator.Error!?Rect {
+fn paintRules(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, m: u32, alpha: f32) Allocator.Error!?Rect {
+    const columns = tape.columnScratch().?;
+    const container = &columns.all()[m];
     const declared = &container.declared;
     const color = declared.column_rule_color orelse geometry.Color.rgb(0x000000);
     if (declared.column_rule_style.isNone() or declared.column_rule_width <= 0 or color.a == 0) return null;
@@ -440,6 +689,7 @@ fn paintRules(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segme
     for (container.columns.items, 0..) |column, k| {
         const row = container.rows.items[column.row];
         if (k == row.first or row.shown <= 0 or column.is_hidden) continue;
+        if (columns.cut.shown) |spot| if (!spot.holds(columns, m, @intCast(k))) continue;
         const x = @round((column.at.x - (container.gap + width) / 2) * scale) / scale;
         const rect: Rect = .{ .x = x, .y = column.at.y, .w = width, .h = row.shown };
         segment.records.appendAssumeCapacity(ruleOf(rect, color, declared.column_rule_style));
@@ -517,6 +767,8 @@ fn pieceOf(pieces: []const Piece, line: u32) *const Piece {
 }
 
 const testing = std.testing;
+const Core = @import("../Window.zig");
+const Mat4 = @import("../space.zig").Mat4;
 const Harness = @import("../testing.zig").Harness;
 const Ui = @import("../Ui.zig");
 
@@ -570,6 +822,40 @@ test "a broken box draws each fragment with the edges it has there, and a rule s
     try testing.expectEqual([4]f32{ 0, 4, 4, 4 }, edgesOf(records[2]));
 }
 
+/// A box whose background clips to its text of two lines, each in a column 50
+/// wide of its own.
+const Clipped = struct {
+    pub const Props = struct {};
+
+    const layers = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = at_rest }, .{ .color = at_rest } } } }, .clip = .text }};
+
+    pub fn render(_: *Clipped, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 100 }, .lengths = &.{ .columns = .{ .column_count = 2, .gap = .{ .px = 0 }, .orphans = 1, .widows = 1 } } });
+        defer ui.close(page);
+        const box = ui.open(.{ .display = .block, .backgrounds = &layers });
+        defer ui.close(box);
+        const lines = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(lines);
+        ui.write("aaa bbb", .{ .size = 20, .line_height = 20, .wrap = .words, .color = .transparent });
+    }
+};
+
+test "a background clipped to the text of a broken box shows in the column of each line, css-backgrounds-4 §background-clip" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Clipped, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var counts: [2]u32 = @splat(0);
+    for (records) |record| {
+        if (record.kind != .glyph or record.color.a == 0) continue;
+        try testing.expect(record.rect.y < 20);
+        counts[@intFromBool(record.rect.x >= 50)] += 1;
+    }
+    // Each fragment masks its layer with every glyph.
+    try testing.expectEqual([2]u32{ 6, 6 }, counts);
+}
+
 test "the hover look of a broken box shows on every fragment, and runs no body" {
     inline for (.{ null, style.Gradient{ .from = at_rest, .to = at_rest } }) |gradient| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
@@ -587,6 +873,88 @@ test "the hover look of a broken box shows on every fragment, and runs no body" 
     }
 }
 
+/// The box of `Broken` without its edges, a quarter turned while `is_turned`
+/// says so.
+const Turned = struct {
+    pub const Props = struct { is_turned: *const bool, transition: ?*const style.Transition = null };
+
+    const linear: style.Transition = .{ .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+
+    pub fn render(_: *Turned, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        ui.close(ui.open(.{
+            .display = .block,
+            .height = .{ .fixed = 100 },
+            .background = at_rest,
+            .hover = .{ .background = pointed_at },
+            .transform = if (props.is_turned.*) quarter else .identity,
+            .transition = props.transition,
+        }));
+    }
+};
+
+const quarter: Mat4 = .rotationZ(std.math.pi / 2.0);
+
+fn spatialOf(driver: *const Harness.Driver) *const scene.Spatial {
+    const core = &driver.window.core;
+    return &core.scene.spatial.items[core.views.items(.segment)[Core.root]];
+}
+
+test "a turned box that is broken has a plane for each fragment, which turns about its own center (css-break-3 §5.4.1)" {
+    var is_turned = true;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Turned, .{ .is_turned = &is_turned }, .{ .size = .{ .w = 300, .h = 200 } });
+    const spatial = spatialOf(driver);
+    const held = &driver.window.core.scene.segments.items[spatial.segment];
+    try testing.expectEqual(2, spatial.planes.items.len);
+    for (spatial.planes.items, [_]Rect{ .{ .x = 0, .y = 0, .w = 90, .h = 60 }, .{ .x = 110, .y = 0, .w = 90, .h = 40 } }) |plane, rect| {
+        const run = spatial.runs.items[plane.run];
+        try testing.expectEqual(1, run.end - run.first);
+        try testing.expectEqual(rect, held.records.items[run.first].rect);
+        try testing.expectEqual(rect.x + rect.w / 2, plane.origin.x);
+        try testing.expectEqual(rect.y + rect.h / 2, plane.origin.y);
+    }
+    try driver.moveTo(.{ .x = 155, .y = 50 });
+    for (held.records.items) |record| try testing.expectEqual(pointed_at, record.color);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
+test "a transition turns every fragment of a broken box, and runs no body" {
+    var is_turned = false;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Turned, .{ .is_turned = &is_turned, .transition = &Turned.linear }, .{ .size = .{ .w = 300, .h = 200 } });
+    is_turned = true;
+    driver.window.invalidate();
+    try driver.settle();
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    const planes = spatialOf(driver).planes.items;
+    try testing.expectEqual(2, planes.len);
+    for (planes) |plane| try testing.expectApproxEqAbs(@sqrt(0.5), plane.transform.r0.x, 0.01);
+}
+
+test "a fade shows on every fragment of a turned box that is broken, and gives each 3D context a new stamp" {
+    var is_turned = true;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Turned, .{ .is_turned = &is_turned, .transition = &Turned.linear }, .{ .size = .{ .w = 300, .h = 200 } });
+    const spatial = spatialOf(driver);
+    try testing.expectEqual(2, spatial.contexts.items.len);
+    const stamps = [_]u32{ spatial.contexts.items[0].stamp, spatial.contexts.items[1].stamp };
+    try driver.moveTo(.{ .x = 155, .y = 50 });
+    try harness.advance(.fromMilliseconds(500));
+    const records = driver.window.core.scene.segments.items[spatial.segment].records.items;
+    try testing.expectEqual(2, records.len);
+    try testing.expect(!std.meta.eql(at_rest, records[0].color));
+    try testing.expect(!std.meta.eql(pointed_at, records[0].color));
+    try testing.expectEqual(records[0].color, records[1].color);
+    for (spatial.contexts.items, stamps) |context, stamp| try testing.expect(context.stamp != stamp);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
 /// A box of the class `cut` in two columns 100 wide and 60 high, with two
 /// boxes in it.
 const Overflowing = struct {
@@ -600,6 +968,38 @@ const Overflowing = struct {
         for (0..2) |_| ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 50 } }));
     }
 };
+
+/// A box of no height that clips, with what is out of flow in it 90 high, in
+/// columns 60 high.
+const OutOfClip = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutOfClip, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 210 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto, .gap = .{ .px = 10 } } } });
+        defer ui.close(page);
+        const cut = ui.open(.{ .classes = comptime &.{.fromName("cut")}, .display = .block, .position = .relative });
+        defer ui.close(cut);
+        ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 120 }, .height = .{ .fixed = 90 } }));
+    }
+};
+
+test "a clip across leaves the columns after its box open, and one down hides them, css-overflow-3 §3.1" {
+    for ([_]struct { []const u8, bool, Rect }{
+        .{ ".cut { overflow-x: clip }", false, .{ .y = -far, .w = 210, .h = 2 * far } },
+        .{ ".cut { overflow: clip }", true, .{ .w = 100 } },
+    }) |case| {
+        const sheet, const is_hidden, const shown = case;
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(OutOfClip, .{}, .{ .size = .{ .w = 300, .h = 200 }, .sheet = sheet });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const columns = tape.columnScratch().?.all()[0].columns.items;
+        try testing.expectEqual(2, columns.len);
+        try testing.expectEqual(is_hidden, columns[1].is_hidden);
+        try testing.expectEqual(shown, tape.clips.items[0].rect);
+    }
+}
 
 test "a clip shows in each column what stands in the part of its box there, and what goes past an edge that it leaves open, css-break-3 §5 and css-overflow-3 §3.1" {
     const wide = 2 * far;
@@ -663,8 +1063,8 @@ test "a relative inline box moves each of its lines from the column that the lin
     try testing.expectEqual(@as([lines.len]usize, @splat(5)), counts);
     const tape = &driver.window.core.views.items(.tape)[0];
     const moved = tape.targets.items[0].node;
-    for (lines) |line| try testing.expect(css_fragments.isOn(tape, moved, .{ .x = line.x + 16, .y = line.y + 10 }, 1));
-    try testing.expect(!css_fragments.isOn(tape, moved, .{ .x = 50, .y = 110 }, 1));
+    for (lines) |line| try testing.expect(css_fragments.isOn(tape, moved, .{ .x = line.x + 16, .y = line.y + 10 }, 1, null));
+    try testing.expect(!css_fragments.isOn(tape, moved, .{ .x = 50, .y = 110 }, 1, null));
 }
 
 /// A box of a plane that holds a box broken over two columns 100 wide.
@@ -697,5 +1097,336 @@ test "a box broken inside a box that a transform moves draws its fragments, css-
         }
         try testing.expectEqual(2, count);
         try testing.expectEqual([2]Rect{ .{ .y = 40, .w = 100, .h = 20 }, .{ .x = 100, .w = 100, .h = 10 } }, shown);
+    }
+}
+
+/// A plane over two columns 100 wide and 60 high, with a box in it that the
+/// class `cut` may cut.
+const CutInPlane = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *CutInPlane, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
+        defer ui.close(page);
+        const plane = ui.open(.{ .display = .block, .height = .{ .fixed = 100 }, .transform = .translation(.{ .x = 5, .y = 0, .z = 0 }) });
+        defer ui.close(plane);
+        ui.close(ui.open(.{ .classes = comptime &.{.fromName("cut")}, .display = .block, .position = .absolute, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = at_rest }));
+    }
+};
+
+test "a box that clip cuts shows once in the planes of a broken box, css-masking-1 §clip-property" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(CutInPlane, .{}, .{ .size = .{ .w = 300, .h = 200 }, .sheet = ".cut { clip: rect(0, 10px, 15px, 0) }" });
+    const spatial = spatialOf(driver);
+    const planes = spatial.planes.items;
+    try testing.expectEqual(2, planes.len);
+    // The first plane closes before the second opens.
+    try testing.expectEqual(planes[1].run, spatial.runs.items[planes[0].run].end_run);
+    const held = &driver.window.core.scene.segments.items[spatial.segment];
+    var shown: usize = 0;
+    for (spatial.runs.items) |run| {
+        if (run.kind != .clip) continue;
+        try testing.expectEqual(Rect{ .w = 10, .h = 15 }, run.rect);
+        for (held.records.items[run.first..run.end]) |record| shown += @intFromBool(std.meta.eql(record.color, at_rest));
+    }
+    try testing.expectEqual(1, shown);
+}
+
+/// A table over two columns 100 wide and 60 high, whose header holds a box in
+/// its flow and one whose containing block is the window.
+const Headed = struct {
+    pub const Props = struct {};
+
+    const apart: geometry.Color = .rgb(0x00ff00);
+
+    pub fn render(_: *Headed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 100 } });
+        defer ui.close(table);
+        {
+            const header = ui.open(.{ .display = .table_header_group, .lengths = &.{ .columns = .{ .break_inside = .avoid } } });
+            defer ui.close(header);
+            const cell = ui.open(.{ .display = .table_cell });
+            defer ui.close(cell);
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .background = at_rest, .hover = .{ .background = pointed_at } }));
+            ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 5 }, .height = .{ .fixed = 5 }, .background = apart }));
+        }
+        ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 80 } }));
+    }
+};
+
+test "a header that stands again shows its looks there, and the pointer finds it, css-tables-3 §repeated-headers" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Headed, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const Look = struct { color: geometry.Color, expected: []const Rect };
+    const both: []const Rect = &.{ .{ .w = 100, .h = 10 }, .{ .x = 100, .w = 100, .h = 10 } };
+    for ([_]?geometry.Point{ null, .{ .x = 150, .y = 5 }, .{ .x = 50, .y = 5 } }) |pointer| {
+        if (pointer) |point| {
+            try driver.act(&.{.{ .pointer_move = .{ .x = point.x, .y = point.y } }});
+            try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        }
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for ([_]Look{
+            .{ .color = if (pointer == null) at_rest else pointed_at, .expected = both },
+            .{ .color = Headed.apart, .expected = &.{.{ .y = 10, .w = 5, .h = 5 }} },
+        }) |look| {
+            var shown: usize = 0;
+            for (records) |record| {
+                if (!std.meta.eql(record.color, look.color)) continue;
+                try testing.expect(shown < look.expected.len);
+                try testing.expectEqual(look.expected[shown], record.rect);
+                shown += 1;
+            }
+            try testing.expectEqual(look.expected.len, shown);
+        }
+        try driver.act(&.{.{ .pointer_move = .{ .x = 250, .y = 150 } }});
+        driver.window.invalidate();
+        try driver.settle();
+    }
+    try testing.expectEqual(1, driver.window.core.views.items(.tape)[0].columnScratch().?.cut.copies.items.len);
+}
+
+/// A cell 100 tall whose borders collapse, in the columns of `Broken`.
+const CollapsedCell = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *CollapsedCell, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 }, .border_collapse = .collapse });
+        defer ui.close(table);
+        ui.close(ui.open(.{
+            .display = .table_cell,
+            .height = .{ .fixed = 100 },
+            .border = .{ .color = black, .widths = .all(4) },
+            .background = at_rest,
+            .hover = .{ .background = pointed_at },
+        }));
+    }
+};
+
+test "a cell whose borders collapse shows its background and its hover look in each column that it stands in, css-break-3 §5.4" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(CollapsedCell, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    for ([_]geometry.Color{ at_rest, pointed_at }) |color| {
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var shown: usize = 0;
+        for (records) |record| {
+            if (!std.meta.eql(record.color, color)) continue;
+            try testing.expect(shown < 2);
+            // The table keeps the outer halves of the borders.
+            try testing.expectEqual(@as(f32, if (shown == 0) 2 else 112), record.rect.x);
+            try testing.expectEqual(86, record.rect.w);
+            shown += 1;
+        }
+        try testing.expectEqual(2, shown);
+        try driver.act(&.{.{ .pointer_move = .{ .x = 150, .y = 20 } }});
+    }
+}
+
+/// A table of two cells, one under the other, whose borders collapse, in the
+/// columns of `Broken`, where a header 12 tall may stand again in each.
+const CollapsedRows = struct {
+    pub const Props = struct { first: f32, second: f32, break_inside: style.columns.Inside = .auto, has_header: bool = false };
+
+    pub fn render(_: *CollapsedRows, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 }, .border_collapse = .collapse });
+        defer ui.close(table);
+        if (props.has_header) {
+            const header = ui.open(.{ .display = .table_header_group, .lengths = &.{ .columns = .{ .break_inside = .avoid } } });
+            defer ui.close(header);
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 12 }, .border = .{ .color = at_rest, .widths = .all(4) } }));
+        }
+        for ([_]f32{ props.first, props.second }) |height| {
+            const row = ui.open(.{ .display = .table_row, .lengths = &.{ .columns = .{ .break_inside = props.break_inside } } });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = height }, .border = .{ .color = black, .widths = .all(4) } }));
+        }
+    }
+};
+
+fn expectColored(props: CollapsedRows.Props, color: geometry.Color, expected: []const Rect) !void {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(CollapsedRows, props, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var shown: std.ArrayList(Rect) = .empty;
+    defer shown.deinit(testing.allocator);
+    // The rule between the columns stands in the gap.
+    for (records) |record| if (std.meta.eql(record.color, color) and record.rect.x != 99) try shown.append(testing.allocator, record.rect);
+    try testing.expectEqualSlices(Rect, expected, shown.items);
+}
+
+test "the collapsed borders of a table go on in each column that it stands in, css-tables-3 §fragmentation" {
+    // A column breaks the second row.
+    try expectColored(.{ .first = 40, .second = 40 }, black, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 40, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 20, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 44 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 44 },
+        .{ .x = 0, .y = 40, .w = 4, .h = 20 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 24 },
+        .{ .x = 86, .y = 40, .w = 4, .h = 20 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 24 },
+    });
+    // A column ends between the rows and takes half of the border there.
+    try expectColored(.{ .first = 58, .second = 40 }, black, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 58, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 60 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 60 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
+    });
+    // The first column has room left under its row.
+    try expectColored(.{ .first = 48, .second = 40, .break_inside = .avoid }, black, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 48, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 50 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 50 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
+    });
+}
+
+test "the borders around a header that stands again stand again with it, css-tables-3 §repeated-headers" {
+    try expectColored(.{ .first = 60, .second = 10, .has_header = true }, at_rest, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 12, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 16 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 16 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 12, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 16 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 16 },
+    });
+}
+
+/// A table whose groups of rows hold a block each and no cell, with the footer
+/// before the others, in the columns of `Broken`.
+const GroupsAlone = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *GroupsAlone, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 } });
+        defer ui.close(table);
+        for ([_]style.Display{ .table_footer_group, .table_row_group, .table_row_group }, [_]f32{ 30, 40, 40 }) |display, height| {
+            const group = ui.open(.{ .display = display, .background = at_rest });
+            defer ui.close(group);
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = height } }));
+        }
+    }
+};
+
+test "a group of rows shows its background under cells that CSS makes, in the columns that they stand in, CSS 2.2 §17.5.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(GroupsAlone, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var shown: std.ArrayList(Rect) = .empty;
+    defer shown.deinit(testing.allocator);
+    for (records) |record| if (std.meta.eql(record.color, at_rest)) try shown.append(testing.allocator, record.rect);
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .x = 110, .y = 20, .w = 90, .h = 30 },
+        .{ .x = 0, .y = 0, .w = 90, .h = 40 },
+        .{ .x = 0, .y = 40, .w = 90, .h = 20 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 20 },
+    }, shown.items);
+}
+
+/// A table with an element for its one column, in the columns of `Broken`. The
+/// rows that hold a cell stand between blocks, around which CSS makes one. The
+/// first row that holds a cell goes whole to the next column, and so does the
+/// last block.
+const ColumnOfMade = struct {
+    pub const Props = struct { column: style.Display };
+
+    const whole: style.Lengths = .{ .columns = .{ .break_inside = .avoid } };
+
+    pub fn render(_: *ColumnOfMade, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 } });
+        defer ui.close(table);
+        ui.close(ui.open(.{ .display = props.column, .background = at_rest }));
+        for ([_]f32{ 30, 15, 20 }, [_]f32{ 40, 4, 5 }) |alone, height| {
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = alone }, .lengths = &whole }));
+            const row = ui.open(.{ .display = .table_row, .lengths = &whole });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = height } }));
+        }
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 } }));
+    }
+};
+
+test "a column of a broken table paints under the rows that CSS makes, and not in the room that a break leaves, CSS 2.2 §17.5.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for ([_]style.Display{ .table_column, .table_column_group }) |column| {
+        const driver = try harness.openWindow(ColumnOfMade, .{ .column = column }, .{ .size = .{ .w = 400, .h = 200 } });
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var shown: std.ArrayList(Rect) = .empty;
+        defer shown.deinit(testing.allocator);
+        for (records) |record| if (std.meta.eql(record.color, at_rest)) try shown.append(testing.allocator, record.rect);
+        try testing.expectEqualSlices(Rect, &.{
+            .{ .x = 0, .y = 0, .w = 90, .h = 30 },
+            .{ .x = 110, .y = 0, .w = 90, .h = 40 },
+            .{ .x = 110, .y = 40, .w = 90, .h = 15 },
+            .{ .x = 110, .y = 55, .w = 90, .h = 4 },
+            .{ .x = 220, .y = 0, .w = 90, .h = 20 },
+            .{ .x = 220, .y = 20, .w = 90, .h = 5 },
+            .{ .x = 220, .y = 25, .w = 90, .h = 10 },
+        }, shown.items);
+    }
+}
+
+/// A column and a row around a cell 100 tall, in the columns of `Broken`.
+const PaintedParts = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PaintedParts, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 } });
+        defer ui.close(table);
+        ui.close(ui.open(.{ .display = .table_column, .background = at_rest }));
+        const row = ui.open(.{ .display = .table_row, .background = at_rest });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 100 } }));
+    }
+};
+
+test "a column and a row place their images as if no column broke them, css-break-3 §5.4" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(PaintedParts, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const tables = tape.layout_scratch.?.tables.?;
+    try testing.expectEqual(2, tables.substitutes.items.len);
+    for (tables.substitutes.items) |*substitute| {
+        const pieces = tables.pieces.items[substitute.first_piece..substitute.end_piece];
+        try testing.expectEqualSlices(Rect, &.{ .{ .w = 90, .h = 60 }, .{ .x = 110, .w = 90, .h = 40 } }, pieces);
+        try testing.expectEqual(Rect{ .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[0], 1));
+        try testing.expectEqual(Rect{ .x = 110, .y = -60, .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[1], 1));
     }
 }

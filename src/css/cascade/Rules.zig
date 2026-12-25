@@ -135,7 +135,7 @@ starting_rules: std.bit_set.Dynamic = .{},
 /// Whether a layer's image that a declaration sets may be a picture named
 /// by `url()`, which a restyle then asks the window's store to load: one
 /// that a value names, or any that waits for its element. Also set for a
-/// sheet that sets a contour, a filter, a blend mode, `isolation` or
+/// sheet that sets a contour, a filter, a blend mode, `isolation`, an outline or
 /// `background-attachment`, for which the restyle marks the view's tape by
 /// `Tape.markStepped`.
 has_pictures: bool = false,
@@ -870,7 +870,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.corner_radii = builder.corner_radii;
     builder.corner_radii = .empty;
     for (rules.applications) |application| rules.sets.insert(application.property);
-    rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or hasPictures(rules.values, rules.contextual);
+    rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or rules.sets.contains(.outline_style) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
     const font_units = fontUnitsOf(rules);
