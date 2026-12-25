@@ -192,6 +192,36 @@ test "a paragraph follows a block in it that shrinks, wraps or becomes an inline
     }
 }
 
+/// A box of `width` around a paragraph whose inline block holds an element
+/// that no paint draws.
+const Narrowed = struct {
+    pub const Props = struct { width: *const style.Sizing };
+
+    pub fn render(_: *Narrowed, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = props.width.* });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        const atomic = ui.open(.{ .display = .inline_block });
+        defer ui.close(atomic);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } }));
+        ui.close(ui.open(.{ .display = .none }));
+    }
+};
+
+test "a paragraph asked for its least width after a frame hides nothing for what its inline block hides" {
+    var width: style.Sizing = .{ .fixed = 10 };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Narrowed, .{ .width = &width }, .{});
+    defer window.deinit();
+    try window.frame();
+    width = .min_content;
+    window.invalidate();
+    try window.frame();
+    const tape = window.core.tapeOf(Core.root);
+    try testing.expectEqual(10, tape.nodes.items(.rect)[1].w);
+    try testing.expectEqualSlices(u32, &.{}, tape.layout_scratch.?.block.hidden.items);
+}
+
 test "a warm frame of a block inside an inline box allocates nothing" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
     var window: TestWindow = try .init(failing.allocator(), testing.io, Page(declareInInline), .{}, .{});
