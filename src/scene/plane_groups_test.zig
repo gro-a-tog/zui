@@ -278,3 +278,47 @@ fn isFlat(window: *const Window, x: usize, y: usize) bool {
     };
     return true;
 }
+
+/// A group around a plane that holds a box with a look for the pointer, and
+/// with `has_view` a view.
+const Held = struct {
+    pub const Props = struct { color: *const Color, has_view: bool };
+
+    pub fn render(_: *Held, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white });
+        defer ui.close(root);
+        const group = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 80 }, .filter = &.{.{ .brightness = 0.5 }} });
+        defer ui.close(group);
+        const plane = ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .transform = moved });
+        defer ui.close(plane);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red, .hover = .{ .background = green } }));
+        if (props.has_view) _ = ui.mount(Filled, .{ .color = props.color.* }, .{});
+    }
+};
+
+const Filled = struct {
+    pub const Props = struct { color: Color };
+
+    pub fn render(_: *Filled, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = props.color }));
+    }
+};
+
+test "a group draws again when a look or a view changes in a plane inside it" {
+    for ([_]bool{ false, true }) |has_view| {
+        var color = red;
+        var window: Window = try .init(testing.allocator, testing.io, Held, .{ .color = &color, .has_view = has_view }, .{ .size = size });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(Color.rgb(0x800000), at(&window, 15, 10));
+        try window.dispatch(.{ .pointer_move = .{ .x = 15, .y = 10 } });
+        try window.frame();
+        try testing.expectEqual(Color.rgb(0x008000), at(&window, 15, 10));
+        if (!has_view) continue;
+        try testing.expectEqual(Color.rgb(0x800000), at(&window, 15, 30));
+        color = blue;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(Color.rgb(0x000080), at(&window, 15, 30));
+    }
+}

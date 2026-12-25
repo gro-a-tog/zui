@@ -683,3 +683,50 @@ test "a plane inside a filter element's group draws into the group's texture as 
     try testing.expect(largest <= 26);
     try testing.expect(over * 20 <= size[0] * size[1]);
 }
+
+/// A group that takes most of the light from a plane, which holds a box with a
+/// look for the pointer and below it a view of a color.
+const Held = struct {
+    pub const Props = struct { color: *const zui.geometry.Color };
+
+    pub fn render(_: *Held, ui: *Ui, props: Props) !void {
+        const group = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .filter = &.{.{ .brightness = 0.2 }} });
+        defer ui.close(group);
+        const plane = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .transform = .translation(.{ .x = 10, .y = 10, .z = 0 }) });
+        defer ui.close(plane);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = .rgb(0xff0000), .hover = .{ .background = .rgb(0x00ff00) } }));
+        _ = ui.mount(Filled, .{ .color = props.color.* }, .{});
+    }
+};
+
+const Filled = struct {
+    pub const Props = struct { color: zui.geometry.Color };
+
+    pub fn render(_: *Filled, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = props.color }));
+    }
+};
+
+test "a kept group draws again when a look or a view changes in a plane inside it" {
+    const io = testing.io;
+    var color: zui.geometry.Color = .rgb(0xff0000);
+    var window: zui.testing.Window = try .init(gpa, io, Held, .{ .color = &color }, .{ .size = .{ .w = 60, .h = 60 }, .background = .rgb(0xffffff), .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    const size = window.core.scene.pixelSize();
+    var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, size);
+    defer vulkan.deinit();
+    try vulkan.draw(&window.core.scene);
+    window.core.scene.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 30, .y = 20 } });
+    try window.frame();
+    try vulkan.draw(&window.core.scene);
+    window.core.scene.damage.clear();
+    color = .rgb(0x0000ff);
+    window.invalidate();
+    try window.frame();
+    try vulkan.draw(&window.core.scene);
+    const pixels = try vulkan.readPixels(gpa);
+    defer gpa.free(pixels);
+    for ([_]usize{ 20, 40 }, [_][4]u8{ .{ 0, 51, 0, 255 }, .{ 0, 0, 51, 255 } }) |y, expected| try testing.expectEqual(expected, pixels[(y * size[0] + 30) * 4 ..][0..4].*);
+}

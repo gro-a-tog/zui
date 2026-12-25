@@ -20,6 +20,8 @@ const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
+pub const Stops = @import("scene/Stops.zig");
+pub const context_stamp = @import("scene/context_stamp.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
@@ -9135,6 +9137,7 @@ test {
     _ = @import("scene/inline_fragments_test.zig");
     _ = @import("scene/PlaneGroups.zig");
     _ = @import("scene/plane_groups_test.zig");
+    _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");

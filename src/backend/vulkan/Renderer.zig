@@ -1498,7 +1498,7 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     const gpa = renderer.gpa;
     if (drawn.spatial.items.len == 0) renderer.plane_vectors.clearRetainingCapacity();
     const shapes_base: u32 = @intCast(renderer.plane_vectors.items.len);
-    try Effects.plan(gpa, &frame.plan, drawn, renderer.target.size(), renderer.effects.largest, shapes_base);
+    try Effects.plan(gpa, &frame.plan, drawn, renderer.target.size(), renderer.effects.largest, shapes_base, &renderer.half_planes);
     const plan = &frame.plan;
     if (plan.draws.items.len == 0) return renderer.noteNoGroup();
     renderer.effects.idle_draws = 0;
@@ -1550,12 +1550,12 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         if (found == null or found.?.stamp != backdrop.stamp) {
             backdrop.mode = .whole;
             damage.add(backdrop.box);
-            behind = Effects.behindStamp(drawn, group.*, size);
+            behind = try Effects.behindStamp(renderer.gpa, drawn, group.*, size, &renderer.half_planes);
         } else if (!touches(damage, backdrop.box)) {
             backdrop.mode = .keep;
             behind = found.?.behind;
         } else {
-            behind = Effects.behindStamp(drawn, group.*, size);
+            behind = try Effects.behindStamp(renderer.gpa, drawn, group.*, size, &renderer.half_planes);
             backdrop.mode = if (behind == found.?.behind) .keep else .patch;
             if (backdrop.mode == .patch) {
                 const changed = damage.*;
@@ -1605,13 +1605,17 @@ fn placeGroupContexts(renderer: *Renderer, frame: *Frame) Allocator.Error!void {
     const gpa = renderer.gpa;
     const snapshot = &frame.snapshot;
     const plan = &frame.plan;
+    // Both lists are in the order of the items and of their records.
+    var at_context: usize = 0;
     for (plan.runs.items) |*run| {
         if (run.part != .context and run.part != .mask_context) continue;
         const group = plan.draws.items[run.owner];
         const shift_x, const shift_y = Effects.shiftOf(group);
         const first: u32 = @intCast(snapshot.runs.items.len);
-        const found = for (snapshot.contexts.items) |context| {
+        const found = while (at_context < snapshot.contexts.items.len) : (at_context += 1) {
+            const context = snapshot.contexts.items[at_context];
             if (context.item == run.item and context.record == run.first) break context;
+            if (context.item > run.item or (context.item == run.item and context.record > run.first)) break null;
         } else null;
         if (found) |context| for (context.first_run..context.end_run) |at| {
             var piece = snapshot.runs.items[at];
@@ -2059,7 +2063,8 @@ fn placeContexts(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
     for (drawn.items.items, 0..) |item, index| {
         if (item.segment >= drawn.spatial.items.len) continue;
         for (drawn.spatial.items[item.segment].contexts.items, 0..) |context, which| {
-            if (context.record < item.first or context.record - item.first >= item.len) continue;
+            // One that draws nothing leaves the run around its record whole.
+            if (!(context.box.w > 0) or context.record < item.first or context.record - item.first >= item.len) continue;
             const placement = drawn.placements.items[item.placement];
             const first_run: u32 = @intCast(snapshot.runs.items.len);
             var collector: Collector = .{ .renderer = renderer, .snapshot = snapshot, .drawn = drawn };
