@@ -1175,6 +1175,7 @@ css/CSS2/css1/c5504-mrgn-l-003.xht
 css/CSS2/css1/c5505-imrgn-000.xht
 css/CSS2/css1/c5505-mrgn-000.xht
 css/CSS2/css1/c5505-mrgn-001.xht
+css/CSS2/css1/c5505-mrgn-003.xht
 css/CSS2/css1/c5506-ipadn-t-000.xht
 css/CSS2/css1/c5506-ipadn-t-001.xht
 css/CSS2/css1/c5506-ipadn-t-002.xht
@@ -3098,6 +3099,7 @@ css/CSS2/normal-flow/height-104.xht
 css/CSS2/normal-flow/height-111.xht
 css/CSS2/normal-flow/height-112.xht
 css/CSS2/normal-flow/height-113.xht
+css/CSS2/normal-flow/height-114.xht
 css/CSS2/normal-flow/height-applies-to-004.xht
 css/CSS2/normal-flow/height-applies-to-005.xht
 css/CSS2/normal-flow/height-applies-to-006.xht
@@ -3112,6 +3114,7 @@ css/CSS2/normal-flow/height-applies-to-016.xht
 css/CSS2/normal-flow/height-inherit-001.xht
 css/CSS2/normal-flow/height-percentage-001.xht
 css/CSS2/normal-flow/height-percentage-002.xht
+css/CSS2/normal-flow/height-percentage-003.xht
 css/CSS2/normal-flow/height-percentage-004.xht
 css/CSS2/normal-flow/height-percentage-005.xht
 css/CSS2/normal-flow/inline-block-000.xht
@@ -5493,6 +5496,10 @@ css/CSS2/ui/outline-width-091.xht
 css/CSS2/ui/outline-width-096.xht
 css/CSS2/ui/outline-width-applies-to-005.xht
 css/CSS2/ui/outline-width-applies-to-006.xht
+css/CSS2/ui/overflow-applies-to-001.xht
+css/CSS2/ui/overflow-applies-to-002.xht
+css/CSS2/ui/overflow-applies-to-003.xht
+css/CSS2/ui/overflow-applies-to-004.xht
 css/CSS2/ui/overflow-applies-to-005.xht
 css/CSS2/ui/overflow-applies-to-006.xht
 css/CSS2/ui/overflow-applies-to-007.xht
@@ -5657,6 +5664,7 @@ css/CSS2/zindex/z-index-abspos-003.xht
 css/CSS2/zindex/z-index-abspos-004.xht
 css/CSS2/zindex/z-index-abspos-005.xht
 css/CSS2/zindex/z-index-abspos-007.xht
+css/CSS2/zorder/z-index-020.xht
 css/WOFF2/blocks-extraneous-data-001.xht
 css/WOFF2/blocks-extraneous-data-002.xht
 css/WOFF2/blocks-extraneous-data-003.xht
@@ -8409,6 +8417,7 @@ css/css-display/display-contents-text-only-content-properties.html
 css/css-display/display-contents-tr-001.html
 css/css-display/display-contents-whitespace-inside-inline.html
 css/css-display/display-flow-root-001.html
+css/css-display/display-flow-root-002.html
 css/css-display/display-math-on-pseudo-elements-002.html
 css/css-display/run-in/counter-increment-applies-to-011.xht
 css/css-display/run-in/counter-reset-applies-to-011.xht
@@ -8445,6 +8454,10 @@ css/css-display/run-in/run-in-text-between-001.xht
 css/css-display/run-in/text-decoration-applies-to-004.xht
 css/css-display/run-in/text-transform-applies-to-004.xht
 css/css-display/run-in/width-applies-to-011.xht
+css/css-easing/step-jump-both.html # positions
+css/css-easing/step-jump-end.html # positions
+css/css-easing/step-jump-none.html # positions
+css/css-easing/step-jump-start.html # positions
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html
 css/css-flexbox/abspos/abspos-autopos-vlr-ltr.html
@@ -8591,6 +8604,7 @@ css/css-flexbox/flex-aspect-ratio-img-column-016.html
 css/css-flexbox/flex-aspect-ratio-img-row-001.html
 css/css-flexbox/flex-aspect-ratio-img-row-002.html
 css/css-flexbox/flex-aspect-ratio-img-row-003.html
+css/css-flexbox/flex-aspect-ratio-img-row-005.html # positions
 css/css-flexbox/flex-aspect-ratio-img-row-012.html
 css/css-flexbox/flex-aspect-ratio-img-row-014.html
 css/css-flexbox/flex-aspect-ratio-img-vert-lr.html
@@ -9205,7 +9219,9 @@ css/css-flexbox/percentage-max-width-cross-axis.html # positions
 css/css-flexbox/percentage-padding-002.html
 css/css-flexbox/percentage-padding-005.html
 css/css-flexbox/percentage-size-quirks-003.html
+css/css-flexbox/percentage-size-quirks.html # positions
 css/css-flexbox/percentage-size-subitems-001.html
+css/css-flexbox/percentage-size.html # positions
 css/css-flexbox/percentage-widths-001.html
 css/css-flexbox/position-fixed-001.html
 css/css-flexbox/position-relative-percentage-top-001.html # positions
@@ -9844,6 +9860,7 @@ css/css-grid/grid-items/aspect-ratio-003.html
 css/css-grid/grid-items/aspect-ratio-005.html
 css/css-grid/grid-items/aspect-ratio-nonreplaced-max-content-contribution-002.html
 css/css-grid/grid-items/explicitly-sized-grid-item-as-table.html
+css/css-grid/grid-items/grid-automatic-minimum-intrinsic-aspect-ratio-001.html # positions
 css/css-grid/grid-items/grid-img-item-percent-max-height-001.html
 css/css-grid/grid-items/grid-inline-items-001.html
 css/css-grid/grid-items/grid-inline-items-002.html
@@ -10620,6 +10637,7 @@ css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-001.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-002.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-003.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-004.html
+css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-005.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-006.html
 css/css-inline/text-box-trim/text-box-trim-height-001.html
 css/css-inline/text-box-trim/text-box-trim-height-002.html
@@ -11640,6 +11658,7 @@ css/css-overflow/scroll-markers/nested-scroll-markers-under-content-visibility-a
 css/css-overflow/scroll-markers/scroll-marker-group-006.html
 css/css-overflow/scroll-markers/scroll-marker-group-010.html
 css/css-overflow/scroll-markers/scroll-markers-under-content-visibility-auto.html
+css/css-overflow/scrollable-overflow-padding-inline.html # positions
 css/css-overflow/scrollable-overflow-transform-009.html # positions
 css/css-overflow/scrollable-overflow-zero-one-axis.html # positions
 css/css-overflow/scrollbar-empty-001.html
@@ -12327,6 +12346,7 @@ css/css-sizing/intrinsic-percent-non-replaced-008.html
 css/css-sizing/intrinsic-percent-replaced-011.html
 css/css-sizing/intrinsic-size-min-content-box-sizing.html
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html # positions
+css/css-sizing/keyword-sizes-on-flex-item-001.html # positions
 css/css-sizing/margin-collapse-with-indefinite-block-size-001.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-002.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-003.html
@@ -12368,6 +12388,10 @@ css/css-sizing/stretch/flex-basis-1.html # positions
 css/css-sizing/stretch/flex-item-height-001.html # positions
 css/css-sizing/stretch/flex-item-height-002.html # positions
 css/css-sizing/stretch/flex-line-001.html # positions
+css/css-sizing/stretch/flex-line-002.html # positions
+css/css-sizing/stretch/flex-line-003.html # positions
+css/css-sizing/stretch/flex-line-004.html # positions
+css/css-sizing/stretch/flex-line-005.html # positions
 css/css-sizing/stretch/flex-stretch-min-max-cross-001.html # positions
 css/css-sizing/stretch/flexbox-stretch-minimum-001.html
 css/css-sizing/stretch/flexbox-stretch-minimum-002.html
@@ -12375,6 +12399,7 @@ css/css-sizing/stretch/grid-item-height-001.html # positions
 css/css-sizing/stretch/indefinite-1.html # positions
 css/css-sizing/stretch/indefinite-2.html # positions
 css/css-sizing/stretch/indefinite-3.html # positions
+css/css-sizing/stretch/indefinite-4.html # positions
 css/css-sizing/stretch/indefinite-5.html # positions
 css/css-sizing/stretch/indefinite-6.html # positions
 css/css-sizing/stretch/min-width-1.html
@@ -14458,6 +14483,8 @@ css/css-ui/appearance-auto-details-list-item.html
 css/css-ui/box-sizing-001.html
 css/css-ui/box-sizing-003.html
 css/css-ui/box-sizing-005.html
+css/css-ui/box-sizing-026.html
+css/css-ui/negative-outline-offset.html
 css/css-ui/outline-001.html
 css/css-ui/outline-002.html
 css/css-ui/outline-003.html
@@ -14469,6 +14496,10 @@ css/css-ui/outline-009.html
 css/css-ui/outline-010.html
 css/css-ui/outline-011.html
 css/css-ui/outline-012.html
+css/css-ui/outline-013.html
+css/css-ui/outline-014.html
+css/css-ui/outline-015.html
+css/css-ui/outline-016.html
 css/css-ui/outline-019.html
 css/css-ui/outline-020.html
 css/css-ui/outline-022.html
@@ -14633,6 +14664,7 @@ css/css-values/viewport-units-scrollbars-scroll-vw-003.html
 css/css-variables/css-vars-custom-property-case-sensitive-001.html
 css/css-variables/css-vars-custom-property-inheritance.html
 css/css-variables/registered-property-light-dark.html
+css/css-variables/variable-animation-guaranteed-invalid.html # positions
 css/css-variables/variable-declaration-01.html
 css/css-variables/variable-declaration-02.html
 css/css-variables/variable-declaration-03.html
