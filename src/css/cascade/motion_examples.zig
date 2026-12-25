@@ -6,6 +6,7 @@ const testing = std.testing;
 const animation = @import("../../animation.zig");
 const geometry = @import("../../geometry.zig");
 const scene = @import("../../scene.zig");
+const space = @import("../../space.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const Software = @import("../../software/Renderer.zig");
@@ -543,14 +544,7 @@ const Fading = struct {
 
     /// Fails unless the box's record is as gray as `level`.
     fn expectShown(fading: *const Fading, level: u8) !void {
-        const drawn = &fading.window.core.scene;
-        const tape = &fading.window.core.views.items(.tape)[Core.root];
-        const index = fading.window.core.views.items(.segment)[Core.root];
-        const target = tape.targetOf(examples.find(&fading.window, .named("inner"))).?;
-        const segment, const record = scene.heldLook(drawn, index, @intCast(target)) orelse .{ index, tape.targets.items[target].record };
-        const records = drawn.segments.items[segment].records.items[record..];
-        const quad = if (records[0].kind == .shadow) records[1] else records[0];
-        try testing.expectEqual([_]u8{ level, level, level }, [_]u8{ quad.color.r, quad.color.g, quad.color.b });
+        try expectGray(&fading.window, level);
     }
 
     /// Fails unless the damage since the last call is `expected`.
@@ -587,6 +581,84 @@ test "a frame of a fade rewrites the records of the element that fades, and dama
         try testing.expectEqual(Core.FrameStats{}, fading.window.core.stats);
         try fading.expectDamage(&.{});
     }
+}
+
+test "a frame of a fade does nothing for the animations that ended" {
+    const sheet = Board.sheet ++
+        \\ .note { animation: rise 100ms linear both }
+        \\ .row { animation: warm 100ms linear both }
+        \\ @keyframes rise { from { transform: translateY(5px); opacity: 0 } to { transform: translateY(1px) } }
+        \\ @keyframes warm { to { background-color: #403020 } }
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{}, .{ .sheet = sheet });
+    defer window.deinit();
+    for ([_]i96{ 0, 50 }) |ms| try stepTo(&window, ms);
+    const table = &window.core.scene.animations;
+    table.stats = .{};
+    try stepTo(&window, 100);
+    try testing.expectEqual(Board.rows + 2, table.stats.animated);
+    _ = try Board.hover(&window, Board.overButton(4, 1));
+    try stepTo(&window, 200);
+    table.stats = .{};
+    try stepTo(&window, 300);
+    try testing.expectEqual(0, table.stats.animated);
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.core.stats);
+}
+
+/// Fails unless the record of the box inside `Family`'s card is as gray as
+/// `level`.
+fn expectGray(window: *const TestWindow, level: u8) !void {
+    const drawn = &window.core.scene;
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const index = window.core.views.items(.segment)[Core.root];
+    const target = tape.targetOf(examples.find(window, .named("inner"))).?;
+    const segment, const record = scene.heldLook(drawn, index, @intCast(target)) orelse .{ index, tape.targets.items[target].record };
+    const records = drawn.segments.items[segment].records.items[record..];
+    const quad = if (records[0].kind == .shadow) records[1] else records[0];
+    try testing.expectEqual([_]u8{ level, level, level }, [_]u8{ quad.color.r, quad.color.g, quad.color.b });
+}
+
+/// The transform of the plane of the box inside `Family`'s card.
+fn innerPlane(window: *const TestWindow) space.Mat4 {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const declared_transform = tape.declaredTransforms()[tape.transformOf(examples.find(window, .named("inner"))).?];
+    return window.core.scene.spatial.items[window.core.views.items(.segment)[Core.root]].planes.items[declared_transform.plane].transform;
+}
+
+test "an animation that ended or is paused shows over a transition of its element" {
+    for ([_][]const u8{ "hold 100ms linear forwards", "hold 100ms linear -50ms paused" }) |held| {
+        errdefer std.debug.print("animation: {s}\n", .{held});
+        var buffer: [512]u8 = undefined;
+        var window = try Family.open(try std.mem.print(&buffer,
+            \\@keyframes hold {{ from, to {{ background-color: #808080; transform: translateX(10px) }} }}
+            \\.card {{ width: 200px; height: 60px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #000000; animation: {s}; transition: background-color 1s linear, transform 1s linear }}
+            \\.inner:hover {{ background-color: #ffffff; transform: translateX(40px) }}
+        , .{held}));
+        defer window.deinit();
+        for ([_]i96{ 0, 200, 300 }) |ms| try stepTo(&window, ms);
+        try Family.hover(&window, 30, 15);
+        for ([_]i96{ 400, 800, 1300, 1400 }) |ms| {
+            try stepTo(&window, ms);
+            try expectGray(&window, 0x80);
+            try testing.expectEqual(space.Mat4.translation(.{ .x = 10, .y = 0, .z = 0 }), innerPlane(&window));
+        }
+    }
+}
+
+test "an animation that ended shows its other end once it runs the other way" {
+    var window = try Family.open(
+        \\@keyframes tint { from { background-color: #404040 } to { background-color: #808080 } }
+        \\.card { width: 200px; height: 60px }
+        \\.inner { width: 50px; height: 20px; animation: tint 100ms linear forwards }
+        \\.inner:hover { border-color: #000000 }
+        \\.card:hover .inner { animation-direction: reverse }
+    );
+    defer window.deinit();
+    for ([_]i96{ 0, 200, 300 }) |ms| try stepTo(&window, ms);
+    try expectGray(&window, 0x80);
+    try Family.hover(&window, 20, 15);
+    try expectGray(&window, 0x40);
 }
 
 test "a frame of a shadow that grows or shrinks damages where it was and where it is" {
