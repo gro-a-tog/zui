@@ -4415,9 +4415,16 @@ fn Pass(
                 }
             } else if (layout.direction == axis.direction()) {
                 // Inlined, the loops keep the columns in registers.
-                if (@call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner })) {
-                    @branchHint(.unlikely);
-                    try pass.squeezeRow(n, start, inner);
+                switch (@call(.always_inline, arrangeAlong, .{ axis, false, columns, n, start, inner })) {
+                    .fits => {},
+                    .overflows => {
+                        @branchHint(.unlikely);
+                        try pass.squeezeRow(n, start, inner);
+                    },
+                    .has_share => {
+                        @branchHint(.unlikely);
+                        if (arrangeShares(axis, pass.columns, n, start, inner) == .overflows) try pass.squeezeRow(n, start, inner);
+                    },
                 }
             } else if (@call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner })) {
                 @branchHint(.unlikely);
@@ -8646,18 +8653,28 @@ fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, 
     };
 }
 
+/// What `arrangeAlong` made of the children of an element.
+const Arrangement = enum {
+    fits,
+    /// A growing child of a row has less of it than its content needs, or
+    /// the children run past its width, which `Pass.squeezeRow` then shares
+    /// out. Never down.
+    overflows,
+    /// The size of a child is a percent, and no child has been placed.
+    has_share,
+};
+
 /// Sizes and places the children of `n` along its direction, in a content
-/// box that starts at `start` and is `inner` long. Returns true where a
-/// growing child of a row has less of it than its content needs, or the
-/// children run past its width, which `Pass.squeezeRow` then shares out.
-/// Down, they never call for it.
+/// box that starts at `start` and is `inner` long. It takes a child whose
+/// size is a percent only with `takes_shares`: such a size is no less than
+/// the padding, and reading that costs every other child an instruction.
 ///
 /// A child here has no rare layout record, so its size is no size of
 /// content: `style.Box.hasRareLayout`, `Style.nextRecords` of the cascade
 /// and `shownSizing` of animation.zig give a record to every element with
 /// one. Those arms are unreachable here, which leaves LLVM switches of four
 /// sizes, about 3,000 instructions less on a rebuild of a small grid.
-fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
+fn arrangeAlong(comptime axis: Axis, comptime takes_shares: bool, columns: Columns, n: usize, start: f32, inner: f32) Arrangement {
     const layout = &columns.layout[n];
     const end = columns.end[n];
 
@@ -8677,6 +8694,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             .fit, .fixed => taken += extent.*,
             .min_content, .max_content, .fit_content => unreachable,
             .percent => |fraction| {
+                if (!takes_shares) return .has_share;
                 const padding = columns.layout[c].padding;
                 extent.* = atLeast(fraction * inner, axis.leading(padding) + axis.trailing(padding));
                 taken += extent.*;
@@ -8699,7 +8717,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
         unit = free / weight;
         // Any less, and a child keeps its content.
         if (least_unit > unit) {
-            if (axis == .horizontal) return true;
+            if (axis == .horizontal) return .overflows;
             unit = shareUnit(axis, columns, n, free, unit);
         }
     } else switch (layout.align_main) {
@@ -8738,7 +8756,12 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     }
     // Children that run past the far edge have no free space, so `between`
     // is the gap.
-    return axis == .horizontal and cursor - between > start + inner + wrap.tolerance;
+    return if (axis == .horizontal and cursor - between > start + inner + wrap.tolerance) .overflows else .fits;
+}
+
+/// `arrangeAlong` where the size of a child is a percent.
+noinline fn arrangeShares(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) Arrangement {
+    return arrangeAlong(axis, true, columns, n, start, inner);
 }
 
 /// The length one unit of weight is worth once the growing children of `n`
