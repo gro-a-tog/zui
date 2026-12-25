@@ -1375,10 +1375,10 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
         noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
     }
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
-    if (rules.keyframe_needs.count() != 0) for (sheet.rules) |rule| {
+    for (sheet.rules) |rule| {
         if (rule.kind != .keyframe) continue;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
-    };
+    }
     return units;
 }
 
