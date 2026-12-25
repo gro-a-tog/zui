@@ -1191,6 +1191,7 @@ test "a box that shrinks to its content fits a picture as wide as a share of its
         // The padding is a share of the 300 that the root is wide.
         ".r { display: block } .o { display: block; width: max-content; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
         ".r { display: block } .o { display: block; float: left; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
+        ".r { display: table } .o { display: table-cell; height: 30px } .c { height: 100% }",
     };
     for (displays) |text| for ([_]bool{ true, false }) |is_anonymous| {
         errdefer std.debug.print("{s}\nanonymous: {}\n", .{ text, is_anonymous });
@@ -1207,6 +1208,19 @@ test "a box that shrinks to its content fits a picture as wide as a share of its
         try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ records[0].rect.w, records[0].rect.h });
         try testing.expectEqual(2 * height, window.core.views.items(.tape)[0].nodes.items(.rect)[1].w);
     };
+}
+
+test "a share of the height of a table cell is of what the cell declares, and not of its row" {
+    const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".o { display: table-cell; height: 50px } .c { display: block; height: 200% }", .size = .{ 200, 100 } },
+        .{ .text = ".o { display: table-cell; height: 50px } .c { display: block; max-height: 100% }", .size = .{ 100, 50 } },
+        .{ .text = ".o { display: table-cell; height: 50px; padding: 10px } .c { display: block; height: 100% }", .size = .{ 100, 50 } },
+        .{ .text = ".o { display: table-cell; height: 50px; padding: 10px; box-sizing: border-box } .c { display: block; height: 100% }", .size = .{ 60, 30 } },
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet.text});
+        try testing.expectEqual(sheet.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, sheet.text));
+    }
 }
 
 test "a share of a height that is not definite leaves a picture's height to its ratio (CSS 2.2 §10.5)" {

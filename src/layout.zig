@@ -600,6 +600,11 @@ noinline fn runHeld(
             .min_height = flexbox.min_height,
             .max_height = flexbox.max_height,
         });
+        const around = parents[flexbox.node];
+        if (cellHeight(&columns.layout[around], columns.rareLayoutOf(around))) |height| {
+            _ = holdPicture(layout, flexbox, lengths, height);
+            continue;
+        }
         if (columns.isContainerDefinite(scratch, flexbox.node)) continue;
         // A share of a height that is not definite is no height and no
         // limit (CSS 2.2 §10.5 and §10.7).
@@ -625,6 +630,16 @@ noinline fn runHeld(
     if (!has_held) return size;
     defer scratch.held_heights.clearRetainingCapacity();
     return runAs(true, gridded, corners, Error, tape, space, context, leafSize);
+}
+
+/// The height of the content box that `layout` and `flexbox` declare for a
+/// table cell, or null for a cell that declares no length and for any other
+/// element. The share that a picture or what a line holds is of the height of
+/// a cell is of it, whatever the row makes of the cell.
+fn cellHeight(layout: *const Tape.Layout, flexbox: *const Tape.RareLayout) ?f32 {
+    if (layout.height != .fixed or flexbox.display != .table_cell) return null;
+    const padding = layout.padding.top + layout.padding.bottom;
+    return @max(layout.height.fixed + boxExtra(flexbox, padding) - padding, 0);
 }
 
 /// Gives the picture of `layout` and `flexbox`, which `lengths` go with,
@@ -6287,7 +6302,8 @@ fn boundParts(
         if (columns) |cut| width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
         const is_anonymous = paragraphs.declared.items[found.paragraph].is_anonymous and found.node != 0;
         const around = if (is_anonymous) tape.nodes.items(.parent)[found.node] else found.node;
-        const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, around) orelse if (tape.layout_scratch.?.has_natural_width) kept.known_height else null;
+        const of_cell = if (is_anonymous or found.is_table_part) cellHeight(&tape.nodes.items(.layout)[around], laidOutRecord(tape, around)) else null;
+        const definite = of_cell orelse if (found.is_table_part) null else definiteHeight(paragraphs, tape, around) orelse if (tape.layout_scratch.?.has_natural_width) kept.known_height else null;
         const height = definite orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
         // A limit of a picture's width that is a share is none while its
