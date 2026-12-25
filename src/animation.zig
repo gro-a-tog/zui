@@ -6200,7 +6200,9 @@ test "an element is moved from the box of its containing block along a ray, a sh
         .{ "offset-path: border-box; offset-distance: 330px", .{ .x = 320, .y = 10 } },
         .{ "offset-path: border-box; offset-distance: 110%", .{ .x = 112, .y = 0 } },
         .{ "offset-path: border-box; offset-anchor: 0 0", .{ .x = 20, .y = 10 } },
-        .{ "position: absolute; left: 30px; top: 40px; offset-path: border-box; offset-distance: 10px", .{ .x = -20, .y = -40 } },
+        .{ "offset-path: content-box } :root { padding: 15px", .{ .x = 0, .y = 0 } },
+        // What no positioned element holds goes around the window.
+        .{ "position: absolute; left: 30px; top: 40px; offset-path: content-box; offset-distance: 10px } :root { padding: 15px", .{ .x = -20, .y = -40 } },
     }) |case| {
         const declared, const middle = case;
         errdefer std.debug.print("{s}\n", .{declared});
