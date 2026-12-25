@@ -3909,7 +3909,7 @@ fn Pass(
             const layout = &columns.layout[0];
             if (!flexible or columns.flexbox[0] == Tape.RareLayout.none) {
                 axis.position(root).* = corner;
-                axis.extent(root).* = rootExtent(axis.sizing(layout), 0, available, axis.extent(root).*, content);
+                axis.extent(root).* = rootExtent(axis.sizing(layout), 0, available, axis.extent(root).*, content, 0);
                 if (comptime axis == .horizontal and (flexible or keepsWidths(@TypeOf(pass.context)))) pass.scratch.root_width = root.w;
                 return;
             }
@@ -3925,7 +3925,8 @@ fn Pass(
                 .percent => available,
                 .fit, .grow, .fixed, .min_content, .max_content, .fit_content => available - before - after,
             };
-            var extent = rootExtent(axis.sizing(layout), @field(columns.lengthsOf(flexbox), @tagName(axis.names().size)), room, axis.extent(root).*, content);
+            const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
+            var extent = rootExtent(axis.sizing(layout), @field(columns.lengthsOf(flexbox), @tagName(axis.names().size)), room, axis.extent(root).*, content, extra);
             if (axis == .vertical and std.math.isFinite(room)) extent = flexDown(layout, flexbox, pass.columns.lengthsOf(flexbox), extent, room);
             // The space a root lays out in is its containing block, which
             // `fit-content` shrinks to (css-sizing-3 §3.2).
@@ -3933,7 +3934,6 @@ fn Pass(
                 @branchHint(.unlikely);
                 extent = try pass.fitContentWidth(0, layout.width.fit_content, available, room);
             }
-            const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
             axis.position(root).* = corner + before;
             if (pass.scratch.has_content_limit) {
@@ -7751,13 +7751,13 @@ inline fn atMost(x: f32, most: f32) f32 {
 }
 
 /// The root has no parent, so `available` stands in for a parent's content
-/// box. `offset` is what a percent adds. Only the arms that read the bound
-/// test it.
-fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, content: f32) f32 {
+/// box. `offset` is what a percent adds, and `extra` the padding that a
+/// `content_box` one leaves out. Only the arms that read the bound test it.
+fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, content: f32, extra: f32) f32 {
     return switch (sizing) {
         .fit, .fixed, .min_content, .max_content, .fit_content => measured,
         .grow => if (std.math.isFinite(available)) @max(available, 0) else content,
-        .percent => |fraction| if (std.math.isFinite(available)) @max(fraction * available + offset, 0) else content,
+        .percent => |fraction| if (std.math.isFinite(available)) @max(fraction * available + offset, 0) + extra else content,
     };
 }
 

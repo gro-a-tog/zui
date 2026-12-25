@@ -5214,6 +5214,37 @@ test "a transformed element is the containing block of an absolute element insid
     try testing.expectEqual(Rect{ .x = 65, .y = 50, .w = 50, .h = 15 }, rects[2]);
 }
 
+/// Two boxes out of flow, sized by percentages, whose sizes leave out their
+/// padding and borders.
+const ContentBoxed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ContentBoxed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(root);
+        for ([_]style.Position{ .absolute, .fixed }) |position| declare(ui, .{
+            .position = position,
+            .inset = &.{ .left = fixed(0), .top = fixed(0) },
+            .width = .{ .percent = 0.5 },
+            .height = .{ .percent = 0.25 },
+            .padding = .all(3),
+            .border = .{ .widths = .all(2) },
+            .box_sizing = .content_box,
+            .background = red,
+        });
+    }
+};
+
+test "a percentage sizes the content box of an element out of flow where box-sizing says so (css-sizing-3 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(ContentBoxed, .{}, .{ .size = .{ .w = 200, .h = 120 } });
+    const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+    // Half of 200 and a quarter of 120, and 5 more on each side.
+    const expected: Rect = .{ .x = 0, .y = 0, .w = 110, .h = 40 };
+    try testing.expectEqualSlices(Rect, &.{ expected, expected }, rects[1..3]);
+}
+
 /// A page that scrolls, with a box 20 from its top left corner moved 10
 /// right by a transform, which holds a red box `fixed` 10 from its bottom
 /// right corner, and a tall strip after it.
