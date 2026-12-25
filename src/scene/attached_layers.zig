@@ -9,6 +9,7 @@ const geometry = @import("../geometry.zig");
 const layers = @import("layers.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
+const scrollable_overflow = @import("scrollable_overflow.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Background = style.Background;
@@ -109,7 +110,7 @@ fn appendLocal(gpa: Allocator, element: Element, layer: Background) Allocator.Er
     const placed = clip.placed(element.target.scale);
     var area = port;
     if (clip.scroll == .none) {
-        const far = scene.farCornerInside(element.tape, index);
+        const far = scrollable_overflow.farCornerInside(element.tape, index);
         area.w = @max(area.w, far.x - port.x);
         area.h = @max(area.h, far.y - port.y);
     } else {

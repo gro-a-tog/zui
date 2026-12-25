@@ -41,6 +41,7 @@ const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
+const scrollable_overflow = @import("../../scene/scrollable_overflow.zig");
 const classes = @import("../classes.zig");
 const attributes = @import("attributes.zig");
 const color_scheme = @import("../color_scheme.zig");
@@ -1563,7 +1564,7 @@ fn scrollableOf(core: *const Core, element: tree.Element) query.evaluate.Scrolla
         .w = @max(rect.w - widths.left - widths.right, 0),
         .h = @max(rect.h - widths.top - widths.bottom, 0),
     };
-    const content = scene.contentOf(tape, index, inner);
+    const content = scrollable_overflow.contentOf(tape, index, inner, core.scene.scale);
     const most_x = if (clip.scroll.isHorizontal()) @max(content.w - inner.w, 0) else 0;
     const most_y = if (clip.scroll.isVertical()) @max(content.h - inner.h, 0) else 0;
     const offset: geometry.Point = .{ .x = std.math.clamp(clip.offset.x, 0, most_x), .y = std.math.clamp(clip.offset.y, 0, most_y) };
@@ -2113,8 +2114,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
-    if (styles.rules.may_overlap or styles.rules.trims_margins) if (tape.layout_scratch) |scratch| {
+    if (styles.rules.may_overlap or styles.rules.has_end_margin or styles.rules.trims_margins) if (tape.layout_scratch) |scratch| {
         scratch.may_overlap = scratch.may_overlap or styles.rules.may_overlap;
+        scratch.has_end_margin = scratch.has_end_margin or styles.rules.has_end_margin;
         scratch.trims_margins = styles.rules.trims_margins;
     };
     if (writes_shadows) change = change.max(text_shadows.finish(tape));

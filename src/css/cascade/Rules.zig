@@ -173,6 +173,9 @@ hands_own_color: bool = false,
 /// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
 /// which `Tape.LayoutScratch.may_overlap` tells paint of.
 may_overlap: bool = false,
+/// Whether a `margin-right` or a `margin-bottom` of the rules may keep room
+/// past a box, which `Tape.LayoutScratch.has_end_margin` tells paint of.
+has_end_margin: bool = false,
 /// Whether a declaration sets a `margin-trim`, which
 /// `Tape.LayoutScratch.trims_margins` tells layout of.
 trims_margins: bool = false,
@@ -884,6 +887,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.may_overlap = mayOverlap(rules);
+    rules.has_end_margin = hasEndMargin(rules);
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;
     } else false;
@@ -1396,6 +1400,21 @@ fn mayOverlap(rules: *const Rules) bool {
         if (application.value & (contextual_value | scaled_value) != 0) return true;
         switch (rules.values[application.value]) {
             .mixed => |mixed| if (mixed.length.isNegative() or mixed.offset < 0 or mixed.calculation != null) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Whether a `margin-right` or a `margin-bottom` of `rules` is not zero, or
+/// waits for the element.
+fn hasEndMargin(rules: *const Rules) bool {
+    if (!rules.sets.contains(.margin_right) and !rules.sets.contains(.margin_bottom)) return false;
+    for (rules.applications) |application| {
+        if (application.property != .margin_right and application.property != .margin_bottom) continue;
+        if (application.value & (contextual_value | scaled_value) != 0) return true;
+        switch (rules.values[application.value]) {
+            .mixed => |mixed| if (style.Margin.isRoom(mixed.length) or mixed.offset != 0 or mixed.calculation != null) return true,
             else => {},
         }
     }

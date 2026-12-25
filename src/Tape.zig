@@ -2089,6 +2089,10 @@ pub const LayoutScratch = struct {
     /// Whether an element of the tape ever had a negative margin above or below,
     /// for which `position.isLayered` looks only on a tape that has had one.
     may_overlap: bool = false,
+    /// Whether an element of the tape ever had a margin to its right or below
+    /// it, which `scene/scrollable_overflow.zig` looks for only on a tape that
+    /// has had one.
+    has_end_margin: bool = false,
     /// Whether the last layout met a container that is no flex container, such
     /// as a block container. Only such a one has blocks to stand over one
     /// another.
@@ -2267,11 +2271,15 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         if (value.is_width_natural) scratch.has_natural_width = true;
         if (value.calculations.isAny()) {
             scratch.has_calculation = true;
-            if (value.calculations.margin.isAny()) scratch.may_overlap = true;
+            if (value.calculations.margin.isAny()) {
+                scratch.may_overlap = true;
+                scratch.has_end_margin = true;
+            }
         }
         has_columns = value.columns.isContainer();
     }
     if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
+    if (flexbox.margin.hasEnd()) scratch.has_end_margin = true;
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;

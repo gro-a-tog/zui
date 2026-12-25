@@ -318,3 +318,158 @@ test "a clamp counts the lines of its own formatting context, keeps the margins 
         if (case.last < 48) try testing.expectEqual(5 + 32 + case.inside + case.last, examples.rect(&window, .named("clamp")).h);
     }
 }
+
+/// Opens `root` with `sheet`, and expects the scrollable overflow of each
+/// element of `sizes`.
+fn expectContents(comptime root: Element, sheet: []const u8, comptime sizes: []const struct { []const u8, geometry.Size }) !void {
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    @setEvalBranchQuota(10_000);
+    inline for (sizes) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        const content = clipOf(&window, case[0]).content;
+        try testing.expectApproxEqAbs(case[1].w, content.w, 1e-3);
+        try testing.expectApproxEqAbs(case[1].h, content.h, 1e-3);
+    }
+}
+
+test "the padding of a scroll container goes around the margins of its children, floats among them (css-overflow-3 §scrollable)" {
+    @setEvalBranchQuota(10_000);
+    try expectContents(box("root", &.{
+        box("block", &.{box("child", &.{})}),
+        box("float", &.{box("floated", &.{})}),
+        box("flex", &.{box("child", &.{})}),
+        box("grid", &.{box("child", &.{})}),
+        box("share", &.{box("shared", &.{})}),
+        box("held", &.{box("short", &.{box("child", &.{})})}),
+        box("fits", &.{box("filled", &.{})}),
+    }),
+        \\.root { display: block }
+        \\.root > * { display: block; width: 100px; height: 100px; padding: 3px 5px 7px 11px; overflow: auto }
+        \\.root > .flex { display: flex }
+        \\.root > .grid { display: grid }
+        \\.child { display: block; flex: none; width: 200px; height: 200px; margin: 10px 20px 30px 1px }
+        \\.floated { float: left; width: 200px; height: 200px; margin: 10px 20px 30px 1px }
+        \\.shared { display: block; width: 200px; height: 200px; margin: 0 10% 20% 0 }
+        \\.short { display: block; height: 50px }
+        \\.root > .fits { height: auto }
+        \\.filled { display: block; height: 100px; margin: 0.3px 10.2px 10.4px 0.3px }
+    , &.{
+        .{ "block", .{ .w = 237, .h = 250 } },
+        .{ "float", .{ .w = 237, .h = 250 } },
+        .{ "flex", .{ .w = 237, .h = 250 } },
+        .{ "grid", .{ .w = 237, .h = 250 } },
+        .{ "share", .{ .w = 224.4, .h = 226.8 } },
+        // What stands past the child of the container has no margin that
+        // the padding goes around.
+        .{ "held", .{ .w = 212, .h = 213 } },
+        .{ "fits", .{ .w = 100, .h = 121 } },
+    });
+}
+
+test "the margins that meet below the last block of a scroll container collapse in its overflow (CSS 2.2 §8.3.1, css-overflow-3 §scrollable)" {
+    @setEvalBranchQuota(10_000);
+    try expectContents(box("root", &.{
+        box("empty", &.{ box("tall", &.{}), box("none", &.{}) }),
+        box("larger", &.{ box("tall", &.{}), box("below", &.{}) }),
+        box("nested", &.{ box("tall", &.{}), box("through", &.{box("above", &.{})}) }),
+        box("inside", &.{box("wrap", &.{box("tall", &.{})})}),
+        box("padded", &.{box("pad", &.{box("tall", &.{})})}),
+        box("trimmed", &.{box("tall", &.{})}),
+    }),
+        \\.root { display: block }
+        \\.root > * { display: block; width: 100px; height: 100px; overflow: auto }
+        \\.root > * * { display: block }
+        \\.tall { height: 100px; margin-bottom: 30px }
+        \\.below { margin-bottom: 50px }
+        \\.through { margin-bottom: 100px }
+        \\.above { margin-top: -20px }
+        \\.wrap { margin-bottom: -10px }
+        \\.pad { padding-bottom: 1px; margin-bottom: 2px }
+        \\.trimmed { margin-trim: block }
+    , &.{
+        .{ "empty", .{ .w = 100, .h = 130 } },
+        .{ "larger", .{ .w = 100, .h = 150 } },
+        .{ "nested", .{ .w = 100, .h = 180 } },
+        .{ "inside", .{ .w = 100, .h = 120 } },
+        .{ "padded", .{ .w = 100, .h = 133 } },
+        .{ "trimmed", .{ .w = 100, .h = 100 } },
+    });
+}
+
+test "the padding of a scroll container goes around no box out of flow, and around a relative one where it would stand (css-overflow-3 §scrollable)" {
+    @setEvalBranchQuota(10_000);
+    try expectContents(box("root", &.{
+        box("cover", &.{box("inset", &.{})}),
+        box("far", &.{box("absolute", &.{})}),
+        box("deep", &.{box("around", &.{box("absolute", &.{box("child", &.{})})})}),
+        box("before", &.{box("left", &.{})}),
+        box("after", &.{box("right", &.{})}),
+        box("nothing", &.{box("point", &.{})}),
+    }),
+        \\.root { display: block }
+        \\.root > * { display: block; position: relative; width: 100px; height: 100px; padding: 10px; overflow: auto }
+        \\.inset { position: absolute; inset: 0 }
+        \\.absolute { position: absolute; left: 90px; top: 80px; width: 50px; height: 60px }
+        \\.around { display: block }
+        \\.child { display: block; width: 70px; height: 80px }
+        \\.left { display: block; position: relative; left: -1000px; width: 200px; height: 200px }
+        \\.right { display: block; position: relative; left: 30px; top: 5px; width: 100px; height: 100px }
+        \\.point { display: block; position: relative; left: 500px; top: 300px; width: 0; height: 0 }
+    , &.{
+        .{ "cover", .{ .w = 100, .h = 100 } },
+        .{ "far", .{ .w = 140, .h = 140 } },
+        .{ "deep", .{ .w = 160, .h = 160 } },
+        .{ "before", .{ .w = 220, .h = 220 } },
+        .{ "after", .{ .w = 140, .h = 120 } },
+        .{ "nothing", .{ .w = 100, .h = 100 } },
+    });
+}
+
+test "a scroll container scrolls to where the transforms inside it draw a box (css-overflow-3 §scrollable)" {
+    @setEvalBranchQuota(10_000);
+    try expectContents(box("root", &.{
+        box("moved", &.{box("right", &.{})}),
+        box("back", &.{box("left", &.{})}),
+        box("turned", &.{box("turn", &.{})}),
+        box("scaled", &.{box("half", &.{box("thrice", &.{})})}),
+        box("cut", &.{box("scroller", &.{box("wide", &.{})})}),
+        box("placed", &.{box("absolute", &.{})}),
+        box("near", &.{box("eye", &.{box("closer", &.{})})}),
+        box("space", &.{box("tilt", &.{box("behind", &.{})})}),
+        box("flat", &.{box("flattened", &.{box("behind", &.{})})}),
+        box("individual", &.{box("translated", &.{})}),
+        box("shut", &.{box("nothing", &.{})}),
+    }),
+        \\.root { display: block }
+        \\.root > * { display: block; position: relative; width: 100px; height: 100px; overflow: auto }
+        \\.root > * * { display: block; width: 50px; height: 50px }
+        \\.right { transform: translate(200px, 300px) }
+        \\.left { transform: translate(-200px, -200px) }
+        \\.root .turn { width: 100px; height: 100px; transform: rotate(90deg); transform-origin: 100px 100px }
+        \\.root .half { width: 200px; height: 200px; transform: scale(0.5) }
+        \\.root .thrice { width: 200px; height: 200px; transform: scale(3) }
+        \\.scroller { overflow: scroll; transform: translateX(200px) }
+        \\.root .wide { width: 500px }
+        \\.absolute { position: absolute; left: 60px; top: 0; transform: translateY(75%) scaleY(2) }
+        \\.eye { perspective: 100px; perspective-origin: 0 0 }
+        \\.root .closer { width: 100px; transform: translateZ(50px) }
+        \\.tilt { transform-style: preserve-3d; transform: perspective(100px); transform-origin: 0 0 }
+        \\.flattened { transform: perspective(100px); transform-origin: 0 0 }
+        \\.root .behind { width: 100px; transform: translateZ(50px); transform-origin: 0 0 }
+        \\.translated { translate: 80px 0 }
+        \\.nothing { transform: translateX(500px) scale(0) }
+    , &.{
+        .{ "moved", .{ .w = 250, .h = 350 } },
+        .{ "back", .{ .w = 100, .h = 100 } },
+        .{ "turned", .{ .w = 200, .h = 100 } },
+        .{ "scaled", .{ .w = 250, .h = 250 } },
+        .{ "cut", .{ .w = 250, .h = 100 } },
+        .{ "placed", .{ .w = 110, .h = 112.5 } },
+        .{ "near", .{ .w = 200, .h = 100 } },
+        .{ "space", .{ .w = 200, .h = 100 } },
+        .{ "flat", .{ .w = 100, .h = 100 } },
+        .{ "individual", .{ .w = 130, .h = 100 } },
+        .{ "shut", .{ .w = 100, .h = 100 } },
+    });
+}

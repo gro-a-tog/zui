@@ -811,6 +811,18 @@ pub const Margin = struct {
     pub inline fn mayOverlap(margin: Margin) bool {
         return margin.top.isNegative() or margin.bottom.isNegative();
     }
+
+    /// Whether the box may keep room to its right or below it, which a
+    /// scroll container around it scrolls to.
+    pub inline fn hasEnd(margin: Margin) bool {
+        return isRoom(margin.right) or isRoom(margin.bottom);
+    }
+
+    /// Whether `length`, a margin, is another than zero, which an `auto` one
+    /// is past the edge of a containing block.
+    pub inline fn isRoom(length: Length) bool {
+        return length != .auto and !length.isZero();
+    }
 };
 
 /// How an element is placed: CSS's `position`, from css-position-3. Every

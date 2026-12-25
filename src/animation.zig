@@ -1439,6 +1439,14 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform)
     return individualMatrix(tape, declared).times(transform);
 }
 
+/// The transform that the element whose 3D record of `tape` is `declared`
+/// declares, where it rests once no animation and no transition moves it.
+pub fn restOf(tape: *const Tape, declared: Tape.Transform) Mat4 {
+    const transform = declaredMatrix(tape, declared);
+    if (!declared.individual.isSet()) return transform;
+    return individualMatrix(tape, declared).times(transform);
+}
+
 /// The matrix of the individual transforms of the element whose 3D record
 /// of `tape` is `declared`, with their shares of its reference box.
 fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
@@ -3229,6 +3237,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                     if (lengths) |found_lengths| found_lengths.calculations.margin = .{};
                     record.margin = sidesOf(style.Margin, shown, if (lengths) |found_lengths| &found_lengths.margin else null);
                     if (record.margin.mayOverlap()) tape.layout_scratch.?.may_overlap = true;
+                    if (record.margin.hasEnd()) tape.layout_scratch.?.has_end_margin = true;
                 },
                 inline .min_width, .max_width, .min_height, .max_height => |limit| {
                     const name = @tagName(limit);

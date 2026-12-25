@@ -30,6 +30,7 @@ const trace = @import("trace.zig");
 const scene_fragments = @import("scene/fragments.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
+const scrollable_overflow = @import("scene/scrollable_overflow.zig");
 const emphasis = @import("scene/emphasis.zig");
 const marks = @import("text/emphasis.zig");
 const text_element = @import("text/element.zig");
@@ -6202,147 +6203,6 @@ pub const PaddingCurve = struct {
     }
 };
 
-/// The far corner of the boxes in flow inside the element of clip `index`
-/// of `tape`, as far as no clip inside it cuts them, which add to its
-/// scrollable overflow (css-overflow-3 section 2.2). What stands past the
-/// edges of a box with layout containment is ink and adds none
-/// (css-contain-2 section 3.2).
-pub noinline fn farCornerInside(tape: *const Tape, index: u32) geometry.Point {
-    const nodes = tape.nodes.slice();
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    const clips = tape.clips.items;
-    const positions = if (tape.positionScratch()) |scratch|
-        if (scratch.records.items.len != 0 and scratch.outs.items.len != 0) scratch else null
-    else
-        null;
-    const end = ends[clips[index].node];
-    var far: geometry.Point = .{};
-    var next = index + 1;
-    // A box with containment keeps a record of its transform.
-    var transforms: []const Tape.Transform = tape.declaredTransforms();
-    // The first text of a paragraph is as high as its lines. The area that
-    // the glyphs of each run take on them is ink, and it holds the white space
-    // that hangs at the end of one.
-    const kinds = nodes.items(.kind);
-    var lines_end: u32 = 0;
-    var at = clips[index].node + 1;
-    while (at < end) {
-        if (positions) |scratch| if (scratch.positionOf(at).isOutOfFlow()) {
-            at = ends[at];
-            continue;
-        };
-        if (kinds[at] == .text) {
-            defer at += 1;
-            if (at < lines_end) continue;
-            if (tape.texts.items[nodes.items(.payload)[at]].max_lines == Tape.paragraph_lines) {
-                const paragraph = nodes.items(.parent)[at];
-                lines_end = ends[paragraph];
-                far.x = @max(far.x, linesRight(tape, paragraph));
-            } else far.x = @max(far.x, rects[at].x + rects[at].w);
-            far.y = @max(far.y, rects[at].y + rects[at].h);
-            continue;
-        }
-        far.x = @max(far.x, rects[at].x + rects[at].w);
-        far.y = @max(far.y, rects[at].y + rects[at].h);
-        while (next < clips.len and clips[next].node < at) next += 1;
-        const is_cut = next < clips.len and clips[next].node == at;
-        if (is_cut and clips[next].edge != Tape.Clip.Edge{}) {
-            const past = farCornerPast(tape, @intCast(next));
-            far.x = @max(far.x, past.x);
-            far.y = @max(far.y, past.y);
-        }
-        while (transforms.len != 0 and transforms[0].node < at) transforms = transforms[1..];
-        const is_contained = transforms.len != 0 and transforms[0].node == at and transforms[0].is_contained;
-        at = if (is_cut or (is_contained and position.isLayoutContained(tape, at))) ends[at] else at + 1;
-    }
-    return far;
-}
-
-/// Where the widest line of the paragraph at element `n` of `tape` ends, in
-/// the coordinates of its view.
-fn linesRight(tape: *const Tape, n: u32) f32 {
-    const paragraphs = tape.paragraphScratch() orelse return 0;
-    const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return 0];
-    var widest: f32 = 0;
-    for (kept.lines.lines.items) |line| widest = @max(widest, line.offset + line.width);
-    const rect = tape.nodes.items(.rect)[n];
-    return rect.x + tape.nodes.items(.layout)[n].padding.left + (widest / kept.shaped.scale);
-}
-
-/// The farthest right and the farthest down that clip `index` of `tape`, whose
-/// edge is another than its element's padding edge, leaves of what is inside
-/// it.
-noinline fn farCornerPast(tape: *const Tape, index: u32) geometry.Point {
-    const clip = &tape.clips.items[index];
-    if (clip.edge.kind == .nothing) return .{};
-    const far = farCornerInside(tape, index);
-    const shape: ClipShape = .of(tape, clip);
-    return .{
-        .x = if (clip.edge.is_open_across) far.x else @min(far.x, shape.rect.x + shape.rect.w - shape.widths.right),
-        .y = if (clip.edge.is_open_down) far.y else @min(far.y, shape.rect.y + shape.rect.h - shape.widths.bottom),
-    };
-}
-
-/// The size of the scrollable overflow of clip `index` of `tape`, a scroll
-/// container whose padding box is `inner`, by the last layout, from the corner
-/// of `inner`, which it covers (css-overflow-3 §2.2).
-pub inline fn contentOf(tape: *const Tape, index: u32, inner: Rect) geometry.Size {
-    const nodes = tape.nodes.slice();
-    const clip = &tape.clips.items[index];
-    const n = clip.node;
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    const padding = nodes.items(.layout)[n].padding;
-    const widths = nodes.items(.paint)[n].border_widths;
-    var right = inner.x + inner.w;
-    var bottom = inner.y + inner.h;
-    var child = n + 1;
-    while (child < ends[n]) : (child = ends[child]) {
-        // The layout's padding holds the border, which is outside the
-        // clip.
-        right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
-        bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
-    }
-    if (clip.list) |list| {
-        // A virtual list holds every row, declared or not.
-        const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
-        bottom = @max(bottom, inner.y - widths.top + padding.top + rows + padding.bottom - widths.bottom);
-    } else if (reachPast(rects[n + 1 .. ends[n]], right, bottom)) {
-        const far = farCornerInside(tape, index);
-        right = @max(right, far.x);
-        bottom = @max(bottom, far.y);
-    }
-    // So does an absolute box placed against the container or against
-    // a box inside it.
-    if (tape.positionScratch()) |positions| {
-        // A tape whose render declared no position keeps the boxes the
-        // layout before it placed, since `position.run` lays out only
-        // a tape that declares one.
-        if (positions.records.items.len != 0 and positions.outs.items.len != 0) {
-            if (position.farCornerOut(positions, tape, n)) |far| {
-                right = @max(right, far.x);
-                bottom = @max(bottom, far.y);
-            }
-        }
-    }
-    return .{ .w = right - inner.x, .h = bottom - inner.y };
-}
-
-/// Whether one of `rects` reaches past `right` or past `bottom`. The one pass
-/// over what a scroll container holds has no branch in it, so that a long
-/// page pays a few instructions for each box.
-fn reachPast(rects: []const Rect, right: f32, bottom: f32) bool {
-    const limit: @Vector(2, f32) = .{ right, bottom };
-    var is_past: @Vector(2, bool) = @splat(false);
-    for (rects) |rect| {
-        const corner: @Vector(2, f32) = .{ rect.x, rect.y };
-        const size: @Vector(2, f32) = .{ rect.w, rect.h };
-        is_past = is_past | (corner + size > limit);
-    }
-    return @reduce(.Or, is_past);
-}
-
 /// Measures clip `index` of `tape` from the last layout: the rectangle its
 /// run is cut by, which it returns, and for a scroll container, its
 /// content, within which it keeps its offset, and notes in `scene` that a
@@ -6361,7 +6221,7 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     };
     if (clip.scroll != .none) {
         scene.has_scroller = true;
-        clip.content = contentOf(tape, index, clip.rect);
+        clip.content = scrollable_overflow.contentOf(tape, index, clip.rect, scene.scale);
     } else if (clip.edge != Tape.Clip.Edge{} or tape.columnScratch() != null) moveEdge(tape, clip);
     clip.offset = clip.clamp(clip.offset);
     return clip.rect;
@@ -7626,7 +7486,7 @@ inline fn placePlanes(tape: *Tape) void {
 
 /// Whether the element at `node` is an inline box of a paragraph or a ruby
 /// annotation, which no transform applies to (css-transforms-1 §terminology).
-fn isUntransformable(tape: *const Tape, node: u32) bool {
+pub fn isUntransformable(tape: *const Tape, node: u32) bool {
     if (tape.declaredParagraphs().len == 0) return false;
     const display = displayOf(tape, node);
     return display == .ruby_text or (display.isInlineBox() and lineHolderOf(tape, node) == .paragraph);
