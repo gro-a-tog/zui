@@ -15847,7 +15847,12 @@ css/filter-effects/animation/css-filters-animation-opacity.html
 css/filter-effects/animation/css-filters-animation-saturate.html
 css/filter-effects/animation/css-filters-animation-sepia.html
 css/filter-effects/backdrop-filter-3d-transform-perspective.html
+css/filter-effects/backdrop-filter-backdrop-root-backdrop-filter.html
 css/filter-effects/backdrop-filter-backdrop-root-clip-path-2.html
+css/filter-effects/backdrop-filter-backdrop-root-clip-path.html
+css/filter-effects/backdrop-filter-backdrop-root-filter.html
+css/filter-effects/backdrop-filter-backdrop-root-mix-blend-mode.html
+css/filter-effects/backdrop-filter-backdrop-root-opacity.html
 css/filter-effects/backdrop-filter-basic-opacity-2.html
 css/filter-effects/backdrop-filter-basic-opacity.html
 css/filter-effects/backdrop-filter-basic.html
