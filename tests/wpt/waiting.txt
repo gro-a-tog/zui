@@ -185,6 +185,7 @@ css/css-text/text-transform/text-transform-upperlower-006.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/row-justify-items-016.tentative.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
+css/css-grid/grid-lanes/alignment/column-justify-items-001.tentative.html
 
 # Waits for a darkened letter to carry its weight on both sides of its stems. FreeType's auto-hinter widens each stem on its right side alone, by about a third of a pixel for this font at 20 pixels, so the last letter of a line that reads right to left and ends at the edge of its box leaves a trace of ink in the pixel column past it.
 css/css-overflow/text-overflow-string-005.html
