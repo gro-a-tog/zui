@@ -25,6 +25,7 @@ const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
+const line_snap = @import("line_snap.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 const Resolver = @This();
@@ -227,6 +228,12 @@ pub fn forgetSubstitutions(resolver: *Resolver) void {
     resolver.substitutions.clearRetainingCapacity();
 }
 
+/// Forgets the values computed at another scale, to which the width of a line
+/// snaps. The classes kept for them stay, as `trim` leaves them.
+pub fn forgetValues(resolver: *Resolver) void {
+    resolver.memo.clearRetainingCapacity();
+}
+
 /// Frees the classes that `forget` took, once no tape points into them.
 pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
     for (resolver.forgotten.items) |*one| one.deinit(gpa);
@@ -289,7 +296,8 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: 
     // A CSS-wide keyword alone acts as if it had been written
     // (css-variables-1 §substitute-a-var).
     const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
-    const outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
+    var outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
+    if (outcome == .value) outcome.value = line_snap.snappedValue(contextual.property, outcome.value, rules.scale orelse 1);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
 }
