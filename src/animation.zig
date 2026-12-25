@@ -419,6 +419,9 @@ pub const Keyframed = struct {
     /// Whether it runs forever and its element did not show at the last
     /// count, so that it asks for no frame.
     hidden: bool = false,
+    /// Whether it ended and its element shows where, so that a step leaves
+    /// the element to what else moves it.
+    is_held: bool = false,
 
     /// How far it has run at `now`, its pauses left out.
     pub fn elapsed(keyframed: *const Keyframed, now: Io.Timestamp) Io.Duration {
@@ -487,6 +490,8 @@ pub const Stats = struct {
     restored: u32 = 0,
     /// Entries that a step of the clock looked at.
     stepped: u32 = 0,
+    /// Animations through keyframes whose values a step wrote.
+    animated: u32 = 0,
 };
 
 /// The animations of one window.
@@ -504,6 +509,9 @@ pub const Table = struct {
     /// How many animations that run forever did not show at the last count,
     /// which ask for no frame until they show.
     hidden: u32 = 0,
+    /// How many animations hold a value without moving, those that ended
+    /// and those that are paused.
+    holding: u32 = 0,
     /// The window's clock, as `Window.runTimers` last set it, which paint
     /// samples a running transition at.
     now: Io.Timestamp align(8) = .zero,
@@ -1181,13 +1189,17 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         entry.seen = table.pass;
         entry.is_restored = false;
         const keyframed = &entry.value.keyframes;
-        if (is_new or keyframed.keyframes != item.keyframes) try markShown(core, row, item.keyframes);
+        const timing: css.Iterations = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
+        const is_changed = is_new or keyframed.keyframes != item.keyframes or (keyframed.is_held and (keyframed.composition != item.composition or !std.meta.eql(keyframed.timing, timing)));
+        if (is_changed) try markShown(core, row, item.keyframes);
+        // The paint that follows a body or a mark shows where it ended.
+        const is_painted = is_changed or keyframed.renders != renders;
         keyframed.view = row;
         keyframed.node = node;
         keyframed.renders = renders;
         keyframed.keyframes = item.keyframes;
         keyframed.easing = item.easing;
-        keyframed.timing = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
+        keyframed.timing = timing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
         // A pause holds the time it has run, and running again goes on from
@@ -1201,6 +1213,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                 keyframed.paused = null;
             },
         }
+        keyframed.is_held = (keyframed.is_held or is_painted) and !keyframed.isMoving(now);
     }
     // What the animations show together waits until each is taken in and
     // those past the end of the list are gone.
@@ -1208,7 +1221,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     if (animated != null) {
         index = 1;
         while (table.entries.getIndex(.{ .element = key, .property = .transform, .animation = index })) |at| : (index +%= 1) {
-            applyKeyframes(table, tape, key, &table.entries.values()[at].value.keyframes, now);
+            _ = applyKeyframes(table, tape, key, &table.entries.values()[at].value.keyframes, now);
             table.follow(at);
         }
     }
@@ -1983,15 +1996,17 @@ fn alignSides(vector: Vector, autos: u4, other: Vector, other_autos: u4) Vector 
 /// Writes what `keyframed` shows at `now` into the columns of its element
 /// in `tape`, or the element's own values when it has just stopped
 /// applying. Its transform goes to its plane at paint, through `shownOf`,
-/// and in a step.
-fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *Keyframed, now: Io.Timestamp) void {
+/// and in a step. Returns whether what the element draws changed shape.
+fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *Keyframed, now: Io.Timestamp) bool {
     const applies = css.sample(keyframed.timing, keyframed.elapsed(now)) != null;
-    if (!applies and !keyframed.applied) return;
+    if (!applies and !keyframed.applied) return false;
     keyframed.applied = applies;
+    var reshaped = false;
     var properties = keyframed.keyframes.properties().iterator();
     while (properties.next()) |property| {
-        if (property != .transform) _ = write(table, tape, keyframed.node, property, stacked(table, tape, key, property, keyframed.base[@backingInt(property)], now));
+        if (property != .transform and write(table, tape, keyframed.node, property, stacked(table, tape, key, property, keyframed.base[@backingInt(property)], now))) reshaped = true;
     }
+    return reshaped;
 }
 
 /// What the animations of the element with `key` show of `property` at
@@ -2678,17 +2693,22 @@ pub noinline fn drop(table: *Table, index: u32) void {
 fn count(table: *Table) void {
     var running: u32 = 0;
     var hidden: u32 = 0;
+    var holding: u32 = 0;
     const values = table.entries.values();
     for (table.active.items) |at| switch (values[at].value) {
         .transform => |*transform| running += @intFromBool(transform.running != null),
         .property => |*moving| running += @intFromBool(moving.running != null),
         .keyframes => |*keyframed| {
-            if (!keyframed.isMoving(table.now)) continue;
+            if (!keyframed.isMoving(table.now)) {
+                holding += 1;
+                continue;
+            }
             if (keyframed.hidden) hidden += 1 else running += 1;
         },
     };
     table.running = running;
     table.hidden = hidden;
+    table.holding = holding;
 }
 
 /// Counts what moves, and finds again whether the element of each animation
@@ -2767,6 +2787,10 @@ pub fn step(core: *Core) Allocator.Error!void {
                     transform.running = null;
                     table.settle(at);
                 }
+                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element)) |keyframed| {
+                    (try noteMoved(core, keyframed.view, keyframed.node)).plane = true;
+                    continue;
+                };
                 // A paint that failed may have left the plane out, and the next
                 // paint draws it where it shows.
                 if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value))) continue;
@@ -2780,12 +2804,14 @@ pub fn step(core: *Core) Allocator.Error!void {
                 if (running.isDone(now)) moving.running = null;
                 entry.is_restored = false;
                 try move(core, moving.view, moving.node, keys[at].property, moving.at(now));
+                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) try holdOver(core);
                 if (moving.running == null) table.follow(at);
             },
             .keyframes => {},
         }
     }
-    // An animation's value wins over a transition's.
+    // An animation's value wins over a transition's, and one that holds its
+    // value wrote it above over what a transition moved.
     i = table.active.items.len;
     while (i != 0) {
         i -= 1;
@@ -2794,6 +2820,8 @@ pub fn step(core: *Core) Allocator.Error!void {
         switch (values[at].value) {
             .keyframes => |*keyframed| {
                 if (keyframed.hidden or keyframed.paused != null) continue;
+                if (keyframed.is_held and !values[at].is_restored) continue;
+                table.stats.animated += 1;
                 values[at].is_restored = false;
                 const sample = css.sample(keyframed.timing, keyframed.elapsed(now));
                 var properties = keyframed.keyframes.properties().iterator();
@@ -2809,6 +2837,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                     try move(core, keyframed.view, keyframed.node, property, stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now));
                 }
                 keyframed.applied = sample != null;
+                keyframed.is_held = !keyframed.isMoving(now);
                 table.follow(at);
             },
             else => {},
@@ -2846,6 +2875,30 @@ pub fn step(core: *Core) Allocator.Error!void {
     } else {
         core.is_stale = true;
     }
+}
+
+/// The first animation of the element with `key`, or null when it has none.
+fn animationOf(table: *const Table, key: Tape.Key) ?*Keyframed {
+    const entry = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = 1 }) orelse return null;
+    return &entry.value.keyframes;
+}
+
+/// Writes what the animations of the element noted last show over what a
+/// transition moved of it.
+noinline fn holdOver(core: *Core) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const element = &table.moved.items[table.moved.items.len - 1];
+    const view, const node = .{ element.view, element.node };
+    const tape = &core.views.items(.tape)[view];
+    const key = tape.nodes.items(.key)[node];
+    var hands = false;
+    var index: u8 = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        const keyframed = &entry.value.keyframes;
+        if (applyKeyframes(table, tape, key, keyframed, table.now)) element.reshaped = true;
+        if (keyframed.keyframes.properties().contains(.text_shadow)) hands = true;
+    }
+    if (hands) try handShadows(core, view, node);
 }
 
 /// Writes `shown` as `property` of element `node` of the view at row
@@ -3012,7 +3065,7 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const segment = &core.scene.segments.items[held];
     const before = scene.drawnRect(segment.records.items[record]);
     const is_changed = scene.repaint(segment, record, tape.nodes.items(.rect)[target.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
-    if (is_changed) scene.damageHeld(&core.scene, index, held);
+    if (is_changed) scene.damageHeld(&core.scene, index, held, record);
     return if (std.meta.eql(before, scene.drawnRect(segment.records.items[record]))) is_changed else null;
 }
 

@@ -148,6 +148,49 @@ const Droplets = struct {
     }
 };
 
+const hidden_shadow = [_]style.Filter{.{ .drop_shadow = .{ .offset = .{ .x = -70, .y = 0 }, .blur = 2, .color = red } }};
+
+/// Filters whose elements a rounded clip, a clip around a group inside a
+/// group, a clip around a turned plane, and the window's edges cut.
+const Cut = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Cut, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative, .padding = .all(16), .direction = .row, .gap = 20 });
+        defer ui.close(root);
+        {
+            // Past every edge of the window, with a group inside it.
+            const bleed = ui.open(.{ .position = .absolute, .inset = &.all(-24), .backgrounds = &stripes, .filter = &blur, .padding = .all(10) });
+            defer ui.close(bleed);
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .background = amber, .clip_path = &inset }));
+        }
+        {
+            const clip = ui.open(frame(.all(14)));
+            defer ui.close(clip);
+            ui.close(ui.open(.{ .width = .{ .fixed = 90 }, .height = .{ .fixed = 40 }, .background = ink, .filter = &blur }));
+        }
+        {
+            const clip = ui.open(frame(.{}));
+            defer ui.close(clip);
+            ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .position = .relative, .inset = &.{ .left = .{ .fixed = 70 } }, .background = blue, .filter = &hidden_shadow }));
+        }
+        {
+            const clip = ui.open(frame(.{}));
+            defer ui.close(clip);
+            const outer = ui.open(.{ .width = .{ .fixed = 90 }, .height = .{ .fixed = 60 }, .background = amber, .filter = &soft_shadow, .padding = .all(8) });
+            defer ui.close(outer);
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = red, .filter = &blur, .images = &.{ .mask = &.{fade} } }));
+        }
+        const clip = ui.open(frame(.{}));
+        defer ui.close(clip);
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 40 }, .background = ink, .filter = &blur, .transform = .rotation(.{ .x = 0, .y = 1, .z = 0.2 }, 0.5) }));
+    }
+
+    fn frame(radius: zui.geometry.Corners) style.Box {
+        return .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 56 }, .clip = true, .radius = radius, .background = .rgb(0xffffff) };
+    }
+};
+
 const Difference = struct { largest: u8 = 0, x: usize = 0, y: usize = 0, over: u32 = 0 };
 
 /// Draws `drawn` with both renderers, saves the pictures as `name`, and
@@ -243,6 +286,62 @@ test "drop shadows and groups inside groups match the software renderer's pictur
     }
 }
 
+test "filters whose elements a clip or the window's edge cuts match the software renderer's pictures to within two steps" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Cut, .{}, .{ .size = .{ .w = 360, .h = 100 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        // The layers hold a home for all but one of the textures.
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "cut-scale-{d}", .{scale}), 6, &report.writer);
+        failed = failed or difference.over != 0;
+    }
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// A box with a filter that is as wide as the window, from its top.
+const Filling = struct {
+    pub const Props = struct { filter: []const style.Filter, height: f32, count: u32 = 1 };
+
+    const corner: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
+
+    pub fn render(_: *Filling, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(root);
+        for (0..props.count) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &corner, .height = .{ .fixed = props.height }, .background = blue, .filter = props.filter }));
+    }
+};
+
+test "the layers are as large as what a filter reads, which ends at the window for an element that does" {
+    const size: zui.geometry.Size = .{ .w = 120, .h = 80 };
+    for ([_]struct { Filling.Props, [2]u32 }{
+        .{ .{ .filter = &blur, .height = 80 }, .{ 120, 80 } },
+        .{ .{ .filter = &sharp_shadow, .height = 80 }, .{ 120, 80 } },
+        // The blur reads 9 pixels past the bottom of the window.
+        .{ .{ .filter = &blur, .height = 200 }, .{ 120, 89 } },
+        // The second blur reads what the first draws around the box.
+        .{ .{ .filter = &(blur ++ frost), .height = 80 }, .{ 138, 98 } },
+        // Two textures get a home, and the rest draw over them in turn.
+        .{ .{ .filter = &blur, .height = 200, .count = 4 }, .{ 120, 178 } },
+    }, 0..) |case, i| {
+        errdefer std.log.err("case {d}", .{i});
+        var window: zui.testing.Window = try .init(gpa, testing.io, Filling, case[0], .{ .size = size });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        try vulkan.draw(&window.core.scene);
+        try vulkan.waitIdle();
+        try testing.expectEqual(case[1], vulkan.effects.sizeOf(.first));
+    }
+}
+
 test "a filter element of a blur and a color matrix joins droplets as the software renderer does, to within the matrix's slope of a step" {
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();
@@ -316,6 +415,64 @@ test "masks of several layers and a border image match the software renderer's p
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/layered-vs-software.txt", .{build_options.images_dir});
     try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// Images made of other images: a `cross-fade()`, tiles whose filter reaches
+/// past them, one of them half outside a clip, a mask, a border image and a
+/// turned box. The last is a border whose sides show beside transparent ones.
+const Composed = struct {
+    pub const Props = struct {};
+
+    const sheet =
+        \\.tile { width: 56px; height: 56px; }
+        \\.faded { background-image: cross-fade(25% linear-gradient(90deg, #dc2626 50%, transparent 50%), linear-gradient(#f59e0b, #111827), #2563eb 30%); }
+        \\.spread { background: filter(linear-gradient(90deg, transparent 50%, #111827 50%), drop-shadow(-6px 3px 2px #dc2626)) 0 0 / 28px 28px #ffffff; }
+        \\.round { border-radius: 12px; }
+        \\.masked { background-color: #f59e0b; mask-image: filter(linear-gradient(#000000 50%, transparent 50%), blur(4px)); }
+        \\.bordered { border: 8px solid #000000; border-image: filter(linear-gradient(45deg, #dc2626, #2563eb), hue-rotate(90deg)) 8; }
+        \\.turned { transform: rotate(20deg); }
+        \\.clip { overflow: hidden; width: 56px; height: 40px; }
+        \\.corner { border: solid transparent; border-width: 14px 22px 34px 10px; border-bottom-color: #dc2626; border-left-color: #11182780; }
+    ;
+
+    pub fn render(_: *Composed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        defer ui.close(root);
+        {
+            const row = ui.open(.{ .direction = .row, .gap = 16 });
+            defer ui.close(row);
+            inline for (.{ "faded", "spread", "masked", "bordered" }) |name| ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named(name), .named("round") } }));
+        }
+        const row = ui.open(.{ .direction = .row, .gap = 16 });
+        defer ui.close(row);
+        const clip = ui.open(.{ .classes = &.{.named("clip")} });
+        ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named("spread") } }));
+        ui.close(clip);
+        ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named("spread"), .named("turned") } }));
+        ui.close(ui.open(.{ .classes = &.{.named("corner")} }));
+    }
+};
+
+test "images made of other images match the software renderer's pictures to within three steps" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Composed, .{}, .{ .size = .{ .w = 320, .h = 180 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Composed.sheet });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        // The fade and its three images, four tiles in each of three boxes, the
+        // mask and its image, and the eight parts of the border image.
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "composed-scale-{d}", .{scale}), 4 + 12 + 2 + 8, &report.writer);
+        // A blurred shadow and its mask take six passes, whose steps add up
+        // to one more than a filter alone may stray.
+        failed = failed or difference.largest > tolerance + 1;
+    }
     if (failed) {
         std.debug.print("{s}", .{report.written()});
         return error.TestUnexpectedResult;
@@ -525,4 +682,51 @@ test "a plane inside a filter element's group draws into the group's texture as 
     // the test of the droplets above.
     try testing.expect(largest <= 26);
     try testing.expect(over * 20 <= size[0] * size[1]);
+}
+
+/// A group that takes most of the light from a plane, which holds a box with a
+/// look for the pointer and below it a view of a color.
+const Held = struct {
+    pub const Props = struct { color: *const zui.geometry.Color };
+
+    pub fn render(_: *Held, ui: *Ui, props: Props) !void {
+        const group = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .filter = &.{.{ .brightness = 0.2 }} });
+        defer ui.close(group);
+        const plane = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .transform = .translation(.{ .x = 10, .y = 10, .z = 0 }) });
+        defer ui.close(plane);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = .rgb(0xff0000), .hover = .{ .background = .rgb(0x00ff00) } }));
+        _ = ui.mount(Filled, .{ .color = props.color.* }, .{});
+    }
+};
+
+const Filled = struct {
+    pub const Props = struct { color: zui.geometry.Color };
+
+    pub fn render(_: *Filled, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = props.color }));
+    }
+};
+
+test "a kept group draws again when a look or a view changes in a plane inside it" {
+    const io = testing.io;
+    var color: zui.geometry.Color = .rgb(0xff0000);
+    var window: zui.testing.Window = try .init(gpa, io, Held, .{ .color = &color }, .{ .size = .{ .w = 60, .h = 60 }, .background = .rgb(0xffffff), .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    const size = window.core.scene.pixelSize();
+    var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, size);
+    defer vulkan.deinit();
+    try vulkan.draw(&window.core.scene);
+    window.core.scene.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 30, .y = 20 } });
+    try window.frame();
+    try vulkan.draw(&window.core.scene);
+    window.core.scene.damage.clear();
+    color = .rgb(0x0000ff);
+    window.invalidate();
+    try window.frame();
+    try vulkan.draw(&window.core.scene);
+    const pixels = try vulkan.readPixels(gpa);
+    defer gpa.free(pixels);
+    for ([_]usize{ 20, 40 }, [_][4]u8{ .{ 0, 51, 0, 255 }, .{ 0, 0, 51, 255 } }) |y, expected| try testing.expectEqual(expected, pixels[(y * size[0] + 30) * 4 ..][0..4].*);
 }

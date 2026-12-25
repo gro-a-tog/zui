@@ -450,6 +450,31 @@ test "the text shadows an element moves reach the texts of the views mounted ins
     try testing.expectEqual(0, renders);
 }
 
+test "the views inside keep the text shadows that an ended animation holds while a transition moves under it" {
+    var is_on = false;
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Nested, .{ .is_on = &is_on, .renders = &renders }, .{ .sheet =
+        \\@keyframes held { to { text-shadow: 0 10px #ff0000, 0 20px #0000ff } }
+        \\.card { color: #ffffff; text-shadow: 0 2px #ff0000, 0 4px #0000ff; transition: text-shadow 1s linear; animation: held 100ms linear forwards }
+        \\.on { text-shadow: 0 30px #ff0000, 0 40px #0000ff }
+    });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 200);
+    for ([_]i96{ 200, 500, 700, 1200, 1400 }) |ms| {
+        if (ms == 500) {
+            is_on = true;
+            window.invalidate();
+        }
+        try stepTo(&window, ms);
+        errdefer std.debug.print("at {d} ms\n", .{ms});
+        var buffer: [8]scene.Record = undefined;
+        const glyphs = buffer[0..glyphsOf(&window, &buffer)];
+        try testing.expectEqual(3, glyphs.len);
+        for (glyphs[0..2], [_]f32{ 20, 10 }) |glyph, down| try testing.expectApproxEqAbs(down, glyph.rect.y - glyphs[2].rect.y, 0.5);
+    }
+}
+
 test "a text shadow in currentcolor takes the color of each text, at rest and between two in currentcolor" {
     for ([_][]const u8{ "0 2px", "0 2px, 2px 0" }) |list| {
         var buffer: [512]u8 = undefined;

@@ -105,6 +105,36 @@ test "a double border's area is its two lines, and a side with no style has none
     try expectPixel(&window, 58, 20, white);
 }
 
+test "a layer clipped to the area of a round border covers as much of each pixel as the border does" {
+    const plain = ".ringed { box-sizing: border-box; width: 60px; height: 40px; border-radius: 20px; color: transparent; border: 10px dotted ";
+    var bordered = try open(plain ++ "#0000ff }");
+    defer bordered.deinit();
+    var layered = try open(plain ++ "transparent; background: #0000ff border-area }");
+    defer layered.deinit();
+    for (bordered.renderer.pixels(), layered.renderer.pixels()) |expected, actual| try testing.expectApproxEqAbs(@as(f32, @floatFromInt(expected)), @as(f32, @floatFromInt(actual)), 2);
+}
+
+test "layers clipped to the border's area mix with each other and with the color under them" {
+    for ([_]struct { []const u8, Color, Color }{
+        // Green lightens the blue to cyan, both in the border alone.
+        .{ "background-clip: border-area; background-image: linear-gradient(#00ff00, #00ff00); background-color: #0000ff; background-blend-mode: lighten", .rgb(0x00ffff), white },
+        // Blue lightens the color under it to cyan in the whole box, and
+        // green in the border takes itself away from that.
+        .{ "background-clip: border-area, border-box; background-image: linear-gradient(#00ff00, #00ff00), linear-gradient(#0000ff, #0000ff); background-color: #00ff00; background-blend-mode: difference, lighten", blue, .rgb(0x00ffff) },
+        // Blue lightens the yellow to white in the border, which green in
+        // the whole box turns to magenta there.
+        .{ "background-clip: border-box, border-area; background-image: linear-gradient(#00ff00, #00ff00), linear-gradient(#0000ff, #0000ff); background-color: #ffff00; background-blend-mode: difference, lighten", .rgb(0xff00ff), .rgb(0x00ff00) },
+    }) |case| {
+        const sheet = try std.mem.concatWithSentinel(testing.allocator, u8, &.{ ".ringed { box-sizing: border-box; width: 60px; height: 40px; border: 10px solid transparent; color: transparent; ", case[0], " }" }, 0);
+        defer testing.allocator.free(sheet);
+        var window = try open(sheet);
+        defer window.deinit();
+        errdefer std.log.err("{s}", .{case[0]});
+        try expectPixel(&window, 30, 5, case[1]);
+        try expectPixel(&window, 40, 25, case[2]);
+    }
+}
+
 test "a layer clipped to the border's area and the text shows in both" {
     var window = try open(
         \\.ringed { box-sizing: border-box; width: 60px; height: 40px; border: 10px solid transparent; color: transparent; font-size: 16px;
