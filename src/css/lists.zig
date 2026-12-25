@@ -1543,7 +1543,7 @@ fn isImage(source: []const u8, token: Token) bool {
     if (token.tag == .url) return true;
     if (token.tag != .function) return false;
     const raw = token.loc.slice(source);
-    for ([_][]const u8{ "url", "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient", "image", "image-set" }) |name| {
+    for ([_][]const u8{ "url", "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient", "image", "image-set", "filter", "cross-fade" }) |name| {
         if (isFunction(raw, name)) return true;
     }
     return false;

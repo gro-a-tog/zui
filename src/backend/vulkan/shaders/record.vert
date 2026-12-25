@@ -263,11 +263,15 @@ float blurredShape(vec2 origin, vec2 size, vec4 device_radii, float blur) {
 
 // A hole's corner, as `software/Renderer.zig`'s `holeRadius` takes it from
 // the border box's corner `radius` and the two widths that meet there.
-float holeRadius(float radius, float across, float down, float spread) {
+float holeRadius(float radius, float across, float down, float edge, float spread) {
     if (!(radius > 0.0)) return 0.0;
     float inside = max(radius - (across + down) * 0.5, 0.0);
     if (!(inside > 0.0)) return 0.0;
-    return max(inside - spread, 0.0);
+    if (spread >= 0.0 || inside > -spread) return max(inside - spread, 0.0);
+    float share = 2.0 * inside / edge;
+    if (share > 1.0) return inside - spread;
+    float rest = 1.0 + inside / spread;
+    return inside - spread * (1.0 - rest * rest * rest * (1.0 - share * share * share));
 }
 
 void main() {
@@ -426,12 +430,14 @@ void main() {
         vec4 w = vec4(b) / fixed_steps;
         vec4 r = fitRadii(vec4(a) / fixed_steps, size);
         vec2 hole_origin = origin + vec2(w.w, w.x) + shift + spread;
-        vec2 hole_size = size - vec2(w.w + w.y, w.x + w.z) - 2.0 * spread;
+        vec2 padding_size = size - vec2(w.w + w.y, w.x + w.z);
+        float edge = min(padding_size.x, padding_size.y);
+        vec2 hole_size = padding_size - 2.0 * spread;
         vec4 hole_radii = vec4(
-            holeRadius(r.x, w.w, w.x, spread),
-            holeRadius(r.y, w.y, w.x, spread),
-            holeRadius(r.z, w.y, w.z, spread),
-            holeRadius(r.w, w.w, w.z, spread));
+            holeRadius(r.x, w.w, w.x, edge, spread),
+            holeRadius(r.y, w.y, w.x, edge, spread),
+            holeRadius(r.z, w.y, w.z, edge, spread),
+            holeRadius(r.w, w.w, w.z, edge, spread));
         float blur = float(page) / fixed_steps;
         if (blur > 0.0 && min(hole_size.x, hole_size.y) > 0.0) {
             blurredShape(hole_origin, hole_size, hole_radii * frame.scale, blur);

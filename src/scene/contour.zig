@@ -178,6 +178,37 @@ pub const Corners = struct {
         traceCorner(points, radius, radius - outsetRadius(size, radius, -inset), curve, scale);
     }
 
+    /// As `trace`, for what fills `around`, whose sides may lie past those of
+    /// the edge. Each corner then cuts the side clockwise of it as well, so
+    /// that no side is cut twice.
+    pub fn traceIn(corners: Corners, gpa: Allocator, points: *std.ArrayList([2]f32), insets: geometry.Edges, scale: f32, around: Rect) Allocator.Error!Shape {
+        const own = try corners.trace(gpa, points, insets, scale);
+        if (own.rect.x <= around.x and own.rect.y <= around.y and own.rect.x + own.rect.w >= around.x + around.w and own.rect.y + own.rect.h >= around.y + around.h) return own;
+        const far: Vec2 = .{ around.w + 1, around.h + 1 };
+        var shape: Shape = .{ .rect = around };
+        for (&shape.cuts, own.cuts, 0..) |*cut, curve, corner| {
+            const beside: Vec2 = .{
+                if (isLeft(corner)) own.rect.x - around.x else around.x + around.w - own.rect.x - own.rect.w,
+                if (isTop(corner)) own.rect.y - around.y else around.y + around.h - own.rect.y - own.rect.h,
+            };
+            const first = points.items.len;
+            try points.ensureUnusedCapacity(gpa, curve.len + 4);
+            const takes_across = corner % 2 == 0;
+            const outside = @min(beside, zero2) - @as(Vec2, @splat(1));
+            const line: []const [2]f32 = if (curve.len == 0) &.{.{ 0, 0 }} else points.items[curve.first..][0..curve.len];
+            const start = beside + @max(@as(Vec2, line[0]), zero2);
+            const end = beside + @max(@as(Vec2, line[line.len - 1]), zero2);
+            if (!takes_across) points.appendAssumeCapacity(.{ outside[0], far[1] });
+            points.appendAssumeCapacity(if (takes_across) .{ outside[0], start[1] } else .{ start[0], far[1] });
+            for (line) |point| points.appendAssumeCapacity(beside + @max(@as(Vec2, point), zero2));
+            points.appendAssumeCapacity(if (takes_across) .{ far[0], end[1] } else .{ end[0], outside[1] });
+            if (takes_across) points.appendAssumeCapacity(.{ far[0], outside[1] });
+            cut.* = .{ .first = @intCast(first), .len = @intCast(points.items.len - first), .reach = if (takes_across) .{ far[0], end[1] } else .{ start[0], far[1] } };
+            for (points.items[first + 1 .. points.items.len - 1]) |point| cut.reach = @max(cut.reach, @as(Vec2, point));
+        }
+        return shape;
+    }
+
     /// Whether `point` is inside the edge `insets` inside the border box.
     pub fn holds(corners: Corners, insets: geometry.Edges, point: geometry.Point) bool {
         var buffer: [4 * max_points][2]f32 = undefined;
@@ -260,10 +291,15 @@ pub const Side = union(enum) {
     }
 
     /// Traces the edge, whose points it appends to `points`, close enough
-    /// together for `scale` device pixels to a length.
-    pub fn trace(side: *const Side, gpa: Allocator, points: *std.ArrayList([2]f32), scale: f32) Allocator.Error!Shape {
+    /// together for `scale` device pixels to a length. The sides of a box cut
+    /// nothing, unless `held`, which holds all that the edge cuts, lies past
+    /// one.
+    pub fn trace(side: *const Side, gpa: Allocator, points: *std.ArrayList([2]f32), scale: f32, held: ?Rect) Allocator.Error!Shape {
         switch (side.*) {
-            .box => |*box| return box.corners.trace(gpa, points, box.insets, scale),
+            .box => |*box| return if (held) |rect|
+                box.corners.traceIn(gpa, points, box.insets, scale, rect)
+            else
+                box.corners.trace(gpa, points, box.insets, scale),
             .figure => |*drawn| {
                 const outline, const rect = try Outline.trace(&drawn.figure, gpa, points, drawn.form, scale);
                 return .{ .rect = rect, .outline = outline };
@@ -277,6 +313,18 @@ pub const Side = union(enum) {
         return switch (side.*) {
             .box => |box| box.corners,
             .figure => |*drawn| .{ .rect = Outline.boundsOf(&drawn.figure, drawn.form), .radii = @splat(zero2), .shapes = @splat(Contour.round) },
+        };
+    }
+
+    /// The smallest rectangle that holds the edge.
+    pub fn bounds(side: *const Side) Rect {
+        const rect = side.boxOf().rect;
+        const insets: geometry.Edges = if (side.* == .box) side.box.insets else .{};
+        return .{
+            .x = rect.x + insets.left,
+            .y = rect.y + insets.top,
+            .w = @max(rect.w - insets.left - insets.right, 0),
+            .h = @max(rect.h - insets.top - insets.bottom, 0),
         };
     }
 
@@ -317,10 +365,18 @@ pub const Edge = struct {
         /// The shape that the border is a stroke along, and null where the
         /// border fills what is between two.
         stroked: ?Figure,
-        /// Whether the outer shape encloses nothing, and so no background.
+        /// Whether one of the shapes encloses nothing, for which the element
+        /// shows no background.
         is_collapsed: bool,
         /// Whether a box draws what is between the edges.
         is_box: bool,
+
+        /// The style that the border takes from `styles`: that of the
+        /// relevant side along a stroke, and none that shows between two
+        /// shapes, which the border fills.
+        pub fn styleIn(shaped: Shaped, styles: style.BorderStyles) style.BorderStyle {
+            return if (shaped.stroked == null) .solid else shaped.relevant.styleIn(styles);
+        }
     };
 
     /// The edges of the element at `rect` whose corners `declared` gives,
@@ -338,7 +394,10 @@ pub const Edge = struct {
         var shaped: Shaped = .{ .relevant = relevant, .stroked = null, .is_collapsed = !(bounds.w > 0 and bounds.h > 0), .is_box = false };
         if (declared.inner) |inner| {
             const from: Side = .of(figure, 0);
-            const to: Side = .of(inner.figureIn(boxes), 0);
+            const inside = inner.figureIn(boxes);
+            const held = inside.bounds();
+            shaped.is_collapsed = shaped.is_collapsed or !(held.w > 0 and held.h > 0);
+            const to: Side = .of(inside, 0);
             const widths = widthsBetween(&from, &to);
             shaped.is_box = widths != null;
             return .{ .outer = from, .inner = to, .widths = widths orelse .{}, .shaped = shaped };
@@ -401,15 +460,18 @@ pub const BoxSide = enum(u2) {
     pub fn relevant(styles: style.BorderStyles, is_right_to_left: bool) BoxSide {
         const start: BoxSide, const end: BoxSide = if (is_right_to_left) .{ .right, .left } else .{ .left, .right };
         for ([_]BoxSide{ .top, start, .bottom, end }) |side| {
-            const its = switch (side) {
-                .top => styles.top,
-                .right => styles.right,
-                .bottom => styles.bottom,
-                .left => styles.left,
-            };
-            if (its != .none) return side;
+            if (side.styleIn(styles) != .none) return side;
         }
         return .top;
+    }
+
+    pub fn styleIn(side: BoxSide, styles: style.BorderStyles) style.BorderStyle {
+        return switch (side) {
+            .top => styles.top,
+            .right => styles.right,
+            .bottom => styles.bottom,
+            .left => styles.left,
+        };
     }
 
     pub fn of(side: BoxSide, edges: geometry.Edges) f32 {

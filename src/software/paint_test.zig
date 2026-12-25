@@ -112,6 +112,26 @@ test "a dotted side lays dots as long as it is wide, a dot at each corner" {
     try drawn.expect(6, 0, white);
 }
 
+test "a border turned with its box draws the styles of its sides" {
+    // Each pixel of a square turned by a right angle is one of the square
+    // that stands as it was declared.
+    for ([_]style.BorderStyle{ .dashed, .dotted, .double, .groove, .ridge, .inset, .outset }) |look| {
+        errdefer std.debug.print("the style is {t}\n", .{look});
+        var box = sized(40, 40, .{ .background = green, .radius = .all(12), .border = .{ .widths = .{ .top = 3, .right = 6, .bottom = 9, .left = 4 }, .color = red, .styles = .all(look) } });
+        var standing = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+        defer standing.deinit();
+        box.transform = .rotationZ(std.math.pi / 2.0);
+        var turned = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+        defer turned.deinit();
+        for ([_]usize{ 1, 13, 16, 19, 22, 25, 28, 38 }) |along| {
+            for ([_]usize{ 1, 4, 7, 20, 32, 35, 38 }) |across| {
+                if (@max(along, 39 - along) > 27 and @max(across, 39 - across) > 27) continue;
+                try expectNear(standing.at(along, across), turned.at(39 - across, along), 2);
+            }
+        }
+    }
+}
+
 test "a double side draws two lines, a third of its width each, the outer one rounded down and the gap rounded up" {
     // Nine wide: lines 0 to 3 and 6 to 9 from the edge.
     const box = sized(60, 40, .{ .background = white, .border = .{ .widths = .all(9), .color = black, .styles = .all(.double) } });
@@ -167,6 +187,32 @@ test "a border with a color for each side draws each side in its color, the left
     try drawn.expect(37, 37, blue);
 }
 
+test "a side beside a transparent one ends in a smooth edge, as the triangle such a border draws has" {
+    // A box of no size, 20 by 20 with its border, whose diagonals halve the
+    // pixels they cross. Each case shows one side, in the pixel on the edge
+    // before it, on it and after it.
+    const clear: Color = .transparent;
+    const half: Color = .{ .r = 255, .g = 128, .b = 128, .a = 255 };
+    for ([_]style.BorderColors{
+        .{ .top = red, .right = clear, .bottom = clear, .left = clear },
+        .{ .top = clear, .right = red, .bottom = clear, .left = clear },
+        .{ .top = clear, .right = clear, .bottom = red, .left = clear },
+        .{ .top = clear, .right = clear, .bottom = clear, .left = red },
+    }, [_][2]usize{ .{ 4, 3 }, .{ 16, 4 }, .{ 4, 16 }, .{ 3, 4 } }) |colors, inner| {
+        const corner: [2]usize = .{ if (inner[0] < 10) 4 else 15, if (inner[1] < 10) 4 else 15 };
+        for ([_]f32{ 0, 1 }) |radius| {
+            var drawn = try draw(.{ .box = &.{ .border = .{ .widths = .all(10), .color = .transparent, .colors = colors }, .radius = .all(radius) } }, .{ .w = 24, .h = 24 });
+            defer drawn.deinit();
+            try expectNear(red, drawn.at(inner[0], inner[1]), 2);
+            try expectNear(half, drawn.at(corner[0], corner[1]), 2);
+        }
+    }
+    // Two sides alone make one line across the box.
+    var drawn = try draw(.{ .box = &.{ .border = .{ .widths = .{ .right = 20, .bottom = 20 }, .color = .transparent, .colors = .{ .top = clear, .right = clear, .bottom = red, .left = clear } } } }, .{ .w = 24, .h = 24 });
+    defer drawn.deinit();
+    for ([_]usize{ 2, 9, 11, 17 }) |along| try expectNear(half, drawn.at(along, along), 2);
+}
+
 test "an outline draws outside the border box by its offset and takes no space" {
     const outline: style.Box = sized(20, 20, .{ .background = blue, .outline = &.{ .width = 2, .color = red, .offset = 3 } });
     const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10) };
@@ -201,6 +247,15 @@ test "a radial gradient goes from its center to its farthest corner by default" 
     // Half way to a corner, which is 42.4 away.
     const mid = drawn.at(15, 15);
     try testing.expect(mid.r > 0x68 and mid.r < 0x98);
+}
+
+test "a gradient centered at infinity shows the color that its center would" {
+    const far = std.math.floatMax(f32);
+    const layers = [_]style.Background{.{ .image = .{ .radial = .{ .circle = true, .center = .{ .x = .{ .percent = 0 }, .y = .{ .px = far } }, .stops = &.{ .{ .color = blue, .at = .{ .px = far } }, .{ .color = red, .at = .{} } } } } }};
+    const box = sized(20, 20, .{ .backgrounds = &layers });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 20, .h = 20 });
+    defer drawn.deinit();
+    try drawn.expect(10, 10, blue);
 }
 
 test "a conic gradient turns clockwise from up" {
@@ -375,6 +430,21 @@ test "a clip path cuts the element and what is inside it to its shape" {
     try drawn.expect(45, 20, white);
 }
 
+test "a clip path shows what its element and a child paint outside the border box, as far as the shape reaches" {
+    const inset: style.ClipPath = .{ .shape = .{ .inset = .{ .left = .pixels(-10), .right = .pixels(-10) } } };
+    const circle: style.ClipPath = .{ .shape = .{ .circle = .{ .radius = .{ .length = .pixels(20) } } } };
+    const child: style.Box = sized(40, 10, .{ .background = red });
+    for ([_]style.ClipPath{ inset, circle }) |shape| {
+        const box = sized(20, 20, .{ .margin = .all(20), .shadow = .{ .spread = 15, .color = blue }, .clip_path = &shape });
+        var drawn = try draw(.{ .box = &box, .child = &child }, .{ .w = 60, .h = 60 });
+        defer drawn.deinit();
+        try drawn.expect(12, 30, blue);
+        try drawn.expect(47, 26, red);
+        try drawn.expect(7, 30, white);
+        try drawn.expect(52, 26, white);
+    }
+}
+
 test "a clip path cuts in a tape that positions an element, the positioned element inside it too" {
     // css-masking-1 makes the element a stacking context, so its
     // positioned child paints inside its group.
@@ -428,6 +498,30 @@ test "a group whose records did not change composites its kept texture" {
     try testing.expectEqual(0, drawn.window.renderer.groups_drawn);
     try testing.expectEqual(1, drawn.window.renderer.groups_kept);
     try drawn.expect(10, 10, black);
+}
+
+test "a small corner of a shadow, an outline or a hole grows by less than its distance (css-borders-4 §corner-shaping)" {
+    // From a radius of 2, 16 out of a box of 28: a radius of 7.31, whose
+    // curve passes 2.1 from both edges on the diagonal and not 5.3.
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(26) };
+    const box = sized(28, 28, .{ .background = white, .radius = .all(2) });
+    const cases = [_]style.Box{
+        box.with(.{ .shadow = .{ .spread = 16, .color = black } }),
+        box.with(.{ .outline = @as(?*const style.Outline, &.{ .width = 4, .offset = 12, .style = .solid, .color = black }) }),
+    };
+    for (cases) |cast| {
+        var drawn = try draw(.{ .box = &cast, .under = &under }, .{ .w = 80, .h = 80 });
+        defer drawn.deinit();
+        try drawn.expect(10, 10, white);
+        try drawn.expect(13, 13, black);
+        try drawn.expect(66, 66, black);
+    }
+    // A hole of the same size and radius, out of a padding box.
+    const hole = sized(28, 28, .{ .background = white, .radius = .all(2), .shadow = .{ .offset = .{ .x = 26, .y = 26 }, .spread = -16, .color = black, .inset = true } });
+    var drawn = try draw(.{ .box = &hole, .under = &under }, .{ .w = 80, .h = 80 });
+    defer drawn.deinit();
+    try drawn.expect(34, 34, black);
+    try drawn.expect(39, 39, white);
 }
 
 test "an inset shadow fills its padding box outside a hole moved by its offset and shrunk by its spread" {

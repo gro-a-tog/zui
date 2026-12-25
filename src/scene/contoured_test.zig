@@ -121,6 +121,53 @@ test "a background clipped to the area of a border shape reaches as far as the s
     try expectPixels(".box { border: 4px solid transparent; border-shape: circle(28px) circle(10px); background: linear-gradient(blue, blue) border-area }", &.{ .{ 20, -6, blue }, .{ 20, -10, white }, .{ 20, 20, white }, .{ 20, 2, blue }, .{ 46, 20, blue } });
 }
 
+test "two border shapes of any kind hold the border between them, and the inner one what the element clips" {
+    // A circle of 18 around a square of 16, whose corners a circle inside
+    // the border by its widths would not have.
+    const rounded = ".box { box-sizing: border-box; border: 2px solid red; border-shape: circle(18px) inset(10px); background: blue; overflow: hidden }";
+    try expectPixels(rounded ++ " .child { background: lime }", &.{ .{ 20, 3, red }, .{ 8, 20, red }, .{ 20, 9, red }, .{ 11, 11, red }, .{ 12, 12, lime }, .{ 27, 27, lime }, .{ 31, 31, red }, .{ 3, 3, white } });
+    // A sharp square around a rounded one.
+    try expectPixels(".box { box-sizing: border-box; border: 4px solid red; border-shape: inset(0) inset(4px round 12px); background: blue }", &.{ .{ 0, 0, red }, .{ 6, 6, red }, .{ 14, 14, blue }, .{ 20, 5, red }, .{ 20, 9, blue } });
+}
+
+test "a border shape draws its border as the first of its sides that has a style" {
+    // The top has none, so the left is next, before the bottom and the right.
+    const sided = ".box { box-sizing: border-box; border: 6px solid red; border-top-style: none; border-left-color: lime; border-shape: circle(14px) }";
+    try expectPixels(sided, &.{ .{ 20, 5, lime }, .{ 34, 20, lime }, .{ 20, 34, lime }, .{ 5, 20, lime }, .{ 20, 20, white } });
+    // It sinks in one shade all around, whether or not the shape is that of
+    // a rounded box.
+    const sunk: Color = .rgb(0x002c00);
+    for ([_][]const u8{ "circle(50%)", "circle(14px)" }) |shape| {
+        var buffer: [128]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".box {{ box-sizing: border-box; border: 6px inset green; border-shape: {s} }}", .{shape});
+        const edge: i32 = if (shape.len == "circle(50%)".len) 3 else 6;
+        try expectPixels(sheet, &.{ .{ 20, edge, sunk }, .{ 39 - edge, 20, sunk }, .{ 20, 39 - edge, sunk }, .{ edge, 20, sunk } });
+    }
+}
+
+test "the background ends at the edge of a border shape, and one without an area has none" {
+    // The gradient's own box is the border box, and the shape's sides cut it.
+    try expectPixels(".box { border-shape: inset(10px); background: linear-gradient(blue, blue) }", &.{ .{ 5, 20, white }, .{ 20, 5, white }, .{ 11, 11, blue }, .{ 28, 28, blue }, .{ 35, 20, white } });
+    for ([_][]const u8{ "inset(20px)", "circle(0)", "inset(0) circle(0)" }) |shape| {
+        var buffer: [128]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".box {{ border: 4px solid transparent; border-shape: {s}; background: blue }}", .{shape});
+        try expectPixels(sheet, &.{ .{ 5, 5, white }, .{ 20, 20, white }, .{ 24, 24, white } });
+    }
+}
+
+test "a look recolors the shaded side of a border shape" {
+    var window = try open(testing.allocator,
+        \\.box { background: white; border: 6px inset green; box-sizing: border-box; border-shape: circle(50%) }
+        \\.box:hover { border-color: rgb(0 0 128) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x002c00), pixel(&window, 40, 23));
+    try window.dispatch(.{ .pointer_move = .{ .x = 40, .y = 40 } });
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0x00002c), pixel(&window, 40, 23));
+    try testing.expectEqual(Color.rgb(0x00002c), pixel(&window, 40, 57));
+}
+
 test "each corner shape cuts the background, and the border follows it" {
     try expectPixels(".box { background: blue; border-radius: 10px; corner-shape: notch }", &.{ .{ 9, 9, white }, .{ 10, 9, blue }, .{ 9, 10, blue }, .{ 30, 9, white }, .{ 29, 9, blue } });
     try expectPixels(".box { background: blue; border-radius: 10px; corner-shape: bevel }", &.{ .{ 3, 3, white }, .{ 6, 6, blue }, .{ 0, 10, blue } });
@@ -139,6 +186,16 @@ test "shadows, an outline and a clip follow the corners" {
     try expectPixels(".box { outline: 2px solid red; border-radius: 10px; corner-shape: notch }", &.{ .{ 20, -1, red }, .{ 9, 9, red }, .{ 5, 5, white }, .{ 20, 1, white } });
     const clipped = ".box { overflow: hidden; border-radius: 10px; corner-shape: notch } .child { background: blue }";
     try expectPixels(clipped, &.{ .{ 9, 9, white }, .{ 10, 9, blue }, .{ 20, 20, blue } });
+}
+
+test "a blurred shadow keeps its color up to the window's edge that cuts it" {
+    var window = try open(testing.allocator, ".box { corner-shape: bevel; border-radius: 4px; margin-left: -30px; box-shadow: 0 0 4px black }");
+    defer window.deinit();
+    // The box runs from 10 left of the window to 30, and a pixel under it
+    // the shadow is as dark along the window's edge as in the middle.
+    const middle = pixel(&window, 10, 61);
+    try testing.expect(middle.r > 180 and middle.r < 220);
+    try testing.expectEqual(middle, pixel(&window, 0, 61));
 }
 
 test "a contour cuts beside and around an element with a plane of its own" {

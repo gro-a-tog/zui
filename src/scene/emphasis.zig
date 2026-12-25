@@ -362,7 +362,7 @@ test "a background clipped to the text shows in its marks too" {
     const records = try driver.records(testing.allocator);
     defer testing.allocator.free(records);
     var masks: usize = 0;
-    for (records) |record| masks += @intFromBool(record.kind == .glyph and record.rect.w == 4 and std.meta.eql(record.color, .rgb(0xffffff)));
+    for (records) |record| masks += @intFromBool(record.kind == .glyph and record.rect.w == 4 and std.meta.eql(record.color, .rgb(0xff0000)));
     try testing.expectEqual(2, masks);
 }
 

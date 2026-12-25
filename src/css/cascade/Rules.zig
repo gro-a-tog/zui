@@ -134,9 +134,9 @@ starting_rules: std.bit_set.Dynamic = .{},
 /// Whether a layer's image that a declaration sets may be a picture named
 /// by `url()`, which a restyle then asks the window's store to load: one
 /// that a value names, or any that waits for its element. Also set for a
-/// sheet that sets a contour, a dashed outline, a blend mode, `isolation`,
-/// `clip-path` or `background-attachment`, for which the restyle marks the
-/// view's tape by `Tape.markStepped`.
+/// sheet that sets a contour, a filter, a blend mode, `isolation`,
+/// `clip-path`, an outline or `background-attachment`, for which the restyle
+/// marks the view's tape by `Tape.markStepped`.
 has_pictures: bool = false,
 /// Whether a declaration sets a side that follows `direction`, which
 /// `Application.flow` marks, so that the cascade tracks each element's
@@ -869,7 +869,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.corner_radii = builder.corner_radii;
     builder.corner_radii = .empty;
     for (rules.applications) |application| rules.sets.insert(application.property);
-    rules.has_pictures = rules.setsContour() or rules.setsDashes() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.clip_path) or rules.sets.contains(.background_attachment) or hasPictures(rules.values, rules.contextual);
+    rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.clip_path) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or rules.sets.contains(.outline_style) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
     const font_units = fontUnitsOf(rules);
@@ -1633,14 +1633,15 @@ fn noteFlow(rules: *Rules) bool {
     return has_any;
 }
 
-/// Whether `values` name a picture by `url()`, or one of `contextual` sets
-/// a layer's image, whose value only its element can say.
+/// Whether `values` name a picture by `url()` or hold an image whose filter
+/// spreads, or one of `contextual` sets a layer's image, whose value only
+/// its element can say.
 fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool {
     for (values) |value| switch (value) {
         .images => |images| for (images) |image| {
-            if (image.namesPicture()) return true;
+            if (image.namesPicture() or image.spreads()) return true;
         },
-        .image => |image| if (image.namesPicture()) return true,
+        .image => |image| if (image.namesPicture() or image.spreads()) return true,
         else => {},
     };
     for (contextual) |value| switch (value.property) {
@@ -1791,21 +1792,6 @@ fn setsContour(rules: *const Rules) bool {
     if (rules.setsRadii()) return true;
     for ([_]Style.Property{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape, .border_shape }) |property| {
         if (rules.sets.contains(property)) return true;
-    }
-    return false;
-}
-
-/// Whether a declaration gives an outline dashes or dots, or may once its
-/// value is known.
-fn setsDashes(rules: *const Rules) bool {
-    if (!rules.sets.contains(.outline_style)) return false;
-    for (rules.applications) |application| {
-        if (application.property != .outline_style) continue;
-        if (application.value & (contextual_value | scaled_value) != 0) return true;
-        switch (rules.values[application.value]) {
-            .border_style => |named| if (named == .dashed or named == .dotted) return true,
-            else => {},
-        }
     }
     return false;
 }

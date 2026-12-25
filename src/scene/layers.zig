@@ -15,6 +15,7 @@ const Store = @import("../image/Store.zig");
 const css_color = @import("../css/color.zig");
 const Tape = @import("../Tape.zig");
 const Wake = @import("../input/Wake.zig");
+const composed_image = @import("composed_image.zig");
 const Rect = geometry.Rect;
 const Record = scene.Record;
 const Background = style.Background;
@@ -173,22 +174,34 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: Picture
 /// Asks the store of `target` to tell the view with `key` when each loading
 /// picture that `effect`'s layers or mask names arrives. A picture a sheet
 /// names by `url()` starts to load here the first time, off the frame when
-/// `wake` is given, and of a set the one that the window's scale takes.
-pub fn waitForPictures(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
+/// `wake` is given, and of a set the one that the window's scale takes. Marks
+/// `tape` where a filter of an image needs a run to draw in.
+pub fn waitForPictures(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Tape, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
     const turn: Store.Turn = if (effect.images) |group| group.turn else .from_image;
-    for (effect.backgrounds) |layer| try waitFor(target, gpa, io, wake, layer.image, turn, key);
+    for (effect.backgrounds) |layer| try waitFor(target, gpa, io, wake, tape, layer.image, turn, key);
     const images = effect.images orelse return;
-    for (images.mask) |layer| try waitFor(target, gpa, io, wake, layer.image, turn, key);
-    if (images.border) |border| try waitFor(target, gpa, io, wake, border.source, turn, key);
-    if (images.mask_border) |border| try waitFor(target, gpa, io, wake, border.source, turn, key);
+    for (images.mask) |layer| try waitFor(target, gpa, io, wake, tape, layer.image, turn, key);
+    if (images.border) |border| try waitFor(target, gpa, io, wake, tape, border.source, turn, key);
+    if (images.mask_border) |border| try waitFor(target, gpa, io, wake, tape, border.source, turn, key);
 }
 
-fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, image: style.paint.Image, turn: Store.Turn, key: Tape.Key) Allocator.Error!void {
+fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Tape, image: style.paint.Image, turn: Store.Turn, key: Tape.Key) Allocator.Error!void {
     const store = &target.images;
     const index = switch (image.resolved(target.scale).image) {
         .picture => |picture| store.find(picture) orelse return,
         .url => |url| try store.named(gpa, io, wake, url, turn),
-        else => return,
+        .composed => |composed| switch (composed.*) {
+            .filter => |filtered| {
+                if (style.Filter.spreads(filtered.filter)) try tape.markStepped(gpa);
+                return waitFor(target, gpa, io, wake, tape, filtered.image, turn, key);
+            },
+            .cross_fade => |faded| {
+                for (faded) |one| try waitFor(target, gpa, io, wake, tape, one.image, turn, key);
+                return;
+            },
+            .fallback => |backed| return waitFor(target, gpa, io, wake, tape, backed.image, turn, key),
+        },
+        .none, .linear, .radial, .conic, .set => return,
     };
     if (store.at(index).state == .loading) try store.wait(gpa, index, key);
 }
@@ -201,13 +214,22 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
 /// Appends the records of one layer placed and sized in `area`, which
 /// paints inside `painted`, a box whose corners have `radii`.
 pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    return appendTiles(false, gpa, records, pictures, layer, area, painted, radii);
+}
+
+/// `appendPlaced`, with `is_rare` for an image made of others and for tiles
+/// that `round` fits. A copy of its own for those, since the calls they take
+/// would cost every other layer registers.
+fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
-    const image, const found = find(pictures, layer.image);
-    if (found == .missing) return null;
+    const image, const found = if (is_rare) composed_image.find(pictures, layer.image) orelse return null else find(pictures, layer.image);
+    if (!is_rare) {
+        if (found == .missing and image != .composed) return null;
+        if (found == .missing or layer.repeat_x == .round or layer.repeat_y == .round) return @call(.never_inline, appendTiles, .{ true, gpa, records, pictures, layer, area, painted, radii });
+    }
     var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
-    if (layer.repeat_x == .round) tile.w = rounded(area.w, tile.w);
-    if (layer.repeat_y == .round) tile.h = rounded(area.h, tile.h);
+    if (is_rare) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
     if (!(tile.w > 0 and tile.h > 0)) return null;
 
     const position: geometry.Point = .{
@@ -216,8 +238,20 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     };
     var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
     var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
-    if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, found, area, painted, position, &tile, &across, &down);
+    if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, if (is_rare) found.plain() else found, area, painted, position, &tile, &across, &down);
 
+    if (is_rare) {
+        const placement: composed_image.Placement = .{
+            .first = .{ .x = across.first, .y = down.first, .w = tile.w, .h = tile.h },
+            .step = .{ .w = across.step, .h = down.step },
+            .columns = across.count,
+            .rows = down.count,
+            .own = tile,
+            .painted = painted,
+            .radii = radii,
+        };
+        return placement.append(gpa, records, pictures, image, found);
+    }
     var prepared: Prepared = undefined;
     if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
@@ -285,11 +319,12 @@ pub const Found = union(enum) {
 };
 
 /// The image that `named` stands for in the window of `pictures`, never a set,
-/// and what it draws. Inlined for a gradient, which stands for itself.
+/// and what it draws. Inlined for a gradient, which stands for itself. An
+/// image made of others is missing here, and `composed_image.find` finds it.
 pub inline fn find(pictures: Pictures, named: style.paint.Image) struct { style.paint.Image, Found } {
     return switch (named) {
         .none, .linear, .radial, .conic => .{ named, .gradient },
-        .picture, .url, .set => findPicture(pictures, named),
+        .picture, .url, .set, .composed => findPicture(pictures, named),
     };
 }
 
@@ -305,7 +340,8 @@ noinline fn findPicture(pictures: Pictures, named: style.paint.Image) struct { s
             return .{ chosen.image, .missing };
         },
         .none => return .{ chosen.image, if (named == .set) .missing else .gradient },
-        else => return .{ chosen.image, if (chosen.resolution > 0) .gradient else .missing },
+        .composed => return .{ chosen.image, .missing },
+        .linear, .radial, .conic, .set => return .{ chosen.image, if (chosen.resolution > 0) .gradient else .missing },
     } orelse return .{ chosen.image, .missing };
     const picture = store.at(index);
     if (picture.state != .ready or !(chosen.resolution > 0)) return .{ chosen.image, .missing };
@@ -421,6 +457,19 @@ pub fn tileSize(size: style.paint.LayerSize, intrinsic: ?geometry.Size, area: ge
 /// tiles smaller than a pixel show no more than their colors.
 fn coarsened(length: f32, pixel: f32) f32 {
     return if (length < pixel) length * @ceil(pixel / length) else length;
+}
+
+/// The tile of `layer` with each side that `round` repeats scaled to fit
+/// `area`. An `auto` side beside one keeps the tile's ratio
+/// (css-backgrounds-3 §2.9).
+fn roundedTile(layer: Background, tile: geometry.Size, area: geometry.Size) geometry.Size {
+    var fitted = tile;
+    if (layer.repeat_x == .round) fitted.w = rounded(area.w, tile.w);
+    if (layer.repeat_y == .round) fitted.h = rounded(area.h, tile.h);
+    if (layer.size != .size or !(tile.w > 0 and tile.h > 0)) return fitted;
+    if (layer.repeat_y != .round and layer.size.size.height == .auto) fitted.h = tile.h * fitted.w / tile.w;
+    if (layer.repeat_x != .round and layer.size.size.width == .auto) fitted.w = tile.w * fitted.h / tile.h;
+    return fitted;
 }
 
 /// A tile's length made to fit a whole number of times into `area`, as
@@ -558,8 +607,28 @@ fn stopsOf(image: style.paint.Image) []const style.Stop {
         .linear => |g| g.stops,
         .radial => |g| g.stops,
         .conic => |g| g.stops,
-        .none, .picture, .url, .set => &.{},
+        .none, .picture, .url, .set, .composed => &.{},
     };
+}
+
+/// The opaque color whose luminance corrects the glyphs that cut `run`,
+/// layers over `color`: the mean of the stops of the first gradient, or
+/// `color` when no layer draws an image. Null where a picture shows, whose
+/// colors the scene does not know.
+pub fn tintOf(run: []const style.Background, color: geometry.Color) ?geometry.Color {
+    for (run) |layer| {
+        if (layer.image == .none) continue;
+        var sum: [3]u32 = @splat(0);
+        var count: u32 = 0;
+        for (stopsOf(layer.image)) |stop| {
+            if (stop.is_hint) continue;
+            for (&sum, [_]u8{ stop.color.r, stop.color.g, stop.color.b }) |*channel, value| channel.* += value;
+            count += 1;
+        }
+        if (count == 0) return null;
+        return .{ .r = @intCast(sum[0] / count), .g = @intCast(sum[1] / count), .b = @intCast(sum[2] / count), .a = 255 };
+    }
+    return if (color.a == 0) null else .{ .r = color.r, .g = color.g, .b = color.b, .a = 255 };
 }
 
 /// Where each stop of a gradient is, along it from 0 to 1, as
@@ -661,7 +730,7 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
         .radial => |g| {
             shape = .radial;
             repeating = g.repeating;
-            const c: geometry.Point = .{ .x = g.center.x.resolve(own.w), .y = g.center.y.resolve(own.h) };
+            const c = centerOf(g.center, own.w, own.h);
             const radii_xy = radiiOf(g, c, own_rect);
             placed = place(stops, radii_xy[0], &positions);
             const first, const period = periodOf(placed, repeating);
@@ -678,14 +747,15 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
         .conic => |g| {
             shape = .conic;
             repeating = g.repeating;
-            origin = .{ .x = tile.x + g.center.x.resolve(own.w) * stretch[0], .y = tile.y + g.center.y.resolve(own.h) * stretch[1] };
+            const c = centerOf(g.center, own.w, own.h);
+            origin = .{ .x = tile.x + c.x * stretch[0], .y = tile.y + c.y * stretch[1] };
             placed = place(stops, 360, &positions);
             const first, const period = periodOf(placed, repeating);
             size = .{ period, 0 };
             angle = g.from + first * 360;
             turn_stretch = stretch[1] / stretch[0];
         },
-        .none, .picture, .url, .set => unreachable,
+        .none, .picture, .url, .set, .composed => unreachable,
     }
     const first, const period = periodOf(placed, repeating);
     const ramp: RampOf = .{ .shape = shape, .repeating = repeating, .origin = origin, .size = size, .angle = angle, .first = first, .period = period };
@@ -843,7 +913,7 @@ const Expanded = struct {
             .linear => |g| g.interpolation.space,
             .radial => |g| g.interpolation.space,
             .conic => |g| g.interpolation.space,
-            .none, .picture, .url, .set => return false,
+            .none, .picture, .url, .set, .composed => return false,
         };
         if (space != .srgb) return true;
         for (stopsOf(image)) |stop| {
@@ -861,9 +931,9 @@ const Expanded = struct {
                 const radians = g.angleIn(tile.w, tile.h) * (std.math.tau / 360.0);
                 break :linear .{ g.interpolation, lineLength(.{ .x = @sin(radians), .y = -@cos(radians) }, tile) };
             },
-            .radial => |g| .{ g.interpolation, radiiOf(g, .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) }, tile)[0] },
+            .radial => |g| .{ g.interpolation, radiiOf(g, centerOf(g.center, tile.w, tile.h), .{ .x = 0, .y = 0, .w = tile.w, .h = tile.h })[0] },
             .conic => |g| .{ g.interpolation, 360 },
-            .none, .picture, .url, .set => unreachable,
+            .none, .picture, .url, .set, .composed => unreachable,
         };
         var positions: [max_stops]f32 = undefined;
         const placed = place(stops, basis, &positions);
@@ -1055,6 +1125,17 @@ fn clampRange(t: f32) f32 {
     return std.math.clamp(t, -max_range, max_range);
 }
 
+/// The center `center` of a gradient in a tile of `w` by `h`. One that
+/// `calc()` puts at infinity stays near enough for `f32` to square its
+/// distance.
+fn centerOf(center: style.paint.Position, w: f32, h: f32) geometry.Point {
+    const far = 1 << 40;
+    const at: geometry.Point = .{ .x = center.x.resolve(w), .y = center.y.resolve(h) };
+    // Compared first, as a clamp costs each gradient more.
+    if (@abs(at.x) <= far and @abs(at.y) <= far) return at;
+    return .{ .x = std.math.clamp(at.x, -far, far), .y = std.math.clamp(at.y, -far, far) };
+}
+
 /// The radii of a radial gradient's ending shape, across and down, as
 /// css-images-3 §radial-size sizes it, centered at `c` in `tile`.
 fn radiiOf(gradient: style.Radial, c: geometry.Point, tile: Rect) [2]f32 {
@@ -1140,7 +1221,8 @@ fn cut(start: f32, length: f32, scale: f32, index: usize, extent: u32, low: f32,
     return .{ .start = shown_from, .length = shown_to - shown_from, .first = @intFromFloat(first), .texels = @intFromFloat(end - first) };
 }
 
-fn intersect(a: Rect, b: Rect) ?Rect {
+/// What both hold, or null when they share nothing.
+pub fn intersect(a: Rect, b: Rect) ?Rect {
     const x = @max(a.x, b.x);
     const y = @max(a.y, b.y);
     const right = @min(a.x + a.w, b.x + b.w);
@@ -1187,6 +1269,25 @@ test "a layer tiles its whole box however small its tiles are" {
         const drawn = (try appendLayer(gpa, &records, pictures, boxes, layer)).?;
         try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 400, .h = 300 }, drawn);
         try testing.expectEqual(count, records.items.len);
+    }
+}
+
+test "a layer that rounds its tiles draws a whole number of them (css-backgrounds-3 2.9)" {
+    const gpa = testing.allocator;
+    var target: scene.Scene = .{};
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(gpa);
+    const stops = [_]style.Stop{ .{ .color = .rgb(0x008000) }, .{ .color = .rgb(0x008000) } };
+    const boxes: Boxes = .of(.{ .x = 10, .y = 20, .w = 100, .h = 100 }, .{}, .{}, .{});
+    const size: style.paint.LayerSize = .{ .size = .{ .width = .{ .length = .pixels(24) }, .height = .{ .length = .pixels(60) } } };
+    const layer: Background = .{ .image = .{ .linear = .{ .stops = &stops } }, .size = size, .repeat_x = .round, .repeat_y = .round };
+    const drawn = try appendLayer(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, layer);
+    try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 100, .h = 100 }, drawn);
+    try testing.expectEqual(8, records.items.len);
+    for (records.items, 0..) |record, i| {
+        const column: f32 = @floatFromInt(i % 4);
+        const row: f32 = @floatFromInt(i / 4);
+        try testing.expectEqual(Rect{ .x = 10 + 25 * column, .y = 20 + 50 * row, .w = 25, .h = 50 }, record.rect);
     }
 }
 
@@ -1347,6 +1448,17 @@ const Layered = struct {
         ui.close(ui.open(.{ .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .backgrounds = props.layers.* }));
     }
 };
+
+test roundedTile {
+    const area: geometry.Size = .{ .w = 100, .h = 100 };
+    const tile: geometry.Size = .{ .w = 24, .h = 60 };
+    try testing.expectEqual(geometry.Size{ .w = 25, .h = 62.5 }, roundedTile(.{ .image = .none, .repeat_x = .round }, tile, area));
+    try testing.expectEqual(geometry.Size{ .w = 20, .h = 50 }, roundedTile(.{ .image = .none, .repeat_y = .round }, tile, area));
+    try testing.expectEqual(geometry.Size{ .w = 25, .h = 50 }, roundedTile(.{ .image = .none, .repeat_x = .round, .repeat_y = .round }, tile, area));
+    // A side with a length keeps it.
+    const given: style.paint.LayerSize = .{ .size = .{ .height = .{ .length = .pixels(60) } } };
+    try testing.expectEqual(geometry.Size{ .w = 25, .h = 60 }, roundedTile(.{ .image = .none, .repeat_x = .round, .size = given }, tile, area));
+}
 
 test "a picture in a background layer wakes its view when it arrives" {
     const gpa = testing.allocator;

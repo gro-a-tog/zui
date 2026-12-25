@@ -14,6 +14,7 @@ const style = @import("../style.zig");
 const text = @import("../text.zig");
 const TestBackend = @import("../testing.zig").Backend;
 const Ui = @import("../Ui.zig");
+const FallbackText = @import("../testing.zig").FallbackBackend.Text;
 const Window = @import("../testing.zig").Window;
 const WindowOf = @import("../Window.zig").Window;
 const Color = geometry.Color;
@@ -919,46 +920,6 @@ test "the software renderer draws a frame's text from the uploads of that frame"
     try testing.expectEqual(paper, pixelAt(renderer, 18, 10));
 }
 
-/// The testing stack with a coverage of its own for each glyph, so that a
-/// picture tells one glyph from another.
-const Shades = struct {
-    inner: TestBackend.Text,
-
-    pub const Options = TestBackend.Text.Options;
-
-    pub fn init(gpa: Allocator, io: std.Io, options: Options) !Shades {
-        return .{ .inner = try .init(gpa, io, options) };
-    }
-
-    pub fn deinit(stack: *Shades) void {
-        stack.inner.deinit();
-    }
-
-    pub fn matchFont(stack: *Shades, font: text.Font) !text.FontId {
-        return stack.inner.matchFont(font);
-    }
-
-    pub fn metrics(stack: *Shades, font: text.FontId, px: f32) text.Metrics {
-        return stack.inner.metrics(font, px);
-    }
-
-    pub fn shape(stack: *Shades, gpa: Allocator, line: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
-        return stack.inner.shape(gpa, line, font, px, direction, out);
-    }
-
-    pub fn rasterize(stack: *Shades, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
-        const first = out.items.len;
-        const image = try stack.inner.rasterize(gpa, key, out);
-        @memset(out.items[first..], shadeOf(key.glyph));
-        return image;
-    }
-
-    /// What white text shows for `glyph` over a black background.
-    fn shadeOf(glyph: u32) u8 {
-        return @truncate(glyph *% 29);
-    }
-};
-
 /// Two views side by side, each one line of glyphs so large that eight fill
 /// the atlas: at 2,000 pixels a glyph is 1,000 by 1,500, and a page holds
 /// two.
@@ -984,7 +945,7 @@ const Giants = struct {
     const Shaded = WindowOf(struct {
         pub const Platform = TestBackend.Platform;
         pub const Renderer = software.Renderer;
-        pub const Text = Shades;
+        pub const Text = FallbackText;
     });
 
     /// A strip across the tops of the glyphs: every glyph shows, 1,000
@@ -997,7 +958,7 @@ const Giants = struct {
     }
 
     fn expectShades(window: *const Shaded, expected: []const u8) !void {
-        for (expected, 0..) |glyph, index| try testing.expectEqual(Shades.shadeOf(glyph), shadeAt(window, index));
+        for (expected, 0..) |glyph, index| try testing.expectEqual(FallbackText.shadeOf(glyph), shadeAt(window, index));
         try testing.expectEqual(0, shadeAt(window, expected.len));
     }
 };

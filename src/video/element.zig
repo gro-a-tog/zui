@@ -9,12 +9,14 @@ const geometry = @import("../geometry.zig");
 const Rect = geometry.Rect;
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
+const style = @import("../style.zig");
 const fit = @import("../image/fit.zig");
 
 /// Appends the record of the video that element `n` of `tape` draws to
 /// `segment`, and returns its rectangle, or null when it draws nothing:
 /// `entry` names no video of `target.videos`, or nothing of the video
-/// shows in its box.
+/// shows in its box. `view_box` is the part of the video that shows, or null
+/// for all of it.
 pub fn paint(
     target: *scene.Scene,
     gpa: Allocator,
@@ -22,6 +24,7 @@ pub fn paint(
     tape: *Tape,
     segment: *scene.Segment,
     n: usize,
+    view_box: ?*const style.Shape,
 ) Allocator.Error!?Rect {
     const table = &target.videos;
     const index = table.find(entry.picture) orelse return null;
@@ -37,8 +40,12 @@ pub fn paint(
         .h = @max(rect.h - insets.top - insets.bottom, 0),
     };
     const width, const height = player.size();
-    const placed = fit.place(entry.fit, entry.position, .{ .w = @floatFromInt(width), .h = @floatFromInt(height) }, content);
-    const shown = scene.intersect(placed, content);
+    const size: geometry.Size = .{ .w = @floatFromInt(width), .h = @floatFromInt(height) };
+    const placed, const cut = if (view_box) |shape| viewed: {
+        const viewed = fit.placeView(entry.fit, entry.position, size, shape.viewOf(size), content);
+        break :viewed .{ viewed.whole, scene.intersect(viewed.view, content) };
+    } else .{ fit.place(entry.fit, entry.position, size, content), content };
+    const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
 
     // Room for the record, and back for the elements after this one.

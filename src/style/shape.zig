@@ -106,6 +106,16 @@ pub const Shape = union(enum) {
         };
     };
 
+    /// The part of a picture of `size` that the shape shows as an
+    /// `object-view-box`, in the picture's own pixels, which is all of it
+    /// where the shape has no area (css-images-5 §object-view-box).
+    pub fn viewOf(shape: Shape, size: geometry.Size) Rect {
+        const whole: Rect = .{ .w = size.w, .h = size.h };
+        const figure: Figure = .of(shape, whole);
+        const view = figure.bounds();
+        return if (view.w > 0 and view.h > 0) view else whole;
+    }
+
     /// `shape` with its lists copied into `arena`.
     pub fn dupe(shape: Shape, arena: Allocator) Allocator.Error!Shape {
         var copy = shape;

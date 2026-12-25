@@ -189,10 +189,10 @@ moves_customs: bool = false,
 /// The elements whose moving custom properties a frame follows by writing
 /// only what their live values reach.
 live_readers: LiveReaders = .{},
-/// Whether a restyle with no body put back what the window's transitions
-/// and animations show to what the elements declared, which the take-in
-/// after it takes in whole, and whether the caller does that take-in, as
-/// `setSheet` does.
+/// Whether a restyle with no body put back what the transitions and
+/// animations of what it restyles show to what was declared, which a take-in
+/// after it takes in, and whether the caller does that for the whole window,
+/// as `setSheet` does.
 is_motion_restored: bool = false,
 is_motion_bracketed: bool = false,
 /// What the cascade gave the last elements of the view being restyled,
@@ -791,31 +791,29 @@ noinline fn takeLooks(styles: *Styles, core: *Core) Allocator.Error!void {
     return replaceSheet(core, styles.rules.written(), null, true);
 }
 
-/// Puts back what the transitions and animations of the window show to
-/// what the elements declared, once, before a restyle with no body, so
-/// that the take-in after it tells the values the restyle changed from
-/// those a motion wrote. `takeInMotions` takes them in again.
-fn restoreMotions(styles: *Styles, core: *Core) void {
-    if (styles.is_motion_restored or styles.is_motion_bracketed) return;
-    if (core.scene.animations.entries.count() == 0) return;
-    animation.restoreDeclared(core);
+/// Puts back what the transitions and animations of element `alone` of the
+/// view at row `row`, or of the whole view when it is null, show to what was
+/// declared, before a restyle of it with no body, so that the take-in after
+/// it tells the values the restyle changed from those a motion wrote.
+/// `takeInMotions` takes them in again.
+fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator.Error!void {
+    if (styles.is_motion_bracketed or core.scene.animations.entries.count() == 0) return;
     styles.is_motion_restored = true;
+    // `inherit` reads the columns of an element that is not restyled.
+    if (styles.rules.hands_down) try animation.restoreMoving(core);
+    if (alone) |node| try animation.restoreElement(core, row, node) else try animation.restoreView(core, row);
 }
 
-/// Takes in every transition and animation after a restyle with no body
-/// that `restoreMotions` prepared: starts those whose values it changed,
-/// as a body's change does (css-transitions-1 §3), and writes what moves
-/// back into the columns.
+/// Takes in the transitions and animations of what a restyle with no body
+/// restyled: starts those whose values it changed, as a body's change does
+/// (css-transitions-1 §3), and writes what moves back into the columns.
 fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.motions.has_widened) try styles.followWidened(core);
-    if (!styles.is_motion_restored) {
-        // A restyle that gave an element a transition it had no entry for
-        // kept what it showed, which the take-in starts from.
-        if (core.scene.animations.before.items.len != 0) try animation.takeDeclared(core, false);
-        return;
-    }
+    // A restyle that gave an element a transition it had no entry for kept
+    // what it showed, which the take-in starts from.
+    if (!styles.is_motion_restored and core.scene.animations.before.items.len == 0) return;
     styles.is_motion_restored = false;
-    try animation.takeDeclared(core, true);
+    try animation.takeDeclared(core, false);
 }
 
 /// Restyles every view once a `var()` in a transition gave the first that
@@ -1916,7 +1914,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // the last sheet computed, and the last list holds what was declared
     // under it.
     const has_run = view.renders != renders;
-    if (!has_run) styles.restoreMotions(core) else if (extended and styles.rules.features.contains(.font_sizes)) font_sizes.forgetUnkept(styles, core, row);
+    if (!has_run) try styles.restoreMotions(core, row, null) else if (extended and styles.rules.features.contains(.font_sizes)) font_sizes.forgetUnkept(styles, core, row);
     view.turn(has_run);
     view.motions.clearRetainingCapacity();
     view.followers.clearRetainingCapacity();
@@ -2197,7 +2195,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
     if (counts) try styles.counters.endView(gpa, &styles.generated, tape, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
-    if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+    if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
@@ -2235,7 +2233,11 @@ noinline fn followFirsts(
 /// it, so that a side or a limit the sheet sets takes the other side along
 /// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
 /// the picture within limits loses its limits, which the tape does not keep.
-fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+/// A line holds a picture whole, so an inline one is an atomic inline
+/// (css-display-3 §inner-model). Out of line, so that the restyle of an
+/// element with no picture keeps its registers.
+noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+    if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
     // `isLeft` keeps it in line on the path every element takes.
@@ -2243,6 +2245,7 @@ fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Ta
     const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
     // A picture with no size gives no ratio. The store's state says nothing
     // here, since a video's slot has a size and never counts as ready.
+    var size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
     if (picture.width == 0 or picture.height == 0) {
         if (!is_width_set) computed.width = layout.width;
         if (!is_height_set) computed.height = layout.height;
@@ -2260,7 +2263,11 @@ fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Ta
     box.max_height = computed.max_height;
     box.lengths = computed.lengths;
     var lengths: style.Lengths = undefined;
-    const sized = Ui.imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height), &lengths);
+    if (computed.rare(.more_layers).object_view_box) |shape| {
+        const view = shape.viewOf(size);
+        size = .{ .w = view.w, .h = view.h };
+    } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
+    const sized = Ui.imageBox(box, size.w, size.h, &lengths);
     computed.width = sized.width;
     computed.height = sized.height;
     computed.aspect_ratio = sized.aspect_ratio;
@@ -3010,7 +3017,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     styles.stats.alone += 1;
     styles.noteLive(core, element);
     defer styles.live_readers.is_noting = false;
-    styles.restoreMotions(core);
+    try styles.restoreMotions(core, row, node);
     _ = styles.rare.reset(.retain_capacity);
 
     const saved_at = std.sort.binarySearch(Kept, view.saved.items, node, orderSaved);
@@ -3126,6 +3133,13 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             shown.handed.visibility = next_records.handed.visibility;
             has_new_records = !next_records.eql(shown);
             const has_new_direction = next_records.handed.direction != current.handed.direction;
+            // What is inside an element that comes or goes has a new
+            // before-change style (css-transitions-2
+            // §defining-before-change-style).
+            if (current.isHidden() != next_records.isHidden()) {
+                if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+                try styles.restoreMotions(core, row, null);
+            }
             try Style.writeRecords(tape, gpa, node, next_records, current);
             // A new direction reaches what is inside the element, views
             // mounted there among them.
@@ -3225,7 +3239,7 @@ noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Elem
 
 /// Gives element `node` of view `row` the transition and the animation
 /// `moves`, or none, in the view's list of what the sheet gives, and notes
-/// the view for the take-in of the motions when that changed.
+/// the element for the take-in of the motions.
 fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.Built) Allocator.Error!void {
     const gpa = core.gpa;
     const view = &styles.views.items[row];
@@ -3234,6 +3248,7 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
     const was = at < list.items.len and list.items[at].node == node;
     if (styles.motions.sets_sizes) try setSizes(gpa, view, node, moves.sizes);
     if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition);
+    const has_new_motion = !was or list.items[at].transition != moves.transition or list.items[at].animation != moves.animation;
     if (moves.transition == null and moves.animation == null) {
         if (!was) return;
         _ = list.orderedRemove(at);
@@ -3246,7 +3261,7 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
             try list.insert(gpa, at, declared);
         }
     }
-    try animation.note(&core.scene.animations, gpa, row);
+    try animation.noteElement(core, row, node, has_new_motion);
 }
 
 /// Notes in `view` that element `node` sets `interpolate-size` to `sizes`,
@@ -4442,10 +4457,12 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const tape = &core.views.items(.tape)[row];
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
+    if (effect.isFilter()) try tape.markFilter(core.gpa, effect);
+    if (effect.outline != null) try tape.markOutline(core.gpa);
     if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null and effect.outline == null) return;
     const has_contour = tape.paintedContourOf(&tape.decors.items[found]) != null;
     if (has_contour or effect.blend != .normal or effect.clip_path != null or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
-    try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
+    try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, tape, effect, core.views.items(.key)[row]);
 }
 
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {

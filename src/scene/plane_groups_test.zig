@@ -200,6 +200,53 @@ test "a group in a plane keeps its texture while nothing in it changes, and a st
     try testing.expectEqual(1, window.renderer.groups_kept);
 }
 
+/// A pane of glass, and beside it a view in a plane, which blurs once
+/// `is_blurred`.
+const Mounting = struct {
+    pub const Props = struct { is_blurred: *const bool, is_mounted: bool };
+
+    pub fn render(_: *Mounting, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white });
+        defer ui.close(root);
+        const plane = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 }, .background = red, .transform = .rotationZ(0.3) });
+        if (props.is_mounted) _ = ui.mount(Blurred, .{ .is_blurred = props.is_blurred.* }, .{});
+        ui.close(plane);
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 }, .backdrop_filter = &.{.{ .blur = 3 }} }));
+    }
+};
+
+const Blurred = struct {
+    pub const Props = struct { is_blurred: bool };
+
+    pub fn render(_: *Blurred, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 }, .background = blue, .filter = if (props.is_blurred) &.{.{ .blur = 2 }} else &.{} }));
+    }
+};
+
+test "a group outside every plane has no plane looked through, and a view in a plane that gains a group draws it" {
+    var is_blurred = true;
+    var expected: Window = try .init(testing.allocator, testing.io, Mounting, .{ .is_blurred = &is_blurred, .is_mounted = true }, .{ .size = size });
+    defer expected.deinit();
+    try expected.frame();
+
+    var is_blurred_later = false;
+    var actual: Window = try .init(testing.allocator, testing.io, Mounting, .{ .is_blurred = &is_blurred_later, .is_mounted = true }, .{ .size = size });
+    defer actual.deinit();
+    try actual.frame();
+    try testing.expectEqual(0, actual.core.scene.plane_groups.parts.items.len);
+    is_blurred_later = true;
+    actual.invalidate();
+    try actual.frame();
+    try testing.expect(actual.core.scene.plane_groups.parts.items.len != 0);
+    try expectSame(&expected, &actual, 0);
+
+    var bare: Window = try .init(testing.allocator, testing.io, Mounting, .{ .is_blurred = &is_blurred, .is_mounted = false }, .{ .size = size });
+    defer bare.deinit();
+    try bare.frame();
+    try testing.expect(bare.core.scene.effects.items.len != 0 and bare.core.scene.spatial.items.len != 0);
+    try testing.expect(!bare.core.scene.extras.plane_groups);
+}
+
 test "the drop shadow of an element that a perspective bends falls where the element would at its offset" {
     const tilted: space.Mat4 = space.Mat4.perspective(60).times(.rotationY(0.6));
     const offset: geometry.Point = .{ .x = 9, .y = 6 };
@@ -231,4 +278,48 @@ fn isFlat(window: *const Window, x: usize, y: usize) bool {
         if (!std.meta.eql(at(window, column, row), at(window, x, y))) return false;
     };
     return true;
+}
+
+/// A group around a plane that holds a box with a look for the pointer, and
+/// with `has_view` a view.
+const Held = struct {
+    pub const Props = struct { color: *const Color, has_view: bool };
+
+    pub fn render(_: *Held, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white });
+        defer ui.close(root);
+        const group = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 80 }, .filter = &.{.{ .brightness = 0.5 }} });
+        defer ui.close(group);
+        const plane = ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .transform = moved });
+        defer ui.close(plane);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red, .hover = .{ .background = green } }));
+        if (props.has_view) _ = ui.mount(Filled, .{ .color = props.color.* }, .{});
+    }
+};
+
+const Filled = struct {
+    pub const Props = struct { color: Color };
+
+    pub fn render(_: *Filled, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = props.color }));
+    }
+};
+
+test "a group draws again when a look or a view changes in a plane inside it" {
+    for ([_]bool{ false, true }) |has_view| {
+        var color = red;
+        var window: Window = try .init(testing.allocator, testing.io, Held, .{ .color = &color, .has_view = has_view }, .{ .size = size });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(Color.rgb(0x800000), at(&window, 15, 10));
+        try window.dispatch(.{ .pointer_move = .{ .x = 15, .y = 10 } });
+        try window.frame();
+        try testing.expectEqual(Color.rgb(0x008000), at(&window, 15, 10));
+        if (!has_view) continue;
+        try testing.expectEqual(Color.rgb(0x800000), at(&window, 15, 30));
+        color = blue;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(Color.rgb(0x000080), at(&window, 15, 30));
+    }
 }
