@@ -4393,7 +4393,7 @@ pub fn appendOutline(out: *std.ArrayList(Record), rect: Rect, radii: geometry.Co
         .rect = outer,
         .border_color = outline.color,
         .border_widths = .all(outline.width),
-        .corner_radii = grownCorners(radii, rect, outline.offset + outline.width),
+        .corner_radii = grownCorners(radii, rect, @max(reach.w, reach.h)),
     }, .all(outline.style)));
     return outer;
 }
