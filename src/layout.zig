@@ -8678,6 +8678,7 @@ test {
     _ = css_float;
     _ = css_grid_area;
     _ = css_fragments;
+    _ = leaf_callback;
 }
 
 /// Appends an element to a tape built by hand, in declaration order, and
