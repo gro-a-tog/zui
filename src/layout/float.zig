@@ -666,6 +666,27 @@ test "a float among a paragraph's runs shrinks to fit the paragraph's width, and
     try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rectsOf(&window)[4]);
 }
 
+fn declareInlineBlockInFloat(ui: *Ui) void {
+    const p = ui.openParagraph(.{ .float = .left }, .{});
+    defer ui.closeParagraph(p);
+    ui.write("a", .{});
+    const block = ui.openParagraph(.{ .display = .inline_block }, .{});
+    defer ui.closeParagraph(block);
+    ui.write("bbb ccc ddd eee", .{});
+}
+
+test "the least width of a float has the inline block in it at its own least (CSS 2.2 10.3.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareInlineBlockInFloat), .{}, .{});
+    defer window.deinit();
+    // The inline block is 120 wide on one line and the content box 100, which
+    // the float and the inline block on its second line both take.
+    for (0..2) |_| {
+        try window.frame();
+        try testing.expectEqual(Rect{ .w = 100, .h = 48 }, rectsOf(&window)[1]);
+        try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rectsOf(&window)[4]);
+    }
+}
+
 /// An icon as wide as it is tall, which the testing stack draws as solid
 /// coverage.
 const square_icon: @import("../icon.zig").Icon = .{ .tvg = "", .width = 24, .height = 24, .id = 0x5a };

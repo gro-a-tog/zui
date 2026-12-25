@@ -155,7 +155,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     // test for an inline box.
     if (tape.transforms != null) {
         if (recolorInlineBox(tape, segment, target, paint)) |changed| return changed or tinted;
-        if (recolorTablePart(segment, target, paint, scene.tablePieces(tape, target.node))) |changed| return changed or tinted;
+        if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, target.record, paint, count, target.alpha) or tinted;
         if (scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha)) |changed| return changed or tinted;
     }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
@@ -220,11 +220,16 @@ fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragme
     return changed;
 }
 
-/// `recolorFragments` for the element of `target` when it is a part of a
-/// table that paints its background in `pieces` records, one under each
-/// cell it holds, and null for any other element.
-fn recolorTablePart(segment: *scene.Segment, target: Tape.Target, paint: Tape.Paint, pieces: ?u32) ?bool {
-    return recolorFragments(segment, target.record, pieces orelse return null, paint, target.alpha);
+/// `recolorFragments` for a table or a part of one, which paint drew from
+/// record `record` on, and whose background is in `count` records after its
+/// shadow, such as one under each cell it holds.
+pub fn recolorTablePart(segment: *scene.Segment, record: u32, look: Tape.Paint, count: u32, alpha: f32) bool {
+    const records = segment.records.items;
+    const first = record + @intFromBool(record < records.len and records[record].kind == .shadow);
+    // It paints no border of its own.
+    var background = look;
+    background.border_color = .transparent;
+    return recolorFragments(segment, first, count, background, alpha);
 }
 
 /// Gives the `count` quads from record `first` of `segment`, the fragments

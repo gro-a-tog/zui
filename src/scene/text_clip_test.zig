@@ -108,3 +108,34 @@ test "a sheet clips a gradient to the text" {
     try expectPixel(&window, 5, 7, .rgb(0xd0002f));
     try expectPixel(&window, 15, 7, white);
 }
+
+/// A row of a table, styled by a sheet, whose first cell holds a letter and
+/// whose second is empty.
+const StyledRow = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *StyledRow, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const row = ui.open(.{ .classes = &.{.named("row")}, .display = .table_row });
+        defer ui.close(row);
+        const cell = ui.openParagraph(.{ .display = .table_cell }, .{});
+        ui.write("A", .{});
+        ui.closeParagraph(cell);
+        ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 10 } }));
+    }
+};
+
+test "a sheet clips a gradient of a row to the text of its cells" {
+    var window: Window = try .init(testing.allocator, testing.io, StyledRow, .{}, .{ .size = .{ .w = 40, .h = 24 }, .sheet =
+        \\.row { font-size: 20px; background-image: linear-gradient(90deg, #ff0000, #0000ff); background-clip: text; color: transparent; }
+    });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    try expectPixel(&window, 5, 7, .rgb(0xba0045));
+    try expectPixel(&window, 5, 20, white);
+    try expectPixel(&window, 15, 7, white);
+}

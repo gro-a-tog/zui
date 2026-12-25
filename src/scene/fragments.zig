@@ -8,7 +8,9 @@ const css_columns = @import("../layout/columns.zig");
 const animation = @import("../animation.zig");
 const css_fragments = @import("../layout/fragments.zig");
 const geometry = @import("../geometry.zig");
+const css_table = @import("../layout/table.zig");
 const inline_layout = @import("../layout/inline.zig");
+const looks = @import("../looks.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const space = @import("../space.zig");
@@ -321,9 +323,14 @@ fn paintBroken(
     const rect = &nodes.items(.rect)[n];
     const whole = rect.*;
     defer rect.* = whole;
+    const substitute = substituteOf(tape, n);
+    const background: Rect = if (substitute) |own| own.rect else whole;
+    defer if (substitute) |own| {
+        own.rect = background;
+    };
     const look = nodes.items(.paint)[n];
     const is_clone = isCloned(tape, n);
-    const is_plain = tape.decorOf(n) == null;
+    const is_plain = tape.decorOf(n) == null and substitute == null;
     const pointed: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
     const has_look = if (pointed) |found| found.flags.hasAny(.looks) else false;
     var drawn: ?Rect = null;
@@ -344,6 +351,7 @@ fn paintBroken(
             continue;
         }
         rect.* = paintedRect(fragment.*, is_clone);
+        if (substitute) |own| own.rect = .{ .x = rect.x + background.x - whole.x, .y = rect.y, .w = rect.w + background.w - whole.w, .h = rect.h };
         const run = if (is_clone) undefined else try into.openCut(gpa, tape, bandOf(fragment.*));
         if (try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
             const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*));
@@ -353,6 +361,14 @@ fn paintBroken(
         if (!is_clone) into.closeCut(run);
     }
     return drawn;
+}
+
+/// The background that a table or a cell whose borders collapse paints in
+/// place of its own box, or null for any other element.
+fn substituteOf(tape: *const Tape, n: u32) ?*css_table.Substitute {
+    const tables = tape.layout_scratch.?.tables orelse return null;
+    const own = tables.substituteOf(n) orelse return null;
+    return if (own.kind == .background) own else null;
 }
 
 /// The box that paint draws for `fragment`: itself where the box is cloned,
@@ -379,9 +395,14 @@ pub noinline fn repaint(
     if (columns.cut.repeats.items.len != 0) if (repaintCopies(tape, segment, n, look, shadow, gradient, alpha)) |is_changed| return is_changed;
     if (fragments.len == 0 or scene.tablePieces(tape, n) != null) return null;
     const is_clone = isCloned(tape, n);
+    const substitute = substituteOf(tape, n);
     var is_changed = false;
     for (fragments) |fragment| {
         if (fragment.record >= segment.records.items.len) continue;
+        if (substitute != null) {
+            is_changed = looks.recolorTablePart(segment, fragment.record, look, 1, alpha) or is_changed;
+            continue;
+        }
         if (!fragment.is_slice) {
             is_changed = scene.repaint(segment, fragment.record, paintedRect(fragment, is_clone), look, shadow, gradient, alpha) or is_changed;
             continue;
@@ -1105,4 +1126,44 @@ test "a header that stands again shows its looks there, and the pointer finds it
         try driver.settle();
     }
     try testing.expectEqual(1, driver.window.core.views.items(.tape)[0].columnScratch().?.cut.copies.items.len);
+}
+
+/// A cell 100 tall whose borders collapse, in the columns of `Broken`.
+const CollapsedCell = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *CollapsedCell, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 }, .border_collapse = .collapse });
+        defer ui.close(table);
+        ui.close(ui.open(.{
+            .display = .table_cell,
+            .height = .{ .fixed = 100 },
+            .border = .{ .color = black, .widths = .all(4) },
+            .background = at_rest,
+            .hover = .{ .background = pointed_at },
+        }));
+    }
+};
+
+test "a cell whose borders collapse shows its background and its hover look in each column that it stands in, css-break-3 §5.4" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(CollapsedCell, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    for ([_]geometry.Color{ at_rest, pointed_at }) |color| {
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var shown: usize = 0;
+        for (records) |record| {
+            if (!std.meta.eql(record.color, color)) continue;
+            try testing.expect(shown < 2);
+            // The table keeps the outer halves of the borders.
+            try testing.expectEqual(@as(f32, if (shown == 0) 2 else 112), record.rect.x);
+            try testing.expectEqual(86, record.rect.w);
+            shown += 1;
+        }
+        try testing.expectEqual(2, shown);
+        try driver.act(&.{.{ .pointer_move = .{ .x = 150, .y = 20 } }});
+    }
 }

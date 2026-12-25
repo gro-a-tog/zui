@@ -117,6 +117,33 @@ test "a layer fixed to the window stays there as a scroll moves its element, wit
     }
 }
 
+/// A row of two cells, 10 apart, 10 from the top of the window.
+const Row = struct {
+    pub const Props = struct { attachment: style.paint.Attachment };
+
+    pub fn render(_: *Row, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .border_spacing = .all(10) });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row, .backgrounds = &.{.{ .image = halves, .attachment = props.attachment }} });
+        defer ui.close(row);
+        for (0..2) |_| ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 } }));
+    }
+};
+
+test "a layer of a row that is fixed to the window is placed in it and shows under the cells alone (CSS 2.2 §17.5.1)" {
+    for ([_]style.paint.Attachment{ .scroll, .fixed }, [_]Color{ blue, red }) |attachment, below| {
+        var window = try open(Row, .{ .attachment = attachment });
+        defer window.deinit();
+        for ([_]usize{ 20, 50 }) |x| {
+            try testing.expectEqual(red, at(&window, x, 12));
+            try testing.expectEqual(below, at(&window, x, 38));
+        }
+        try testing.expectEqual(white, at(&window, 35, 12));
+    }
+}
+
 test "a layer fixed to the window is placed in it again when the window has another size" {
     const box: style.Box = .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .flex = .{ .shrink = 0 }, .backgrounds = &.{.{ .image = halves, .attachment = .fixed }} };
     var window = try open(Page, .{ .box = &box, .is_mounted = true });

@@ -122,6 +122,10 @@ pub const Display = enum(u5) {
     /// zui's default, which is not CSS's: a flex container, whose children
     /// are flex items, as rows and columns are.
     flex,
+    /// An atomic inline inside a paragraph whose inside is a flex
+    /// container: CSS's `inline-flex`, and with a grid template,
+    /// `inline-grid`. Anywhere else it is a `flex`.
+    inline_flex,
     /// A block container, whose children stack down its content box with
     /// their vertical margins collapsed, as CSS 2.2 sections 9.4.1 and
     /// 8.3.1 lay out a block formatting context. In such a container it is
@@ -133,39 +137,22 @@ pub const Display = enum(u5) {
     /// so that no margin of its children collapses with its own: CSS's
     /// `flow-root`.
     flow_root,
-    /// A cell of a table row: a block container that starts a block
-    /// formatting context of its own, and spans `column_span` columns and
-    /// `row_span` rows. It comes after the two block containers before it,
-    /// so that layout tells all four from the rest in one compare.
-    table_cell,
-    /// A block that goes above or below the table box, as `caption_side`
-    /// says.
-    table_caption,
     /// An inline box inside a paragraph, around the runs and boxes inside
-    /// it: CSS's `inline`. Anywhere else it is a `block`. It comes after the
-    /// block containers above, so that `isBlockContainer` stays one compare.
+    /// it: CSS's `inline`. Anywhere else it is a `block`.
     @"inline",
     /// An atomic inline inside a paragraph whose inside is a flow root:
     /// CSS's `inline-block`. Anywhere else it is a `flow_root`.
     inline_block,
-    /// No box of its own: layout takes its children for its parent's, a
-    /// flex or a grid container's included, and it paints no background,
-    /// border, shadow or opacity and clips nothing. Selectors still see it.
-    /// On the first element of a view it is `block`, as css-display-3
-    /// makes it on the root.
-    contents,
-    /// No box for it or anything inside it: they take no space, paint
-    /// nothing and take no pointer, and keep what they declared.
-    none,
-    /// An atomic inline inside a paragraph whose inside is a flex
-    /// container: CSS's `inline-flex`, and with a grid template,
-    /// `inline-grid`. Anywhere else it is a `flex`.
-    inline_flex,
-    /// A block-level table: a table wrapper box around its captions and
-    /// the table box, which holds the grid of its rows and columns.
-    table,
-    /// A table that is an atomic inline, which lays out as `table` does.
-    inline_table,
+    /// A cell of a table row: a block container that starts a block
+    /// formatting context of its own, and spans `column_span` columns and
+    /// `row_span` rows. It and the caption stand between the other block
+    /// containers and the other parts of a table, so that
+    /// `isBlockContainer`, `isTablePart` and `isTableKind` are one compare
+    /// each.
+    table_cell,
+    /// A block that goes above or below the table box, as `caption_side`
+    /// says.
+    table_caption,
     /// A group of rows: CSS's `table-row-group`.
     table_row_group,
     /// A group of rows that goes above the others, whichever place it has
@@ -181,11 +168,26 @@ pub const Display = enum(u5) {
     /// A column, which gives its width and paints a background under its
     /// cells. Its children make no box.
     table_column,
+    /// A block-level table: a table wrapper box around its captions and
+    /// the table box, which holds the grid of its rows and columns.
+    table,
+    /// A table that is an atomic inline, which lays out as `table` does.
+    inline_table,
+    /// No box of its own: layout takes its children for its parent's, a
+    /// flex or a grid container's included, and it paints no background,
+    /// border, shadow or opacity and clips nothing. Selectors still see it.
+    /// On the first element of a view it is `block`, as css-display-3
+    /// makes it on the root. It and `none` come after the tables, so that
+    /// `mayNeedCopy` is one compare.
+    contents,
+    /// No box for it or anything inside it: they take no space, paint
+    /// nothing and take no pointer, and keep what they declared.
+    none,
 
     /// Whether its children stack as blocks in a block formatting context
     /// that its parent's margins may reach.
     pub inline fn isBlock(display: Display) bool {
-        return display == .block or display == .flow_root or display == .@"inline" or display == .inline_block;
+        return isBetween(display, .block, .inline_block);
     }
 
     /// Whether it is a block in flow whose margins may collapse with those
@@ -206,7 +208,7 @@ pub const Display = enum(u5) {
     /// which a table cell's and a caption's do too (CSS 2.2 section 17.4),
     /// and an `inline` and an `inline_block` outside a paragraph.
     pub inline fn isBlockContainer(display: Display) bool {
-        return @backingInt(display) -% 1 < 6;
+        return isBetween(display, .block, .table_caption);
     }
 
     /// Whether inside a paragraph it is an atomic inline, which the line
@@ -218,9 +220,6 @@ pub const Display = enum(u5) {
     /// Whether layout stacks its children as blocks where no table places
     /// them: a block container, or a part of a table, which css-display-3
     /// §2.7 makes a block where its parent is a flex or a grid container.
-    /// A part that a table places is laid out by the table, and only one
-    /// whose parent is a block container and holds other boxes too is a
-    /// block here where CSS makes a table around it.
     pub inline fn isBlockOrPart(display: Display) bool {
         const set: std.EnumSet(Display) = comptime .initMany(&.{
             .block,              .flow_root,          .table_cell, .table_caption,      .table_row_group,
@@ -239,12 +238,24 @@ pub const Display = enum(u5) {
     /// 17.2.1 wraps in the boxes it lacks where its parent is not the box
     /// it belongs in.
     pub inline fn isTablePart(display: Display) bool {
-        return display == .table_cell or display == .table_caption or @backingInt(display) >= @backingInt(Display.table_row_group);
+        return isBetween(display, .table_cell, .table_column);
     }
 
     /// Whether it is a table or one of the boxes inside one.
     pub inline fn isTableKind(display: Display) bool {
-        return display == .table_cell or display == .table_caption or @backingInt(display) >= @backingInt(Display.table);
+        return isBetween(display, .table_cell, .inline_table);
+    }
+
+    /// Whether layout may run on a copy of a tape that declares it: it makes
+    /// no box of its own, or it is of a table, around whose parts CSS may
+    /// make a box.
+    pub inline fn mayNeedCopy(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.table_cell);
+    }
+
+    /// Whether it is `first`, `last` or one declared between them.
+    inline fn isBetween(display: Display, comptime first: Display, comptime last: Display) bool {
+        return @backingInt(display) -% @backingInt(first) <= @backingInt(last) - @backingInt(first);
     }
 
     /// Whether it is a group of rows of one of the three kinds.
@@ -2027,11 +2038,14 @@ pub const Box = struct {
     /// their places, and a table reads them from its own element.
     table_layout: TableLayout = .auto,
     /// Whether a table's cells share their borders: CSS's
-    /// `border-collapse`.
-    border_collapse: BorderCollapse = .separate,
+    /// `border-collapse`, or null for what the element around it hands
+    /// down, as CSS inherits it (CSS 2.2 §17.6). A table inside no element
+    /// that sets it keeps them apart.
+    border_collapse: ?BorderCollapse = null,
     /// The space between a table's cells, in the separated model: CSS's
-    /// `border-spacing`.
-    border_spacing: BorderSpacing = .{},
+    /// `border-spacing`, or null for what the element around it hands down,
+    /// as CSS inherits it (CSS 2.2 §17.6.1), and none at the outermost.
+    border_spacing: ?BorderSpacing = null,
     /// Which side of the table a caption goes: CSS's `caption-side`, or
     /// null for what the element around it hands down, as CSS inherits it
     /// (CSS 2.2 §17.4.1). A caption inside no element that sets it goes on
@@ -2089,7 +2103,7 @@ pub const Box = struct {
         &.{"blend"},               &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
         &.{"backface_visibility"}, &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
         &.{"position"},            &.{"float"},            &.{"clear"},            &.{"table_layout"},
-        &.{"border_collapse"},     &.{"border_spacing"},   &.{"vertical_align"},
+        &.{"vertical_align"},
     };
 
     /// The bit of `attached` that stands for `path`, a field of the box or
@@ -2140,8 +2154,9 @@ pub const Box = struct {
     /// here. The test "a field that changes a box's record is one whose
     /// predicate keeps the record" in Tape.zig fails when one is left out.
     ///
-    /// Three more terms keep a record for what it holds under another name
-    /// or not at all. Baselines and the alignments that read more than the
+    /// Four more terms keep a record for what it holds under another name
+    /// or not at all. `Tape.RareLayout.Table` packs what a table takes from
+    /// its element. Baselines and the alignments that read more than the
     /// direction are part of flexbox, though `align_cross` and `align_main`
     /// are in every layout. A clip takes away an item's automatic minimum,
     /// as the record's `context` says. A size of content is laid out by
@@ -2157,6 +2172,8 @@ pub const Box = struct {
             if (!isSame(@field(box, name), @field(default, name))) return true;
         }
         return box.clip or
+            // The fields that `Tape.RareLayout.Table` packs.
+            box.table_layout != .auto or box.border_collapse != null or box.caption_side != null or box.empty_cells != null or
             // A size of content in either size: its tag is 4 to 6, as `Sizing.Kind`
             // says, and every other tag is below 4, so one test of the two tags
             // together finds it, for less than a test of each.

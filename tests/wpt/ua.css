@@ -176,7 +176,8 @@ table {
 }
 td, th { padding: 1px; }
 td[nowrap], th[nowrap] { white-space: nowrap; }
-th { font-weight: bold; }
+th { font-weight: bold; text-align: center; }
+th[zui-wpt-aligned] { text-align: inherit; }
 caption { text-align: center; }
 thead, tbody, tfoot, table > tr { vertical-align: middle; }
 tr, td, th { vertical-align: inherit; }

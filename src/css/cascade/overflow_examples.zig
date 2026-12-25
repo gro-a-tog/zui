@@ -88,6 +88,29 @@ test "each side of `overflow-clip-margin` has its own edge, an inline one follow
     try testing.expectEqual(geometry.Edges.all(-8), insetsOf(&window, "taker"));
 }
 
+test "a table and its rows scroll nowhere, and a table still clips (css-tables-3 §global-style-overrides)" {
+    const table = struct {
+        fn of(comptime name: []const u8, comptime rows: []const u8) Element {
+            return box(name, &.{box(rows, &.{.{ .box = .{ .classes = examples.classes(&.{"cell"}) } }})});
+        }
+    }.of;
+    const root = box("root", &.{ table("auto", "plain"), table("scroll", "row"), table("hidden", "last") });
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.root > * { display: table }
+        \\.root > * > * { display: table-row }
+        \\.cell { display: table-cell; width: 10px; height: 10px }
+        \\.auto { overflow: auto }
+        \\.scroll, .row { overflow: scroll }
+        \\.hidden { overflow: hidden }
+    );
+    defer window.deinit();
+    inline for (.{ "auto", "scroll", "row" }) |name| {
+        try testing.expectEqual(null, tapeOf(&window).clipOf(examples.find(&window, .named(name))));
+    }
+    try testing.expectEqual(geometry.Edges{}, insetsOf(&window, "hidden"));
+}
+
 test "`overflow: clip` on one axis leaves the other whole, with no corners, and paint containment closes it (css-overflow-3 §overflow-control)" {
     const root = box("root", &.{ box("across", &.{}), box("down", &.{}), box("contained", &.{}) });
     var window = try examples.open(&root,

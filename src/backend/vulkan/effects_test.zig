@@ -381,6 +381,62 @@ test "backdrop filters beside other effects, and the effects of elements that a 
     }
 }
 
+/// Glass over stripes, boxes with a shadow as large as the window over it,
+/// and a pane of glass over them, or inside the glass, which together ask
+/// the layers for more room than they have.
+const Panes = struct {
+    pub const Props = struct { glass: ?f32 = null, boxes: u8 = 0, is_inside: bool = false };
+
+    const at: style.Inset = .{ .top = .{ .fixed = 30 }, .left = .{ .fixed = 40 } };
+    const across: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
+
+    pub fn render(_: *Panes, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes });
+        defer ui.close(root);
+        if (props.glass) |height| {
+            const glass = ui.open(.{ .position = .absolute, .inset = &across, .height = .{ .fixed = height }, .background = .rgba(0xffffff40), .backdrop_filter = &frost, .padding = .all(20) });
+            defer ui.close(glass);
+            ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 40 }, .backgrounds = &stripes }));
+            if (props.is_inside) pane(ui);
+        }
+        for (0..props.boxes) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &style.Inset.zero, .background = .rgba(0x2563eb80), .filter = &sharp_shadow }));
+        if (!props.is_inside) pane(ui);
+    }
+
+    fn pane(ui: *Ui) void {
+        ui.close(ui.open(.{ .position = .absolute, .inset = &at, .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .radius = .all(8), .background = .rgba(0xffffff4d), .backdrop_filter = &frost }));
+    }
+};
+
+test "a pane of glass blurs what is behind it as the software renderer does, however full the layers are" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    const size: zui.geometry.Size = .{ .w = 240, .h = 160 };
+    const cases = [_]struct { name: []const u8, props: Panes.Props, groups: usize }{
+        // The glass's filter and its texture take twice the window.
+        .{ .name = "after", .props = .{ .glass = size.h }, .groups = 2 },
+        .{ .name = "inside", .props = .{ .glass = size.h, .is_inside = true }, .groups = 2 },
+        // The box finds no home, so its texture takes the glass's place, and
+        // the pane's filter then draws over it.
+        .{ .name = "over-box", .props = .{ .glass = 96, .boxes = 1 }, .groups = 1 },
+        // The boxes and their shadows leave the pane's filter no home.
+        .{ .name = "full", .props = .{ .boxes = 2 }, .groups = 1 },
+    };
+    for (cases) |case| for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Panes, case.props, .{ .size = size, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "panes-{s}-scale-{d}", .{ case.name, scale }), case.groups, &report.writer);
+        failed = failed or difference.over != 0;
+    };
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
 /// Whether the blob and the swatch of `Moving` have gone to their places.
 var is_moved = false;
 

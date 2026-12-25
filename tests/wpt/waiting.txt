@@ -128,10 +128,16 @@ css/filter-effects/filter-outsets-clipped-by-document-edge.html
 css/css-lists/li-value-reversed-007a.html
 css/css-lists/li-value-reversed-007b.html
 
-# Waits for a table to give no `border-spacing` to a column that no cell reaches and whose width is a percentage or zero (css-tables-3 §3.8).
+# Waits for `font-family: monospace` alone to make `medium` 13 pixels, as every browser has it and no specification asks: the columns of the reference are as wide as a text of that size.
 css/css-tables/col-definite-size-001.html
 css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
+
+# Wait for the 13 pixels that browsers give `medium` under a lone `font-family: monospace`, which the loader of the tests does not set. Their reference draws its rows at `font-size: 2em`, and from 16 pixels the last row is wider than the window and wraps, where the tests have `white-space: nowrap`.
+css/CSS2/tables/table-anonymous-objects-081.xht
+css/CSS2/tables/table-anonymous-objects-082.xht
+css/CSS2/tables/table-anonymous-objects-083.xht
+css/CSS2/tables/table-anonymous-objects-084.xht
 
 # Contradicts css-color-4 `#resolving-other-colors`: `border: inherit` is to take the parent's `currentcolor` as the color it stood for there, as CSS 2.1 said, where `currentcolor` inherits as a keyword. No browser passes. (FFF)
 css/CSS2/cascade/inherit-computed-001.html
@@ -205,13 +211,3 @@ css/css-overflow/text-overflow-string-005.html
 
 # Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
 css/CSS2/floats-clear/floats-141.xht
-
-# Wait for `font-family: monospace` alone to take a size of 13 pixels, as browsers have it: the row of cells is 806 pixels wide here, and only the reference may break its lines. Each passed while a cell that holds only text stood below the one before it, in the reference too.
-css/CSS2/tables/table-anonymous-objects-081.xht
-css/CSS2/tables/table-anonymous-objects-082.xht
-css/CSS2/tables/table-anonymous-objects-083.xht
-css/CSS2/tables/table-anonymous-objects-084.xht
-
-# Wait for an inline table in a cell to give the cell its least width (css-sizing-3 §5.1): zui takes its largest there, so the first column is 8 pixels too wide. Each passed while a cell that holds only text stood below the one before it, in the reference too.
-css/CSS2/tables/table-anonymous-objects-091.xht
-css/CSS2/tables/table-anonymous-objects-092.xht

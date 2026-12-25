@@ -1760,8 +1760,11 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
     const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
-    if (!is_plain_forced and styles.isExtended(core, row)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
-    return @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
+    if (!is_plain_forced and styles.isExtended(core, row))
+        try @call(.never_inline, restyleViewIn, .{ styles, core, row, true })
+    else
+        try @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
+    if (styles.rules.hands_down) try styles.handToViews(core, row);
 }
 
 /// Whether view `row` needs the work that few views need in the loop over
@@ -2733,11 +2736,74 @@ fn isRestyled(styles: *const Styles, row: u32) bool {
     return row < styles.views.items.len and styles.views.items[row].pass == styles.pass;
 }
 
+/// Restyles `element` alone, as `restyleAlone` does, and then the elements
+/// inside it that take from it what CSS does not inherit.
+fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    try styles.restyleAlone(core, element);
+    if (styles.rules.hands_down) try styles.handDown(core, element);
+}
+
+/// Restyles alone each child of `element` that `isBehind` it, which hands
+/// down in turn. Out of line, as few sheets name `inherit` in a property
+/// that CSS does not inherit.
+noinline fn handDown(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    if (element.node >= nodes.len) return;
+    if (nodes.items(.kind)[element.node] == .slot) return styles.follow(core, .{ .view = nodes.items(.payload)[element.node], .node = 0 });
+    const ends = nodes.items(.end);
+    var child = element.node + 1;
+    while (child < ends[element.node]) : (child = ends[child]) try styles.follow(core, .{ .view = element.view, .node = child });
+}
+
+/// `handDown` for the slots of view `row`, which was restyled whole.
+noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    for (core.views.items(.children)[row].items) |child| try styles.follow(core, .{ .view = child, .node = 0 });
+}
+
+fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    if (try styles.isBehind(core, element)) try styles.restyleElement(core, element);
+}
+
+/// Whether a rule gives `element` the value that the element around it has
+/// of a property that CSS does not inherit, and `element` may hold another
+/// (css-cascade-5 §inherit). A view whose body ran since its restyle is
+/// behind nothing, since it is restyled whole next.
+fn isBehind(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!bool {
+    const row = element.view;
+    const node = element.node;
+    if (row >= styles.views.items.len) return false;
+    const view = &styles.views.items[row];
+    const views = core.views.slice();
+    if (view.renders != views.items(.renders)[row]) return false;
+    const tape = &views.items(.tape)[row];
+    if (node >= tape.nodes.len or view.groups.items.len != tape.nodes.len or view.customs.items.len != tape.nodes.len) return false;
+    switch (tape.nodes.items(.kind)[node]) {
+        .text, .icon => return false,
+        .box, .slot => {},
+    }
+    _ = styles.rare.reset(.retain_capacity);
+    const rules = &styles.rules;
+    const parent = tape.nodes.items(.parent)[node];
+    const around = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
+    var up: Parent = .init(styles, core, element, core.groups.get(around), view.customs.items[node]);
+    var held: ?Style = null;
+    for (styles.matched.rulesOf(element)) |entry| for (rules.applicationsOf(entry)) |application| {
+        if (!rules.takesFromParent(application)) continue;
+        // What these take is known only once the element is restyled.
+        if (rules.has_zoom or application.flow != .none or !rules.isInherit(application.value)) return true;
+        if (held == null) held = try .declared(up.arena, tape, node);
+        const handed = inheritedByName(rules, application.property, &up);
+        if (up.failure) |err| return err;
+        if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return true;
+    };
+    return false;
+}
+
 /// Restyles `element` alone with the rules `matched` keeps, after a change
 /// of its rules or of the states they read, and marks its view for what
 /// that changed. An element whose group changes restyles its whole view,
 /// which hands the group to what is inside it.
-fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
     const gpa = core.gpa;
     const row = element.view;
     const node = element.node;
@@ -4476,7 +4542,7 @@ noinline fn inheritedByName(rules: *const Rules, property: Style.Property, paren
 /// initial value.
 pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, parent: *Parent) ?Style.Value {
     const styles = parent.styles orelse return null;
-    const passes = property.isInherited() or property == .border_spacing or property == .border_collapse;
+    const passes = property.isInherited();
     var above = parent.*;
     // An `em` of the element above measures the font that the element inherits.
     above.font_size = null;

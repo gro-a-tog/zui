@@ -160,13 +160,13 @@ test "a table inherits border-spacing and border-collapse through what is no tab
     );
     defer window.deinit();
     const taken = computed(&window, .named("table")).rare(.table);
-    try testing.expectEqual(@TypeOf(taken.border_spacing){ .horizontal = 7, .vertical = 3 }, taken.border_spacing);
+    try testing.expectEqual(style.BorderSpacing{ .horizontal = 7, .vertical = 3 }, taken.border_spacing);
     try testing.expectEqual(.collapse, taken.border_collapse);
     const own = computed(&window, .named("own")).rare(.table);
-    try testing.expectEqual(1, own.border_spacing.horizontal);
+    try testing.expectEqual(1, own.border_spacing.?.horizontal);
     try testing.expectEqual(.separate, own.border_collapse);
-    try testing.expectEqual(14, computed(&window, .named("twice")).rare(.table).border_spacing.horizontal);
-    try testing.expectEqual(0, computed(&window, .named("between")).rare(.table).border_spacing.horizontal);
+    try testing.expectEqual(14, computed(&window, .named("twice")).rare(.table).border_spacing.?.horizontal);
+    try testing.expectEqual(null, computed(&window, .named("between")).rare(.table).border_spacing);
 }
 
 test "a container query and its units read a container in its own pixels, not the zoomed ones" {

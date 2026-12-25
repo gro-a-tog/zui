@@ -22,8 +22,8 @@ layers: [3]?Image = @splat(null),
 /// reads no layer, and in place of a layer that is not made.
 blank: vk.Image,
 /// The size of the target, in device pixels, which bounds the layers: each
-/// is at most as wide and twice as tall, and the texture of the backdrops
-/// at most as large.
+/// is at most as wide and three times as tall, and the texture of the
+/// backdrops at most as large.
 size: [2]u32,
 format: vk.Format,
 /// What the pipelines read a layer through.
@@ -229,9 +229,7 @@ pub const Step = struct {
     /// target does, rather than clearing its rectangle first.
     keeps: bool = false,
     /// What it draws, in device pixels of the window, or of the layer for a
-    /// step into a layer, which it clears first unless it `keeps`. A step
-    /// into the bottom half of a layer has it moved down by the target's
-    /// height.
+    /// step into a layer, which it clears first unless it `keeps`.
     rect: scene.PixelRect,
 
     pub const What = enum { pass, copy_behind };
@@ -451,12 +449,15 @@ fn makePipeline(device: vk.Device, format: vk.Format, options: Options, views: [
 /// The size to make `layer` at for a frame whose plan reaches `extent` of
 /// it, or null when its image holds that much or it reaches none. A layer
 /// grows to twice its size on each short side, or to `extent` where that is
-/// longer, and never past the target.
+/// longer, and never past the target, but for what steps and groups inside
+/// others take below it, which few frames do.
 pub fn growthOf(effects: *const Effects, layer: Layer, extent: [2]u32) ?[2]u32 {
     if (extent[0] == 0 or extent[1] == 0) return null;
     const has = effects.sizeOf(layer);
     if (extent[0] <= has[0] and extent[1] <= has[1]) return null;
-    const bound: [2]u32 = if (layer == .kept) effects.size else .{ effects.size[0], 2 * effects.size[1] };
+    const w, const h = effects.size;
+    const tall = Shelves.texture_heights * h;
+    const bound: [2]u32 = if (layer == .kept) effects.size else .{ w, if (extent[1] <= tall) tall else @min(Shelves.most_heights * h, extent[1] + h / 4) };
     var grown: [2]u32 = undefined;
     for (&grown, extent, has, bound) |*side, reach, had, most| {
         side.* = if (reach <= had) had else @min(most, @max(reach, 2 * had));
@@ -612,41 +613,80 @@ pub fn holdsHome(effects: *const Effects, draw: Draw) bool {
 /// Says that the layers now keep the texture of `draw`, and that every
 /// other texture its rectangle reaches is gone.
 pub fn keep(effects: *Effects, gpa: Allocator, draw: Draw) Allocator.Error!void {
-    var i: usize = 0;
-    while (i < effects.kept.items.len) {
-        const kept = effects.kept.items[i];
-        const is_own = kept.segment == draw.segment and kept.record == draw.open_record;
-        if (is_own or kept.rect.overlaps(draw.home)) {
-            _ = effects.kept.swapRemove(i);
-            continue;
-        }
-        i += 1;
+    effects.forget(draw.home);
+    for (effects.kept.items, 0..) |kept, i| {
+        if (kept.segment != draw.segment or kept.record != draw.open_record) continue;
+        _ = effects.kept.swapRemove(i);
+        break;
     }
     try effects.kept.append(gpa, .{ .segment = draw.segment, .record = draw.open_record, .stamp = draw.stamp, .layer = draw.layer, .rect = draw.home });
 }
 
+/// Says that the layers keep no texture that `rect` reaches, since a step
+/// draws there.
+pub fn forget(effects: *Effects, rect: scene.PixelRect) void {
+    var i: usize = 0;
+    while (i < effects.kept.items.len) {
+        if (effects.kept.items[i].rect.overlaps(rect)) {
+            _ = effects.kept.swapRemove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// Homes packed in shelves, left to right and then down, in the first two
-/// layers, as wide as the target and twice as tall. A home that does not fit
-/// is the group's own rectangle, which no texture keeps.
+/// layers, as wide as the target.
 const Shelves = struct {
     size: [2]u32,
     x: u32 = 0,
     y: u32 = 0,
     row: u32 = 0,
+    /// The home that the filters of backdrops share, since each backdrop's
+    /// picture is drawn before the next one's filters.
+    shared: scene.PixelRect = .{},
 
-    /// A home of `rect`'s size, and whether it is one of its own.
-    fn place(shelves: *Shelves, rect: scene.PixelRect) struct { scene.PixelRect, bool } {
+    /// How many times as tall as the target the shelves are for the texture
+    /// of a group with none around it, which has its own rectangle to go to.
+    const texture_heights = 2;
+    /// How many for everything else, which goes undrawn with no home.
+    const most_heights = 3;
+
+    /// A home of `rect`'s size in shelves `heights` times as tall as the
+    /// target, and whether it fits. One that does not is `rect` itself,
+    /// which overlaps other homes.
+    fn place(shelves: *Shelves, rect: scene.PixelRect, heights: u32) struct { scene.PixelRect, bool } {
         if (rect.w > shelves.size[0]) return .{ rect, false };
         if (shelves.x + rect.w > shelves.size[0]) {
             shelves.y += shelves.row;
             shelves.x = 0;
             shelves.row = 0;
         }
-        if (shelves.y + rect.h > 2 * shelves.size[1]) return .{ rect, false };
+        if (shelves.y + rect.h > heights * shelves.size[1]) return .{ rect, false };
         const home: scene.PixelRect = .{ .x = shelves.x, .y = shelves.y, .w = rect.w, .h = rect.h };
         shelves.x += rect.w;
         shelves.row = @max(shelves.row, rect.h);
         return .{ home, true };
+    }
+
+    /// Where the filters of a backdrop as large as `rect` draw: the shared
+    /// home when it holds `rect`, and a new one that later backdrops share
+    /// otherwise. With no room for one, `rect` itself for a group with none
+    /// around it, and null for one inside `parent`, whose texture is half
+    /// drawn, as is every texture around it.
+    fn placeBackdrop(shelves: *Shelves, draws: []const Draw, parent: u32, rect: scene.PixelRect) ?scene.PixelRect {
+        const home: scene.PixelRect = .{ .x = shelves.shared.x, .y = shelves.shared.y, .w = rect.w, .h = rect.h };
+        const is_free = rect.w <= shelves.shared.w and rect.h <= shelves.shared.h and is_free: {
+            var around = parent;
+            while (around != none) : (around = draws[around].parent) {
+                if (draws[around].home.overlaps(home)) break :is_free false;
+            }
+            break :is_free true;
+        };
+        if (is_free) return home;
+        const own, const is_own = shelves.place(rect, most_heights);
+        if (is_own) shelves.shared = own;
+        return if (is_own or parent == none) own else null;
     }
 };
 
@@ -786,7 +826,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // rectangle, whose texture the next group there takes
                     // over, as `keep` says. A group inside another has no
                     // such place, and draws with no effect.
-                    const home, const is_own = if (rect.isEmpty() or is_backdrop_first) .{ rect, false } else shelves.place(rect);
+                    const home, const is_own = if (rect.isEmpty() or is_backdrop_first) .{ rect, false } else shelves.place(rect, if (parent == none) Shelves.texture_heights else Shelves.most_heights);
                     // A picture has no step that draws into the layer of
                     // the group around it, so its own rectangle in the
                     // other layer serves it inside a group too. Its
@@ -831,7 +871,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw, @intCast(item_index));
-                    if (is_backdrop_first) draw.home = shelves.place(rect)[0];
+                    if (is_backdrop_first) draw.home = shelves.place(rect, Shelves.texture_heights)[0];
                     try placeHeldBackdrop(gpa, out, drawn, group, placement, shapes_base, &draw);
                     try out.draws.append(gpa, draw);
                     open[depth] = draw_index;
@@ -858,7 +898,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         // and one that finds none draws its layers over
                         // each other.
                         if (draw.mask_look.is_folded) {
-                            const fold_home, const is_own = shelves.place(draw.home);
+                            const fold_home, const is_own = shelves.place(draw.home, Shelves.most_heights);
                             draw.fold_home = fold_home;
                             draw.mask_look.is_folded = is_own;
                         }
@@ -1194,7 +1234,7 @@ fn blurSteps(deviation: f32, scale: f32) u16 {
 /// `home` in the other layer. Returns that layer and `home`, or null when no
 /// second home fits. `shift` is as `appendFilters` takes it.
 fn appendDropShadow(gpa: Allocator, out: *Plan, cast: style.DropShadow, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shift: [2]f32, shapes_base: u32, shelves: *Shelves) Allocator.Error!?struct { Layer, scene.PixelRect } {
-    const second, const is_own = shelves.place(home);
+    const second, const is_own = shelves.place(home, Shelves.most_heights);
     if (!is_own) return null;
     const to = other(from);
     const dx: i16 = @intFromFloat(std.math.clamp(@round(cast.offset.x * scale), -32768, 32767));
@@ -1309,9 +1349,7 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     const whole: scene.PixelRect = if (around) |outer| outer.rect else .{ .w = size[0], .h = size[1] };
     const rect = scene.PixelRect.of(box, drawn.scale, size).intersect(whole);
     if (rect.isEmpty()) return;
-    const home, const is_own = shelves.place(rect);
-    // With no home of its own, the steps would draw over another group's.
-    if (!is_own) return;
+    const home = shelves.placeBackdrop(out.draws.items, draw.parent, rect) orelse return;
     const into: ?Layer = if (around) |outer| outer.records else null;
     const behind = if (around) |outer| shifted(rect, outer) else rect;
     try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = behind });

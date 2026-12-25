@@ -1398,7 +1398,10 @@ const Walk = struct {
         if (top + walk.rects[n].h <= walk.endOf(k) + tolerance) return 0;
         if (record.display == .table_cell) {
             if (record.vertical_align != .baseline) return 0;
-            return if (content == .paragraph) paddedBy(record) else walk.fallOf(n);
+            return switch (content) {
+                .paragraph => |p| walk.paragraphs.?.kept.items[p].fall,
+                .children, .bands => walk.fallOf(n),
+            };
         }
         return if (record.align_content == .stretch) 0 else walk.alignedBy(record, content);
     }
@@ -1408,12 +1411,6 @@ const Walk = struct {
         if (walk.displayOf(n) != .table_cell) return 0;
         const first = walk.edgeChild(n, .first) orelse return 0;
         return @max(walk.rects[first].y - walk.topMargin(first) - walk.contentTop(n), 0);
-    }
-
-    /// How far down the padding of the cell of `record`, a paragraph, holds its
-    /// lines for its `vertical-align`, or 0 where shares of it are added too.
-    fn paddedBy(record: *const Tape.RareLayout) f32 {
-        return if (record.has_padding_share) 0 else record.padding_added.top;
     }
 
     /// How far down the `align-content` of the block container of `record`
@@ -2831,7 +2828,8 @@ const Walk = struct {
         const inner = top + padding.top;
         if (walk.hasOwnHeight(n)) {
             end = .{ .bottom = inner + height, .column = k };
-            // A cell aligns its content in the height it has.
+            // A row is as high as the content of a cell needs, whatever height
+            // the cell declares (CSS 2.2 §17.5.3).
             if (walk.displayOf(n) == .table_cell) c.held = held;
         } else {
             // Columns with a height keep it where their content is less.
@@ -3259,10 +3257,9 @@ fn noteHeights(walk: *const Walk, out: u32) void {
         // The walk moves what is under a container in a column, but the line
         // or the row that holds one takes its height from layout.
         if (container.outer != none and walk.scratch.all()[container.outer].out == out and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
-        // The row gives a cell its height, and the cell aligns its content in
-        // it (CSS 2.2 §17.5.3).
         if (walk.displayOf(n) == .table_cell) {
-            if (@abs(held - container.given) > tolerance) walk.scratch.is_changed = true;
+            // The other cells of its row may make it higher than its content.
+            if (@abs(held - container.laid) > tolerance) walk.scratch.is_changed = true;
             continue;
         }
         const padding = walk.layouts[n].padding;
@@ -3400,10 +3397,12 @@ fn baselinesIn(walk: *const Walk, container: *const Container) ?[2]f32 {
 }
 
 /// Whether a line of a flex container or a row of a grid or a table holds
-/// `n`, or a box around it that is inside `around`.
+/// `n`, or a box around it that is inside `around`. CSS makes a table around
+/// a cell or a caption that has none (CSS 2.2 §17.2.1).
 fn isInLine(walk: *const Walk, n: u32, around: u32) bool {
     var at = n;
     while (at != around) {
+        if (walk.displayOf(at).isTablePart()) return true;
         at = walk.parents[at];
         if (!walk.isBlockContainer(walk.displayOf(at)) or walk.isGrid(at)) return true;
     }
@@ -3891,8 +3890,7 @@ noinline fn repeatHeads(tape: *Tape) Allocator.Error!void {
         }
         const range = rows orelse continue;
         const is_header = record.display == .table_header_group;
-        const i = scratch.records.items[table];
-        const spacing = if (i == none or tape.rare_layouts.items[i].border_collapse == .collapse) 0 else @max(tape.rare_layouts.items[i].border_spacing.vertical, 0);
+        const spacing = rowSpacing(tape, table);
         for (if (is_header) own.first + 1 else range[0]..if (is_header) range[1] + 1 else @min(range[1] + 1, own.first)) |k| {
             const column = &columns[k];
             const top = if (is_header) column.start + room[0] - height - spacing else @min(column.start + column.heightFor(n, ends) - room[1], column.stop) + spacing;
@@ -3900,6 +3898,26 @@ noinline fn repeatHeads(tape: *Tape) Allocator.Error!void {
             try cut.repeats.append(scratch.gpa, .{ .node = n, .by = .{ .x = column.by.x - by.x, .y = top + column.by.y - own.top - by.y } });
         }
     }
+}
+
+/// The space between the rows of table `n`, which takes what it does not
+/// declare from the elements around it (css-tables-3 §3.4).
+fn rowSpacing(tape: *const Tape, n: u32) f32 {
+    const parents = tape.nodes.items(.parent);
+    const records = tape.layout_scratch.?.columns.?.records.items;
+    var collapse: ?style.BorderCollapse = null;
+    var spacing: ?style.BorderSpacing = null;
+    var at = n;
+    while (true) : (at = parents[at]) {
+        if (records[at] != none) {
+            const record = &tape.rare_layouts.items[records[at]];
+            if (collapse == null and record.table.has_border_collapse) collapse = record.table.border_collapse;
+            if (spacing == null and record.table.has_border_spacing) spacing = record.border_spacing;
+        }
+        if (at == 0) break;
+    }
+    if (collapse == .collapse) return 0;
+    return @max((spacing orelse return 0).vertical, 0);
 }
 
 fn isPieceBefore(_: void, a: Piece, b: Piece) bool {
@@ -4925,6 +4943,11 @@ test "the header and the footer of a table that no break may go through stand in
         .{ .node = 2, .by = .{ .x = 100, .y = -5 } },
         .{ .node = 2, .by = .{ .x = 200, .y = -5 } },
     }, .block(box, &two_filled, &.{tableOf(.{ .border_spacing = .{ .vertical = 5 } }, &.{ header, rows })}));
+    // A table takes the space from the elements around it.
+    try expectRepeats(&.{
+        .{ .node = 2, .by = .{ .x = 100, .y = -5 } },
+        .{ .node = 2, .by = .{ .x = 200, .y = -5 } },
+    }, .block(.{ .height = .{ .fixed = 60 }, .border_spacing = .{ .vertical = 5 } }, &two_filled, &.{tableOf(.{}, &.{ header, rows })}));
     // More than a quarter of a column is too much to take from each.
     try expectRepeats(&.{}, .block(box, &two_filled, &.{tableOf(.{}, &.{ comptime partOf(.table_header_group, 16, .{ .break_inside = .avoid }), rows })}));
     try expectRepeats(&.{}, .block(box, &two_filled, &.{tableOf(.{}, &.{ comptime partOf(.table_header_group, 10, .{}), rows })}));
@@ -4999,6 +5022,16 @@ test "a row keeps the break rules of its cells and of what is in them, css-break
             try testing.expectEqual([2]f32{ x, y }, [2]f32{ rect.x, rect.y });
         }
     }
+}
+
+test "a cell with a height of its own goes by the height that its columns make of its content" {
+    const cell: Tree = .{ .box = .{ .display = .table_cell, .width = .{ .fixed = 90 }, .height = .{ .fixed = 100 }, .lengths = &two }, .of = &.{.high(150)} };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{ .{ 0, 50, 90, 50 }, .{ 100, 0, 90, 50 } },
+        &.{ .{ 0, 50, 45, 50 }, .{ 45, 50, 45, 50 }, .{ 100, 0, 45, 25 }, .{ 145, 0, 45, 25 } },
+        &.{.{ 100, 50, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{ .high(50), cell, .high(20) }));
 }
 
 test "a cell with no table around it goes on in the next column" {
