@@ -516,7 +516,7 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     const bleed = element.bleedOf(target.scale);
     var boxes = layers.Boxes.of(element.rect, .{}, scene.borderWidthsOf(element.look.border_widths, effect.border_styles), element.insets).shrunk(bleed);
     // A border shape may reach out of the border box.
-    const outer = edge.outer.boxOf().rect;
+    const outer = painted.ring.box;
     if (!std.meta.eql(outer, element.rect)) boxes.border_clip = scene.hull(boxes.border_clip, outer);
     const backgrounds: []const style.Background = if (is_collapsed) &.{} else effect.backgrounds;
     if (element.has_look or (!is_collapsed and (element.look.background.a != 0 or element.decor.gradient != null))) {

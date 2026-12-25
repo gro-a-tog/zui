@@ -183,18 +183,20 @@ fn calmOf(outline: *const Outline, lines: []const [2]f32, size: Vec2, around: f3
     var high = size;
     const half = outline.form.reach();
     const long = @max(size[0], size[1]) / 4;
-    for ([2]f32{ long, 0 }) |shortest| {
-        var walk: Walk = .{};
+    for ([2]f32{ long * long, 0 }) |shortest| {
         var at: usize = 0;
         while (at < lines.len) : (at += 2) {
             const from: Vec2 = lines[at];
             const to: Vec2 = lines[at + 1];
-            const length = lengthOf(to - from);
-            const joint = walk.add(from, to, (to - from) / splat(length));
-            if (length >= shortest) cutOff(&low, &high, @min(from, to) - splat(half + around), @max(from, to) + splat(half + around));
-            if (shortest == 0) cutOffJoint(&low, &high, joint, half, outline.miter, around);
+            if (dot(to - from, to - from) >= shortest) cutOff(&low, &high, @min(from, to) - splat(half + around), @max(from, to) + splat(half + around));
         }
-        if (shortest == 0) cutOffJoint(&low, &high, walk.finish(), half, outline.miter, around);
+    }
+    // The miters of a stroke reach past its lines.
+    if (half != 0) {
+        var walk: Walk = .{};
+        var at: usize = 0;
+        while (at < lines.len) : (at += 2) cutOffMiter(&low, &high, walk.add(lines[at], lines[at + 1], wayOf(lines[at..][0..2])), half, outline.miter, around);
+        cutOffMiter(&low, &high, walk.finish(), half, outline.miter, around);
     }
     return .{ low[0], low[1], high[0], high[1] };
 }
@@ -220,8 +222,7 @@ fn cutOff(low: *Vec2, high: *Vec2, from: Vec2, to: Vec2) void {
 }
 
 /// `cutOff` for the miter of `joint`.
-fn cutOffJoint(low: *Vec2, high: *Vec2, joint: ?Joint, half: f32, limit: f32, around: f32) void {
-    if (half == 0) return;
+fn cutOffMiter(low: *Vec2, high: *Vec2, joint: ?Joint, half: f32, limit: f32, around: f32) void {
     const tip = (joint orelse return).tipOf(half, limit) orelse return;
     const at = joint.?.bend.at;
     cutOff(low, high, @min(at, tip) - splat(half + around), @max(at, tip) + splat(half + around));
