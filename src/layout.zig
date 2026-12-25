@@ -3902,10 +3902,11 @@ fn Pass(
             const layout = &columns.layout[0];
             if (!flexible or columns.flexbox[0] == Tape.RareLayout.none) {
                 axis.position(root).* = corner;
-                axis.extent(root).* = switch (axis.sizing(layout)) {
-                    .fit => |fit| if (axis == .horizontal and pass.isCramped(corner, available)) atLeast(try pass.fitRoot(available), fit.min) else axis.extent(root).*,
-                    else => |sizing| rootExtent(sizing, 0, available, axis.extent(root).*, content),
-                };
+                axis.extent(root).* = rootExtent(axis.sizing(layout), 0, available, axis.extent(root).*, content);
+                if (axis == .horizontal and layout.width == .fit and root.w > available) {
+                    @branchHint(.unlikely);
+                    root.w = if (flexible) try pass.whole.fitRoot(corner, available) else try pass.fitRoot(corner, available);
+                }
                 if (comptime axis == .horizontal and (flexible or keepsWidths(@TypeOf(pass.context)))) pass.scratch.root_width = root.w;
                 return;
             }
@@ -3929,9 +3930,9 @@ fn Pass(
                 @branchHint(.unlikely);
                 extent = try pass.fitContentWidth(0, layout.width.fit_content, available, room);
             }
-            if (axis == .horizontal and layout.width == .fit and pass.isCramped(corner + before, room)) {
+            if (axis == .horizontal and layout.width == .fit and extent > room) {
                 @branchHint(.unlikely);
-                extent = atLeast(try pass.fitRoot(room), layout.width.fit.min);
+                extent = try pass.whole.fitRoot(corner + before, room);
             }
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
@@ -3946,24 +3947,19 @@ fn Pass(
             if (axis == .horizontal) pass.scratch.root_width = root.w;
         }
 
-        /// Whether the root is wider than its `room`, going by the width it
-        /// comes out with on device pixels from its left edge at `x`, which is
-        /// what `hasRoom` is asked about once it is laid out.
-        fn isCramped(pass: Self, x: f32, room: f32) bool {
-            const width = pass.columns.rect[0].w;
-            if (width <= room) return false;
-            // The room of a box out of flow is not its containing block's
-            // width, so the positioned layout holds the box to it itself.
-            if ((flexible or comptime keepsRects(@TypeOf(pass.context))) and pass.scratch.padding_basis != null) return false;
-            const taken = @floor((x + width) * pass.scale + 0.5) - @floor(x * pass.scale + 0.5);
-            return !hasRoom(taken / pass.scale, room, pass.scale);
-        }
-
         /// The width of a root that fits its content and is wider than its
         /// `room`: the room, but no less than its min-content width
-        /// (css-sizing-3 §5.1).
-        noinline fn fitRoot(pass: Self, room: f32) Error!f32 {
-            return atMost(pass.columns.rect[0].w, atLeast(try pass.minContent(0), room));
+        /// (css-sizing-3 §5.1). Whether it is wider goes by the device pixels
+        /// it comes out with from its left edge at `x`, which is what
+        /// `hasRoom` is asked about once it is laid out.
+        noinline fn fitRoot(pass: Self, x: f32, room: f32) Error!f32 {
+            const width = pass.columns.rect[0].w;
+            // The room of a box out of flow is not its containing block's
+            // width, so the positioned layout holds the box to it itself.
+            if ((flexible or comptime keepsRects(@TypeOf(pass.context))) and pass.scratch.padding_basis != null) return width;
+            const taken = @floor((x + width) * pass.scale + 0.5) - @floor(x * pass.scale + 0.5);
+            if (hasRoom(taken / pass.scale, room, pass.scale)) return width;
+            return atLeast(atMost(width, atLeast(try pass.minContent(0), room)), pass.columns.layout[0].width.fit.min);
         }
 
         /// The height of a root `extent` high in a space `room` high, which
@@ -4013,43 +4009,28 @@ fn Pass(
             // dividing each edge by the scale.
             const pixel = 1 / scale;
             const corner_column = pass.corner_column;
+            if (comptime flexible and corners == .none and !keepsWidths(Context) and !keepsRects(Context)) {
+                var n = begin;
+                while (n < end) {
+                    if (columns.end[n] > n + 1) try pass.arrangeChildren(axis, n, &columns.rect[n], &columns.layout[n]);
+                    // The leaves that follow need only their pixels, which a
+                    // loop that calls nothing gives them with fewer loads.
+                    while (true) {
+                        snap(axis, &columns.rect[n], scale, pixel);
+                        n += 1;
+                        if (n == end) return;
+                        if (columns.end[n] > n + 1) break;
+                    }
+                }
+                return;
+            }
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
                 if (comptime axis == .horizontal and keepsWidths(@TypeOf(pass.context))) {
                     if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
                 }
                 if (comptime axis == .horizontal and keepsRects(@TypeOf(pass.context))) pass.context.keepRect(@fromBackingInt(@intCast(n)), rect.*, scale);
                 if (last > n + 1) {
-                    const leading = axis.leading(layout.padding);
-                    const inner = @max(axis.extent(rect).* - leading - axis.trailing(layout.padding), 0);
-                    const start = axis.position(rect).* + leading;
-                    if (flexible and pass.has_shares) {
-                        @branchHint(.unlikely);
-                        pass.whole.resolveShares(axis, n, inner);
-                    }
-                    if (gridded and columns.isGridRoot(n)) {
-                        try pass.gridArrange(axis, n, start, inner);
-                    } else if (gridded and columns.isSubgrid(n)) {
-                        // The grid it is in placed its children.
-                    } else if (flexible and pass.tables != null and try pass.tablePartArrange(axis, n, start, inner)) {
-                        // A table placed its parts, or a part its children.
-                    } else if (flexible and columns.isBlock(n)) {
-                        try pass.blockArrange(axis, n, start, inner);
-                    } else if (flexible and columns.isFlexbox(n)) {
-                        if (layout.direction == axis.direction()) {
-                            try pass.whole.flexMain(axis, n, start, inner);
-                        } else {
-                            try pass.whole.flexCross(axis, n, start, inner);
-                        }
-                    } else if (layout.direction == axis.direction()) {
-                        // Inlined, the loops keep the columns in registers.
-                        if (@call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner })) {
-                            @branchHint(.unlikely);
-                            try pass.squeezeRow(n, start, inner);
-                        }
-                    } else if (@call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner })) {
-                        @branchHint(.unlikely);
-                        try pass.fitAcrossStack(n, start, inner);
-                    }
+                    try pass.arrangeChildren(axis, n, rect, layout);
                 } else if (corners == .column and !flexible) {
                     // A text's glyphs round from where its corner stood,
                     // which is how far it was from the pixel its edge
@@ -4096,10 +4077,44 @@ fn Pass(
                 // nearest device pixel, a half up whatever its sign, as WebKit's
                 // `roundToDevicePixel` rounds it, so that it lands where it
                 // would from any corner a whole number of pixels away.
-                const low = @floor(axis.position(rect).* * scale + 0.5) * pixel;
-                const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
-                axis.position(rect).* = low;
-                axis.extent(rect).* = high - low;
+                snap(axis, rect, scale, pixel);
+            }
+        }
+
+        /// Sizes and places the children of element `n`, whose own `rect` is
+        /// as computed, for `arrange`. Inline, since its loops are the pass.
+        inline fn arrangeChildren(pass: Self, comptime axis: Axis, n: usize, rect: *geometry.Rect, layout: *const Tape.Layout) Error!void {
+            const columns = pass.columns;
+            const leading = axis.leading(layout.padding);
+            const inner = @max(axis.extent(rect).* - leading - axis.trailing(layout.padding), 0);
+            const start = axis.position(rect).* + leading;
+            if (flexible and pass.has_shares) {
+                @branchHint(.unlikely);
+                pass.whole.resolveShares(axis, n, inner);
+            }
+            if (gridded and columns.isGridRoot(n)) {
+                try pass.gridArrange(axis, n, start, inner);
+            } else if (gridded and columns.isSubgrid(n)) {
+                // The grid it is in placed its children.
+            } else if (flexible and pass.tables != null and try pass.tablePartArrange(axis, n, start, inner)) {
+                // A table placed its parts, or a part its children.
+            } else if (flexible and columns.isBlock(n)) {
+                try pass.blockArrange(axis, n, start, inner);
+            } else if (flexible and columns.isFlexbox(n)) {
+                if (layout.direction == axis.direction()) {
+                    try pass.whole.flexMain(axis, n, start, inner);
+                } else {
+                    try pass.whole.flexCross(axis, n, start, inner);
+                }
+            } else if (layout.direction == axis.direction()) {
+                // Inlined, the loops keep the columns in registers.
+                if (@call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner })) {
+                    @branchHint(.unlikely);
+                    try pass.squeezeRow(n, start, inner);
+                }
+            } else if (@call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner })) {
+                @branchHint(.unlikely);
+                try pass.fitAcrossStack(n, start, inner);
             }
         }
 
@@ -7892,6 +7907,14 @@ inline fn atLeast(x: f32, least: f32) f32 {
 /// `x`, or `most` where that is smaller, as `atLeast` is `@max`.
 inline fn atMost(x: f32, most: f32) f32 {
     return if (x > most) most else x;
+}
+
+/// Puts the edges of `rect` along `axis` on device pixels, each `pixel` long.
+inline fn snap(comptime axis: Axis, rect: *geometry.Rect, scale: f32, pixel: f32) void {
+    const low = @floor(axis.position(rect).* * scale + 0.5) * pixel;
+    const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
+    axis.position(rect).* = low;
+    axis.extent(rect).* = high - low;
 }
 
 /// The root has no parent, so `available` stands in for a parent's content
