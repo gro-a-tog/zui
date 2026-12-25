@@ -197,3 +197,21 @@ test "an animation of a registered custom property that is over shows the end of
         try testing.expect(window.core.styles.?.stats.followed > 0);
     }
 }
+
+test "keyframes move a custom property that no rule declares" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet =
+        \\@property --r { syntax: "<length>"; inherits: false; initial-value: 4px }
+        \\@keyframes grow { from { --r: 10px } to { --r: 110px } }
+        \\.page { width: 400px; height: 100px; flex-direction: row }
+        \\.dot { width: 40px; height: 40px; animation: grow 100s linear; background-image: radial-gradient(circle var(--r) at 50% 50%, #ff0000, transparent) }
+        \\.plain { width: 40px; height: 40px }
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_]f32{ 1, 30, 60 }) |second| {
+        try frameAt(&window, second);
+        const radius, _ = firstLayerOf(&window, 0);
+        try testing.expectApproxEqAbs(10 + second, radius, 0.001);
+    }
+}

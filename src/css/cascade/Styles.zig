@@ -1943,7 +1943,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const kinds = nodes.items(.kind);
     const parents = nodes.items(.parent);
     const payloads = nodes.items(.payload);
-    styles.steps_customs = stepsCustoms(&styles.rules, tape);
+    styles.steps_customs = styles.stepsCustoms(tape);
     try core.restyles.reserve(gpa, nodes.len);
     try view.customs.resize(gpa, nodes.len);
     view.handed_customs = styles.handedCustoms(core, row);
@@ -3051,7 +3051,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     view.reach |= opened.reach;
     try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
     const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
-    styles.steps_customs = stepsCustoms(&styles.rules, tape);
+    styles.steps_customs = styles.stepsCustoms(tape);
     const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
@@ -4237,10 +4237,10 @@ fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void 
     }
 }
 
-/// Whether the elements of `tape` may declare custom properties, with a
-/// sheet of `rules`.
-fn stepsCustoms(rules: *const Rules, tape: *const Tape) bool {
-    return rules.custom_applications.len != 0 or Tape.CustomValues.entriesOf(tape.customs).len != 0;
+/// Whether the elements of `tape` may declare custom properties, or take
+/// some from keyframes.
+fn stepsCustoms(styles: *const Styles, tape: *const Tape) bool {
+    return styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0 or Tape.CustomValues.entriesOf(tape.customs).len != 0;
 }
 
 /// Offers the custom properties that `element` declared with
