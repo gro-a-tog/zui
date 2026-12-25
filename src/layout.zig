@@ -2345,7 +2345,7 @@ fn Pass(
             }
             if (floats) |found| {
                 if (found.roots.items[n]) {
-                    const content = try pass.walkFloats(n, known, found);
+                    const content = try pass.measureFloats(n, found);
                     return if (pass.columnScratch()) |held| held.contentHeight(columns.rareLayoutOf(n), content) else content;
                 }
             }
@@ -3053,6 +3053,12 @@ fn Pass(
         /// height where `isDefiniteLate` says that it has one.
         noinline fn floatsShift(pass: *const Self, n: usize, late: ?f32, floats: *css_float.Scratch) Error!f32 {
             return pass.contentShift(n, if (floats.roots.items[n]) try pass.walkFloats(n, late orelse pass.fixedHeight(n), floats) else pass.stackHeight(n));
+        }
+
+        /// `walkFloats` for a root whose parent has yet to place it: its height
+        /// is definite where it is a length or where its ratio gives it.
+        noinline fn measureFloats(pass: *const Self, n: usize, floats: *css_float.Scratch) Error!f32 {
+            return pass.walkFloats(n, pass.fixedHeight(n) orelse pass.ratioHeight(n), floats);
         }
 
         /// Whether an element inside `n` has a height, or a limit of it, that
