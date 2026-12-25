@@ -1815,6 +1815,8 @@ pub const Substitution = struct {
     source: []const u8,
     /// The element's custom properties. Of two of a name, the later wins.
     properties: []const Custom,
+    /// Whether no two of the properties have one name, however each is written.
+    has_unique_names: bool = false,
     /// One for each property, all `.{}`, which the substitution fills.
     memo: []Memo,
     buffer: []Token,
@@ -2064,6 +2066,9 @@ pub const Substitution = struct {
     /// The last property of `name`, compared code point by code point, as
     /// custom property names are (css-variables-1 §defining-variables).
     fn find(s: *const Substitution, name: []const u8) ?usize {
+        if (s.has_unique_names) for (s.properties, 0..) |candidate, index| {
+            if (std.mem.eql(u8, candidate.name, name)) return index;
+        };
         var i = s.properties.len;
         while (i > 0) {
             i -= 1;
@@ -2263,8 +2268,11 @@ fn customName(tokens: []const Token, source: []const u8) ?[]const u8 {
 }
 
 /// Whether two custom property names as written are identical once their
-/// escapes are decoded.
+/// escapes are decoded, which neither is when their bytes are the same or
+/// neither holds an escape, a NUL or a byte past ASCII.
 pub fn eqlCustomName(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    if (isPlainName(a) and isPlainName(b)) return false;
     var ia: tokenizer.CodePoints = .{ .raw = a };
     var ib: tokenizer.CodePoints = .{ .raw = b };
     while (true) {
@@ -2272,6 +2280,13 @@ pub fn eqlCustomName(a: []const u8, b: []const u8) bool {
         if (ca != ib.next()) return false;
         if (ca == null) return true;
     }
+}
+
+fn isPlainName(name: []const u8) bool {
+    for (name) |c| {
+        if (c == '\\' or c == 0 or c >= 0x80) return false;
+    }
+    return true;
 }
 
 /// Whether a value's tokens hold a `var()`, an `if()` or an `attr()`, an

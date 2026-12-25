@@ -30,6 +30,11 @@ const Token = tokenizer.Token;
 const Resolver = @This();
 
 memo: std.hash_map.Auto(Key, Outcome) = .empty,
+/// What the custom properties of each map make of the values that read
+/// them, so that a restyle whose map a value met before substitutes nothing.
+/// Without a value that `attr()` or a live value goes into, whose map does
+/// not say what it reads.
+substitutions: std.hash_map.Auto(Substitution, ?Substituted) = .empty,
 /// The classes the values that hold the grid's lists were read from.
 kept: std.ArrayList(Rules.OneClass) = .empty,
 /// The classes `forget` took from `kept`, which tapes point into until the
@@ -58,6 +63,8 @@ declared: Tape.Declared = .{},
 place: Place = .{},
 /// How many values were built from holes.
 filled: u64 = 0,
+/// How many times custom properties were put into a value.
+substituted: u64 = 0,
 /// The lists of families and of features that substituted values name,
 /// which no declaration of the sheet writes out.
 named: ?fonts.Found = null,
@@ -94,6 +101,30 @@ pub const Compiled = struct {
 pub const Key = struct {
     contextual: u32,
     digest: u64,
+};
+
+/// A contextual value, by its index in `Rules.contextual`, and the custom
+/// properties that go into it.
+pub const Substitution = struct {
+    contextual: u32,
+    customs: Customs.Map,
+};
+
+/// The tokens that a substitution makes: what they need of the element, and
+/// a hash of them. It is null for a value that is invalid at computed-value
+/// time.
+pub const Substituted = struct {
+    needs: Rules.Needs,
+    digest: u64,
+
+    fn of(tokens: []const Token, source: []const u8, property: Style.Property) Substituted {
+        var hasher: std.hash.Wyhash = .init(0);
+        for (tokens) |token| {
+            hasher.update(&.{@backingInt(token.tag)});
+            if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
+        }
+        return .{ .needs = Rules.needsOf(tokens, source, property), .digest = hasher.final() };
+    }
 };
 
 /// What a contextual value computes to for an element.
@@ -136,6 +167,7 @@ pub const Context = struct {
 
 pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.deinit(gpa);
+    resolver.substitutions.deinit(gpa);
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.deinit(gpa);
     resolver.zoomed.deinit(gpa);
@@ -153,6 +185,7 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
 /// Forgets every value, whose declarations belong to a sheet that went.
 pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.clearRetainingCapacity();
+    resolver.substitutions.clearRetainingCapacity();
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
     resolver.zoomed.deinit(gpa);
@@ -190,6 +223,13 @@ pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
     try resolver.forgotten.appendSlice(gpa, resolver.kept.items);
     resolver.kept.clearRetainingCapacity();
     resolver.memo.clearRetainingCapacity();
+    resolver.substitutions.clearRetainingCapacity();
+}
+
+/// Forgets what the substitutions made, once a test of an `if()` that only
+/// the window decides has flipped. The values they computed to stay.
+pub fn forgetSubstitutions(resolver: *Resolver) void {
+    resolver.substitutions.clearRetainingCapacity();
 }
 
 /// Frees the classes that `forget` took, once no tape points into them.
@@ -207,6 +247,7 @@ pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
 /// value.
 pub fn trim(resolver: *Resolver) void {
     if (resolver.memo.count() > resolver.limit) resolver.memo.clearRetainingCapacity();
+    if (resolver.substitutions.count() > resolver.limit) resolver.substitutions.clearRetainingCapacity();
     if (resolver.scratch) |*arena| _ = arena.reset(.retain_capacity);
 }
 
@@ -220,39 +261,60 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: 
     const contextual = rules.contextual[index];
     const sheet = &rules.sheet;
     const declaration = sheet.declarations[contextual.declaration];
-    var tokens = sheet.tokens[declaration.value.start..declaration.value.end];
-    var needs = contextual.needs;
-    // The tokens of the custom properties may point past the sheet's source,
-    // into the text the customs keep, which begins with it.
-    var source = customs.sourceOf(sheet.source);
-    if (needs.contains(.customs) and customs.hasLive()) {
-        if (try resolver.fill(gpa, rules, customs, index, context)) |value| return .{ .value = value };
+    const written = sheet.tokens[declaration.value.start..declaration.value.end];
+    // Null while only `substitutions` knows them.
+    var tokens: ?[]const Token = written;
+    const has_customs = contextual.needs.contains(.customs);
+    var substituted: Substituted = .{ .needs = contextual.needs, .digest = 0 };
+    if (has_customs) {
+        if (customs.hasLive()) {
+            if (try resolver.fill(gpa, rules, customs, index, context)) |value| return .{ .value = value };
+        }
+        const substitution: Substitution = .{ .contextual = index, .customs = context.customs };
+        if (resolver.substitutions.get(substitution)) |known| {
+            substituted = known orelse return .unset;
+            tokens = null;
+        } else {
+            tokens = try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, written);
+            const made: ?Substituted = if (tokens) |found| .of(found, customs.sourceOf(sheet.source), contextual.property) else null;
+            if (isLasting(sheet, customs, contextual, context.customs, tokens)) try resolver.substitutions.put(gpa, substitution, made);
+            substituted = made orelse return .unset;
+        }
     }
-    if (needs.contains(.customs)) {
-        tokens = try resolver.substituted(gpa, sheet, customs, context.customs, needs, tokens) orelse return .unset;
-        source = customs.sourceOf(sheet.source);
-        // What the custom properties brought may need more.
-        needs = Rules.needsOf(tokens, source, contextual.property);
-        needs.insert(.customs);
-        // A CSS-wide keyword alone acts as if it had been written
-        // (css-variables-1 §substitute-a-var).
-        if (Customs.keywordOf(tokens, source)) |keyword| return .{ .value = keyword };
-    }
-    var key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context, weight) };
+    const needs = substituted.needs;
+    var key: Key = .{ .contextual = index, .digest = digestOf(substituted.digest, needs, context, weight) };
     if (needs.contains(.container)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.container.sizes));
     if (needs.contains(.siblings)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.siblings));
     if (resolver.memo.get(key)) |outcome| return outcome;
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
-    const outcome = try resolver.read(gpa, sheet, radii, source, contextual, tokens, needs.contains(.customs), context, weight);
+    const found = tokens orelse (try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, written)).?;
+    // The tokens of the custom properties may point past the sheet's source,
+    // into the text the customs keep, which begins with it.
+    const source = customs.sourceOf(sheet.source);
+    // A CSS-wide keyword alone acts as if it had been written
+    // (css-variables-1 §substitute-a-var).
+    const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
+    const outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
+}
+
+/// Whether what `map` made of `contextual`, the tokens `made`, is the same
+/// for as long as the map is kept: no `attr()` of the element goes into it,
+/// and no live value, whose text changes while its map stays.
+fn isLasting(sheet: *const Sheet, customs: *const Customs, contextual: Rules.Contextual, map: Customs.Map, made: ?[]const Token) bool {
+    if (contextual.needs.contains(.attributes)) return false;
+    if (made) |tokens| if (customs.hasLiveToken(tokens)) return false;
+    // A test of an `if()` may read a live value that the result does not hold.
+    return !holdsIf(sheet, contextual) or !customs.isLiveIn(map);
 }
 
 /// `tokens` with what `map` holds in the place of each `var()`, and what the
 /// element declares in the place of each `attr()`, or null when that makes
 /// them invalid at computed-value time. They point into
 /// `Customs.sourceOf`, and hold until the next substitution.
-inline fn substituted(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, customs: *Customs, map: Customs.Map, needs: Rules.Needs, tokens: []const Token) Allocator.Error!?[]const Token {
+fn substitute(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, customs: *Customs, map: Customs.Map, needs: Rules.Needs, tokens: []const Token) Allocator.Error!?[]const Token {
+    resolver.substituted += 1;
     var read_tokens = tokens;
     if (needs.contains(.attributes)) {
         if (resolver.scratch == null) resolver.scratch = .init(gpa);
@@ -271,7 +333,7 @@ inline fn substituted(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, 
 pub fn writeDeclaration(resolver: *Resolver, gpa: Allocator, out: *std.Io.Writer.Allocating, sheet: *const Sheet, customs: *Customs, contextual: Rules.Contextual, context: Context, weight: Weight) Allocator.Error!void {
     const declaration = sheet.declarations[contextual.declaration];
     var tokens = sheet.tokens[declaration.value.start..declaration.value.end];
-    if (contextual.needs.contains(.customs)) tokens = try resolver.substituted(gpa, sheet, customs, context.customs, contextual.needs, tokens) orelse return;
+    if (contextual.needs.contains(.customs)) tokens = try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, tokens) orelse return;
     const start = out.written().len;
     out.writer.print("{s}: ", .{sheet.propertyName(declaration)}) catch return error.OutOfMemory;
     const is_written = writeValue(&out.writer, customs.sourceOf(sheet.source), contextual.property, tokens, context, &resolver.place, weight) catch return error.OutOfMemory;
@@ -342,10 +404,11 @@ fn holdsIf(sheet: *const Sheet, contextual: Rules.Contextual) bool {
     return false;
 }
 
-/// A hash of what `needs` reads of `context` and `weight`, and of the
-/// tokens a `var()` or an `if()` substituted into.
-fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, context: Context, weight: Weight) u64 {
-    var hasher: std.hash.Wyhash = .init(0);
+/// A hash of `seed`, the hash of the tokens of a value, and of what `needs`
+/// reads of `context` and `weight`, or `seed` itself where that is nothing.
+fn digestOf(seed: u64, needs: Rules.Needs, context: Context, weight: Weight) u64 {
+    if (needs.eql(.empty)) return seed;
+    var hasher: std.hash.Wyhash = .init(seed);
     if (needs.contains(.font)) {
         hashFont(&hasher, context.font);
         hasher.update(&.{@backingInt(weight)});
@@ -365,12 +428,6 @@ fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, conte
     if (needs.contains(.scheme)) {
         const accent = context.accent orelse Color.transparent;
         hasher.update(&.{ @backingInt(context.scheme), @intFromBool(context.accent != null), accent.r, accent.g, accent.b, accent.a });
-    }
-    if (needs.contains(.customs)) {
-        for (tokens) |token| {
-            hasher.update(&.{@backingInt(token.tag)});
-            if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
-        }
     }
     return hasher.final();
 }
@@ -614,16 +671,16 @@ test "a value in ex, cap or ch is kept apart for fonts of one size and line heig
     var mono = serif;
     mono.font.zero_advance = 12;
     const ch: Rules.Needs = .initMany(&.{ .font, .glyph_metrics });
-    try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, mono, .regular));
+    try std.testing.expect(digestOf(0, ch, serif, .regular) != digestOf(0, ch, mono, .regular));
     var tall = serif;
     tall.font.cap_height = 14;
-    try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, tall, .regular));
+    try std.testing.expect(digestOf(0, ch, serif, .regular) != digestOf(0, ch, tall, .regular));
     var short = serif;
     short.font.x_height = 9;
-    try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, short, .regular));
+    try std.testing.expect(digestOf(0, ch, serif, .regular) != digestOf(0, ch, short, .regular));
     // `em` reads none, and is kept once for all.
     const em: Rules.Needs = .initOne(.font);
-    try std.testing.expectEqual(digestOf("", &.{}, em, serif, .regular), digestOf("", &.{}, em, mono, .regular));
+    try std.testing.expectEqual(digestOf(0, em, serif, .regular), digestOf(0, em, mono, .regular));
 }
 
 test "a value that a contextual unit or a var() computes keeps its lists, and paints as the same value written in pixels" {
