@@ -14,6 +14,7 @@ const Point = geometry.Point;
 const Rect = geometry.Rect;
 const layout = @import("../layout.zig");
 const position = @import("position.zig");
+const column_anchor = @import("column_anchor.zig");
 const scene = @import("../scene.zig");
 const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const style = @import("../style.zig");
@@ -188,9 +189,15 @@ pub const Declared = struct {
 
     /// Whether an element takes something from an anchor, or tries more than
     /// one position.
-    pub fn isTaking(declared: *const Declared) bool {
+    fn isTaking(declared: *const Declared) bool {
         for (declared.entries.items) |*entry| if (entry.takes) return true;
         return false;
+    }
+
+    /// Those of `scratch` where an element takes something of them, or null.
+    pub fn taking(scratch: *const position.Scratch) ?*Declared {
+        const declared = scratch.anchors orelse return null;
+        return if (declared.isTaking()) declared else null;
     }
 
     /// Adds the elements that follow their anchors to the sticky ones of
@@ -900,16 +907,28 @@ const Finder = struct {
                 at = own orelse return false;
             } else {
                 if (at == 0) return around == null;
-                at = finder.parents[at];
+                at = finder.holderOf(at);
                 if (at == around) return true;
             }
         }
     }
 
+    /// The element that holds `n`, which is in flow: its parent, or the
+    /// container whose columns it spans (css-multicol-1 §6.1).
+    fn holderOf(finder: *const Finder, n: u32) u32 {
+        if (finder.scratch.is_cut) {
+            const columns = finder.tape.columnScratch().?;
+            if (columns.spannedBy(&position.rareLayoutOf(finder.tape, n))) |m| return columns.all()[m].node;
+        }
+        return finder.parents[n];
+    }
+
     fn containerOf(finder: *const Finder, n: u32) ?u32 {
         const placed = finder.scratch.positionOf(n);
         // Nothing of the tape holds an element of the top layer.
-        return if (placed == .anchored) null else position.containerAround(finder.scratch, finder.tape, n, placed);
+        if (placed == .anchored) return null;
+        if (finder.scratch.is_cut) return position.containerPastSpans(finder.scratch, finder.tape, n, placed);
+        return position.containerAround(finder.scratch, finder.tape, n, placed);
     }
 
     /// Where the box of anchor `n` is drawn in the plane of `container`, which
@@ -917,7 +936,7 @@ const Finder = struct {
     /// (§3.2).
     fn rectOf(finder: *const Finder, n: u32, container: ?u32) Rect {
         if (finder.outsideOf(n)) |found| return found.rect;
-        const rect = position.rectOverLines(finder.tape, n, finder.scale) orelse position.exactRectOf(finder.scratch, finder.tape, n);
+        const rect = if (finder.scratch.is_cut) column_anchor.rectIn(finder.tape, n, container, finder.scale) else position.rectOverLines(finder.tape, n, finder.scale) orelse position.exactRectOf(finder.scratch, finder.tape, n);
         return scrollable_overflow.drawnRect(finder.tape, container orelse 0, n, rect);
     }
 
@@ -1219,6 +1238,12 @@ pub const Held = struct {
             .fills => true,
             .aligned => false,
         };
+    }
+
+    /// Whether the anchor and not the insets places it along the axis that
+    /// `axis` names.
+    pub fn isPlacing(held: *const Held, axis: u1) bool {
+        return held.ways[axis] != .own;
     }
 
     /// How far from the start of the containing block the border box goes
@@ -1581,7 +1606,7 @@ pub fn cornerOf(tape: *const Tape, n: u32, scale: f32) ?Point {
 fn besideBy(declared: *Declared, tape: *const Tape, placed: *const Entry.Placed, scale: f32) Point {
     const default = placed.default orelse return .{};
     const finder: Finder = .init(declared, tape.positionScratch().?, tape, scale);
-    const rect = finder.rectOf(default, null);
+    const rect = if (finder.outsideOf(default)) |found| found.rect else drawnBoxOf(finder.scratch, tape, default, scale);
     const by = finder.movedNow(default, null) orelse Point{};
     return Follow.along(placed.follows, .{ .x = rect.x + by.x - placed.anchored.x, .y = rect.y + by.y - placed.anchored.y });
 }
@@ -1617,7 +1642,7 @@ fn isHiding(declared: *const Declared, scratch: *const position.Scratch, tape: *
         if (declared.find(at)) |entry| if (entry.is_hidden) return true;
         if (at == 0) break;
     }
-    const rect = position.rectOverLines(tape, default, scale) orelse position.exactRectOf(scratch, tape, default);
+    const rect = if (column_anchor.isInFlow(tape)) column_anchor.rectIn(tape, default, null, scale) else position.rectOverLines(tape, default, scale) orelse position.exactRectOf(scratch, tape, default);
     return shownOf(scratch, tape, default, rect, placed.container, scale) == null;
 }
 
@@ -1649,7 +1674,7 @@ pub fn shownOf(scratch: *const position.Scratch, tape: *const Tape, n: u32, all:
 /// has scrolled that, or null for nothing.
 fn within(tape: *const Tape, index: u32, inner: Rect, scale: f32) ?Rect {
     const rect = translated(inner, movedBy(tape, .{ .of = .{ .clip = index } }, scale));
-    const shown = scene.clipRectOf(tape, index);
+    const shown = if (column_anchor.isInFlow(tape)) column_anchor.clipRectIn(tape, tape.clips.items[index], scale) else scene.clipRectOf(tape, index);
     const right = @min(rect.x + rect.w, shown.x + shown.w);
     const bottom = @min(rect.y + rect.h, shown.y + shown.h);
     const left = @max(rect.x, shown.x);

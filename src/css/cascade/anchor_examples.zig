@@ -438,3 +438,92 @@ test "position-visibility hides a box whose anchor or position gives it no place
     try testing.expect(isHidden(&window, "chained"));
     try testing.expect(!isHidden(&window, "shown"));
 }
+
+test "an anchor in columns is unbroken to a box in them and the box around its fragments to one outside (css-anchor-position-1 §3.2)" {
+    const columns: Element = .{ .box = .{ .id = .named("columns"), .classes = classes(&.{"columns"}) }, .children = &.{
+        .{ .box = .{ .id = .named("held"), .classes = classes(&.{"held"}) }, .children = &.{
+            leaf("lead", &.{"lead"}),
+            leaf("broken", &.{"broken"}),
+            leaf("inside", &.{"beside"}),
+        } },
+    } };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{ columns, leaf("outside", &.{"beside"}), leaf("under", &.{"under"}) } };
+    var window = try examples.open(&root, page ++
+        \\.columns { display: block; columns: 3; column-gap: 10px; column-fill: auto; width: 320px; height: 100px; overflow: hidden }
+        \\.held { display: block; position: relative }
+        \\.lead { display: block; height: 150px }
+        \\.broken { display: block; height: 100px; margin-left: 20px; anchor-name: --broken }
+        \\.beside { display: block; position: absolute; left: anchor(--broken left); top: anchor(--broken top); width: 7px; height: anchor-size(--broken height) }
+        \\.under { display: block; position: absolute; position-anchor: --broken; position-area: bottom; width: 10px; height: 9px }
+    );
+    defer window.deinit();
+    // From half down the second column to half down the third.
+    try expectRect(&window, "broken", .{ 130, 0, 190, 100 });
+    try expectRect(&window, "outside", .{ 130, 0, 7, 100 });
+    try expectRect(&window, "under", .{ 220, 100, 10, 9 });
+    // It breaks where the anchor does.
+    try expectRect(&window, "inside", .{ 130, 0, 117, 100 });
+    // The clip around the columns shows the anchor.
+    try testing.expect(!isHidden(&window, "outside"));
+}
+
+/// A paragraph of four lines in columns that are two lines high, with an
+/// inline box from its second line to its third and one on its fourth, and
+/// boxes in the columns and after them that stand against the two.
+const BrokenLines = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *BrokenLines, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .classes = classes(&.{"page"}) });
+        defer ui.close(root);
+        {
+            const columns = ui.open(.{ .classes = classes(&.{"columns"}) });
+            defer ui.close(columns);
+            const held = ui.open(.{ .classes = classes(&.{"held"}) });
+            defer ui.close(held);
+            const paragraph = ui.openParagraph(.{ .classes = classes(&.{"lines"}) }, .{});
+            ui.write("a\n", .{});
+            const broken = ui.open(.{ .classes = classes(&.{ "word", "broken" }) });
+            ui.write("b\nc", .{});
+            ui.close(broken);
+            ui.write("\n", .{});
+            const last = ui.open(.{ .classes = classes(&.{ "word", "last" }) });
+            ui.write("d", .{});
+            ui.close(last);
+            ui.closeParagraph(paragraph);
+            ui.close(ui.open(.{ .id = .named("inside"), .classes = classes(&.{"beside"}) }));
+            ui.close(ui.open(.{ .id = .named("inside-last"), .classes = classes(&.{ "beside", "by-last" }) }));
+        }
+        ui.close(ui.open(.{ .id = .named("outside"), .classes = classes(&.{"beside"}) }));
+        ui.close(ui.open(.{ .id = .named("outside-last"), .classes = classes(&.{ "beside", "by-last" }) }));
+    }
+};
+
+test "an inline anchor in columns stands where they take its lines (css-anchor-position-1 §3.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(BrokenLines, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page ++
+        \\.columns { display: block; columns: 3; column-gap: 10px; column-fill: auto; width: 320px; height: 40px }
+        \\.held { display: block; position: relative }
+        \\.lines { display: block; line-height: 20px; orphans: 1; widows: 1 }
+        \\.word { display: inline }
+        \\.broken { anchor-name: --broken }
+        \\.last { anchor-name: --last }
+        \\.beside { display: block; position: absolute; left: 0; top: anchor(--broken top); width: 7px; height: anchor-size(--broken height) }
+        \\.by-last { top: anchor(--last top); height: anchor-size(--last height) }
+    });
+    const window = driver.window;
+    const height = heightOf(window, "outside-last");
+    // The glyphs' box is centered on its line.
+    const over = @floor((20 - height) / 2 + 0.5);
+    try expectRect(window, "outside-last", .{ 0, 20 + over, 7, height });
+    try expectRect(window, "inside-last", .{ 110, 20 + over, 7, height });
+    // The second line ends the first column and the third starts the second.
+    try expectRect(window, "outside", .{ 0, over, 7, 20 + height });
+    // It goes over the break as the lines do.
+    try expectRect(window, "inside", .{ 0, 0, 117, 40 });
+}
+
+fn heightOf(window: anytype, comptime name: []const u8) f32 {
+    return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[examples.find(window, .named(name))].h;
+}
