@@ -11145,6 +11145,7 @@ css/css-tables/tentative/paint/background-image-column.html
 css/css-tables/tentative/paint/background-image-row-collapsed.html
 css/css-tables/tentative/paint/background-image-row.html
 css/css-tables/tentative/paint/collapsed-border-large-cell.html
+css/css-tables/tentative/rowspan-height-redistribution.html # positions
 css/css-tables/tentative/section-no-tbody-fixed-distribution.html
 css/css-tables/tentative/section-no-tbody-percent-distribution.html
 css/css-tables/tentative/td-box-sizing-001.html # positions
