@@ -7,6 +7,7 @@ const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const bidi = @import("../text/bidi.zig");
 const Ui = @import("../Ui.zig");
+const clamp_test = @import("../text/clamp_test.zig");
 const Color = geometry.Color;
 
 const Software = struct {
@@ -125,11 +126,11 @@ test "each fragment of a broken inline box that is cloned paints as a box of its
             const x, const y, const color = case;
             try testing.expectEqual(color, at(&window, x, y));
         }
-        // A border of a color alone takes the same edges. Its start is 2 of
-        // the first line's 42.
+        // A border of a color alone takes the same edges, and each line of the
+        // cloned box has room for both of them.
         var plain = try open(testing.allocator, &.{ .border = .{ .widths = .all(2), .color = blue }, .lengths = &lengths }, &renders);
         defer plain.deinit();
-        try testing.expectEqual(cut_edge, at(&plain, 51, 20));
+        try testing.expectEqual(cut_edge, at(&plain, 53, 20));
         try testing.expectEqual(cut_edge, at(&plain, 10, 40));
     }
 }
@@ -155,4 +156,65 @@ test "a look repaints every fragment of a broken inline box, and a steady frame 
     window.invalidate();
     try window.frame();
     try testing.expectEqual(before, failing.allocations + failing.resize_index);
+}
+
+/// A window on a paragraph, 10 from each edge, of one inline box of class `b`
+/// around `written`, under `sheet`, whose letters are 10 wide.
+fn openSheet(comptime written: []const u8, comptime sheet: []const u8) !Window {
+    return openItems(&.{ .{ .paragraph = "c" }, .{ .inside = "b" }, .{ .text = written }, .close, .close }, sheet);
+}
+
+/// `openSheet` for a page of `items`, whose paragraph is of class `c`.
+fn openItems(comptime items: []const clamp_test.Item, comptime sheet: []const u8) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, clamp_test.Page(items), .{}, .{ .sheet = ".c { padding: 10px; width: 80px; font-size: 20px; line-height: 20px; color: transparent; white-space: pre-line } " ++ sheet, .size = .{ .w = width, .h = 60 } });
+    errdefer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    return window;
+}
+
+test "a broken inline box that reads right to left starts at the right of its first line (css-break-3 §5.4)" {
+    var window = try openSheet("aaaa\nbb", ".c { direction: rtl } .b { background-image: linear-gradient(90deg, #000000, #f0f0f0); box-shadow: 0 0 0 4px #ff0000 }");
+    defer window.deinit();
+    for ([_]struct { usize, usize, f32 }{ .{ 30, 20, 20 }, .{ 69, 20, 59 }, .{ 50, 40, 0 }, .{ 69, 40, 19 } }) |case| {
+        const x, const y, const along = case;
+        try testing.expectApproxEqAbs((along + 0.5) * 4, @as(f32, @floatFromInt(at(&window, x, y).g)), 1.5);
+    }
+    for ([_]struct { usize, usize, Color }{ .{ 28, 20, white }, .{ 71, 20, red }, .{ 48, 45, red }, .{ 71, 45, white } }) |case| {
+        const x, const y, const color = case;
+        try testing.expectEqual(color, at(&window, x, y));
+    }
+}
+
+test "each part of an inline box that bidi reordering cuts on one line has its shadow (css-writing-modes-4 §2.4.5)" {
+    const items: []const clamp_test.Item = &.{ .{ .paragraph = "c" }, .{ .inside = "b" }, .{ .text = "a\u{5d0}" }, .close, .{ .text = "\u{5d1}b" }, .close };
+    var window = try openItems(items, ".b { box-shadow: 0 0 0 4px #ff0000 }");
+    defer window.deinit();
+    // The letters are a, bet, alef and b.
+    for ([_]struct { usize, usize, Color }{ .{ 8, 20, red }, .{ 15, 8, red }, .{ 25, 8, white }, .{ 35, 8, red }, .{ 42, 20, red }, .{ 45, 8, white } }) |case| {
+        const x, const y, const color = case;
+        try testing.expectEqual(color, at(&window, x, y));
+    }
+}
+
+test "an inline box that goes on past a clamp has no end on its last line" {
+    inline for (.{ "", ".b { border-radius: 4px }" }) |corners| {
+        var window = try openSheet("aa\nbb", ".c { line-clamp: 1 } .b { border: 2px solid #0000ff; box-shadow: 0 0 0 4px #ff0000 }" ++ corners);
+        defer window.deinit();
+        for ([_]struct { usize, usize, Color }{ .{ 7, 20, red }, .{ 11, 20, blue }, .{ 20, 20, white }, .{ 31, 20, white }, .{ 33, 20, white }, .{ 31, 6, red }, .{ 31, 9, blue } }) |case| {
+            const x, const y, const color = case;
+            try testing.expectEqual(color, at(&window, x, y));
+        }
+    }
+}
+
+test "a cloned inline box that text-overflow cuts has no end on that line, and both edges on the next" {
+    inline for (.{ "", ".b { box-shadow: 0 0 0 2px #ff0000 }" }, .{ white, red }) |shadow, around| {
+        var window = try openSheet("aaaaaa\nbb", ".c { white-space: pre; width: 68px; overflow: hidden; text-overflow: ellipsis } .b { box-decoration-break: clone; border: 2px solid #0000ff } " ++ shadow);
+        defer window.deinit();
+        for ([_]struct { usize, usize, Color }{ .{ 9, 20, around }, .{ 11, 20, blue }, .{ 39, 20, white }, .{ 41, 20, white }, .{ 43, 20, white }, .{ 9, 45, around }, .{ 11, 45, blue }, .{ 33, 45, blue }, .{ 35, 45, around } }) |case| {
+            const x, const y, const color = case;
+            try testing.expectEqual(color, at(&window, x, y));
+        }
+    }
 }

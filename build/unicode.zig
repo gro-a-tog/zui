@@ -7,8 +7,9 @@ const std = @import("std");
 /// The file that tells uucode what to build, in the form its own build
 /// script writes for a list of fields. `src/edit/grapheme.zig` reads the
 /// first three fields of table "0" and `src/edit/word.zig` the last,
-/// `src/text/bidi.zig` table "1", `src/text/transform.zig` table "2", and
-/// `src/text.zig` table "3". Table "0" has three stages, since two keep four
+/// `src/text/bidi.zig` table "1", `src/text/transform.zig` table "2",
+/// `src/text.zig` table "3", `src/text/segment_break.zig` table "4" and
+/// `src/text/cursive.zig` table "5". Table "0" has three stages, since two keep four
 /// bytes for each code point of every distinct block, which made a small
 /// release program about 156 KB larger. Each other table serves one feature,
 /// so a text that uses none of them leaves those tables alone.
@@ -41,6 +42,7 @@ const build_config =
     \\        "lowercase_mapping",
     \\        "titlecase_mapping",
     \\        "special_casing_condition",
+    \\        "special_lowercase_mapping",
     \\        "special_uppercase_mapping_conditional",
     \\        "special_lowercase_mapping_conditional",
     \\        "special_titlecase_mapping_conditional",
@@ -52,6 +54,16 @@ const build_config =
     \\    .fields = &.{
     \\        "is_emoji_vs_base",
     \\        "is_emoji_presentation",
+    \\    },
+    \\}, .{
+    \\    .stages = .three,
+    \\    .fields = &.{
+    \\        "east_asian_width",
+    \\    },
+    \\}, .{
+    \\    .stages = .three,
+    \\    .fields = &.{
+    \\        "joining_type",
     \\    },
     \\} };
     \\

@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 12px; font-family: Inter; font-size: 16px }
+.line { width: 220px; line-height: 28px; white-space: pre-line }
+.rtl { direction: rtl }
+.ltr { direction: ltr }
+.framed { background: #dcfce7; border: 2px solid #15803d; border-left-color: #dc2626; border-top-left-radius: 8px; margin: 0 40px 0 20px; padding: 0 12px 0 4px }
+.graded { background-image: linear-gradient(#fde68a, #fca5a5); border-right: 4px solid #1d4ed8; border-left: 2px solid #dc2626; padding: 0 3px 0 9px }
+.nested { background: #dbeafe; padding-left: 16px }
+</style>
+<div class="column">
+<p class="line"><span class="framed rtl">One
+Two</span></p>
+<p class="line rtl"><span class="framed ltr">One
+Two</span></p>
+<p class="line rtl"><span class="graded">One
+Two</span></p>
+<p class="line"><span class="nested ltr"><span class="graded rtl">One
+Two</span></span></p>
+</div>

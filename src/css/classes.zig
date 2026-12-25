@@ -649,6 +649,8 @@ pub const Longhands = struct {
     /// css-text-4's `text-autospace` (§8.4) and `text-autospace-size` (§8.5).
     text_autospace: ?text.autospace.Autospace = null,
     text_autospace_size: ?f32 = null,
+    /// css-text-3's `hanging-punctuation` (§8.2).
+    hanging_punctuation: ?style.text_spacing.Hanging = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -699,7 +701,10 @@ pub const Longhands = struct {
     text_overflow: ?text_wrap.Overflow = null,
     text_overflow_strings: ?*const text_wrap.text_overflow.Sides = null,
     line_clamp: ?text_wrap.Clamp = null,
+    block_ellipsis: ?*const text_wrap.text_overflow.Side = null,
+    continues: ?text_wrap.Continue = null,
     white_space_trim: ?text.white_space_trim.Trim = null,
+    wrap_inside: ?text_wrap.Inside = null,
     text_emphasis_style: ?*const text.emphasis.Mark = null,
     text_emphasis_color: ?EmphasisTint = null,
     text_emphasis_position: ?text.emphasis.Position = null,
@@ -806,7 +811,7 @@ pub const Longhands = struct {
         .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
         .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
         .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
-        .box_orient,
+        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .wrap_inside,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2562,12 +2567,31 @@ const Builder = struct {
         return true;
     }
 
-    /// Reads `text-overflow` into its longhands: the value as a line takes it,
-    /// and the strings of one that names any. Returns null for another
-    /// property, and false when zui cannot read the value.
+    /// Sets the longhands of `line-clamp` to what `read` holds, and returns
+    /// false when it runs out of room.
+    fn setClamp(b: *Builder, entry: *Entry, read: Values.LineClamp, at: u32) bool {
+        setLonghand(entry, .line_clamp, read.clamp, at);
+        setLonghand(entry, .block_ellipsis, b.keepOne(text_wrap.text_overflow.Side, read.ellipsis) orelse return false, at);
+        setLonghand(entry, .continues, read.continues, at);
+        return true;
+    }
+
+    /// Reads a property that may name a string a line ends in: `text-overflow`
+    /// into the value as a line takes it and the strings of one that names any,
+    /// `block-ellipsis`, and the shorthands `line-clamp` and
+    /// `-webkit-line-clamp`. Returns null for another property, and false when
+    /// zui cannot read the value.
     fn applyTextOverflow(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
-        if (!std.mem.eql(u8, property, "text-overflow")) return null;
         const at = values.declaration;
+        if (std.mem.eql(u8, property, "line-clamp")) return b.setClamp(entry, values.lineClamp() orelse return false, at);
+        if (std.mem.eql(u8, property, "-webkit-line-clamp")) return b.setClamp(entry, values.legacyLineClamp() orelse return false, at);
+        if (std.mem.eql(u8, property, "block-ellipsis")) {
+            const side = values.blockEllipsis() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .block_ellipsis, b.keepOne(text_wrap.text_overflow.Side, side) orelse return false, at);
+            return true;
+        }
+        if (!std.mem.eql(u8, property, "text-overflow")) return null;
         const sides = values.textOverflow() orelse return false;
         const Sides = text_wrap.text_overflow.Sides;
         const left = sides.left.kind;
@@ -2822,6 +2846,8 @@ const Builder = struct {
             const size = values.number() orelse return false;
             if (size < 0) return false;
             setLonghand(entry, .text_autospace_size, size, at);
+        } else if (eql(u8, property, "hanging-punctuation")) {
+            setLonghand(entry, .hanging_punctuation, values.hangingPunctuation() orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -2882,6 +2908,8 @@ const Builder = struct {
             setLonghand(entry, .white_space_trim, trim, at);
         } else if (eql(u8, property, "white-space-trim")) {
             setLonghand(entry, .white_space_trim, values.whiteSpaceTrim() orelse return false, at);
+        } else if (eql(u8, property, "wrap-inside")) {
+            setLonghand(entry, .wrap_inside, values.keyword(text_wrap.Inside, &.{ .{ "auto", .auto }, .{ "avoid", .avoid } }) orelse return false, at);
         } else if (eql(u8, property, "white-space-collapse")) {
             setLonghand(entry, .white_space_collapse, values.keyword(text_wrap.Collapse, &collapse_names) orelse return false, at);
         } else if (eql(u8, property, "text-wrap-mode")) {
@@ -2914,7 +2942,7 @@ const Builder = struct {
         } else if (eql(u8, property, "word-break")) {
             setLonghand(entry, .word_break, values.keyword(text_wrap.WordBreak, &.{
                 .{ "normal", .normal },         .{ "break-all", .break_all }, .{ "keep-all", .keep_all },
-                .{ "break-word", .break_word }, .{ "auto-phrase", .normal },
+                .{ "break-word", .break_word }, .{ "auto-phrase", .normal },  .{ "manual", .manual },
             }) orelse return false, at);
         } else if (eql(u8, property, "line-break")) {
             setLonghand(entry, .line_break, values.keyword(text_wrap.LineBreak, &.{
@@ -2935,24 +2963,18 @@ const Builder = struct {
                 .{ "auto", .auto },                       .{ "none", .none },                  .{ "inter-word", .inter_word },
                 .{ "inter-character", .inter_character }, .{ "distribute", .inter_character },
             }) orelse return false, at);
-        } else if (eql(u8, property, "line-clamp")) {
-            var clamp = values.lineClamp(true) orelse return false;
-            if (!values.isEnd()) {
-                if (clamp.lines == 0 or !values.isKeyword("-webkit-legacy")) return false;
-                clamp.is_legacy = true;
-            }
-            setLonghand(entry, .line_clamp, clamp, at);
-        } else if (eql(u8, property, "-webkit-line-clamp")) {
-            var clamp = values.lineClamp(true) orelse return false;
-            clamp.is_legacy = clamp.lines != 0;
-            setLonghand(entry, .line_clamp, clamp, at);
+        } else if (eql(u8, property, "continue")) {
+            setLonghand(entry, .continues, values.keyword(text_wrap.Continue, &.{
+                .{ "normal", .normal },    .{ "auto", .normal },           .{ "collapse", .collapse },
+                .{ "discard", .collapse }, .{ "-webkit-legacy", .legacy },
+            }) orelse return false, at);
         } else if (eql(u8, property, "-webkit-box-orient")) {
             setLonghand(entry, .box_orient, values.keyword(BoxOrient, &.{
                 .{ "horizontal", .horizontal }, .{ "inline-axis", .horizontal },
                 .{ "vertical", .vertical },     .{ "block-axis", .vertical },
             }) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
-            setLonghand(entry, .line_clamp, values.lineClamp(false) orelse return false, at);
+            setLonghand(entry, .line_clamp, values.maxLines() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -4238,6 +4260,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "word-spacing", &[_]Longhands.Name{.word_spacing} },
     .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
     .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
+    .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
@@ -4263,6 +4286,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-box-edge", &[_]Longhands.Name{.text_box_edge} },
     .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode, .white_space_trim } },
     .{ "white-space-trim", &[_]Longhands.Name{.white_space_trim} },
+    .{ "wrap-inside", &[_]Longhands.Name{.wrap_inside} },
     .{ "white-space-collapse", &[_]Longhands.Name{.white_space_collapse} },
     .{ "text-wrap", &[_]Longhands.Name{ .text_wrap_mode, .text_wrap_style } },
     .{ "text-wrap-mode", &[_]Longhands.Name{.text_wrap_mode} },
@@ -4280,8 +4304,10 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-emphasis-color", &[_]Longhands.Name{.text_emphasis_color} },
     .{ "text-emphasis-position", &[_]Longhands.Name{.text_emphasis_position} },
     .{ "text-emphasis-skip", &[_]Longhands.Name{.text_emphasis_skip} },
-    .{ "line-clamp", &[_]Longhands.Name{.line_clamp} },
-    .{ "-webkit-line-clamp", &[_]Longhands.Name{.line_clamp} },
+    .{ "line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
+    .{ "-webkit-line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
+    .{ "block-ellipsis", &[_]Longhands.Name{.block_ellipsis} },
+    .{ "continue", &[_]Longhands.Name{.continues} },
     .{ "-webkit-box-orient", &[_]Longhands.Name{.box_orient} },
     .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
@@ -5782,6 +5808,29 @@ const Values = struct {
     /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
     /// takes for `normal`, or `no-autospace`, each alone, or the places that
     /// take room with `insert` or `replace`, each at most once in any order.
+    /// `hanging-punctuation`: `none`, or any of `first`, `last` and one of
+    /// `force-end` and `allow-end`.
+    fn hangingPunctuation(v: *Values) ?style.text_spacing.Hanging {
+        if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        const Keyword = enum { first, last, force_end, allow_end };
+        const keywords: []const struct { []const u8, Keyword } = &.{
+            .{ "first", .first },         .{ "last", .last },
+            .{ "force-end", .force_end }, .{ "allow-end", .allow_end },
+        };
+        var read: std.EnumSet(Keyword) = .empty;
+        while (!v.isEnd()) {
+            const found = v.maybeKeyword(Keyword, keywords) orelse return null;
+            if (read.contains(found)) return null;
+            read.insert(found);
+        }
+        if (read.eql(.empty) or (read.contains(.force_end) and read.contains(.allow_end))) return null;
+        return .{
+            .first = read.contains(.first),
+            .last = read.contains(.last),
+            .end = if (read.contains(.force_end)) .force else if (read.contains(.allow_end)) .allow else .none,
+        };
+    }
+
     fn textAutospace(v: *Values) ?text.autospace.Autospace {
         if (v.isKeyword("no-autospace")) return if (v.isEnd()) .none else null;
         if (v.isKeyword("normal") or v.isKeyword("auto")) return if (v.isEnd()) .normal else null;
@@ -5909,14 +5958,70 @@ const Values = struct {
         return read;
     }
 
-    /// A value of `line-clamp`, `-webkit-line-clamp` or `max-lines`:
-    /// `none`, or a number of lines of at least one, which ends in an
-    /// ellipsis where `has_ellipsis`.
-    fn lineClamp(v: *Values, has_ellipsis: bool) ?text_wrap.Clamp {
+    /// A value of `-webkit-line-clamp` or `max-lines`: `none`, or a number of
+    /// lines of at least one.
+    /// A `max-lines`: a number of lines and `auto`, each at most once and in
+    /// either order (css-overflow-4 §5.2), or `none`, as it was first written.
+    fn maxLines(v: *Values) ?text_wrap.Clamp {
         if (v.isKeyword("none")) return .none;
-        const count = v.integer() orelse return null;
+        const is_first = v.isKeyword("auto");
+        const count = v.integer() orelse return if (is_first) .{ .is_set = true, .is_auto = true } else null;
         if (count < 1) return null;
-        return .of(@intCast(count), has_ellipsis);
+        var read: text_wrap.Clamp = .of(@intCast(count), false);
+        read.is_auto = is_first or v.isKeyword("auto");
+        return read;
+    }
+
+    /// A `block-ellipsis`: `no-ellipsis`, `ellipsis`, or a string
+    /// (css-overflow-4 §4.2).
+    fn blockEllipsis(v: *Values) ?text_wrap.text_overflow.Side {
+        const token = v.peek() orelse return null;
+        if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "no-ellipsis", .clip }, .{ "ellipsis", .ellipsis }, .{ "none", .clip }, .{ "auto", .ellipsis } });
+        var room: [256]u8 = undefined;
+        return .of(v.stringOf(token, &room));
+    }
+
+    /// What `line-clamp` sets: `max-lines`, `block-ellipsis` and `continue`.
+    const LineClamp = struct {
+        clamp: text_wrap.Clamp,
+        ellipsis: text_wrap.text_overflow.Side,
+        continues: text_wrap.Continue,
+
+        const none: LineClamp = .{ .clamp = .none, .ellipsis = .clip, .continues = .normal };
+    };
+
+    /// A `line-clamp`: `none`, or a number of lines, `auto` and an ellipsis,
+    /// each at most once and in any order, and `-webkit-legacy` after them
+    /// (css-overflow-4 §5.1). One with no number is `auto`.
+    fn lineClamp(v: *Values) ?LineClamp {
+        if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        var clamp: text_wrap.Clamp = .{ .is_set = true };
+        var ellipsis: ?text_wrap.text_overflow.Side = null;
+        while (!v.isEnd()) {
+            if (!clamp.is_auto and v.isKeyword("auto")) {
+                clamp.is_auto = true;
+            } else if (clamp.lines == 0 and v.peek().?.tag == .number) {
+                const count = v.integer() orelse return null;
+                if (count < 1) return null;
+                clamp.lines = @intCast(@min(count, text_wrap.Clamp.max_lines));
+            } else if (ellipsis == null) {
+                ellipsis = v.blockEllipsis() orelse break;
+            } else break;
+        }
+        if (!clamp.is_auto and ellipsis == null and clamp.lines == 0) return null;
+        if (clamp.lines == 0) clamp.is_auto = true;
+        const is_legacy = !v.isEnd() and v.isKeyword("-webkit-legacy");
+        if (!v.isEnd()) return null;
+        return .{ .clamp = clamp, .ellipsis = ellipsis orelse .ellipsis, .continues = if (is_legacy) .legacy else .collapse };
+    }
+
+    /// A `-webkit-line-clamp`: `none` or a number of lines (css-overflow-4
+    /// §5.1.1).
+    fn legacyLineClamp(v: *Values) ?LineClamp {
+        if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        const count = v.integer() orelse return null;
+        if (count < 1 or !v.isEnd()) return null;
+        return .{ .clamp = .of(@intCast(count), false), .ellipsis = .ellipsis, .continues = .legacy };
     }
 
     fn tabSize(v: *Values) ?style.text_spacing.TabSize {

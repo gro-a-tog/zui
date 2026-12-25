@@ -81,17 +81,17 @@ const aliases = [_]struct { []const u8, []const u8 }{
 const prefixed: std.StaticStringMap(Name) = .initComptime(prefixes: {
     // The aliases of the Compatibility Standard §3.4.1.
     const aliased = [_][]const u8{
-        "align-content",              "align-items",               "align-self",                 "animation",                 "animation-delay",
-        "animation-direction",        "animation-duration",        "animation-fill-mode",        "animation-iteration-count", "animation-name",
-        "animation-play-state",       "animation-timing-function", "backface-visibility",        "background-clip",           "background-origin",
-        "background-size",            "border-bottom-left-radius", "border-bottom-right-radius", "border-radius",             "border-top-left-radius",
-        "border-top-right-radius",    "box-shadow",                "box-sizing",                 "filter",                    "flex",
-        "flex-basis",                 "flex-direction",            "flex-flow",                  "flex-grow",                 "flex-shrink",
-        "flex-wrap",                  "justify-content",           "mask",                       "mask-clip",                 "mask-composite",
-        "mask-image",                 "mask-origin",               "mask-position",              "mask-repeat",               "mask-size",
-        "order",                      "perspective",               "perspective-origin",         "transform",                 "transform-origin",
-        "transform-style",            "transition",                "transition-delay",           "transition-duration",       "transition-property",
-        "transition-timing-function",
+        "align-content",           "align-items",                "align-self",                 "animation",                 "animation-delay",
+        "animation-direction",     "animation-duration",         "animation-fill-mode",        "animation-iteration-count", "animation-name",
+        "animation-play-state",    "animation-timing-function",  "backface-visibility",        "background-clip",           "background-origin",
+        "background-size",         "border-bottom-left-radius",  "border-bottom-right-radius", "border-radius",             "border-top-left-radius",
+        "border-top-right-radius", "box-decoration-break",       "box-shadow",                 "box-sizing",                "filter",
+        "flex",                    "flex-basis",                 "flex-direction",             "flex-flow",                 "flex-grow",
+        "flex-shrink",             "flex-wrap",                  "justify-content",            "mask",                      "mask-clip",
+        "mask-composite",          "mask-image",                 "mask-origin",                "mask-position",             "mask-repeat",
+        "mask-size",               "order",                      "perspective",                "perspective-origin",        "transform",
+        "transform-origin",        "transform-style",            "transition",                 "transition-delay",          "transition-duration",
+        "transition-property",     "transition-timing-function",
         // css-ui-4 §6.2.
         "user-select",
     };
@@ -189,6 +189,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "background-position-y", .target = .box, .fields = &.{"backgrounds"} },
     .{ .property = "background-repeat", .target = .box, .fields = &.{"backgrounds"} },
     .{ .property = "background-size", .target = .box, .fields = &.{"backgrounds"} },
+    .{ .property = "block-ellipsis", .target = .box, .fields = &.{} },
     .{ .property = "block-size", .target = .box, .fields = &.{"height"} },
     .{ .property = "border", .target = .box, .fields = &.{"border"}, .in_look = true },
     .{ .property = "border-block", .target = .box, .fields = &.{"border"} },
@@ -293,6 +294,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "column-width", .target = .box, .fields = &.{} },
     .{ .property = "column-wrap", .target = .box, .fields = &.{} },
     .{ .property = "columns", .target = .box, .fields = &.{} },
+    .{ .property = "continue", .target = .box, .fields = &.{} },
     // No field of the box holds these: `contain`, which alone has them
     // read, is the cascade's.
     .{ .property = "contain-intrinsic-block-size", .target = .box, .fields = &.{} },
@@ -535,6 +537,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-decoration-line", .target = .box, .fields = &.{} },
     .{ .property = "text-autospace", .target = .box, .fields = &.{} },
     .{ .property = "text-autospace-size", .target = .box, .fields = &.{} },
+    .{ .property = "hanging-punctuation", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-thickness", .target = .box, .fields = &.{} },
@@ -573,6 +576,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
     .{ .property = "word-break", .target = .box, .fields = &.{} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
+    .{ .property = "wrap-inside", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
     // The cascade multiplies the lengths of the element by it.
     .{ .property = "zoom", .target = .box, .fields = &.{} },
@@ -765,6 +769,7 @@ test lookup {
     try std.testing.expectEqualStrings("padding", lookup("padding").?.text().?);
     try std.testing.expectEqualStrings("grid-template-areas", lookup("GRID-template-areas").?.text().?);
     try std.testing.expectEqualStrings("color", lookup("c\\6flor").?.text().?);
+    try std.testing.expectEqualStrings("box-decoration-break", lookup("-Webkit-box-decoration-break").?.text().?);
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
     try std.testing.expectEqual(Name.custom, lookup("-\\2d accent"));
     try std.testing.expectEqual(Name.custom, lookup("\\2d\\-accent"));

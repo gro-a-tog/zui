@@ -11,6 +11,7 @@ const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
 const Window = @import("../testing.zig").Window;
+const joiner = @import("cursive.zig").joiner;
 
 /// What a paragraph of `Page` holds, in order.
 const Item = union(enum) {
@@ -115,6 +116,18 @@ test "a tab whose size is 0 takes no room, and one closer than half a digit to i
     try testing.expectEqual(20, penOf(&close, 2).x);
 }
 
+test "a tab goes to a stop of the line it stands on, and to the next line where it does not fit (css-text-3 §4.2)" {
+    // The tab of "a a" is one space wide on the second line, and would be four
+    // where the paragraph stands on one line.
+    var window = try open(&.{ .{ .text = "aaaa a a" }, .{ .open = "tab" }, .{ .text = "\t" }, .close }, ".p { width: 32px; white-space: normal; tab-size: 4 } .tab { white-space: pre }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "aaaa ", "a a\t" });
+    var next = try open(&.{ .{ .text = "aa aa" }, .{ .open = "tab" }, .{ .text = "\tb" }, .close }, ".p { width: 48px; white-space: normal; tab-size: 4 } .tab { white-space: pre }");
+    defer next.deinit();
+    try expectLines(&next, &.{ "aa ", "aa\tb" });
+    try testing.expectEqual(32, penOf(&next, 6).x);
+}
+
 test "a collapsible space that goes at the end of a line leaves its inline box no room for it" {
     var window = try open(&.{ .{ .open = "b" }, .{ .text = "aaa " }, .close, .{ .text = "bbb" } }, ".p { width: 40px; white-space: normal }");
     defer window.deinit();
@@ -186,17 +199,52 @@ test "an inline box on a line that holds nothing stands at the top of the line, 
     try testing.expectEqual(0, rectOf(&window, 4).y);
 }
 
-test "a flow root holds the float of a paragraph whose lines hold nothing (CSS 2.2 §10.6.7)" {
-    const items: []const Item = &.{ .{ .open = "f" }, .close };
-    const sheet = ".p { white-space: normal } .f { float: left; width: 30px; height: 40px }";
-    var window = try open(items, sheet ++ ".p { overflow: hidden }");
+test "a paragraph holds its own float only where it starts a formatting context (CSS 2.2 §10.6.3, §10.6.7)" {
+    const sheet = ".f { float: left; width: 30px; height: 40px }";
+    inline for (.{ .{ "", 16 }, .{ ".p { white-space: normal }", 0 } }) |case| {
+        var window = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0] ++ ".p { overflow: hidden }");
+        defer window.deinit();
+        try testing.expectEqual(40, rectOf(&window, 1).h);
+        // One that is lower than its float keeps the float from the root.
+        var low = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0] ++ ".p { overflow: hidden; height: 10px }");
+        defer low.deinit();
+        try testing.expectEqual(20, rectOf(&low, 0).h);
+        // The root starts one too, and the float reaches past the block after.
+        var plain = try open(&.{ .{ .open = "f" }, .close }, sheet ++ case[0]);
+        defer plain.deinit();
+        for (0..2) |_| {
+            try testing.expectEqual(case[1], rectOf(&plain, 1).h);
+            try testing.expectEqual(40, rectOf(&plain, 0).h);
+            try plain.frame();
+        }
+    }
+}
+
+test "the lines of the block after a paragraph go around the float that hangs out of it (CSS 2.2 §9.5)" {
+    const Following = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .block });
+            defer ui.close(root);
+            {
+                const first = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(first);
+                ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 24 } }));
+                ui.write("a", .{});
+            }
+            const second = ui.openParagraph(.{ .display = .block, .width = .{ .fixed = 80 } }, .{});
+            defer ui.closeParagraph(second);
+            ui.write("bbbb cccc", .{});
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Following, .{}, .{});
     defer window.deinit();
-    try testing.expectEqual(40, rectOf(&window, 1).h);
-    // The root of the page holds that of a paragraph that is none.
-    var plain = try open(items, sheet);
-    defer plain.deinit();
-    try testing.expectEqual(0, rectOf(&plain, 1).h);
-    try testing.expectEqual(40, rectOf(&plain, 0).h);
+    try window.frame();
+    const lines = &window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[1].lines;
+    try testing.expectEqual(2, lines.lines.items.len);
+    try testing.expectEqual(30, lines.positions.items[0].x);
+    try testing.expectEqual(0, lines.positions.items[5].x);
 }
 
 test "an atomic inline out of flow takes no room on the line, and stands where the pen was (CSS 2.2 §9.7)" {
@@ -283,10 +331,74 @@ test "balanced lines are no narrower than the widest word where a break inside o
     try expectLines(&window, &.{ "aa ", "bbbbbbbbbb" });
 }
 
+test "lines beside a float are balanced as the paragraph narrows with the room beside it (css-text-4 §5.4)" {
+    const words = "abc de fg hij klm nop qrst uvw xyz!";
+    const sheet = ".p { white-space: normal; width: 188px; text-wrap: balance } .f { float: left; width: 56px; height: 32px }";
+    const rest = [_][]const u8{ "hij klm ", "nop qrst uvw xyz!" };
+    // A float of the paragraph itself, at its start and among its words.
+    inline for (.{ .{ "", words, "\u{fffc}abc de fg " }, .{ "abc de ", words["abc de ".len..], "abc de \u{fffc}fg " } }) |parts| {
+        var window = try open(&.{ .{ .text = parts[0] }, .{ .open = "f" }, .close, .{ .text = parts[1] } }, sheet);
+        defer window.deinit();
+        try expectLines(&window, &([_][]const u8{parts[2]} ++ rest));
+    }
+    const Beside = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .block });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .classes = comptime &.{.fromName("f")} }));
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write(words, .{});
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Beside, .{}, .{ .sheet = ".p { font-size: 16px }" ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    try expectLines(&window, &([_][]const u8{"abc de fg "} ++ rest));
+    try testing.expectEqual(56, penOf(&window, 0).x);
+}
+
+test "a word that fits beside a float stays whole in balanced lines, though a break inside it is allowed" {
+    var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "bbbbbbbbbb aa" } }, ".p { white-space: normal; width: 104px; text-wrap: balance; overflow-wrap: anywhere } .f { float: left; width: 24px; height: 16px }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "\u{fffc}bbbbbbbbbb ", "aa" });
+}
+
 test "a line breaks after a space that a joiner follows" {
     var window = try open(&.{.{ .text = "aaaa \u{200d}bbbb" }}, ".p { width: 40px }");
     defer window.deinit();
     try testing.expectEqual(2, keptOf(&window).lines.lines.items.len);
+}
+
+test "an inline box that reads right to left starts at its right edge in a paragraph that reads left to right (CSS 2.2 §8.6)" {
+    const box: []const Item = &.{ .{ .open = "b" }, .{ .text = "aa\nbb" }, .close };
+    const within: []const Item = &.{ .{ .open = "a" }, .{ .open = "b" }, .{ .text = "aa\nbb" }, .close, .close };
+    const sheet = ".p { white-space: pre-line } .b { direction: rtl; margin: 0 40px 0 20px; padding: 0 8px 0 4px }";
+    var window = try open(box, sheet);
+    defer window.deinit();
+    const fragments = keptOf(&window).lines.fragments.items;
+    try testing.expectEqual(2, fragments.len);
+    try testing.expectEqual([2]f32{ 0, 24 }, .{ fragments[0].rect.x, fragments[0].rect.w });
+    try testing.expectEqual([2]f32{ 20, 20 }, .{ fragments[1].rect.x, fragments[1].rect.w });
+    try testing.expectEqual(24, penOf(&window, 3).x);
+    // A box takes its own direction, and not that of the box its text is in.
+    var nested = try open(within, sheet ++ ".a { padding-left: 10px }");
+    defer nested.deinit();
+    try testing.expectEqual(10, penOf(&nested, 0).x);
+    try testing.expectEqual(24, penOf(&nested, 3).x);
+}
+
+test "what text-overflow hides at the end of a line leaves the line as high as it was (css-overflow-4 §4.1)" {
+    const words: []const Item = &.{ .{ .text = "aaaaaa" }, .{ .open = "b" }, .{ .text = "bbbb" }, .close };
+    var window = try open(words, ".p { width: 40px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .b { font-size: 32px; background-color: #ff0000 }");
+    defer window.deinit();
+    const lines = &keptOf(&window).lines;
+    try testing.expectEqual(32, lines.lines.items[0].height);
+    try testing.expectEqual(32, rectOf(&window, 1).h);
+    // The box has no fragment, since all of it is hidden.
+    try testing.expectEqual(0, lines.fragments.items.len);
 }
 
 test "white-space-trim takes the collapsible white space around a box, across the edges of other boxes and up to an atomic inline (css-text-4 §4.2)" {
@@ -683,6 +795,7 @@ test "a line that holds a float alone after a forced break has no height (CSS 2.
     defer window.deinit();
     try testing.expectEqual(16, rectOf(&window, 4).y);
     try testing.expectEqual(16, rectOf(&window, 1).h);
+    try testing.expectEqual(26, rectOf(&window, 0).h);
     // A paragraph that starts a context of its own holds the float.
     var held = try open(items, sheet ++ ".p { overflow: hidden }");
     defer held.deinit();
@@ -769,6 +882,48 @@ test "a float in a paragraph leaves the height of its line alone (CSS 2.2 §9.5)
     try testing.expectEqual(4, rectOf(&window, 1).h);
 }
 
+test "a float after text goes below the line where the floats before it left it no room (CSS 2.2 §9.5.1)" {
+    var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "a" }, .{ .open = "f" }, .close }, ".p { width: 60px } .f { float: left; width: 30px; height: 20px }");
+    defer window.deinit();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 30, .h = 20 }, rectOf(&window, 3));
+    try testing.expectEqual(30, penOf(&window, "\u{fffc}".len).x);
+    try testing.expectEqual(geometry.Rect{ .x = 30, .y = 16, .w = 30, .h = 20 }, rectOf(&window, 5));
+}
+
+test "a float among text goes below the floats it clears, and follows its `clear` and its side as they change (CSS 2.2 §9.5.2)" {
+    const Placed = struct {
+        pub const Props = struct { box: *const style.Box };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const outer = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+            defer ui.close(outer);
+            // The first layout sizes the floats again once it has the height
+            // that a share of it would be of.
+            const p = ui.openParagraph(.{ .display = .block, .height = .{ .fixed = 50 } }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 } }));
+            ui.close(ui.open(props.box.*));
+            ui.write("a", .{});
+        }
+    };
+    const size: style.Box = .{ .float = .left, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } };
+    var box = size;
+    var window: Window = try .init(testing.allocator, testing.io, Placed, .{ .box = &box }, .{});
+    defer window.deinit();
+    for ([_]style.Box{
+        size.with(.{ .clear = .left }),
+        size.with(.{ .clear = .right }),
+        size.with(.{ .clear = .both }),
+        size,
+        size.with(.{ .float = .right }),
+    }, [_][2]f32{ .{ 0, 20 }, .{ 30, 0 }, .{ 0, 20 }, .{ 30, 0 }, .{ 90, 0 } }) |next, at| {
+        box = next;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(geometry.Rect{ .x = at[0], .y = at[1], .w = 10, .h = 10 }, rectOf(&window, 4));
+    }
+}
+
 test "a line of a block that does not wrap stays beside a float it has no room beside, and any other goes below" {
     const items: []const Item = &.{ .{ .open = "f" }, .close, .{ .text = "aaa" } };
     inline for (.{ .{ "nowrap", 24, 0 }, .{ "normal", 0, 10 } }) |case| {
@@ -794,6 +949,119 @@ test "a line breaks around a float as it breaks with the float left out (css-tex
     var word = try open(&.{ .{ .text = "aaa" }, .{ .open = "f" }, .close, .{ .text = "bb" } }, ".p { width: 30px; white-space: normal; word-break: break-all }" ++ sheet);
     defer word.deinit();
     try expectLines(&word, &.{ "aaa" ++ float, "bb" });
+}
+
+test "white space before a float that ends its line is at the line's end (css-text-3 §4.1.2)" {
+    const Case = struct { []const Item, []const u8, f32, f32 };
+    const floated = " .f { float: left; width: 8px; height: 1px; clear: both } .r { padding: 0 4px }";
+    inline for ([_]Case{
+        // The float leaves 72, of which the letters take 16.
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close }, "text-align: center", 16, 36 },
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close, .{ .open = "f" }, .close }, "text-align: center", 16, 36 },
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close, .{ .text = " " } }, "text-align: center", 16, 36 },
+        .{ &.{ .{ .open = "r" }, .{ .text = "aa " }, .{ .open = "f" }, .close, .close }, "text-align: center", 24, 32 },
+        // A space that a sheet preserves takes the room it fits in, and hangs
+        // where the line wraps.
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close }, "text-align: center; white-space: pre-wrap", 24, 32 },
+        .{ &.{ .{ .text = "aa " }, .{ .open = "f" }, .close, .{ .text = "bbbbbbbb" } }, "text-align: center; white-space: pre-wrap", 16, 36 },
+        // The space at the end is none that `justify` adds room after.
+        .{ &.{ .{ .text = "aa bb " }, .{ .open = "f" }, .close, .{ .text = "cccccccc" } }, "text-align: justify", 40, 8 },
+        .{ &.{ .{ .text = "aa. " }, .{ .open = "f" }, .close }, "text-align: right; hanging-punctuation: force-end", 16, 64 },
+    }) |case| {
+        const items, const declared, const width, const offset = case;
+        var window = try open(items, ".p { width: 80px; white-space: normal; " ++ declared ++ " }" ++ floated);
+        defer window.deinit();
+        const line = keptOf(&window).lines.lines.items[0];
+        if (std.mem.eql(u8, declared, "text-align: justify")) try testing.expectEqual(32, line.stretch);
+        errdefer std.debug.print("{s}: {d} {d}\n", .{ declared, line.width, line.offset });
+        try testing.expectEqual(width, line.width);
+        try testing.expectEqual(offset, line.offset);
+    }
+}
+
+test "a float fits beside text whose space it would leave at the line's end (CSS 2.2 §9.5.1)" {
+    var window = try open(&.{ .{ .text = "aaa " }, .{ .open = "f" }, .close, .{ .text = "bb" } }, ".p { width: 32px; white-space: normal } .f { float: left; width: 8px; height: 10px }");
+    defer window.deinit();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 8, .h = 10 }, rectOf(&window, 4));
+    try testing.expectEqual(8, penOf(&window, 0).x);
+}
+
+test "a forced break in an inline box gives the line it ends the height of the box, and no other (CSS 2.2 §10.8)" {
+    const Case = struct { []const Item, []const f32 };
+    inline for ([_]Case{
+        .{ &.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .text = "b" } }, &.{ 40, 16 } },
+        .{ &.{ .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .open = "j" }, .{ .text = "\n" }, .close, .{ .text = "b" } }, &.{ 40, 60, 16 } },
+        .{ &.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\nb\n\nc" }, .close }, &.{ 40, 40, 40, 40 } },
+        .{ &.{ .{ .open = "i" }, .{ .open = "j" }, .{ .text = "\n" }, .close, .close }, &.{60} },
+        .{ &.{ .{ .text = "a\n" }, .{ .open = "i" }, .{ .text = "b" }, .close }, &.{ 16, 40 } },
+    }) |case| {
+        var window = try open(case[0], ".p { white-space: pre; line-height: 16px } .i { line-height: 40px } .j { line-height: 60px }");
+        defer window.deinit();
+        const lines = keptOf(&window).lines.lines.items;
+        try testing.expectEqual(case[1].len, lines.len);
+        for (case[1], lines) |height, line| try testing.expectEqual(height, line.height);
+    }
+}
+
+test "an inline box that holds a forced break alone stands on the line the break ends, and one with text after the break on the next" {
+    const sheet = ".p { white-space: pre } .i { padding: 0 2px 0 3px }";
+    var alone = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .text = "b" } }, sheet);
+    defer alone.deinit();
+    try testing.expectEqual(1, keptOf(&alone).lines.fragments.items.len);
+    try testing.expectEqual(geometry.Rect{ .x = 8, .y = 0, .w = 5, .h = 16 }, keptOf(&alone).lines.box_rects.items[1]);
+    try testing.expectEqual(8, keptOf(&alone).lines.lines.items[1].width);
+    var before = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\nb" }, .close }, sheet);
+    defer before.deinit();
+    try testing.expectEqual(1, keptOf(&before).lines.fragments.items.len);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 13, .h = 16 }, keptOf(&before).lines.box_rects.items[1]);
+}
+
+test "an empty inline box before a forced break stands on the line the break ends, with the boxes around it" {
+    const Case = struct { []const Item, []const struct { u32, f32 } };
+    inline for ([_]Case{
+        .{ &.{ .{ .open = "i" }, .{ .text = "a" }, .{ .open = "j" }, .close, .close, .{ .text = "\nb" } }, &.{ .{ 1, 0 }, .{ 2, 0 } } },
+        .{ &.{ .{ .open = "i" }, .{ .open = "j" }, .close, .close, .{ .text = "\nb" } }, &.{ .{ 1, 0 }, .{ 2, 0 } } },
+        .{ &.{ .{ .text = "a\n" }, .{ .open = "i" }, .close, .{ .text = "\nb" } }, &.{.{ 1, 16 }} },
+        .{ &.{ .{ .text = "a\n" }, .{ .open = "i" }, .close, .{ .text = "b" } }, &.{.{ 1, 16 }} },
+        .{ &.{ .{ .text = "a" }, .{ .open = "i" }, .close, .{ .text = "\n" } }, &.{.{ 1, 0 }} },
+    }) |case| {
+        const items, const expected = case;
+        var window = try open(items, ".p { white-space: pre }");
+        defer window.deinit();
+        const fragments = keptOf(&window).lines.fragments.items;
+        try testing.expectEqual(expected.len, fragments.len);
+        for (expected, fragments) |of, fragment| {
+            try testing.expectEqual(of[0], fragment.box);
+            try testing.expectEqual(of[1], fragment.rect.y);
+        }
+    }
+}
+
+test "the edges of an inline box that ends before a forced break leave the next line none of their room" {
+    const sheet = ".p { white-space: pre } .i { padding: 0 2px 0 3px }";
+    var empty = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .close, .{ .text = "\nb" } }, sheet);
+    defer empty.deinit();
+    for ([_]f32{ 13, 8 }, keptOf(&empty).lines.lines.items) |width, line| try testing.expectEqual(width, line.width);
+    var inside = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .open = "i" }, .{ .text = "b" }, .close }, sheet);
+    defer inside.deinit();
+    for ([_]f32{ 13, 13 }, keptOf(&inside).lines.lines.items) |width, line| try testing.expectEqual(width, line.width);
+}
+
+test "a block out of flow at the start of a line stands below it where the edge of an inline box comes before (CSS 2.2 §10.6.4)" {
+    const inside: []const Item = &.{ .{ .open = "i" }, .{ .open = "o" }, .close, .{ .text = "a" }, .close };
+    const after: []const Item = &.{ .{ .open = "i" }, .close, .{ .open = "o" }, .close, .{ .text = "a" } };
+    inline for (.{
+        .{ inside, "", 0 },
+        .{ inside, "padding-right: 3px", 0 },
+        .{ inside, "padding-left: 3px", 16 },
+        .{ inside, "padding-left: 3px; margin-left: -3px", 16 },
+        .{ after, "", 0 },
+        .{ after, "padding-right: 3px", 16 },
+    }) |case| {
+        var window = try open(case[0], ".o { display: block; position: absolute; width: 10px; height: 10px } .i { " ++ case[1] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(geometry.Rect{ .x = 0, .y = case[2], .w = 10, .h = 10 }, rectOf(&window, 4));
+    }
 }
 
 test "inline blocks whose widths add up to that of their box stand on one line" {
@@ -857,4 +1125,31 @@ test "a paragraph that a clamp leaves no line has a first line that changes its 
     defer window.deinit();
     try window.frame();
     try testing.expectEqual(16, rectOf(&window, 1).h);
+}
+
+test "letters of a cursive script join across the edge of an inline box, and not across room between them (css-text-3 §7.3)" {
+    const ain = "\u{639}";
+    const dal = "\u{62f}";
+    // The last space collapses, and leaves a text of nothing.
+    const items: []const Item = &.{ .{ .text = ain }, .{ .open = "b" }, .{ .text = ain }, .close, .{ .text = dal ++ " " }, .{ .open = "c" }, .{ .text = " " }, .close };
+    inline for (.{
+        // The text that each of the three letters is shaped as.
+        .{ ".b { font-weight: 700 }", [_][]const u8{ ain ++ joiner, joiner ++ ain ++ joiner, joiner ++ dal ++ " " } },
+        .{ ".b { font-weight: 700; margin-left: 1px }", [_][]const u8{ ain ++ joiner, joiner ++ ain, dal ++ " " } },
+        // The side of the box that the letters stand on, whichever way it reads.
+        .{ ".b { font-weight: 700; margin-left: 1px; direction: ltr }", [_][]const u8{ ain ++ joiner, joiner ++ ain, dal ++ " " } },
+    }) |case| {
+        var window = try open(items, ".p { direction: rtl; white-space: normal }" ++ case[0]);
+        defer window.deinit();
+        for (case[1]) |shaped| {
+            for (window.text.lines.slots.items) |line| {
+                if (std.mem.eql(u8, line.text, shaped)) break;
+            } else return error.TestExpectedShapedText;
+        }
+        // A joiner takes no room and has no glyph of its own.
+        const glyphs = keptOf(&window).shaped.glyphs.items;
+        try testing.expectEqual(4, glyphs.len);
+        for (glyphs) |glyph| try testing.expectEqual(8, glyph.advance);
+        try testing.expectEqual(penOf(&window, 0).x - 8, penOf(&window, 2).x);
+    }
 }
