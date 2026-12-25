@@ -590,7 +590,7 @@ noinline fn runHeld(
     }
     for (columns.rare_layouts, 0..) |*flexbox, i| {
         const layout = &columns.layout[flexbox.node];
-        if (!columns.lengthsOf(flexbox).is_width_natural or layout.width != .fixed) continue;
+        if (!columns.lengthsOf(flexbox).is_width_natural or (layout.width != .fixed and !flexbox.isReplaced())) continue;
         try pictures.append(scratch.gpa, .{
             .record = @intCast(i),
             .width = layout.width,
@@ -601,7 +601,7 @@ noinline fn runHeld(
         if (columns.isContainerDefinite(scratch, flexbox.node)) continue;
         // A share of a height that is not definite is no height and no
         // limit (CSS 2.2 §10.5 and §10.7).
-        if (layout.height == .percent) layout.height = .max_content;
+        if (layout.height == .percent) layout.height = if (flexbox.isReplaced()) .auto else .max_content;
         if (flexbox.min_height == .percent) flexbox.min_height = .zero;
         if (flexbox.max_height == .percent) flexbox.max_height = .auto;
     }
@@ -610,10 +610,17 @@ noinline fn runHeld(
     for (pictures.items) |picture| {
         const flexbox = &columns.rare_layouts[picture.record];
         if (columns.layout[flexbox.node].height != .percent and flexbox.min_height != .percent and flexbox.max_height != .percent) continue;
+        if (flexbox.isReplaced()) {
+            // The passes held to it a share of what was definite before them.
+            if (columns.definiteHeightAround(scratch, flexbox.node) != null) continue;
+            try columns.keepHeights(scratch, flexbox.node);
+        }
         const basis = containerHeight(gridded, scratch, columns, parents, flexbox.node, space.height);
         if (holdPicture(&columns.layout[flexbox.node], flexbox, columns.lengthsOf(flexbox), basis)) has_held = true;
     }
-    return if (has_held) runAs(true, gridded, corners, Error, tape, space, context, leafSize) else size;
+    if (!has_held) return size;
+    defer scratch.held_heights.clearRetainingCapacity();
+    return runAs(true, gridded, corners, Error, tape, space, context, leafSize);
 }
 
 /// Gives the picture of `layout` and `flexbox`, which `lengths` go with,
@@ -625,14 +632,16 @@ fn holdPicture(layout: *Tape.Layout, flexbox: *Tape.RareLayout, lengths: *const 
     const sides = css_ratio.sidesOf(flexbox, lengths, padding);
     const across = boxExtra(flexbox, padding.left + padding.right);
     const down = boxExtra(flexbox, padding.top + padding.bottom);
-    const natural = @max(layout.width.fixed + across - sides.across, 0) / flexbox.aspect_ratio + sides.down;
+    const is_replaced = flexbox.isReplaced();
+    const own = if (is_replaced) lengths.contained.w.? + padding.left + padding.right else layout.width.fixed + across;
+    const natural = @max(own - sides.across, 0) / flexbox.aspect_ratio + sides.down;
     const height = switch (layout.height) {
         .percent => |fraction| sumOf(.vertical, .height, flexbox, lengths, fraction, basis, down),
         .fit, .grow, .fixed, .min_content, .max_content, .fit_content => natural,
     };
     const held = clampLimitsOf(.vertical, flexbox, lengths, down, basis, height);
-    if (held == natural) return false;
-    layout.width = .{ .fixed = @max(held - sides.down, 0) * flexbox.aspect_ratio + sides.across - across };
+    if (held == natural and !is_replaced) return false;
+    if (!is_replaced) layout.width = .{ .fixed = @max(held - sides.down, 0) * flexbox.aspect_ratio + sides.across - across };
     if (layout.height == .percent) layout.height = .{ .fixed = height - down };
     inline for (.{ "min_height", "max_height" }) |name| {
         const limit = &@field(flexbox, name);
@@ -743,7 +752,7 @@ const Columns = struct {
         const is_contained = switch (flexbox.contain.size) {
             .none => false,
             .inline_size => axis == .horizontal,
-            .size => true,
+            .size, .replaced => true,
         };
         if (!is_contained) return null;
         return columns.explicitContent(axis, i) orelse 0;
@@ -927,6 +936,18 @@ const Columns = struct {
         }
     }
 
+    /// Keeps the heights of the elements around `c` that layout has made
+    /// definite, for `definiteHeight` to find in the next one.
+    fn keepHeights(columns: Columns, scratch: *Tape.LayoutScratch, c: usize) Allocator.Error!void {
+        const heights = &scratch.held_heights;
+        if (heights.items.len == 0) try heights.appendNTimes(scratch.gpa, std.math.nan(f32), columns.rect.len);
+        var n = c;
+        while (n != 0) {
+            n = scratch.parents[n];
+            if (columns.isDefinite(scratch, n)) heights.items[n] = columns.rect[n].h;
+        }
+    }
+
     /// Whether element `n` lays its children out as a flex column.
     fn isFlexColumn(columns: Columns, n: usize) bool {
         if (columns.layout[n].direction != .column or columns.isBlock(n) or columns.rareLayoutOf(n).display.isTableKind()) return false;
@@ -938,12 +959,16 @@ const Columns = struct {
     /// or null (css-sizing-3 §2.1). A share of a grid area is null, since
     /// its rows have no size yet.
     noinline fn definiteHeight(columns: Columns, scratch: *const Tape.LayoutScratch, n: usize) ?f32 {
+        if (scratch.held_heights.items.len != 0) {
+            const height = scratch.held_heights.items[n];
+            if (!std.math.isNan(height)) return height;
+        }
         const layout = &columns.layout[n];
         const flexbox = columns.rareLayoutOf(n);
         const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
         switch (layout.height) {
             .fixed, .percent => {},
-            .fit, .grow => if (n > 0) return columns.stretchedHeight(scratch, n, null),
+            .fit, .grow => if (n > 0) return columns.stretchedHeight(scratch, n, null) orelse columns.ratioOfFixed(n),
             .min_content, .max_content, .fit_content => return null,
         }
         const has_share = layout.height == .percent or flexbox.min_height == .percent or flexbox.max_height == .percent;
@@ -954,6 +979,16 @@ const Columns = struct {
             else => if (isRootDefinite(columns, scratch.room_height)) scratch.room_height else return null,
         };
         return columns.clampLimits(.vertical, flexbox, extra, basis, height);
+    }
+
+    /// The height that the ratio of element `n`, which leaves its height to
+    /// it, makes of a width that is a length, or null.
+    fn ratioOfFixed(columns: Columns, n: usize) ?f32 {
+        const layout = &columns.layout[n];
+        const flexbox = columns.rareLayoutOf(n);
+        if (flexbox.aspect_ratio <= 0 or layout.width != .fixed or layout.height != .fit) return null;
+        const width = @max(layout.width.fixed, 0) + boxExtra(flexbox, layout.padding.left + layout.padding.right);
+        return css_ratio.heightOf(flexbox, columns.lengthsOf(flexbox), layout.padding, width);
     }
 
     /// The height that a share of the containing block of element `c` is of,
@@ -1554,6 +1589,12 @@ noinline fn crossOffset(axis: Axis, alignment: style.AlignCross, flexbox: *const
 /// it: where the minimum along `axis` is `auto` and the box is no scroll
 /// container and clips nothing. Out of line, as few boxes have a ratio.
 noinline fn hasContentFloor(comptime axis: Axis, flexbox: *const Tape.RareLayout, layout: *const Tape.Layout) bool {
+    return !flexbox.isReplaced() and hasAutomaticMinimum(axis, flexbox, layout);
+}
+
+/// Whether the least size of a flex item of `flexbox` and `layout` along
+/// `axis` is the one its content gives it (css-flexbox-1 §4.5).
+fn hasAutomaticMinimum(comptime axis: Axis, flexbox: *const Tape.RareLayout, layout: *const Tape.Layout) bool {
     return axis.minimum(flexbox) == .auto and layout.scroll == .none and flexbox.context != .scroll_container;
 }
 
@@ -1867,7 +1908,7 @@ fn Pass(
             if (columns.layout[n].direction != axis.direction()) return;
             const flexbox = columns.rareLayoutOf(i);
             const layout = &columns.layout[i];
-            if (hasAutomaticBase(axis, flexbox, layout) or hasContentFloor(axis, flexbox, layout)) pass.scratch.ratio_container.add(n);
+            if (hasAutomaticBase(axis, flexbox, layout) or hasAutomaticMinimum(axis, flexbox, layout)) pass.scratch.ratio_container.add(n);
         }
 
         /// The width that the aspect ratio of element `i` makes of the height its
@@ -2745,7 +2786,7 @@ fn Pass(
                 if (pass.transferred(.horizontal, c)) |width| {
                     declared.width = width;
                     if (hasContentFloor(.horizontal, pass.columns.rareLayoutOf(c), &pass.columns.layout[c])) declared.least = @max(declared.least, @min(pass.calculated(.horizontal, .min_width, c, null, try pass.minContent(c)), declared.most));
-                }
+                } else if (pass.columns.rareLayoutOf(c).isReplaced()) declared.width = pass.columns.rect[c].w;
             }
             // A width that is a length, a percent or all of the room is not
             // automatic, and takes no limit of the height.
@@ -4415,7 +4456,7 @@ fn Pass(
                 const sizing = axis.sizing(layout);
                 const is_automatic = hasAutomaticBase(axis, flexbox, layout);
                 // Without a floor, a size that the item declares stands.
-                const has_floor = hasContentFloor(axis, flexbox, layout);
+                const has_floor = hasAutomaticMinimum(axis, flexbox, layout);
                 if (!is_automatic and !has_floor) continue;
                 const rect = &columns.rect[c];
                 const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
@@ -4436,7 +4477,9 @@ fn Pass(
                     .horizontal => try pass.minContent(c),
                     .vertical => try pass.contentOf(.vertical, c),
                 });
-                axis.extent(rect).* = pass.calculated(axis, axis.names().minimum, c, inner, @min(@max(content, given orelse 0), specified, most));
+                // The size that the ratio gives a picture is its content's.
+                const least = if (flexbox.isReplaced()) given orelse content else @max(content, given orelse 0);
+                axis.extent(rect).* = pass.calculated(axis, axis.names().minimum, c, inner, @min(least, specified, most));
             }
         }
 
@@ -5916,7 +5959,11 @@ fn runParagraphs(
     if (floats != null and dropUnasked(paragraphs)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // A paragraph asked for its least width the first time answered with the
     // atomic inlines as they were sized.
-    if (has_parts and try findExtremes(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    if (has_parts) try noteHeights(paragraphs);
+    if (has_parts and try findExtremes(Error, paragraphs, tape, space.scale, context, leafSize)) {
+        size = try runCopy(Error, copy, space, leaf, Leaf.size);
+        try noteHeights(paragraphs);
+    }
     // A float or an atomic inline sized in another width than its
     // paragraph's is sized again in that width, and the copy laid out again.
     if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) {
@@ -6115,7 +6162,7 @@ fn boundParts(
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         var width = kept.exact_width / scale;
         if (columns) |cut| width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
-        const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, found.node);
+        const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, found.node) orelse if (tape.layout_scratch.?.has_natural_width) kept.known_height else null;
         const height = definite orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
         kept.part_limit = width;
@@ -6141,6 +6188,43 @@ fn definiteHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n
     while (layouts[at].height != .fixed) : (at = parents[at]) if (layouts[at].height != .percent or at == 0) return null;
     const padding = layouts[n].padding;
     return @max(paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]].h - padding.top - padding.bottom, 0);
+}
+
+/// Notes for each paragraph the height that the copy, just laid out, gave it,
+/// where the layout around makes that definite, as a row that stretches it does.
+/// The parts laid out later write over the scratch it reads.
+noinline fn noteHeights(paragraphs: *inline_layout.Scratch) Allocator.Error!void {
+    const copy = &paragraphs.copy;
+    const scratch = copy.layout_scratch.?;
+    if (!scratch.has_natural_width or copy.rare_layouts.items.len == 0) return;
+    const nodes = copy.nodes.slice();
+    // The copy may have laid out as a copy of its own, with the boxes left
+    // out that make none, whose indices the scratch then holds.
+    scratch.parents = nodes.items(.parent);
+    try scratch.flexbox_index.resize(scratch.gpa, nodes.len);
+    @memset(scratch.flexbox_index.items, Tape.RareLayout.none);
+    for (copy.rare_layouts.items, 0..) |record, i| scratch.flexbox_index.items[record.node] = @intCast(i);
+    try scratch.grid_index.resize(scratch.gpa, nodes.len);
+    @memset(scratch.grid_index.items, Tape.Grid.none);
+    for (copy.grids.items, 0..) |record, i| scratch.grid_index.items[record.node] = @intCast(i);
+    const columns: Columns = .{
+        .kind = nodes.items(.kind),
+        .end = nodes.items(.end),
+        .layout = nodes.items(.layout),
+        .flexbox = scratch.flexbox_index.items,
+        .rare_layouts = copy.rare_layouts.items,
+        .lengths = scratch.lengths.items,
+        .grid = if (copy.grids.items.len != 0) scratch.grid_index.items else &.{},
+        .grids = copy.grids.items,
+        .rect = nodes.items(.rect),
+        .is_ordered = scratch.is_ordered,
+    };
+    for (paragraphs.found.items) |found| {
+        const at = paragraphs.before.items[found.node];
+        const padding = columns.layout[at].padding;
+        const height = @max(columns.rect[at].h - padding.top - padding.bottom, 0);
+        paragraphs.kept.items[found.paragraph].known_height = if (columns.isDefinite(scratch, at)) height else null;
+    }
 }
 
 /// Gives the root of `part`, whose lengths `scratch` holds, the share of
@@ -7505,6 +7589,7 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
         .padding = .{ layout.padding.left + layout.padding.right, layout.padding.top + layout.padding.bottom },
         .is_scroll_container = layout.scroll != .none or flexbox.context == .scroll_container,
         .has_ratio = flexbox.aspect_ratio > 0,
+        .is_replaced = flexbox.isReplaced(),
     };
     if (record) |own| {
         item.column = own.column;

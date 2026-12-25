@@ -1475,6 +1475,27 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
     return sized;
 }
 
+/// `box` for a picture of `w` by `h` texels that a sheet sizes. A side left to
+/// the picture stays so, and layout sizes it by the ratio and the natural size
+/// that `lengths`, room for the `lengths` of the result, then holds
+/// (css-sizing-3 §5.1).
+pub noinline fn replacedBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.Box {
+    var sized = withFixedLimits(box, w, h);
+    const proportion: Proportion = .of(box, w, h);
+    const is_width_left = box.width == .fit or box.width.isIntrinsic();
+    const is_height_left = box.height == .fit or box.height.isIntrinsic();
+    const is_left = is_width_left or is_height_left;
+    if (proportion == .natural and (is_left or box.aspect_ratio != 0)) sized.aspect_ratio = w / h;
+    if (!is_left) return sized;
+    lengths.* = if (box.lengths) |own| own.* else .{};
+    lengths.is_replaced = true;
+    lengths.is_ratio_auto = proportion == .natural;
+    lengths.is_width_natural = is_width_left and (box.height == .percent or box.min_height == .percent or box.max_height == .percent);
+    lengths.contained = .{ .w = w, .h = proportion.heightOf(w) };
+    sized.lengths = lengths;
+    return sized;
+}
+
 /// What a fixed length of `box` holds past its content across and down, by its
 /// box sizing.
 fn imageExtra(box: style.Box) [2]f32 {

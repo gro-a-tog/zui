@@ -473,6 +473,8 @@ pub const Item = struct {
     /// Whether it has an aspect ratio, which leaves `normal` less to
     /// stretch and may make its width depend on its height.
     has_ratio: bool = false,
+    /// Whether it is a picture, which `normal` stretches along neither axis.
+    is_replaced: bool = false,
     /// Whether its own columns and text, and those of the grid or subgrid
     /// it is in, run from right to left.
     is_rtl: bool = false,
@@ -514,7 +516,7 @@ pub const Item = struct {
     /// (§grid-item-sizing): it stretches across unless its height gives its
     /// width, and down it takes the height its width gives it.
     noinline fn ratioAlignment(item: *const Item, axis: Axis, template: *const Template) SelfAlignment {
-        if (axis == .vertical) return .start;
+        if (axis == .vertical or item.is_replaced) return .start;
         return switch (item.height) {
             .fixed, .percent, .mixed => .start,
             .auto => if (item.isStretchedDown(template)) .start else .stretch,

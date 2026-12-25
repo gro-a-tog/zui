@@ -2121,17 +2121,11 @@ fn hintSize(declared: *Style) void {
     declared.height = Style.agent.height;
 }
 
-/// Sizes the element of a picture whose style the cascade computed as
-/// `computed`: each side the sheet set, and for each it did not, the side
-/// the body gave, or the picture's size where the body left that side to
-/// it, so that a side or a limit the sheet sets takes the other side along
-/// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
-/// the picture within limits loses its limits, which the tape does not keep.
-/// A line holds a picture whole, so an inline one is an atomic inline
-/// (css-display-3 §inner-model). One whose size is `contained` has neither a
-/// size nor a ratio of its own, and layout gives it the size of content
-/// that it declares (css-contain-2 §3.1).
+/// Readies `computed`, the style of a picture's element, for layout to size it
+/// (CSS 2.2 §10.3.2): a side the sheet left unset is the body's, and one that is
+/// `contained` has neither a size nor a ratio of the picture's own.
 noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+    // A line holds a picture whole (css-display-3 §inner-model).
     if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
@@ -2168,7 +2162,7 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
         const view = shape.viewOf(size);
         size = .{ .w = view.w, .h = view.h };
     } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
-    const sized = Ui.imageBox(box, size.w, size.h, &lengths);
+    const sized = Ui.replacedBox(box, size.w, size.h, &lengths);
     computed.width = sized.width;
     computed.height = sized.height;
     computed.min_width = sized.min_width;

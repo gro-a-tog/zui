@@ -3693,6 +3693,9 @@ pub const Kept = struct {
     /// The definite height of the paragraph's content box, which a percent
     /// height of one of them is of, or infinity for one that has none.
     part_height: f32 = std.math.inf(f32),
+    /// That height where the layout around the paragraph makes it definite,
+    /// for one with a picture that has a share of it, or null.
+    known_height: ?f32 = null,
     /// What building and laying out the content of a paragraph with a
     /// first line or a first letter keeps, which nothing else reads.
     typographic: Typographic = .{},

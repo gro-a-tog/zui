@@ -462,6 +462,9 @@ pub const RareLayout = struct {
             /// The horizontal axis, which text runs along here.
             inline_size,
             size,
+            /// Not contained: the element is a picture, whose natural size
+            /// `Lengths.contained` holds.
+            replaced,
         };
 
         /// Whether it gives the element a formatting context of its own,
@@ -470,6 +473,11 @@ pub const RareLayout = struct {
             return contain.layout or contain.paint or contain.context;
         }
     };
+
+    /// Whether the element is a picture that layout sizes.
+    pub fn isReplaced(record: *const RareLayout) bool {
+        return record.contain.size == .replaced;
+    }
 
     /// Whether the children of a block container with this record, which
     /// scrolls as `scroll` says, lay out in the block formatting context
@@ -2045,6 +2053,10 @@ pub const LayoutScratch = struct {
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
+    /// The heights around those pictures that the first of two layouts made
+    /// definite, by element, for the second to size widths by. NaN for one
+    /// that is not definite, and empty outside the second layout.
+    held_heights: std.ArrayList(f32) = .empty,
     /// Written by layout: what each column that wraps and each of its items
     /// has across before its edges move to device pixels, by its element.
     wrapped: std.ArrayList(Wrapped) = .empty,
@@ -2146,6 +2158,7 @@ pub const LayoutScratch = struct {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
         scratch.natural_widths.deinit(gpa);
+        scratch.held_heights.deinit(gpa);
         scratch.wrapped.deinit(gpa);
         scratch.corners.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);

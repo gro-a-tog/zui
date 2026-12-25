@@ -2854,7 +2854,7 @@ noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const P
     result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
     if (s.table) |table| {
-        result.contained = s.containedSize();
+        if (!result.is_replaced) result.contained = s.containedSize();
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
     }
     return result;
@@ -2953,6 +2953,7 @@ pub fn nextRecords(
             result.lengths = found;
             // A container of columns starts a formatting context, as `Tape` has it.
             if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
+            if (found.is_replaced) result.flexbox.?.contain.size = .replaced;
         }
     }
 
@@ -3138,7 +3139,9 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
     const display = record.display;
+    const is_replaced = record.contain.size == .replaced;
     record.contain = contain;
+    if (is_replaced) record.contain.size = .replaced;
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
     if (display.isTableKind() and display != .table_caption) record.contain.size = .none;

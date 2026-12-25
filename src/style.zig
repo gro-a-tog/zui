@@ -620,6 +620,9 @@ pub const Lengths = struct {
     /// limit of it, that layout resolves takes along by the aspect ratio
     /// (CSS 2.2 §10.3.2 and §10.4).
     is_width_natural: bool = false,
+    /// Whether the box is a picture with a side left to its natural size, which
+    /// `contained` holds.
+    is_replaced: bool = false,
     /// Whether the width and the height were written as `calc-size()`,
     /// which moves between a size of content and a length whatever
     /// `interpolate-size` says (css-sizing-4 §7.2).
