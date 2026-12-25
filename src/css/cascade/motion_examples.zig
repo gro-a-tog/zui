@@ -479,3 +479,35 @@ test "inherit reads what an element in motion declares, in a restyle that does n
     try stepTo(&window, 1000);
     try testing.expectEqual(Color.rgb(0xffffff), paint[card].background);
 }
+
+test "a hover that fades lays nothing out, whatever else the element could move" {
+    for ([_][]const u8{
+        "background-color 1s linear, transform 1s linear",
+        "background-color 1s linear, translate 1s linear",
+        "background-color 1s linear, margin 1s linear",
+        "background-color 1s linear, min-width 1s linear",
+        "background-color 1s linear, box-shadow 1s linear, opacity 1s linear",
+        "all 1s linear",
+    }) |transition| for ([_][]const u8{ "", "transform: perspective(180px) translateZ(0);" }) |rest| {
+        errdefer std.debug.print("transition: {s}; {s}\n", .{ transition, rest });
+        var buffer: [512]u8 = undefined;
+        var window = try Family.open(try std.mem.print(&buffer,
+            \\.card {{ width: 200px; height: 60px }}
+            \\.inner {{ width: 50px; height: 50px; background-color: #000000; {s} transition: {s} }}
+            \\.inner:hover {{ background-color: #ffffff; border-radius: 4px }}
+            \\.leaf {{ width: 10px; height: 10px }}
+        , .{ rest, transition }));
+        defer window.deinit();
+        const paint = window.core.views.items(.tape)[Core.root].nodes.items(.paint);
+        const inner = examples.find(&window, .named("inner"));
+        for ([_]geometry.Point{ .{ .x = 5, .y = 5 }, .{ .x = 150, .y = 5 }, .{ .x = 30, .y = 30 } }, 0..) |point, i| {
+            const start: i96 = @intCast(i * 2000);
+            try stepTo(&window, start);
+            try Family.hover(&window, point.x, point.y);
+            try testing.expectEqual(0, window.core.stats.layouts);
+            try stepTo(&window, start + 500);
+            try testing.expectEqual(0, window.core.stats.layouts);
+            try testing.expectEqual(Color.rgb(0x808080), paint[inner].background);
+        }
+    };
+}

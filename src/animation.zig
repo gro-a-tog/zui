@@ -1246,6 +1246,14 @@ fn giveMotion(tape: *Tape, gpa: Allocator, node: u32, transition: ?*const style.
     try list.insert(gpa, std.sort.lowerBound(Tape.Transform, list.items, node, orderTransform), record);
 }
 
+/// Takes back what `giveMotion` gave the 3D record of the element of
+/// `declared`, so that a restyle finds what the element declares.
+fn takeMotion(tape: *Tape, declared: *const Declared) void {
+    const record = &tape.declaredTransforms()[tape.transformOf(declared.node) orelse return];
+    if (record.transition == declared.transition) record.transition = null;
+    if (record.animation == declared.animation) record.animation = null;
+}
+
 /// Notes the functions `functions` that the element with `key` declares its
 /// transform with, for the paint after the take-in, which starts its
 /// transition. An element with no transition of its transform yet rests at
@@ -2719,10 +2727,13 @@ pub fn restoreDeclared(core: *Core) void {
 
 /// `restoreDeclared` for the view at row `row`, noted for the next take-in.
 pub noinline fn restoreView(core: *Core, row: u32) Allocator.Error!void {
-    if (!holds(core, row)) return;
     const table = &core.scene.animations;
-    try note(table, core.gpa, row);
     const segment = core.views.items(.segment)[row];
+    const held = table.heldOf(segment);
+    if (held.transforms + held.others == 0) return;
+    try note(table, core.gpa, row);
+    const tape = &core.views.items(.tape)[row];
+    if (tape.transforms != null) for (sheetOf(core, row)) |*declared| takeMotion(tape, declared);
     for (table.active.items) |at| {
         if (table.entries.values()[at].segment == segment) restore(core, at);
     }
@@ -2734,7 +2745,10 @@ pub noinline fn restoreElement(core: *Core, row: u32, node: u32) Allocator.Error
     const table = &core.scene.animations;
     if (Motions.of(core, row, node).isNone()) return;
     try noteElement(core, row, node, false);
-    const key = core.views.items(.tape)[row].nodes.items(.key)[node];
+    const tape = &core.views.items(.tape)[row];
+    const sheet = sheetOf(core, row);
+    if (tape.transforms != null) if (std.sort.binarySearch(Declared, sheet, node, orderDeclared)) |found| takeMotion(tape, &sheet[found]);
+    const key = tape.nodes.items(.key)[node];
     for (table.active.items) |at| {
         if (table.entries.keys()[at].element == key) restore(core, at);
     }

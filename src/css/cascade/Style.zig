@@ -1867,10 +1867,13 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint.
+/// what they paint. An empty one, which a motion gives an element to write
+/// in, paints as none.
 pub fn eqlDecor(a: ?*const Tape.Decor, b: ?*const Tape.Decor) bool {
-    const x = a orelse return b == null;
-    const y = b orelse return false;
+    if (a == b) return true;
+    const empty: Tape.Decor = .{ .node = 0, .shadow = null, .gradient = null, .opacity = 1 };
+    const x = a orelse &empty;
+    const y = b orelse &empty;
     return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
@@ -2081,7 +2084,8 @@ pub const Records = struct {
     }
 
     /// Whether two elements' records declare the same, whatever layout and
-    /// paint wrote in them since.
+    /// paint wrote in them since. An empty record, which a motion gives an
+    /// element to write in, declares what none does.
     pub fn eql(a: Records, b: Records) bool {
         return eqlRareLayout(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
@@ -2099,8 +2103,9 @@ pub const Records = struct {
     /// Whether two rare layout records are the same, past the place each names
     /// in its tape for its lengths, which `eqlLengths` compares.
     fn eqlRareLayout(a: ?Tape.RareLayout, b: ?Tape.RareLayout) bool {
-        const x = a orelse return b == null;
-        const y = b orelse return false;
+        if (a == null and b == null) return true;
+        const x = a orelse Tape.RareLayout{ .node = b.?.node };
+        const y = b orelse Tape.RareLayout{ .node = x.node };
         inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "lengths")) continue;
             if (!std.meta.eql(@field(x, name), @field(y, name))) return false;
@@ -2124,8 +2129,10 @@ pub const Records = struct {
     }
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
-        const x = a orelse return b == null;
-        const y = b orelse return false;
+        if (a == b) return true;
+        const empty: Tape.Transform = .init(0, .{});
+        const x = a orelse &empty;
+        const y = b orelse &empty;
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.is_contained == y.is_contained and x.transition == y.transition and x.animation == y.animation and
