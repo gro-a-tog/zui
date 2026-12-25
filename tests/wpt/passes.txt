@@ -6925,7 +6925,6 @@ css/css-counter-styles/counter-style-at-rule/system-fixed.html
 css/css-counter-styles/counter-style-at-rule/system-numeric-invalid.html
 css/css-counter-styles/counter-style-at-rule/system-numeric.html
 css/css-counter-styles/counter-style-at-rule/system-symbolic-invalid.html
-css/css-counter-styles/counter-suffix.html
 css/css-counter-styles/decimal-leading-zero/counter-decimal-leading-zero.html
 css/css-counter-styles/decimal/counter-decimal.html
 css/css-counter-styles/devanagari/css3-counter-styles-119.html
@@ -9404,9 +9403,7 @@ css/css-lists/list-style-type-decimal-vertical-lr.html
 css/css-lists/list-style-type-decimal-vertical-rl.html
 css/css-lists/list-style-type-string-001a.html
 css/css-lists/list-style-type-string-001b.html
-css/css-lists/list-style-type-string-002.html
 css/css-lists/list-style-type-string-003.html
-css/css-lists/list-style-type-string-005a.html
 css/css-lists/list-style-type-string-006.html
 css/css-lists/list-style-type-string-007.html
 css/css-lists/marker-counter.html

@@ -20,7 +20,7 @@ fn quoted(ui: *zui.Ui, comptime names: []const []const u8, words: []const u8) vo
 }
 
 pub fn declare(ui: *zui.Ui) void {
-    const page = ui.open(.{ .classes = classes(&.{"page"}) });
+    const page = ui.open(.{ .classes = classes(&.{"page"}), .attributes = &.{.{ .name = .named("lang"), .value = "en" }} });
     defer ui.close(page);
     {
         const q = ui.open(.{ .classes = classes(&.{"q"}) });

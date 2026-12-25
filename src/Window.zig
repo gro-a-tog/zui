@@ -1587,7 +1587,10 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
         if (rare_layouts[0].flex.grow > 0 or rare_layouts[0].flex.shrink > 0) dirty.takes_height = true;
         markFractions(dirty, &rare_layouts[0]);
     }
-    return standIn(views, tape) or tape.layout_scratch.?.has_clamp;
+    const stands_in = for (rare_layouts) |*record| {
+        if (record.display == .contents) break standIn(views, tape);
+    } else false;
+    return stands_in or tape.layout_scratch.?.has_clamp;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
@@ -1647,8 +1650,9 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
 /// element of the view it mounts declares of its size and place, with no
 /// padding, border or paint, since css-display-3 section 2.5 puts the
 /// contents in the slot's place. The view then fills the slot, as `Filling`
-/// lays it out. Returns whether there was such a slot.
-fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
+/// lays it out. Returns whether there was such a slot. Out of line, so a view
+/// whose records name no `contents` reads none of its elements.
+noinline fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     var found = false;
