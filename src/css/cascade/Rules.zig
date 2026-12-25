@@ -218,11 +218,12 @@ one_class: ?OneClass = null,
 /// The grid templates that restyles composed, each once.
 templates: std.ArrayList(*const grid.Template) = .empty,
 /// The background layers and masks that styles composed from their
-/// longhands, kept while the sheet stands, as `templates` keeps grids.
-painted: std.ArrayList([]const style.Background) = .empty,
+/// longhands, each once, kept until a sweep of `moving` finds that no
+/// element paints them.
+painted: std.ArrayList(MovingLayers.List) = .empty,
 /// The groups of images that styles composed, each once, which point at
-/// lists of `painted` and `moving`.
-images: std.ArrayList(*const style.Images) = .empty,
+/// lists of `painted` and `moving` and are kept as long.
+images: std.ArrayList(Images) = .empty,
 /// The radii of the corners that are more than one length, which a corner
 /// of `Style.radius` names by a number below zero (`internRadius`).
 corner_radii: Radii = .empty,
@@ -1677,9 +1678,9 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
-    for (rules.painted.items) |layers| gpa.free(layers);
+    for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
-    for (rules.images.items) |group| gpa.destroy(group);
+    for (rules.images.items) |kept| gpa.destroy(kept.group);
     rules.images.deinit(gpa);
     rules.corner_radii.deinit(gpa);
     rules.moving.deinit(gpa);
@@ -1732,19 +1733,24 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
     return made;
 }
 
-/// `group` as one that lives while the sheet stands, which the same group
-/// asked for again shares: one whose mask is the same list, at the same
+/// A group of `images`, and whether the sweep under way found an element
+/// that paints it.
+pub const Images = struct { group: *const style.Images, is_named: bool = false };
+
+/// `group` as one that lives while an element paints it, which the same
+/// group asked for again shares: one whose mask is the same list, at the same
 /// place, since a motion writes a mask's next layers in place.
 pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocator.Error!*const style.Images {
     for (rules.images.items) |kept| {
         // A motion writes its next layers over the last in one list, so
         // equal lists apart are two.
-        if (kept.mask.ptr == group.mask.ptr and kept.mask.len == group.mask.len and Style.eqlDeep(kept.*, group)) return kept;
+        const held = kept.group;
+        if (held.mask.ptr == group.mask.ptr and held.mask.len == group.mask.len and Style.eqlDeep(held.*, group)) return held;
     }
     try rules.images.ensureUnusedCapacity(gpa, 1);
     const made = try gpa.create(style.Images);
     made.* = group;
-    rules.images.appendAssumeCapacity(made);
+    rules.images.appendAssumeCapacity(.{ .group = made });
     return made;
 }
 
@@ -1806,18 +1812,6 @@ fn setsRadii(rules: *const Rules) bool {
         else => {},
     };
     return false;
-}
-
-/// `layers` as a list that lives while the sheet stands, which the same
-/// list asked for again shares.
-pub fn internLayers(rules: *Rules, gpa: Allocator, layers: []const style.Background) Allocator.Error![]const style.Background {
-    for (rules.painted.items) |kept| {
-        if (Style.eqlDeep(kept, layers)) return kept;
-    }
-    try rules.painted.ensureUnusedCapacity(gpa, 1);
-    const made = try gpa.dupe(style.Background, layers);
-    rules.painted.appendAssumeCapacity(made);
-    return made;
 }
 
 /// The applications of the rule that entry `entry` of the index belongs to.

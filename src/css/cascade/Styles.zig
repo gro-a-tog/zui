@@ -1017,6 +1017,7 @@ fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     if (is_forgetting) {
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(core.gpa);
+        styles.sweepLayers(core);
     }
     try styles.followBodies(core);
     if (styles.has_input_change) try styles.followInput(core);
@@ -1086,9 +1087,11 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(gpa);
+        styles.sweepLayers(core);
         try styles.takeInMotions(core);
         return styles.walkCounters(core);
     }
+    if (styles.rules.moving.isFull(&styles.rules)) styles.sweepLayers(core);
     try styles.followRunning(core);
     var i: usize = 0;
     while (i < motions.animated.items.len) {
@@ -1115,6 +1118,22 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
     try styles.takeInMotions(core);
     try styles.walkCounters(core);
+}
+
+/// Hands back the lists of layers that no element of the window paints: those
+/// of an element that went, or whose body ran, while its layers moved.
+noinline fn sweepLayers(styles: *Styles, core: *const Core) void {
+    const rules = &styles.rules;
+    const moving = &rules.moving;
+    moving.beginSweep(rules);
+    for (core.views.items(.tape)) |*tape| {
+        for (tape.decors.items) |*decor| moving.name(rules, &decor.effect);
+    }
+    for (core.spares.items) |spare| {
+        const tape = spare.tape orelse continue;
+        for (tape.decors.items) |*decor| moving.name(rules, &decor.effect);
+    }
+    moving.forgetUnnamed(core.gpa, rules);
 }
 
 /// Follows each transition of a custom property that `followLive` can, and
