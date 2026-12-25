@@ -113,10 +113,13 @@ test "an auto clamp shows the lines that fit in the most height of its block, wi
     try expectLines(&window, 0, &.{ "aa", "bb", "cc" }, .ellipsis);
     try testing.expectEqual(48, rectOf(&window, 0).h);
 
-    var margin = try open(items, ".c { line-clamp: auto; max-height: 56px } .m { margin-bottom: 10px }");
-    defer margin.deinit();
-    try expectLines(&margin, 0, &.{ "aa", "bb" }, .ellipsis);
-    try testing.expectEqual(42, rectOf(&margin, 0).h);
+    inline for (.{ "10px", "5%", "max(5%, 1px)" }) |value| {
+        errdefer std.debug.print("margin-bottom: {s}\n", .{value});
+        var margin = try open(items, ".c { line-clamp: auto; max-height: 56px } .m { margin-bottom: " ++ value ++ " }");
+        defer margin.deinit();
+        try expectLines(&margin, 0, &.{ "aa", "bb" }, .ellipsis);
+        try testing.expectEqual(42, rectOf(&margin, 0).h);
+    }
 
     // The content of a box with a height of its own takes that much.
     var fixed = try open(items, ".c { line-clamp: auto; max-height: 56px } .m { height: 20px }");
