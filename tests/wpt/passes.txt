@@ -1,7 +1,17 @@
 # The CSS reference tests of web-platform-tests that zui passes, which `zig build wpt` checks. `zig build wpt -Dwpt-gains` adds new passes.
+css/CSS2/abspos/abspos-containing-block-initial-004a.xht
+css/CSS2/abspos/abspos-containing-block-initial-004b.xht
+css/CSS2/abspos/abspos-containing-block-initial-004c.xht
+css/CSS2/abspos/abspos-containing-block-initial-004d.xht
 css/CSS2/abspos/abspos-containing-block-initial-004e.xht
 css/CSS2/abspos/abspos-containing-block-initial-004f.xht
+css/CSS2/abspos/abspos-containing-block-initial-005a.xht
+css/CSS2/abspos/abspos-containing-block-initial-005b.xht
+css/CSS2/abspos/abspos-containing-block-initial-005c.xht
+css/CSS2/abspos/abspos-containing-block-initial-005d.xht
 css/CSS2/abspos/abspos-containing-block-initial-007.xht
+css/CSS2/abspos/abspos-containing-block-initial-009a.xht
+css/CSS2/abspos/abspos-containing-block-initial-009b.xht
 css/CSS2/abspos/abspos-containing-block-initial-009e.xht
 css/CSS2/abspos/abspos-containing-block-initial-009f.xht
 css/CSS2/abspos/between-float-and-text.html
@@ -750,6 +760,7 @@ css/CSS2/css1/c71-fwd-parsing-001.xht
 css/CSS2/css1/c71-fwd-parsing-003.xht
 css/CSS2/css1/c71-fwd-parsing-004.xht
 css/CSS2/css21-errata/s-11-1-1b-001.html
+css/CSS2/css21-errata/s-11-1-1b-005.html
 css/CSS2/css21-errata/s-11-1-1b-006.html
 css/CSS2/css21-errata/s-11-1-1b-007.html
 css/CSS2/css21-errata/s-11-1-1b-008.html
@@ -900,9 +911,11 @@ css/CSS2/floats/float-nowrap-4.html
 css/CSS2/floats/float-nowrap-5.html
 css/CSS2/floats/float-nowrap-6.html
 css/CSS2/floats/float-nowrap-hyphen-rewind-1.html
+css/CSS2/floats/float-root.html
 css/CSS2/floats/float-table-align-left-quirk.html
 css/CSS2/floats/float-under-flatten-under-preserve-3d.html
 css/CSS2/floats/float-wider-than-containing-block-next-to-float-taking-no-room.html
+css/CSS2/floats/float-wider-than-line-inside-inline-with-block.html
 css/CSS2/floats/float-with-absolutely-positioned-child-with-static-inset.html
 css/CSS2/floats/floated-table-wider-than-specified.html
 css/CSS2/floats/floats-in-table-caption-001.html
@@ -3368,6 +3381,7 @@ css/CSS2/selectors/universal-selector-003.xht
 css/CSS2/selectors/universal-selector-004.xht
 css/CSS2/selectors/universal-selector-005.xht
 css/CSS2/stacking-context/opacity-affects-block-in-inline.html
+css/CSS2/stacking-context/root-element-creates-stacking-context.html
 css/CSS2/stacking-context/zindex-affects-block-in-inline.html
 css/CSS2/syntax/at-charset-001.xht
 css/CSS2/syntax/at-charset-002.xht
