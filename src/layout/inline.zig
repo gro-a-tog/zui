@@ -1915,7 +1915,7 @@ pub const Lines = struct {
                 const x = glyphs[g].x - line.x + line.offset + added;
                 const top = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
                 positions[g] = .{ .x = x, .y = top };
-                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = glyphs[g].advance, .h = unit.height });
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = @max(0, glyphs[g].advance), .h = unit.height });
                 if (content.isSeparator(g)) added += line.stretch;
                 continue;
             }
@@ -2041,7 +2041,7 @@ pub const Lines = struct {
             if (unit.is_atomic) {
                 const y = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
                 positions[first].y = y;
-                cover(&lines.unit_rects.items[unit_index], .{ .x = positions[first].x, .y = y, .w = content.glyphs[first].advance, .h = unit.height });
+                cover(&lines.unit_rects.items[unit_index], .{ .x = positions[first].x, .y = y, .w = @max(0, content.glyphs[first].advance), .h = unit.height });
                 continue;
             }
             const y = baseline + lines.shiftOf(unit.box);
@@ -5727,6 +5727,26 @@ test "an inline block and its text round once, from where its margin puts it on 
     try testing.expectEqual(2, glyphs.len);
     try testing.expectEqual(46, glyphs[0].x);
     try testing.expectEqual(103, glyphs[1].x);
+}
+
+fn declarePulled(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const part = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .margin = .{ .left = .{ .fixed = -14 } } }, .{});
+    ui.write("c", .{});
+    ui.closeParagraph(part);
+    ui.write("d", .{});
+}
+
+test "an inline block whose negative margin is wider than it stands left of its place, and pulls the text after it (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declarePulled), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(4, glyphs.len);
+    // The box is 10 wide after a margin of -14, so it takes -4 on its line.
+    try testing.expectEqual(16 - 14, glyphs[2].x);
+    try testing.expectEqual(16 - 4, glyphs[3].x);
 }
 
 fn declareLeastChild(ui: *Ui, _: TestProps) void {
