@@ -1933,11 +1933,19 @@ fn Pass(
         /// says so. A `calc-size()` makes its own of what comes of that. Out
         /// of line, as few boxes have either.
         noinline fn derivedContribution(pass: *const Self, i: usize, own: f32) f32 {
-            switch (pass.columns.layout[i].width) {
+            const flexbox = pass.columns.rareLayoutOf(i);
+            const width = pass.columns.layout[i].width;
+            // A share of a width not known yet is of zero for a picture, which
+            // may then be as narrow as its container (css-sizing-3 §5.2.2).
+            if (flexbox.isReplaced() and (width == .percent or flexbox.max_width == .percent)) {
+                const extra = pass.extraAcross(i);
+                const sized = if (width == .percent) pass.columns.shareOf(.horizontal, .width, flexbox, width.percent, 0, extra) else own;
+                return pass.columns.clampLimits(.horizontal, flexbox, extra, 0, sized);
+            }
+            switch (width) {
                 .fit, .percent, .min_content, .max_content, .fit_content => {},
                 .grow, .fixed => return own,
             }
-            const flexbox = pass.columns.rareLayoutOf(i);
             const contribution = if (flexbox.aspect_ratio <= 0)
                 own
             else if (pass.transferred(.horizontal, i)) |ratio|
@@ -6310,18 +6318,27 @@ noinline fn extremesOf(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!?inline_layout.Extremes {
     const unbounded = std.math.inf(f32);
-    switch (tape.nodes.items(.layout)[n].width) {
+    const width = &tape.nodes.items(.layout)[n].width;
+    const declared = width.*;
+    defer width.* = declared;
+    switch (declared) {
         .fit => {},
-        .fixed => {
+        .fixed, .percent => {
             const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return null;
             const record = &tape.rare_layouts.items[found];
-            if (record.margin.left != .percent and record.margin.right != .percent and !record.has_padding_share) return null;
-            return .initFill((try sizePartIn(Error, paragraphs, tape, n, kept, unbounded, scale, context, leafSize)).w);
+            // A share of a width not known yet is of zero in the least width of
+            // a picture, and no size in its most (css-sizing-3 §5.2.2).
+            if (!record.isReplaced() or (declared != .percent and record.max_width != .percent)) {
+                if (declared == .percent) return null;
+                if (record.margin.left != .percent and record.margin.right != .percent and !record.has_padding_share) return null;
+                return .initFill((try sizePartIn(Error, paragraphs, tape, n, kept, unbounded, scale, context, leafSize)).w);
+            }
         },
         else => return null,
     }
     var extremes: inline_layout.Extremes = .initUndefined();
     for (std.enums.values(Extreme)) |extreme| {
+        width.* = if (declared == .percent and extreme != .least) .auto else declared;
         const size = try sizePartIn(Error, paragraphs, tape, n, kept, extreme.room() orelse unbounded, scale, context, leafSize);
         extremes.set(extreme, size.w);
     }

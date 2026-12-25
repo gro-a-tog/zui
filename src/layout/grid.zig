@@ -2399,7 +2399,12 @@ pub const Layout = struct {
         };
         const least = @max(item.minimum(axis).resolve(0) orelse item.minimum(axis).ofContent(content, null, content[1]) orelse 0, item.padding[index]);
         const most = item.maximum(axis).resolve(null) orelse item.maximum(axis).ofContent(content, null, content[1]) orelse inf;
-        const min_content = clampSize(preferred orelse content[0], least, most) + margins;
+        const min_content = margins + if (axis == .horizontal and item.is_replaced)
+            // A share of an area not known yet is of zero for a picture
+            // (css-sizing-3 §5.2.2).
+            clampSize(item.size(axis).resolve(0) orelse preferred orelse content[0], least, item.maximum(axis).resolve(0) orelse most)
+        else
+            clampSize(preferred orelse content[0], least, most);
         const max_content = clampSize(preferred orelse content[1], least, most) + margins;
         const minimum = if (preferred != null)
             min_content
@@ -2539,10 +2544,13 @@ pub const Layout = struct {
     /// it, and no more than the item's maximum.
     fn suggestedMinimum(axis: Axis, item: *const Item, placed: *const Placed, area: ?f32, fixed: ?f32) f32 {
         const index = @backingInt(axis);
-        var suggestion = item.size(axis).resolve(area) orelse placed.content[index][0];
+        // A share that nothing resolves yet is of zero for a picture, which it
+        // may then make as small as its track.
+        const basis: ?f32 = area orelse if (item.is_replaced) 0 else null;
+        var suggestion = item.size(axis).resolve(basis) orelse placed.content[index][0];
         const margins = marginSum(axis, item, placed, area == null) + placed.extra[index][0] + placed.extra[index][1];
         if (fixed) |room| suggestion = @min(suggestion, @max(room - margins, 0));
-        if (item.maximum(axis).resolve(area)) |most| suggestion = @min(suggestion, most);
+        if (item.maximum(axis).resolve(basis)) |most| suggestion = @min(suggestion, most);
         return @max(suggestion, 0);
     }
 
@@ -4329,6 +4337,11 @@ test "§min-size-auto: the automatic minimum size of an item" {
     const open: Template = .{ .columns = trackList(&.{.auto}) };
     _ = try layout.layOut(testing.allocator, &open, &.{.{}}, .{ .definite(10), .max_content }, wide);
     try expectTracks(&layout, .horizontal, &.{100});
+    // A picture whose size or maximum is a share of its area gives way.
+    for ([_]Item{ .{ .is_replaced = true, .width = .{ .percent = 1 } }, .{ .is_replaced = true, .max_width = .{ .percent = 1 } } }) |picture| {
+        _ = try layout.layOut(testing.allocator, &open, &.{picture}, .{ .definite(10), .max_content }, wide);
+        try expectTracks(&layout, .horizontal, &.{10});
+    }
 
     const flexible: Template = .{ .columns = trackList(&.{.fr(1)}) };
     const huge: Boxes = .{ .contents = &.{.{ .min = 200, .max = 250 }} };
