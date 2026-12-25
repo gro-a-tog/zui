@@ -196,6 +196,75 @@ test "a percent height of a float and of an atomic inline is of the paragraph's 
     }
 }
 
+test "a percent height of a float and of an atomic inline is of a height that only layout gives the box around it (CSS 2.2 §10.5, css-flexbox-1 §9.8)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = examples.classes(&.{"outer"}) });
+            defer ui.close(outer);
+            {
+                const p = ui.openParagraph(.{ .id = .named("lines"), .classes = examples.classes(&.{"item"}) }, .{});
+                defer ui.closeParagraph(p);
+                leaf(ui, "float", "float");
+                ui.write("a", .{});
+                leaf(ui, "atomic", "atomic");
+                leaf(ui, "tall atomic", "tall");
+            }
+            const item = ui.open(.{ .id = .named("box"), .classes = examples.classes(&.{"item"}) });
+            defer ui.close(item);
+            leaf(ui, "side", "float");
+            const share = ui.open(.{ .classes = examples.classes(&.{"share"}) });
+            leaf(ui, "deep", "float");
+            ui.close(share);
+            leaf(ui, "tall float", "tall");
+        }
+
+        fn leaf(ui: *Ui, comptime name: []const u8, comptime class: []const u8) void {
+            ui.close(ui.open(.{ .id = .named(name), .classes = examples.classes(&.{class}) }));
+        }
+    };
+    const plain =
+        \\.outer { width: 400px; flex-direction: row; align-items: stretch }
+        \\.item { display: block; width: 60px; font-size: 10px; line-height: 10px }
+        \\.share { display: block; height: 50% }
+        \\.float, .atomic { height: 100%; min-height: 10px }
+        \\.tall { height: 60px }
+        \\.float, .atomic, .tall { display: inline-block; vertical-align: top; width: 10px }
+        \\.float, .item > .tall { float: left }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, ?f32 }{
+        .{ ".outer { display: flex; height: 200px }", 200 },
+        .{ ".outer { display: flex; flex-direction: column; height: 200px } .item { flex: 1 }", 100 },
+        // A line that takes its height from its items, whose percents count
+        // as `auto` until it has one.
+        .{ ".outer { display: flex }", 60 },
+        .{ ".outer { display: block }", null },
+        .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr }", 80 },
+        .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr; align-items: start }", null },
+        .{ ".outer { display: block; position: relative; height: 200px } .item { position: absolute; inset: 20px 0 }", 160 },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        for ([_]f32{ 800, 700 }) |width| {
+            try window.resize(.{ .w = width, .h = 600 }, 1);
+            try window.frame();
+            errdefer std.log.err("{s} in a window {d} wide", .{ case[0], width });
+            const height = case[1] orelse 10;
+            inline for (.{ "float", "atomic", "side" }) |name| {
+                errdefer std.log.err("{s} is {d} high", .{ name, examples.rect(&window, .named(name)).h });
+                try testing.expectEqual(height, examples.rect(&window, .named(name)).h);
+            }
+            try testing.expectEqual(if (case[1]) |of| of / 2 else 10, examples.rect(&window, .named("deep")).h);
+            if (case[1]) |of| inline for (.{ "lines", "box" }) |name| try testing.expectEqual(of, examples.rect(&window, .named(name)).h);
+        }
+    }
+}
+
 test "the static position of a box among lines is before the forced break after it, and at the right where they read from right to left (CSS 2.2 §10.3.7, §10.6.4)" {
     const Page = struct {
         pub const Props = struct {};

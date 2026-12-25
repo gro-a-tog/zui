@@ -2312,7 +2312,7 @@ fn Pass(
             }
             if (floats) |found| {
                 if (found.roots.items[n]) {
-                    const content = try pass.walkFloats(n, found);
+                    const content = try pass.walkFloats(n, known, found);
                     return if (pass.columnScratch()) |held| held.contentHeight(columns.rareLayoutOf(n), content) else content;
                 }
             }
@@ -2978,7 +2978,9 @@ fn Pass(
                 },
                 .vertical => {
                     const offsets = floats.offsets.items;
-                    const from = if (columns.rareLayoutOf(n).align_content == .stretch) start else start + try pass.floatsShift(n, floats);
+                    const late = if (floats.roots.items[n] and pass.isDefiniteLate(n)) inner else null;
+                    if (late != null and pass.holdsHeightShare(n)) _ = try pass.walkFloats(n, late, floats);
+                    const from = if (columns.rareLayoutOf(n).align_content == .stretch) start else start + try pass.floatsShift(n, late, floats);
                     // A walk places every child of a container it reaches,
                     // and a container it did not reach holds no float.
                     if (std.math.isNan(offsets[n + 1])) {
@@ -3014,9 +3016,18 @@ fn Pass(
         }
 
         /// `contentShift` for a block container whose content is as high as
-        /// its floats where it is the root they float in.
-        noinline fn floatsShift(pass: *const Self, n: usize, floats: *css_float.Scratch) Error!f32 {
-            return pass.contentShift(n, if (floats.roots.items[n]) try pass.walkFloats(n, floats) else pass.stackHeight(n));
+        /// its floats where it is the root they float in. `late` is its
+        /// height where `isDefiniteLate` says that it has one.
+        noinline fn floatsShift(pass: *const Self, n: usize, late: ?f32, floats: *css_float.Scratch) Error!f32 {
+            return pass.contentShift(n, if (floats.roots.items[n]) try pass.walkFloats(n, late orelse pass.fixedHeight(n), floats) else pass.stackHeight(n));
+        }
+
+        /// Whether an element inside `n` has a height, or a limit of it, that
+        /// is a percent.
+        noinline fn holdsHeightShare(pass: *const Self, n: usize) bool {
+            if (pass.scratch.has_height_share) return true;
+            for (pass.columns.layout[n + 1 .. pass.columns.end[n]]) |layout| if (layout.height == .percent) return true;
+            return false;
         }
 
         /// The width of float `c` in a content box `inner` wide, of which
@@ -3049,7 +3060,8 @@ fn Pass(
         /// and each paragraph in turn, from the top of its content box down,
         /// and returns the height of its content, which grows to hold the
         /// bottom margin edge of every float, as CSS 2.2 section 10.6.7
-        /// sizes the root of a block formatting context.
+        /// sizes the root of a block formatting context. `definite` is the
+        /// height of its content box where a percent inside is of one.
         ///
         /// The pass going up has measured every element inside, as if no
         /// float were there. The walk keeps those heights, but for each
@@ -3057,7 +3069,7 @@ fn Pass(
         /// beside, which it lays out again, and each block in flow, whose
         /// content it stacks again. It leaves where it put each child in the
         /// float scratch, which the pass going down reads.
-        fn walkFloats(pass: *const Self, root: usize, floats: *css_float.Scratch) Error!f32 {
+        fn walkFloats(pass: *const Self, root: usize, definite: ?f32, floats: *css_float.Scratch) Error!f32 {
             // A walk that starts inside another keeps the floats of the
             // other after its own.
             const outer = floats.first;
@@ -3069,17 +3081,18 @@ fn Pass(
                 floats.waiting.shrinkRetainingCapacity(walk.first);
                 floats.first = outer;
             }
-            try pass.walkBlocks(root, &walk, floats);
+            try pass.walkBlocks(root, definite, &walk, floats);
             const flow = @max(walk.edge + walk.margins.collapsed(), 0);
             if (pass.columns.rareLayoutOf(root).marks.is_clamped) return flow;
             return @max(flow, css_float.lowest(floats.current()));
         }
 
         /// Walks the children of block container `n`, the innermost box of
-        /// `walk`. A float goes where `css_float.place` puts it, from where
-        /// an empty block would stand in its place (CSS 2.2 section 9.5.1,
-        /// rule 4), once its container has a place.
-        fn walkBlocks(pass: *const Self, n: usize, walk: *css_flow.Walk, floats: *css_float.Scratch) Error!void {
+        /// `walk`, whose content box is `definite` high where a percent inside
+        /// is of a height. A float goes where `css_float.place` puts it, from
+        /// where an empty block would stand in its place (CSS 2.2 section
+        /// 9.5.1, rule 4), once its container has a place.
+        fn walkBlocks(pass: *const Self, n: usize, definite: ?f32, walk: *css_flow.Walk, floats: *css_float.Scratch) Error!void {
             const columns = pass.columns;
             const gpa = pass.scratch.gpa;
             // The shares of a width that fill the content box fit in it as they
@@ -3087,7 +3100,6 @@ fn Pass(
             const box = floats.boxes.items[n];
             const left = columns.rect[n].x + box.start;
             const width = if (pass.columnScratch()) |found| found.roomDown(columns.rareLayoutOf(n), left, box.width) else box.width;
-            const definite = pass.fixedHeight(n);
             // The limits of the children that are shares of its height.
             const held = if (pass.scratch.has_height_share) definite else null;
             if (held) |inner| pass.holdHeights(n, inner);
@@ -3118,7 +3130,7 @@ fn Pass(
                 var frame: css_flow.Frame = undefined;
                 walk.begin(&frame, columns.marginOn(flexbox, .top, width, 0), clearance, padding.top, is_text);
                 if (!walk.isOpen()) try pass.settleWaiting(walk, floats);
-                if (is_text) try pass.walkText(c, walk, floats) else try pass.walkBlocks(c, walk, floats);
+                if (is_text) try pass.walkText(c, walk, floats) else try pass.walkBlocks(c, pass.knownHeight(c), walk, floats);
                 const content = walk.content(padding.bottom);
                 columns.rect[c].h = if (is_share) shared else pass.flowExtent(c, content);
                 if (held) |inner| pass.holdHeight(c, inner);
@@ -3128,6 +3140,16 @@ fn Pass(
                 floats.offsets.items[c] = walk.end(height, is_fitted, columns.marginOn(flexbox, .bottom, width, 0));
                 if (!walk.isOpen()) try pass.settleWaiting(walk, floats);
             }
+        }
+
+        /// The height of the content box of block `c` in flow, whose parent
+        /// the walk is in, where it is definite, or null: a length, a percent
+        /// of a definite height, or one that a limit of a percent bounds.
+        fn knownHeight(pass: *const Self, c: usize) ?f32 {
+            if (pass.fixedHeight(c)) |height| return height;
+            if (!pass.isDefiniteLate(c)) return null;
+            const padding = pass.columns.layout[c].padding;
+            return @max(pass.columns.rect[c].h - padding.top - padding.bottom, 0);
         }
 
         /// Places the floats that wait in `walk`, which wait no more.
@@ -6424,6 +6446,9 @@ fn runParagraphs(
     if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) {
         size = try runCopy(Error, copy, space, leaf, Leaf.size);
     }
+    if (has_parts and try boundLateParts(Error, paragraphs, tape, space.scale, context, leafSize)) {
+        size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    }
     // Paint reads which elements are hidden by their place in the tape.
     if (copy.rare_layouts.items.len != 0) {
         for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
@@ -6495,6 +6520,11 @@ fn sizeFloats(
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         kept.is_float_met = false;
+        if (kept.held_height == null) continue;
+        // The box may take another height than the one the last layout found.
+        kept.held_height = null;
+        kept.part_height = std.math.inf(f32);
+        kept.is_shaped = false;
     }
     var f: usize = 0;
     while (f < tape.rare_layouts.items.len) : (f += 1) {
@@ -6564,6 +6594,7 @@ fn sizeFloats(
             current = kept;
             kept.atomic_extremes.clearRetainingCapacity();
             kept.is_float_met = true;
+            kept.has_height_share = false;
             met = 0;
             met_atomics = 0;
             reset = at;
@@ -6587,6 +6618,7 @@ fn sizeFloats(
         if (record.display == .ruby_text) paragraphs.noteRuby();
         const has_extremes = !is_float and kept.is_least_asked;
         const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, kept, scale, context, leafSize) else null;
+        if (nodes.items(.layout)[n].height == .percent or record.min_height == .percent or record.max_height == .percent) kept.has_height_share = true;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         const extent = kept.float_extents.items[offset - 1];
         if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(extent.w));
@@ -6625,21 +6657,93 @@ fn boundParts(
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         var width = kept.exact_width / scale;
         if (columns) |cut| width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
-        const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, found.node);
+        const definite = if (kept.has_height_share and !found.is_table_part) definiteHeight(paragraphs, tape, found.node) else null;
         const height = definite orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
         kept.part_limit = width;
         kept.part_height = height;
-        kept.is_shaped = false;
         is_sized = true;
-        for (kept.atomics.items) |offset| {
-            try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
-            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
-        }
-        // After the annotations of a ruby, which may hold some.
-        for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
+        try sizeParts(Error, paragraphs, tape, found.node, kept, scale, context, leafSize);
     }
     return is_sized;
+}
+
+/// Sizes each float and atomic inline of the paragraph at element `n` again in
+/// `kept.part_limit` and `kept.part_height`.
+fn sizeParts(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    n: u32,
+    kept: *inline_layout.Kept,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    kept.is_shaped = false;
+    for (kept.atomics.items) |offset| {
+        try sizeFloat(Error, paragraphs, tape, n + offset, n, kept, scale, context, leafSize);
+        kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
+    }
+    // After the annotations of a ruby, which may hold some.
+    for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, n + offset, n, kept, scale, context, leafSize);
+}
+
+/// Sizes again the floats and atomic inlines with a percent height of each
+/// paragraph whose content box only the copy's layout gives a definite height,
+/// as a flex line that stretches it does (css-flexbox-1 §9.8), and returns
+/// whether it sized any. Each percent counted as `auto` until then, and the
+/// paragraph keeps the height that its lines had with it, so that the copy
+/// lays out again with the box as high as it was.
+noinline fn boundLateParts(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!bool {
+    var is_sized = false;
+    // Every height comes first, since a part shares the layout scratch that
+    // says which are definite.
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (!kept.is_float_met or !kept.has_height_share or found.is_table_part) continue;
+        if (definiteHeight(paragraphs, tape, found.node) != null) continue;
+        const height = try lateHeight(paragraphs, tape, found.node) orelse continue;
+        const held = try leafSize(context, @fromBackingInt(found.node + 1), kept.part_limit);
+        kept.part_height = height;
+        kept.held_height = held.h;
+        is_sized = true;
+    }
+    if (!is_sized) return false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (kept.held_height != null) try sizeParts(Error, paragraphs, tape, found.node, kept, scale, context, leafSize);
+    }
+    return true;
+}
+
+/// The height of the content box of element `n` of `tape`, a paragraph, where
+/// the last layout of the copy made it definite, as `isDefiniteLate` has it for
+/// a block container, or null.
+fn lateHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u32) Allocator.Error!?f32 {
+    const copy = &paragraphs.copy;
+    const kept = &tape.layout_scratch.?.block;
+    var at = paragraphs.before.items[n];
+    const height = copy.nodes.items(.rect)[at].h;
+    if (try needsCopy(copy)) at = kept.before.items[at];
+    if (at >= kept.entries.items.len) return null;
+    const entry = &kept.entries.items[at];
+    const is_definite = switch (tape.nodes.items(.layout)[n].height) {
+        .fixed => true,
+        .fit, .percent => entry.has_definite_height,
+        .grow => if (at == 0) entry.has_definite_height else !entry.is_in_flow,
+        .min_content, .max_content, .fit_content => false,
+    };
+    if (!is_definite) return null;
+    const padding = tape.nodes.items(.layout)[n].padding;
+    return @max(height - padding.top - padding.bottom, 0);
 }
 
 /// The height of the content box of element `n` of `tape`, which the copy's
@@ -7215,7 +7319,10 @@ fn ParagraphLeaf(
             const kept = &leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]];
             const columns = leaf.scratch.columns;
             var held = try leafSize(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
-            if (leaf.has_parts and (width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
+            if (leaf.has_parts) {
+                if ((width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
+                if (kept.held_height) |height| held.h = height;
+            }
             if (held.h == 0 and kept.shaped.is_phantom) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
             return if (columns) |cut| cut.paragraphSize(leaf.keys[at], width, held) else held;
         }
