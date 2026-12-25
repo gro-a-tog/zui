@@ -626,13 +626,13 @@ test "timeline-scope keeps a name inside an element, for a timeline in it and fo
 }
 
 test "a scope that comes and goes moves an animation to another timeline in the same frame" {
-    var window = try openScoped(".one, .three { scroll-timeline: --t } @media (width > 1000px) { .second { timeline-scope: --t } }");
+    var window = try openScoped(".one, .three { scroll-timeline: --t } @media (prefers-reduced-motion) { .second { timeline-scope: --t } }");
     defer window.deinit();
     try expectProgress(0.3, &window, .named("target"));
-    for ([_][2]f32{ .{ 1200, 0.1 }, .{ 900, 0.3 }, .{ 1300, 0.1 } }) |step| {
-        try window.dispatch(.{ .resize = .{ .size = .{ .w = step[0], .h = 600 }, .scale = 1 } });
+    for ([_]bool{ true, false, true }) |is_scoped| {
+        window.setPreferences(.{ .is_motion_reduced = is_scoped });
         try window.frame();
-        try expectProgress(step[1], &window, .named("target"));
+        try expectProgress(if (is_scoped) 0.1 else 0.3, &window, .named("target"));
         try testing.expectEqual(0, window.core.stats.views_rendered);
     }
 }
