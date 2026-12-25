@@ -9,6 +9,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const classes_compiled = @import("../classes.zig");
 const examples = @import("examples.zig");
+const Core = @import("../../Window.zig");
 const Color = geometry.Color;
 const Element = examples.Element;
 const classes = examples.classes;
@@ -36,6 +37,18 @@ const page: Element = .{ .children = &list: {
     const final = children;
     break :list final;
 } };
+
+test "a comment keeps the numbers of a color apart, as white space does (css-syntax-3 §4.3.2)" {
+    var window = try open(&page,
+        \\.a { background-color: hsla(120/* */75%/* */50%/1.0) }
+        \\.b { --g: 255; background-color: rgb(0/**/var(--g)/**/0) }
+        \\.c { background-color: rgb(0/**/255/**/0) }
+    );
+    defer window.deinit();
+    try expectColor(.rgb(0x20df20), computed(&window, .named("a")).background);
+    try expectColor(.rgb(0x00ff00), computed(&window, .named("b")).background);
+    try expectColor(.rgb(0x00ff00), computed(&window, .named("c")).background);
+}
 
 test "a color keyword, rgb() in numbers and percentages, and color(sRGB) give lime alike (css-color-4 example 7)" {
     const sheet =
@@ -80,6 +93,23 @@ test "currentcolor is the element's color, wherever the color comes from (css-co
 
     const app = comptime classes_compiled.sheet(".foo { color: red; background-color: currentcolor; }");
     try testing.expectEqual(Color.rgb(0xff0000), app.class("foo").box.background.?);
+}
+
+test "a column rule and an outline that name no color take the element's (css-multicol-1 §column-rule-color, css-ui-4 §outline-color)" {
+    var window = try open(&page,
+        \\.a { color: red; column-count: 2; column-rule: 2px solid; outline: 2px solid }
+        \\.b { color: red; column-count: 2; column-rule: 2px solid lime; outline: 2px solid lime }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[Core.root];
+    inline for (.{ "a", "b" }, [_]Color{ .rgb(0xff0000), .rgb(0x00ff00) }) |name, expected| {
+        const n = examples.find(&window, .named(name));
+        const record = for (tape.rare_layouts.items) |*found| {
+            if (found.node == n) break found;
+        } else return error.TestUnexpectedResult;
+        try testing.expectEqual(expected, tape.lengthsOf(record).?.columns.column_rule_color);
+        try testing.expectEqual(expected, tape.decors.items[tape.decorOf(n).?].effect.outline.?.color);
+    }
 }
 
 test "names and functions compare in any case, and calc() and clamping resolve in the declared value (css-color-4 examples 80 to 85)" {

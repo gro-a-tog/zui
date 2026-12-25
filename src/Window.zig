@@ -39,6 +39,7 @@ const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const fonts = @import("css/fonts.zig");
 const Scene = @import("scene.zig").Scene;
+const layers = @import("scene/layers.zig");
 const stale_views = @import("debug/stale.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
@@ -208,8 +209,8 @@ component_looks: cascade.Look.Taken = .{},
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
 /// What the font of the window's text measures for each pixel of its size,
-/// which a sheet's `cap` and `lh` take, read from the text system when the
-/// window first has a sheet, or null before.
+/// which a sheet's `ex`, `cap` and their kin take, read from the text
+/// system when the window first has a sheet, or null before.
 font_proportions: ?css_values.Proportions = null,
 /// What the user asked of every program, which a sheet's media queries
 /// read: the app's choice over what the desktop said.
@@ -501,14 +502,14 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
-    // A nested view that placed a `fixed` element against the window lays
-    // out again, whatever space its slot gives it, and so do the views on
-    // the way to it, whose layout reaches it.
+    // A nested view that placed a `fixed` element or a background layer
+    // against the window lays out again, whatever space its slot gives it,
+    // and so do the views on the way to it, whose layout reaches it.
     const views = core.views.slice();
     for (views.items(.tape), 0..) |*tape, index| {
         // A row with no view has an empty tape.
         const positions = tape.positionScratch() orelse continue;
-        if (positions.viewport == null or tape.nodes.len == 0) continue;
+        if ((positions.viewport == null and !positions.has_fixed_layer) or tape.nodes.len == 0) continue;
         var at: u32 = @intCast(index);
         while (!views.items(.dirty)[at].layout) : (at = views.items(.parent)[at]) {
             views.items(.dirty)[at].layout = true;
@@ -697,18 +698,36 @@ fn updateChecked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*
     return is_changed;
 }
 
-/// Measures with the text stack each font a restyle met that `cap` or `lh`
-/// measure (`cascade.Styles.Fonts`), and restyles every view with them,
+/// Measures with the text stack each font a restyle met that a unit of the
+/// sheet measures (`cascade.Styles.Fonts`), and restyles every view with them,
 /// which runs no body. Out of line, as it happens once for each font.
 noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     const styles = core.styles.?;
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
-        entry.proportions = proportionsOf(system, core.gpa, entry.font);
+        entry.proportions = proportionsOf(system, core.gpa, entry.font, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
     try styles.restyleAll(core);
+}
+
+/// Tells the text stack each list of families and of features that a
+/// restyle read from custom properties, and lays out again when it learned
+/// one. Out of line, as it happens once for each list.
+noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const resolver = &core.styles.?.resolver;
+    resolver.has_new_names = false;
+    var has_learned = false;
+    for (resolver.named.?.lists.items) |list| {
+        if (try system.addFamily(core.gpa, list.family, list.entries)) has_learned = true;
+    }
+    for (resolver.named.?.feature_lists.items) |listed| {
+        if (try system.addFeatures(core.gpa, listed.list, listed.entries)) has_learned = true;
+    }
+    if (!has_learned) return;
+    core.relayoutText();
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -825,6 +844,7 @@ noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void
 /// that a window with no sheet pays only the check before the call.
 noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const styles = core.styles.?;
+    if (styles.resolver.has_new_names) try core.nameFonts(system);
     // The restyle styled such an element with the window's font, so the
     // frame lays out again with the element's own.
     if (styles.fonts.is_wanting) {
@@ -1564,7 +1584,9 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
         stand.lengths = record.lengths;
         if (record.lengths != Tape.RareLayout.none) {
             const lengths = if (own) |element| view_tape.lengthsOf(element) else null;
-            tape.layout_scratch.?.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
+            const scratch = tape.layout_scratch.?;
+            scratch.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
+            if (scratch.lengths.items[record.lengths].calculations.isAny()) scratch.has_calculation = true;
         } else stand.has_padding_share = false;
         if (first.width == .grow) growStandIn(nodes.items(.layout)[nodes.items(.parent)[slot]].direction, layouts, &stand);
         record.* = stand;
@@ -1740,7 +1762,24 @@ noinline fn tendImages(core: *Self, system: anytype, index: u32) @TypeOf(system.
         core.nameImages();
         try store.forgetUnnamed(core.gpa, &system.atlas);
     }
+    if (store.wants.is_rescaled) try core.loadChosen(system, index);
     if (store.wants.is_starved) try core.makeRoomForImages(system, index);
+}
+
+/// Asks for the picture that each `image-set()` of view `index` takes at the
+/// window's new scale, and paints the view again, since a store with no wake
+/// queue has it at once.
+fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
+    core.scene.images.wants.is_rescaled = false;
+    const tape = core.tapeOf(index);
+    for (tape.decors.items) |decor| {
+        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, decor.effect, core.views.items(.key)[index]);
+    }
+    const segments = core.views.items(.segment);
+    if (core.scene.has_damage) core.keepDrawn(segments[index]);
+    try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
+    if (core.scene.has_damage) try core.notePainted(segments[index]);
+    core.stats.segments_painted += 1;
 }
 
 /// Gives back the room in the atlas of every picture that no view draws, and
@@ -1932,19 +1971,35 @@ fn countsUploads(comptime Renderer: type) bool {
     return @hasField(Renderer, "stats") and @hasField(@FieldType(Renderer, "stats"), "records_uploaded");
 }
 
+/// Measures the font of the window's text for its sheet: once, and again
+/// for the first sheet that measures "水".
+fn measureOwnFont(core: *Self, system: anytype) void {
+    const styles = core.styles orelse return;
+    const has_water = styles.rules.has_water_unit;
+    if (core.font_proportions) |known| if (known.water_advance != null or !has_water) return;
+    core.font_proportions = proportionsOf(system, core.gpa, .{}, has_water);
+    // What an earlier sheet had measured lacks the "水" too.
+    for (styles.fonts.list.items) |*entry| entry.is_measured = false;
+    styles.fonts.is_wanting = styles.fonts.list.items.len != 0;
+}
+
 /// What `font` measures on `system`, a pointer to a `text.System`, for
-/// each pixel of its size, read at a size so large that no metric rounds, or
-/// null when the text stack cannot match the font, which leaves a sheet's
-/// `cap`, `ch` and `lh` to wait as they did.
-fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
+/// each pixel of its size, read at a size so large that no metric rounds,
+/// with the advance of "水" when `has_water`, or null when the text stack
+/// cannot match the font, which leaves a sheet's `cap` and `lh` to wait and
+/// its `ex` and `ch` at half the size.
+fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, has_water: bool) ?css_values.Proportions {
     const px = 2048;
     const metrics = system.fontMetrics(gpa, font, px) catch return null;
+    const x_height = system.xHeight(gpa, font, px) catch return null;
     const cap_height = system.capHeight(gpa, font, px) catch return null;
     const zero_advance = system.zeroAdvance(gpa, font, px) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = px * system.text_scale;
     return .{
+        .x_height = x_height / size,
+        .water_advance = if (has_water) (system.waterAdvance(gpa, font, px) catch return null) / size else null,
         .cap_height = cap_height / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
@@ -2113,7 +2168,7 @@ pub fn Window(comptime Backend: type) type {
             trace.mark("text-init");
             system.setTextScale(core.preferences.text_scale);
             if (core.styles != null) {
-                core.font_proportions = proportionsOf(&system, gpa, .{});
+                core.measureOwnFont(&system);
                 _ = try tellFonts(&system, gpa, &core);
             }
             var provider: Provider = if (AccessibilityContext == void)
@@ -2173,8 +2228,8 @@ pub fn Window(comptime Backend: type) type {
         /// when it is null, from the next frame on, as the core's `setSheet`
         /// says. Only memory fails.
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
-            if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa, .{});
             try window.core.setSheet(source, diagnostics);
+            window.core.measureOwnFont(&window.text);
             if (try tellFonts(&window.text, window.core.gpa, &window.core)) window.core.relayoutText();
         }
 

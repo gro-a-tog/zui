@@ -20,8 +20,10 @@ test {
     _ = Style;
     _ = Styles;
     _ = @import("cascade/attached.zig");
+    _ = @import("cascade/attribute_examples.zig");
     _ = @import("cascade/color_examples.zig");
     _ = @import("cascade/alignment_examples.zig");
+    _ = @import("cascade/contour_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");
     _ = @import("cascade/flow_examples.zig");
@@ -31,11 +33,17 @@ test {
     _ = @import("cascade/font_metrics_examples.zig");
     _ = @import("cascade/if_examples.zig");
     _ = @import("cascade/generated_examples.zig");
+    _ = @import("cascade/border_examples.zig");
+    _ = @import("cascade/will_change_examples.zig");
+    _ = @import("cascade/input_examples.zig");
+    _ = @import("cascade/zoom_examples.zig");
+    _ = @import("cascade/clip_examples.zig");
     _ = @import("cascade/logical_examples.zig");
     _ = @import("cascade/scheme_examples.zig");
     _ = @import("cascade/selector_examples.zig");
     _ = @import("cascade/text_spacing_examples.zig");
     _ = @import("cascade/typographic_examples.zig");
+    _ = @import("cascade/size_examples.zig");
     _ = @import("cascade/values_examples.zig");
     _ = @import("cascade/variables_examples.zig");
 }

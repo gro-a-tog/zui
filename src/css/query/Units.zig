@@ -85,6 +85,8 @@ pub fn writeValue(writer: *std.Io.Writer, sheet: *const Sheet, value: Sheet.Rang
     for (value.start..value.end) |i| {
         const token = sheet.tokens[i];
         const text = sheet.tokenText(@intCast(i));
+        // A comment may be all that keeps two tokens apart.
+        if (i != value.start and sheet.tokens[i - 1].loc.end != token.loc.start) try writer.writeAll("/**/");
         if (token.tag == .dimension) {
             if (values.Numeric.fromToken(token, sheet.source)) |numeric| {
                 if (Basis.of(numeric.unit)) |basis| {

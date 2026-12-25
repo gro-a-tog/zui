@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.page { display: block; position: relative; width: 400px; height: 300px; padding: 10px; background-color: #f1f5f9 }
+.bar { display: block; height: 14px; margin-bottom: 4px; background-color: #0ea5e9 }
+.least { width: min(100%, 250px) }
+.most { width: max(25%, 120px) }
+.held { width: clamp(50px, 50% - 20px, 300px); height: max(5%, 9px) }
+.rounded { width: round(down, 33%, 50px) }
+.limits { width: 10px; min-width: max(50px, 20%); max-width: min(40%, 1000px); background-color: #22c55e }
+.fills { width: -webkit-fill-available; margin-right: 80px; background-color: #22c55e }
+.row { display: flex; flex-direction: row; height: 70px; width: 240px; background-color: #cbd5e1 }
+.item { width: min(50%, 90px); height: min(50%, 45px); background-color: #f97316 }
+.basis { flex: 0 0 min(30%, 60px); height: -webkit-fill-available; margin: 0 4px; background-color: #a855f7 }
+.grid { display: grid; grid-template-columns: 120px 120px; grid-template-rows: 60px; height: 60px; width: 240px; margin-top: 6px; background-color: #cbd5e1 }
+.cell { width: min(75%, 100px); height: max(50%, 20px); background-color: #f97316 }
+.wide { width: max(10%, 60px); height: min(100%, 40px); background-color: #a855f7 }
+.placed { position: absolute; right: 10px; bottom: 10px; width: min(25%, 300px); height: clamp(10px, 40%, 90px); background-color: #334155 }
+</style>
+<div class="page">
+  <div class="bar least"></div>
+  <div class="bar most"></div>
+  <div class="bar held"></div>
+  <div class="bar rounded"></div>
+  <div class="bar limits"></div>
+  <div class="bar fills"></div>
+  <div class="row"><div class="item"></div><div class="basis"></div></div>
+  <div class="grid"><div class="cell"></div><div class="wide"></div></div>
+  <div class="placed"></div>
+</div>

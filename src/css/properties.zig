@@ -34,6 +34,7 @@ pub const Name = enum(u16) {
 /// null when CSS defines no such property.
 pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
+    if (raw.len >= 2 and (raw[0] == '\\' or raw[1] == '\\') and isDashed(raw)) return .custom;
     const is_prefixed = raw.len >= 2 and raw[0] == '-';
     var buffer: [64]u8 = undefined;
     var len: usize = 0;
@@ -50,6 +51,12 @@ pub fn lookup(raw: []const u8) ?Name {
         if (index == comptime indexOf(alias[0])) return @fromBackingInt(@as(u16, comptime indexOf(alias[1])));
     }
     return @fromBackingInt(@intCast(index));
+}
+
+/// Whether `raw` starts with two dashes once its escapes are decoded.
+fn isDashed(raw: []const u8) bool {
+    var it: tokenizer.CodePoints = .{ .raw = raw };
+    return it.next() == '-' and it.next() == '-';
 }
 
 /// The place of `name` in `names`, which holds it.
@@ -253,11 +260,30 @@ pub const mapped = [_]Mapping{
     .{ .property = "break-inside", .target = .box, .fields = &.{} },
     .{ .property = "caption-side", .target = .box, .fields = &.{"caption_side"} },
     .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
+    .{ .property = "clip", .target = .box, .fields = &.{} },
     .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "column-count", .target = .box, .fields = &.{} },
     .{ .property = "column-fill", .target = .box, .fields = &.{} },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
+    .{ .property = "corner-block-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-block-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-bottom-left-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-bottom-right-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-bottom-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-end-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-end-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-inline-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-inline-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-left-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-right-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "border-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-start-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-start-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-top-left-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-top-right-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-top-shape", .target = .box, .fields = &.{"images"} },
     .{ .property = "column-height", .target = .box, .fields = &.{} },
     .{ .property = "column-rule", .target = .box, .fields = &.{} },
     .{ .property = "column-rule-color", .target = .box, .fields = &.{} },
@@ -334,6 +360,7 @@ pub const mapped = [_]Mapping{
     // How text wraps is no field of the box: the cascade keeps it with the
     // spacing, which the texts take whole.
     .{ .property = "hyphens", .target = .box, .fields = &.{} },
+    .{ .property = "image-orientation", .target = .box, .fields = &.{} },
     .{ .property = "image-rendering", .target = .box, .fields = &.{} },
     .{ .property = "inline-size", .target = .box, .fields = &.{"width"} },
     .{ .property = "inset", .target = .box, .fields = &.{"inset"} },
@@ -343,6 +370,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "inset-inline", .target = .box, .fields = &.{"inset"} },
     .{ .property = "inset-inline-end", .target = .box, .fields = &.{"inset"} },
     .{ .property = "inset-inline-start", .target = .box, .fields = &.{"inset"} },
+    .{ .property = "isolation", .target = .box, .fields = &.{"blend"} },
     .{ .property = "justify-content", .target = .box, .fields = &.{ "align_main", "grid" } },
     .{ .property = "justify-items", .target = .box, .fields = &.{"grid"} },
     .{ .property = "justify-self", .target = .box, .fields = &.{"justify_self"} },
@@ -539,12 +567,15 @@ pub const mapped = [_]Mapping{
     .{ .property = "visibility", .target = .box, .fields = &.{} },
     .{ .property = "white-space", .target = .box, .fields = &.{} },
     .{ .property = "white-space-collapse", .target = .box, .fields = &.{} },
+    .{ .property = "will-change", .target = .box, .fields = &.{} },
     .{ .property = "white-space-trim", .target = .box, .fields = &.{} },
     .{ .property = "widows", .target = .box, .fields = &.{} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
     .{ .property = "word-break", .target = .box, .fields = &.{} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
+    // The cascade multiplies the lengths of the element by it.
+    .{ .property = "zoom", .target = .box, .fields = &.{} },
 };
 
 /// The properties that name an element for a view transition
@@ -735,7 +766,12 @@ test lookup {
     try std.testing.expectEqualStrings("grid-template-areas", lookup("GRID-template-areas").?.text().?);
     try std.testing.expectEqualStrings("color", lookup("c\\6flor").?.text().?);
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
+    try std.testing.expectEqual(Name.custom, lookup("-\\2d accent"));
+    try std.testing.expectEqual(Name.custom, lookup("\\2d\\-accent"));
+    try std.testing.expectEqual(Name.vendor, lookup("-\\61 ccent"));
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
+    try std.testing.expectEqualStrings("flex-basis", lookup("-WebKit-flex-basis").?.text().?);
+    try std.testing.expectEqual(Name.vendor, lookup("-webkit-color"));
     try std.testing.expectEqual(null, lookup("colour"));
     try std.testing.expectEqualStrings("flex-flow", lookup("-webkit-Flex-Flow").?.text().?);
     try std.testing.expectEqualStrings("justify-content", lookup("-webkit-box-pack").?.text().?);

@@ -12,13 +12,14 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 /* A row group that collapses takes its rows and their spacing out of the
    table, and a column that collapses takes its width out, while the
    other columns keep the widths the collapsed cells asked for (CSS 2.2
-   §17.5.5). */
+   §17.5.5). The cells clip, since WebKit draws what a cell of a collapsed
+   column holds over the cells after it. */
 .page { padding: 10px; gap: 10px; flex-direction: row; align-items: flex-start }
 .table { display: table; border-spacing: 4px; padding: 4px; background-color: #e2e8f0 }
 .group { display: table-row-group }
 .row { display: table-row }
 .column { display: table-column }
-.cell { display: table-cell; padding: 3px; background-color: #ffffff }
+.cell { display: table-cell; padding: 3px; background-color: #ffffff; overflow: hidden }
 .box { height: 12px; background-color: #6366f1 }
 .wide { width: 70px } .narrow { width: 20px }
 .collapse { visibility: collapse }

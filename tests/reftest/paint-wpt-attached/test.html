@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Backgrounds fixed to the window, whose gradient runs on from one box to
+   the next, and backgrounds placed in all that a box holds, one of them
+   under a layer that stays with the box. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; padding: 20px; gap: 20px; width: 400px; height: 300px; background: #ffffff }
+.bubble { width: 80px; border-radius: 16px; background: linear-gradient(#2563eb, #f59e0b) fixed }
+.short { height: 50px }
+.mid { height: 90px }
+.tall { height: 130px; border-radius: 30px 8px }
+.dots { width: 60px; height: 70px; border: 5px solid rgba(15, 23, 42, 0.5); background: conic-gradient(#94a3b8 25%, #e2e8f0 0 50%, #94a3b8 0 75%, #e2e8f0 0) 0 0 / 16px 16px fixed; background-clip: padding-box }
+.list { width: 90px; height: 90px; overflow: hidden; border: 5px solid #0f172a; border-radius: 14px; background: linear-gradient(#16a34a, #facc15) local }
+.under { background: linear-gradient(90deg, transparent 50%, #0f172a 50%) scroll, linear-gradient(#16a34a, #facc15) local }
+.color { background: #93c5fd; background-attachment: local; border-color: rgba(15, 23, 42, 0.3); border-radius: 0 }
+.rows { width: 40px; height: 200px }
+</style>
+<div class="page">
+  <div class="bubble short"></div>
+  <div class="bubble mid"></div>
+  <div class="bubble tall"></div>
+  <div class="dots"></div>
+  <div class="list plain"><div class="rows"></div></div>
+  <div class="list under"><div class="rows"></div></div>
+  <div class="list color"><div class="rows"></div></div>
+</div>

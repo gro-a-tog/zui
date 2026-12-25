@@ -35,7 +35,7 @@ pub fn parse(gpa: Allocator, source: []const u8, failure: ?*Failure) ParseError!
     defer names.deinit(gpa);
     var values: std.ArrayList(u8) = .empty;
     defer values.deinit(gpa);
-    var bounds: std.ArrayList([4]usize) = .empty;
+    var bounds: std.ArrayList([5]usize) = .empty;
     defer bounds.deinit(gpa);
 
     while (true) {
@@ -51,7 +51,7 @@ pub fn parse(gpa: Allocator, source: []const u8, failure: ?*Failure) ParseError!
             .eof => break,
             .element_start => {
                 const qname = reader.elementNameNs();
-                const ns = namespaceOf(qname.ns);
+                const ns: Document.Namespace = .of(qname.ns);
                 names.clearRetainingCapacity();
                 values.clearRetainingCapacity();
                 bounds.clearRetainingCapacity();
@@ -68,15 +68,20 @@ pub fn parse(gpa: Allocator, source: []const u8, failure: ?*Failure) ParseError!
                     try names.appendSlice(gpa, attribute.local);
                     const value_start = values.items.len;
                     try values.appendSlice(gpa, try reader.attributeValue(i));
-                    try bounds.append(gpa, .{ name_start, names.items.len, value_start, values.items.len });
-                    if (std.mem.eql(u8, attribute.prefix, "xml") and std.mem.eql(u8, attribute.local, "lang")) lang = .{ value_start, values.items.len };
+                    const value_end = values.items.len;
+                    // One with no prefix is in no namespace, not in the
+                    // default that the reader gives it (xml-names §6.2).
+                    if (attribute.prefix.len != 0) try values.appendSlice(gpa, attribute.ns);
+                    try bounds.append(gpa, .{ name_start, names.items.len, value_start, value_end, values.items.len });
+                    if (std.mem.eql(u8, attribute.prefix, "xml") and std.mem.eql(u8, attribute.local, "lang")) lang = .{ value_start, value_end };
                     if (attribute.prefix.len == 0 and std.mem.eql(u8, attribute.local, "lang")) has_lang = true;
                 }
                 raw.clearRetainingCapacity();
-                for (bounds.items) |at| try raw.append(gpa, .{ .name = names.items[at[0]..at[1]], .value = values.items[at[2]..at[3]] });
+                for (bounds.items) |at| try raw.append(gpa, .{ .name = names.items[at[0]..at[1]], .value = values.items[at[2]..at[3]], .uri = values.items[at[3]..at[4]] });
                 if (lang) |at| if (!has_lang) try raw.append(gpa, .{ .name = "lang", .value = values.items[at[0]..at[1]] });
                 const is_root = b.nodes.len == 0;
-                _ = try b.open(qname.local, ns, raw.items);
+                const opened = try b.open(qname.local, ns, raw.items);
+                if (ns == .other) try b.setUri(opened, qname.ns);
                 if (is_root) for (sheets.items) |href| {
                     _ = try b.open("link", .html, &.{ .{ .name = "rel", .value = "stylesheet" }, .{ .name = "href", .value = href } });
                     b.close();
@@ -109,13 +114,6 @@ pub const Failure = struct {
     code: xml.Reader.ErrorCode,
     line: usize,
 };
-
-fn namespaceOf(uri: []const u8) Document.Namespace {
-    if (std.mem.eql(u8, uri, "http://www.w3.org/1999/xhtml")) return .html;
-    if (std.mem.eql(u8, uri, "http://www.w3.org/2000/svg")) return .svg;
-    if (std.mem.eql(u8, uri, "http://www.w3.org/1998/Math/MathML")) return .mathml;
-    return .other;
-}
 
 /// The value of the pseudo-attribute `name` in the data of an
 /// `xml-stylesheet` processing instruction, as `name="value"`.

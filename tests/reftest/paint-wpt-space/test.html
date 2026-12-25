@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Tiles of background-repeat: space go on under the border and the padding
+   at the gaps their positioning area gives (css-backgrounds-3
+   §background-repeat). */
+.page { flex-direction: row; flex-wrap: wrap; padding: 20px; gap: 24px; width: 400px }
+.tile { width: 160px; height: 110px; border: 20px solid rgba(37, 99, 235, 0.3); background-image: linear-gradient(90deg, #dc2626 50%, #f59e0b 50%); background-size: 36px 20px }
+.both { background-repeat: space }
+.across { background-repeat: space repeat }
+.content { padding: 15px; background-origin: content-box; background-repeat: space; background-size: 24px 14px }
+.inside { padding: 15px; background-clip: content-box; background-repeat: space }
+</style>
+<div class="page">
+  <div class="tile both"></div>
+  <div class="tile across"></div>
+  <div class="tile content"></div>
+  <div class="tile inside"></div>
+</div>

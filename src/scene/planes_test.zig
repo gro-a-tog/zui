@@ -1,0 +1,138 @@
+//! Tests of which elements a transform moves and where it turns them, read
+//! from the pixels of the software renderer.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
+const Ui = @import("../Ui.zig");
+const Color = geometry.Color;
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/root.zig").Renderer;
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+
+const white: Color = .rgb(0xffffff);
+const red: Color = .rgb(0xff0000);
+const blue: Color = .rgb(0x0000ff);
+
+/// A box at (20, 20) around another, each in blue.
+const Nested = struct {
+    pub const Props = struct { outer: *const style.Box, inner: *const style.Box };
+
+    pub fn render(_: *Nested, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20) });
+        defer ui.close(root);
+        const outer = ui.open(props.outer.*);
+        defer ui.close(outer);
+        ui.close(ui.open(props.inner.*));
+    }
+};
+
+fn at(window: anytype, x: usize, y: usize) Color {
+    const bytes = window.renderer.pixels()[(y * window.renderer.size[0] + x) * 4 ..][0..4];
+    return .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = bytes[3] };
+}
+
+fn open(comptime View: type, props: View.Props) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, View, props, .{ .size = .{ .w = 80, .h = 80 } });
+    errdefer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    return window;
+}
+
+fn sized(box: style.Box) style.Box {
+    var result = box;
+    result.width = .{ .fixed = 20 };
+    result.height = .{ .fixed = 20 };
+    result.background = blue;
+    return result;
+}
+
+test "an element whose transform has no inverse shows nothing, nor does what is inside it" {
+    const flat: style.Box = sized(.{ .transform = .scaling(.{ .x = 1, .y = 1, .z = 0 }) });
+    const lifted: style.Box = sized(.{ .transform = .translation(.{ .x = 0, .y = 0, .z = 1 }) });
+    const plain: style.Box = sized(.{});
+    for ([_][2]style.Box{ .{ flat, plain }, .{ flat, lifted }, .{ flat.with(.{ .transform_style = .preserve_3d }), lifted } }) |pair| {
+        var window = try open(Nested, .{ .outer = &pair[0], .inner = &pair[1] });
+        defer window.deinit();
+        try testing.expectEqual(white, at(&window, 30, 30));
+    }
+    var window = try open(Nested, .{ .outer = &lifted, .inner = &flat.with(.{ .background = red }) });
+    defer window.deinit();
+    try testing.expectEqual(blue, at(&window, 30, 30));
+}
+
+test "an element that an effect draws as a group flattens what is inside it, whatever its transform-style" {
+    // The turn of the inner box undoes that of the outer one only in one 3D
+    // space, and flat, the outer box is seen from its edge.
+    const inner = sized(.{ .transform = .rotationX(-std.math.pi / 2.0) });
+    const outer: style.Box = .{ .transform = .rotationX(std.math.pi / 2.0), .transform_style = .preserve_3d };
+    for ([_]style.Box{ outer, outer.with(.{ .filter = &.{.{ .brightness = 1 }} }), outer.with(.{ .blend = .isolate }) }, [_]Color{ blue, white, white }) |box, color| {
+        var window = try open(Nested, .{ .outer = &box, .inner = &inner });
+        defer window.deinit();
+        try testing.expectEqual(color, at(&window, 30, 30));
+    }
+}
+
+test "a transform turns about an origin of a share of the box and a length" {
+    // A half turn about (40, 20), which is 50% and 10px across the box and
+    // its top edge.
+    const lengths: style.Lengths = .{ .transform_origin = .{ .x = 10 } };
+    const outer: style.Box = sized(.{ .transform = .rotationZ(std.math.pi), .transform_origin = .{ .x = 0.5, .y = 0 }, .lengths = &lengths });
+    var window = try open(Nested, .{ .outer = &outer, .inner = &.{} });
+    defer window.deinit();
+    try testing.expectEqual(blue, at(&window, 42, 18));
+    try testing.expectEqual(blue, at(&window, 58, 2));
+    try testing.expectEqual(white, at(&window, 38, 18));
+    try testing.expectEqual(white, at(&window, 42, 22));
+}
+
+test "a perspective is seen from an origin of a length" {
+    // Twice as far from the viewer as the plane it is seen through, so half
+    // as large, about (30, 20).
+    const lengths: style.Lengths = .{ .perspective_origin = .{ .x = 10 } };
+    const outer: style.Box = .{ .width = .fill, .height = .fill, .perspective = 100, .perspective_origin = .{ .x = 0, .y = 0 }, .lengths = &lengths };
+    const inner: style.Box = sized(.{ .transform = .translation(.{ .x = 0, .y = 0, .z = -100 }) });
+    var window = try open(Nested, .{ .outer = &outer, .inner = &inner });
+    defer window.deinit();
+    try testing.expectEqual(blue, at(&window, 26, 22));
+    try testing.expectEqual(blue, at(&window, 34, 28));
+    try testing.expectEqual(white, at(&window, 24, 22));
+    try testing.expectEqual(white, at(&window, 26, 31));
+}
+
+/// A line of letters 10 wide, all but the first and the last in a box that
+/// turns by a quarter.
+const Turned = struct {
+    pub const Props = struct { display: style.Display };
+
+    pub fn render(_: *Turned, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20) });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        const line: style.Text = .{ .size = 20, .line_height = 20, .color = .transparent };
+        ui.write("a", line);
+        {
+            const box = ui.open(.{ .display = props.display, .background = blue, .transform = .rotationZ(std.math.pi / 2.0) });
+            defer ui.close(box);
+            ui.write("bbb", line);
+        }
+        ui.write("a", line);
+    }
+};
+
+test "no transform applies to an inline box, and one does to an atomic inline" {
+    // The box is 30 by 20 around (45, 30).
+    for ([_]style.Display{ .@"inline", .inline_block }, [_][2]Color{ .{ blue, white }, .{ white, blue } }) |display, ends| {
+        var window = try open(Turned, .{ .display = display });
+        defer window.deinit();
+        try testing.expectEqual(ends[0], at(&window, 32, 30));
+        try testing.expectEqual(ends[1], at(&window, 45, 17));
+    }
+}

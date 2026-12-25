@@ -104,6 +104,31 @@ test "width, height, aspect-ratio and orientation, mediaqueries-5 §width to §o
     try expectMedia("(width: wide)", false);
 }
 
+test "math functions in the values of features, css-values-4 §math" {
+    try expectMedia("(min-width: calc(100px))", true);
+    try expectMedia("(width: calc(50rem - 0px))", true);
+    try expectMedia("(calc(9in + 1em) > width > min(700px, 60em))", true);
+    try expectMedia("(width > calc(-1px * sign(15px - 1rem)))", true);
+    // A math function is no bare zero, and has the feature's type.
+    try expectMedia("(min-width: calc(0))", false);
+    try expectMedia("(min-width: calc(1dppx))", false);
+    try expectMedia("(resolution >= calc(2x - 96dpi))", true);
+    try expectMedia("(min-resolution: calc(-1 * 2x))", true);
+    try expectMedia("(min-aspect-ratio: calc(59/79))", true);
+    try expectMedia("(aspect-ratio: calc(2 * 2) / 3)", true);
+    try expectMedia("(min-aspect-ratio: calc(-1))", true);
+    // Where an integer goes, the value rounds (§calc-range).
+    try expectMedia("(grid: calc(2 * sign(16px - 1rem)))", true);
+    try expectMedia("(color: calc(7.5))", true);
+}
+
+test "a ratio with zero below its slash is wider than any other, css-values-4 §ratios" {
+    try expectMedia("(max-aspect-ratio: 0/0)", true);
+    try expectMedia("(max-aspect-ratio: 1/0)", true);
+    try expectMedia("(min-aspect-ratio: 0/0)", false);
+    try expectMedia("(min-aspect-ratio: 0/1)", true);
+}
+
 test "resolution in each of its units, mediaqueries-5 §resolution" {
     try expectMedia("(resolution: 1dppx)", true);
     try expectMedia("(resolution: 96dpi)", true);
@@ -414,7 +439,8 @@ test "which margins margin-trim cuts, css-box-4 §margin-trim" {
     for (sheet.declarations, expected) |declaration, trim| try testing.expectEqual(trim, Container.parseTrim(&sheet, declaration.value));
 }
 
-/// Supports the properties named in `supported`, and every selector.
+/// Supports the properties named in `supported`, and everything else but the
+/// technologies of fonts.
 const Decider = struct {
     supported: []const []const u8,
 
@@ -422,6 +448,13 @@ const Decider = struct {
         for (decider.supported) |property| {
             if (std.mem.eql(u8, sheet.tokenText(name), property)) return true;
         }
+        return false;
+    }
+
+    pub const atRule = selector;
+    pub const fontFormat = selector;
+
+    pub fn fontTech(_: Decider, _: *const Sheet, _: Sheet.Range) bool {
         return false;
     }
 
@@ -455,6 +488,8 @@ test "feature queries, css-conditional-3 §at-supports and css-conditional-4 §a
     try testing.expect(!try supportsHolds("display: flex"));
     try testing.expect(!try supportsHolds("(display: flex) and (display: grid) or (column-count: 2)"));
     try testing.expect(!try supportsHolds("font-tech(color-COLRv1)"));
+    try testing.expect(try supportsHolds("at-rule(@media) and font-format(woff)"));
+    try testing.expect(!try supportsHolds("named-feature(x)"));
     try testing.expect(!try supportsHolds("(display)"));
     try testing.expect(!try supportsHolds("(display:)"));
 }
