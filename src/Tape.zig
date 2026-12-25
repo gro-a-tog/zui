@@ -2748,6 +2748,60 @@ fn orderClip(node: u32, clip: Clip) std.math.Order {
     return std.math.order(node, clip.node);
 }
 
+/// Whether the element at `node`, or one around it, has a `display` of
+/// `none`, so that it makes no box. Each such element has a clip.
+pub fn isUndisplayed(tape: *const Tape, node: u32) bool {
+    if (tape.clips.items.len == 0) return false;
+    if (tape.hasNoDisplay(node)) return true;
+    var at = tape.clipAround(node);
+    while (at != Clip.none) : (at = tape.clips.items[at].parent) {
+        if (tape.hasNoDisplay(tape.clips.items[at].node)) return true;
+    }
+    return false;
+}
+
+fn hasNoDisplay(tape: *const Tape, node: u32) bool {
+    const found = std.sort.binarySearch(RareLayout, tape.rare_layouts.items, node, orderRareLayout) orelse return false;
+    return tape.rare_layouts.items[found].display == .none;
+}
+
+fn orderRareLayout(node: u32, record: RareLayout) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// Passes over the elements that make no box in a walk of a tape from first
+/// to last.
+pub const DisplayedWalk = struct {
+    /// Those that no call has passed yet.
+    records: []const RareLayout,
+    ends: []const u32,
+
+    pub fn init(tape: *const Tape) DisplayedWalk {
+        return .{ .records = tape.rare_layouts.items, .ends = tape.nodes.items(.end) };
+    }
+
+    /// `node`, or the first element after it that is outside each element
+    /// with a `display` of `none`, which may be the end of the tape. A later
+    /// call names a later element.
+    pub fn from(walk: *DisplayedWalk, node: u32) u32 {
+        var at = node;
+        while (walk.records.len != 0 and walk.records[0].node <= at) {
+            const record = walk.records[0];
+            walk.records = walk.records[1..];
+            if (record.node == at and record.display == .none) at = walk.ends[at];
+        }
+        return at;
+    }
+};
+
+/// Whether the element at `node`, of a view whose key is `view_key`, was
+/// declared with `id`.
+pub fn hasId(tape: *const Tape, view_key: Key, node: u32, id: Id) bool {
+    const keys = tape.nodes.items(.key);
+    const parent = tape.nodes.items(.parent)[node];
+    return keys[node] == hashKey(if (parent == node) view_key else keys[parent], id, 0);
+}
+
 /// The target of the element at `node`, as an index into `targets`, or null
 /// when the element has none.
 pub fn targetOf(tape: *const Tape, node: u32) ?u32 {
