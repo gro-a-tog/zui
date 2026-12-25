@@ -484,7 +484,7 @@ fn runAs(
 ) Error!geometry.Size {
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
-    const scratch: *Tape.LayoutScratch = if (flexible or comptime keepsWidths(@TypeOf(context))) tape.layout_scratch.? else undefined;
+    const scratch: *Tape.LayoutScratch = if (flexible or comptime (keepsWidths(@TypeOf(context)) or keepsRects(@TypeOf(context)))) tape.layout_scratch.? else undefined;
     var displays: Displays = .empty;
     var has_share = false;
     var has_contain = false;
@@ -3934,6 +3934,9 @@ fn Pass(
         fn isCramped(pass: Self, x: f32, room: f32) bool {
             const width = pass.columns.rect[0].w;
             if (width <= room) return false;
+            // The room of a box out of flow is not its containing block's
+            // width, so the positioned layout holds the box to it itself.
+            if ((flexible or comptime keepsRects(@TypeOf(pass.context))) and pass.scratch.padding_basis != null) return false;
             const taken = @floor((x + width) * pass.scale + 0.5) - @floor(x * pass.scale + 0.5);
             return !hasRoom(taken / pass.scale, room, pass.scale);
         }

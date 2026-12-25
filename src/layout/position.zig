@@ -3906,6 +3906,50 @@ test "a width that shrinks to fit is never narrower than the content's least wid
     });
 }
 
+/// Boxes that fit their content, each absolute and 20 out of the left of a
+/// holder 60 wide: a row of two items that wraps, one of three, and a plain
+/// box whose content of 70 may shrink.
+const Hanging = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Hanging, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .{ .left = 20 } });
+        defer ui.close(root);
+        for ([_]usize{ 2, 3 }) |count| {
+            const holder = ui.open(sized(60, 20, gray, .{ .position = .relative }));
+            defer ui.close(holder);
+            const hanging = ui.open(.{ .direction = .row, .wrap = .wrap, .position = .absolute, .inset = &.{ .left = fixed(-20), .top = fixed(0) } });
+            defer ui.close(hanging);
+            for (0..count) |_| declare(ui, sized(35, 5, blue, .{}));
+        }
+        const holder = ui.open(sized(60, 20, gray, .{ .position = .relative }));
+        defer ui.close(holder);
+        const plain = ui.open(.{ .position = .absolute, .inset = &.{ .left = fixed(-20), .top = fixed(0) }, .background = green });
+        defer ui.close(plain);
+        const share = ui.open(.{ .width = .{ .percent = 1 } });
+        defer ui.close(share);
+        declare(ui, sized(70, 5, blue, .{}));
+    }
+};
+
+test "a box that stands out to the left of its containing block has that much more room (CSS 2.2 10.3.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hanging, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .x = 20, .w = 60, .h = 20 } },
+        .{ blue, .{ .w = 35, .h = 5 } },
+        .{ blue, .{ .x = 35, .w = 35, .h = 5 } },
+        .{ gray, .{ .x = 20, .y = 20, .w = 60, .h = 20 } },
+        .{ blue, .{ .y = 20, .w = 35, .h = 5 } },
+        .{ blue, .{ .x = 35, .y = 20, .w = 35, .h = 5 } },
+        .{ blue, .{ .y = 25, .w = 35, .h = 5 } },
+        .{ gray, .{ .x = 20, .y = 40, .w = 60, .h = 20 } },
+        .{ green, .{ .y = 40, .w = 70, .h = 5 } },
+        .{ blue, .{ .y = 40, .w = 70, .h = 5 } },
+    });
+}
+
 const Static = struct {
     pub const Props = struct {};
 
