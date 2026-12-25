@@ -182,16 +182,21 @@ pub fn laidOutBaselines(tape: *const Tape, context: anytype) ?Baselines {
 /// before the element has a place.
 fn edgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: bool) f32 {
     const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
-    var e = n;
-    while (kinds[e] == .box and ends[e] > e + 1) {
-        if (laidOutRecord(tape, e).contain.layout) return rects[e].y + rects[e].h;
-        if (isLaidOutBlock(tape, e)) return blockEdgeBaseline(tape, context, e, is_first) orelse (rects[e].y + rects[e].h);
-        e = css_baseline.edgeItem(tape, rects, 0, e, is_first) orelse break;
-    }
-    return leafEdgeBaseline(tape, context, e, is_first) orelse (rects[e].y + rects[e].h);
+    const bottom = rects[n].y + rects[n].h;
+    if (nodes.items(.kind)[n] != .box or nodes.items(.end)[n] == n + 1) return leafEdgeBaseline(tape, context, n, is_first) orelse bottom;
+    if (laidOutRecord(tape, n).contain.layout) return bottom;
+    if (isLaidOutBlock(tape, n)) return blockEdgeBaseline(tape, context, n, is_first) orelse bottom;
+    const item = css_baseline.edgeItem(tape, rects, 0, n, is_first) orelse return bottom;
+    return heldInside(tape, n, if (item.takes_first) edgeBaseline(tape, context, item.node, true) else edgeBaseline(tape, context, item.node, false));
+}
+
+/// `baseline`, which element `n` of laid-out `tape` takes from what it holds,
+/// or the border edge it lies past where the element is a scroll container.
+fn heldInside(tape: *const Tape, n: u32, baseline: f32) f32 {
+    if (!css_baseline.isScroller(tape, n)) return baseline;
+    const rect = tape.nodes.items(.rect)[n];
+    return std.math.clamp(baseline, rect.y, rect.y + rect.h);
 }
 
 /// The first baseline of block container `n` of laid-out `tape`, or its
@@ -217,7 +222,7 @@ fn blockEdgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_fi
         found = own orelse continue;
         if (is_first) break;
     }
-    return found;
+    return heldInside(tape, n, found orelse return null);
 }
 
 /// What `context` says of the first or last baseline of leaf `n` of
@@ -298,6 +303,7 @@ inline fn runWith(
         // Grids and columns share a test, so that the others pay for one.
         if ((tape.grids.items.len | @backingInt(scratch.columns_use)) != 0) {
             @branchHint(.unlikely);
+            if (positioned and tape.grids.items.len != 0) try css_baseline.GridEdges.prepare(tape);
             if (positioned and scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
             if (tape.declaredParagraphs().len != 0) return runLines(positioned, Error, tape, space, context, leafSize);
             if (positioned and tape.declaredPositions().len != 0) return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
@@ -3548,7 +3554,7 @@ fn Pass(
             const extent = pass.crossExtent(axis, n, c, inner);
             // An item without a record has no margins and no limits, and
             // aligns as `n` says.
-            if (columns.flexbox[c] == Tape.RareLayout.none and (axis == .horizontal or !columns.layout[n].align_cross.isBaseline())) {
+            if (columns.flexbox[c] == Tape.RareLayout.none and !columns.layout[n].align_cross.isBaseline()) {
                 line.size = atLeast(line.size, extent);
                 return;
             }
@@ -3558,30 +3564,30 @@ fn Pass(
             const leading = columns.marginOn(flexbox, axis.before(), basis, 0);
             const trailing = columns.marginOn(flexbox, axis.after(), basis, 0);
             const outer = size + leading + trailing;
-            if (axis == .vertical) {
-                const alignment = columns.alignOf(n, c);
-                // An item with an auto margin aligns by it instead
-                // (css-flexbox-1 §8.1).
-                if (alignment.isBaseline() and margin.top != .auto and margin.bottom != .auto) {
-                    @branchHint(.unlikely);
-                    return pass.addBaseline(c, alignment, size, if (mirror) trailing else leading, outer, mirror, line);
-                }
+            const alignment = columns.alignOf(n, c);
+            // An item with an auto margin aligns by it instead (css-flexbox-1
+            // §8.1).
+            if (alignment.isBaseline() and axis.marginLeading(margin) != .auto and axis.marginTrailing(margin) != .auto) {
+                @branchHint(.unlikely);
+                return pass.addBaseline(axis, c, alignment, size, if (mirror) trailing else leading, outer, mirror, line);
             }
             line.size = atLeast(line.size, outer);
         }
 
-        /// Adds item `c` of a row to `line`, `size` high and `outer` high
+        /// Adds item `c` to `line`, `size` long across it and `outer` long
         /// with its margins, of which `before` lies before it, whose first
-        /// or last baseline `alignment` lines up. Out of line, as few items
-        /// align so.
-        noinline fn addBaseline(pass: Self, c: usize, alignment: style.AlignCross, size: f32, before: f32, outer: f32, mirror: bool, line: *LineCross) void {
+        /// or last baseline `alignment` lines up. Across a column the baseline
+        /// is the left border edge (css-align-3 §9.1). Out of line, as few
+        /// items align so.
+        noinline fn addBaseline(pass: Self, comptime axis: Axis, c: usize, alignment: style.AlignCross, size: f32, before: f32, outer: f32, mirror: bool, line: *LineCross) void {
             if (alignment == .baseline) {
-                const ascent = before + if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c);
+                const own = if (axis == .vertical) pass.ascentOf(c) else 0;
+                const ascent = before + if (mirror) size - own else own;
                 line.ascent = @max(line.ascent, ascent);
                 line.descent = @max(line.descent, outer - ascent);
             } else {
-                const after = outer - before - size;
-                const descent = after + if (mirror) size - pass.descentOf(c) else pass.descentOf(c);
+                const own = if (axis == .vertical) pass.descentOf(c) else size;
+                const descent = outer - before - size + if (mirror) size - own else own;
                 line.last_ascent = @max(line.last_ascent, outer - descent);
                 line.last_descent = @max(line.last_descent, descent);
             }
@@ -3632,11 +3638,7 @@ fn Pass(
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
                 if (pass.hasNoBaseline(e)) return offset + columns.rect[e].h;
-                if (flexible) {
-                    if (pass.isTableBox(e)) return offset + pass.tableAscent(e);
-                    if (columns.isBlock(e)) return offset + (pass.blockBaseline(e, .first) orelse columns.rect[e].h);
-                    if (!gridded or !isGridContainer(columns, e)) return offset + pass.flexBaseline(e, true);
-                }
+                if (flexible) return offset + (pass.innerBaseline(e, true) orelse columns.rect[e].h);
                 const layout = &columns.layout[e];
                 const first = e + 1;
                 const flexbox = columns.rareLayoutOf(first);
@@ -3694,14 +3696,7 @@ fn Pass(
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
                 if (pass.hasNoBaseline(e)) return offset;
-                if (flexible) {
-                    if (pass.isTableBox(e)) return offset + @max(columns.rect[e].h - pass.tableAscent(e), 0);
-                    if (columns.isBlock(e)) {
-                        const found = pass.blockBaseline(e, .last) orelse return offset;
-                        return offset + @max(columns.rect[e].h - found, 0);
-                    }
-                    if (!gridded or !isGridContainer(columns, e)) return offset + columns.rect[e].h - pass.flexBaseline(e, false);
-                }
+                if (flexible) return offset + columns.rect[e].h - (pass.innerBaseline(e, false) orelse columns.rect[e].h);
                 const layout = &columns.layout[e];
                 var last = e + 1;
                 while (columns.end[last] < columns.end[e]) last = columns.end[last];
@@ -3723,6 +3718,60 @@ fn Pass(
             }
             const found = pass.baselinesOf(e) orelse return offset;
             return offset + @max(columns.rect[e].h - columns.layout[e].padding.top - found.last, 0);
+        }
+
+        /// How far below the top edge of box `n` its first baseline lies, or
+        /// its last where `is_first` is false, by what it lays its children
+        /// out as, or null where it has none. That of a box that scrolls or
+        /// hides what overflows it stays inside its border edges (css-align-3
+        /// §9.1). Out of line, as few boxes align by a baseline.
+        noinline fn innerBaseline(pass: *const Self, n: usize, is_first: bool) ?f32 {
+            const columns = pass.columns;
+            const baseline = (if (pass.isTableBox(n))
+                pass.tableBaseline(n, is_first)
+            else if (columns.isBlock(n))
+                pass.blockBaseline(n, is_first)
+            else if (gridded and isGridContainer(columns, n))
+                pass.gridBaseline(n, is_first)
+            else
+                pass.flexBaseline(n, is_first)) orelse return null;
+            if (columns.layout[n].scroll == .none and columns.rareLayoutOf(n).context != .scroll_container) return baseline;
+            return std.math.clamp(baseline, 0, columns.rect[n].h);
+        }
+
+        /// How far below the top edge of grid container `n` its first or its
+        /// last baseline lies, with its rows at its measured height: that of
+        /// the item `css_grid.Layout.baselineItem` names, or null where it has
+        /// none (css-grid-2 §10.7).
+        noinline fn gridBaseline(pass: *const Self, n: usize, is_first: bool) ?f32 {
+            const columns = pass.columns;
+            const own = pass.gridOf(n);
+            const parts = pass.gridParts(own.root);
+            const padding = columns.layout[n].padding;
+            const inner = @max(columns.rect[n].h - padding.top - padding.bottom, 0);
+            // Layout asks for the same rows, and returns what fails.
+            const start = parts.layout.settleRows(pass.scratch.gpa, parts.template, parts.items, own.item, pass.rowSpace(own.root, inner), inner) catch return null;
+            const item = parts.layout.baselineItem(parts.template, parts.items, own.item, is_first) orelse return null;
+            const c = parts.nodes[item.index];
+            const rect = parts.layout.itemRect(item.index);
+            const measured = columns.rect[c].h;
+            columns.rect[c].h = rect.h;
+            defer columns.rect[c].h = measured;
+            return padding.top + rect.y - start + if (item.takes_first) pass.ascentOf(c) else rect.h - pass.descentOf(c);
+        }
+
+        /// The grid that grid container `n` is in: the element that lays it
+        /// out, `n` or one around it, and for a subgrid its place among the
+        /// items of that grid.
+        fn gridOf(pass: *const Self, n: usize) struct { root: usize, item: ?usize } {
+            const columns = pass.columns;
+            if (columns.isGridRoot(n)) return .{ .root = n, .item = null };
+            for (columns.grids) |*record| {
+                if (record.role != .root or record.node > n or columns.end[record.node] <= n) continue;
+                const nodes = pass.scratch.grid_nodes.items[record.first..record.last];
+                if (std.mem.findScalar(u32, nodes, @intCast(n))) |item| return .{ .root = record.node, .item = item };
+            }
+            unreachable;
         }
 
         /// How far below the top edge of flex container `n` its first
@@ -3751,19 +3800,24 @@ fn Pass(
         const ItemPlace = struct { node: usize, top: f32, extent: f32 };
 
         /// The top item of column `n`, or its bottom one, where
-        /// `justify-content` puts it. A column that wraps has no lines yet,
-        /// so its items count as at the start.
+        /// `justify-content` puts it, and of a column that wraps the one of
+        /// its first or its last line.
         fn columnEdge(pass: Self, n: usize, inner: f32, basis: ?f32, is_first: bool) ItemPlace {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(n);
             const gap = pass.mainGap(n, inner);
             const takes_first = is_first != flexbox.reverse;
-            var items: Items = .init(columns, n);
+            const line = if (flexbox.wrap == .nowrap)
+                ColumnLine{ .first = .init(columns, n), .count = std.math.maxInt(u32) }
+            else
+                pass.columnLine(n, inner, gap, basis, is_first != (flexbox.wrap == .wrap_reverse));
+            var items = line.first;
             var edge = n + 1;
             var count: u32 = 0;
             var used: f32 = -gap;
             var grow: f32 = 0;
-            while (items.next()) |c| {
+            while (count < line.count) {
+                const c = items.next() orelse break;
                 if (count == 0 or !takes_first) edge = c;
                 count += 1;
                 used += columns.rect[c].h + pass.margins(.vertical, c, basis) + gap;
@@ -3776,7 +3830,7 @@ fn Pass(
             var spread: Spread = .{};
             if (grow > 0 and free > 0) {
                 extent += free * own.flex.grow / @max(grow, 1);
-            } else if (flexbox.wrap == .nowrap) {
+            } else {
                 spread = spreadMain(columns.layout[n].align_main, free, count) orelse .{ .offset = css_alignment.ofMain(columns.layout[n].align_main, mainWay(.vertical, flexbox)).offset(free) };
             }
             const rest = if (takes_first) spread.offset else if (grow > 0 and free > 0) 0 else free - spread.offset - spread.between * @as(f32, @floatFromInt(count - 1));
@@ -3785,6 +3839,29 @@ fn Pass(
                 .extent = extent,
                 .top = if (!is_first) inner - rest - columns.marginOn(own, .bottom, basis, 0) - extent else rest + columns.marginOn(own, .top, basis, 0),
             };
+        }
+
+        /// A line of a column that wraps.
+        const ColumnLine = struct { first: Items, count: u32 };
+
+        /// The first line of column `n`, which wraps in a content box `inner`
+        /// high, in the order of its items, or its last, as `breakColumn`
+        /// breaks them.
+        fn columnLine(pass: Self, n: usize, inner: f32, gap: f32, basis: ?f32, takes_first: bool) ColumnLine {
+            var items: Items = .init(pass.columns, n);
+            var line: ColumnLine = .{ .first = items, .count = 0 };
+            var used: f32 = 0;
+            while (true) {
+                const at = items;
+                const c = items.next() orelse return line;
+                const outer = pass.columns.rect[c].h + pass.margins(.vertical, c, basis);
+                if (line.count > 0 and used + gap + outer > inner + wrap.tolerance) {
+                    if (takes_first) return line;
+                    line = .{ .first = at, .count = 0 };
+                }
+                used = if (line.count == 0) outer else used + gap + outer;
+                line.count += 1;
+            }
         }
 
         /// A line of a row, from the side of the row that its lines start
@@ -3852,7 +3929,15 @@ fn Pass(
             else
                 crossOffset(.vertical, columns.alignOf(n, edge), flexbox, own, free);
             const at = line.start + offset;
-            return .{ .node = edge, .extent = extent, .top = if (mirror) inner - at - bottom - extent else at + top };
+            if (!mirror) return .{ .node = edge, .extent = extent, .top = at + top };
+            // One that the line stretches starts at the far side of it.
+            const is_stretched = free > 0 and before_length != .auto and after_length != .auto and switch (columns.layout[edge].height) {
+                .grow => true,
+                .fit => columns.alignOf(n, edge).isStretch(),
+                else => false,
+            };
+            const height = if (is_stretched) pass.limitedAcross(.vertical, edge, inner, line.size - top - bottom) else extent;
+            return .{ .node = edge, .extent = extent, .top = inner - at - bottom - height };
         }
 
         /// How far below the top edge of block container `n` its first or
@@ -3862,11 +3947,11 @@ fn Pass(
         /// container from its line boxes. Null when no child has one, as a
         /// block container with no line box has none, so that the box
         /// around it looks on to the next child.
-        fn blockBaseline(pass: Self, n: usize, comptime which: enum { first, last }) ?f32 {
+        fn blockBaseline(pass: *const Self, n: usize, is_first: bool) ?f32 {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             if (pass.columnScratch()) |found| {
-                if (found.baselineOf(columns.rareLayoutOf(n), which == .first)) |own| return layout.padding.top + own;
+                if (found.baselineOf(columns.rareLayoutOf(n), is_first)) |own| return layout.padding.top + own;
             }
             const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
             var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
@@ -3875,9 +3960,9 @@ fn Pass(
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (pass.isFloat(c)) continue;
                 const top = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
-                const own = pass.childBaseline(c, which == .first) orelse continue;
+                const own = pass.childBaseline(c, is_first) orelse continue;
                 found = layout.padding.top + top + own;
-                if (which == .first) break;
+                if (is_first) break;
             }
             if (columns.rareLayoutOf(n).align_content != .stretch) {
                 if (found) |*baseline| baseline.* += pass.contentShift(n, pass.stackHeight(n));
@@ -3887,18 +3972,16 @@ fn Pass(
 
         /// How far below the top edge of child `c` of a block container its
         /// first baseline lies, or its last where `is_first` is false, or
-        /// null when it has none: a text has one from its lines, a block
-        /// container from a child, and any other box with children from
-        /// its first or last child as `ascentOf` and `descentOf` find it.
-        fn childBaseline(pass: Self, c: usize, comptime is_first: bool) ?f32 {
+        /// null when it has none: a text has one from its lines, and a box
+        /// from its children.
+        fn childBaseline(pass: *const Self, c: usize, is_first: bool) ?f32 {
             const columns = pass.columns;
             if (columns.kind[c] != .box) {
                 const found = pass.baselinesOf(c) orelse return null;
                 return columns.layout[c].padding.top + if (is_first) found.first else found.last;
             }
             if (columns.end[c] == c + 1 or pass.hasNoBaseline(c)) return null;
-            if (columns.isBlock(c)) return pass.blockBaseline(c, if (is_first) .first else .last);
-            return if (is_first) pass.ascentOf(c) else columns.rect[c].h - pass.descentOf(c);
+            return pass.innerBaseline(c, is_first);
         }
 
         /// Sets the root's place and extent along `axis` in `available`,
@@ -5014,9 +5097,7 @@ fn Pass(
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, inner)))
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
             }
-            var space: css_grid.Space = .definite(inner);
-            if (axis == .vertical and columns.rareLayoutOf(n).max_height != .auto)
-                space.is_cut = columns.layout[n].height == .fit and !columns.isDefinite(pass.scratch, n);
+            const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, inner) else .definite(inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {
@@ -5041,9 +5122,30 @@ fn Pass(
                 @branchHint(.unlikely);
                 pass.markAreas(parts);
             }
-            if (pass.scratch.grid_areas.areas.items.len != 0) {
+            if ((pass.scratch.grid_areas.areas.items.len | @intFromBool(pass.scratch.grid_edges.is_asked)) != 0) {
                 @branchHint(.unlikely);
                 pass.markAreasOut(gridAxis(axis), n, parts);
+                if (axis == .vertical) pass.markEdges(n, parts);
+            }
+        }
+
+        /// The space for the rows of the grid of element `n` in its content
+        /// box, `inner` high.
+        inline fn rowSpace(pass: *const Self, n: usize, inner: f32) css_grid.Space {
+            const columns = pass.columns;
+            var space: css_grid.Space = .definite(inner);
+            if (columns.rareLayoutOf(n).max_height != .auto)
+                space.is_cut = columns.layout[n].height == .fit and !columns.isDefinite(pass.scratch, n);
+            return space;
+        }
+
+        /// Notes the items that give the grid of element `n` and each of its
+        /// subgrids their baselines, once its rows are arranged.
+        noinline fn markEdges(pass: Self, n: usize, parts: GridParts) void {
+            const edges = &pass.scratch.grid_edges;
+            edges.mark(pass.columns.gridOf(n).?.edges, parts.layout, parts.template, parts.items, null);
+            for (parts.nodes, parts.items, 0..) |node, *item, index| {
+                if (item.subgrid != null) edges.mark(pass.columns.gridOf(node).?.edges, parts.layout, parts.template, parts.items, index);
             }
         }
 
@@ -5052,6 +5154,7 @@ fn Pass(
         /// `axis`.
         noinline fn markAreasOut(pass: Self, axis: css_grid.Axis, n: usize, parts: GridParts) void {
             const areas = pass.scratch.grid_areas.areas.items;
+            if (areas.len == 0) return;
             css_grid_area.mark(areas, pass.columns.gridOf(n).?.outs, parts.layout, parts.items, null, axis);
             for (parts.nodes, parts.items, 0..) |node, *item, index| {
                 if (item.subgrid == null) continue;
@@ -5233,15 +5336,15 @@ fn Pass(
             const none = content - columns.layout[c].padding.bottom;
             if (pass.hasNoBaseline(c)) return none;
             if (!columns.isBlock(c)) return pass.ascentOf(c);
-            return pass.blockBaseline(c, .first) orelse none;
+            return pass.innerBaseline(c, true) orelse none;
         }
 
         /// How far below the top edge of the wrapper box of table `n` its
-        /// baseline lies, which is its first row's (css-align-3 §9.1), or its
-        /// bottom edge where it has no cell.
-        noinline fn tableAscent(pass: *const Self, n: usize) f32 {
+        /// first or its last baseline lies, which is that of its first or its
+        /// last row (css-align-3 §9.1), or null where it has none.
+        fn tableBaseline(pass: *const Self, n: usize, is_first: bool) ?f32 {
             const table = pass.tables.?.tableOf(n);
-            const found = table.baseline() orelse return pass.columns.rect[n].h;
+            const found = table.baseline(is_first) orelse return null;
             var above: f32 = 0;
             for (table.captions.items) |caption| {
                 if (caption.side == .top) above += pass.columns.rect[caption.node].h + pass.margins(.vertical, caption.node, null);

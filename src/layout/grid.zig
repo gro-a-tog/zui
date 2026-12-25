@@ -900,6 +900,21 @@ const Placed = struct {
     shim: f32 = 0,
 
     const none = std.math.maxInt(u32);
+
+    /// The row it starts in, or where `is_first` is false the one it ends in,
+    /// numbered as the rows of the layout that sizes them.
+    fn edgeRow(placed: *const Placed, is_first: bool) u32 {
+        return if (is_first) placed.outer[1].start else placed.outer[1].end - 1;
+    }
+
+    /// Whether `other` starts before it, row by row, or where `is_first` is
+    /// false ends after it.
+    fn isPassedBy(placed: *const Placed, other: *const Placed, is_first: bool) bool {
+        const row, const column = .{ placed.edgeRow(is_first), if (is_first) placed.run[0].start else placed.run[0].end };
+        const other_row, const other_column = .{ other.edgeRow(is_first), if (is_first) other.run[0].start else other.run[0].end };
+        if (other_row != row) return (other_row < row) == is_first;
+        return other_column != column and (other_column < column) == is_first;
+    }
 };
 
 /// What one item contributes to the tracks of one axis while they are sized
@@ -2218,7 +2233,16 @@ pub const Layout = struct {
             .vertical => layout.has_baselines = false,
         }
         for (layout.view, layout.base..) |*placed, number| {
-            if (!layout.isSizing(placed, axis) or placed.child != Placed.none) continue;
+            if (!layout.isSizing(placed, axis)) continue;
+            if (placed.child != Placed.none) {
+                // Its layout has measured what it holds, and it shares a
+                // baseline as any item does.
+                if (axis == .vertical and sharedSide(&items[number - layout.base], layout.ownerTemplate(template, items, placed)) != null) {
+                    layout.has_baselines = true;
+                    placed.baseline = baselineOf(context, number, placed.content[1][0]);
+                }
+                continue;
+            }
             switch (axis) {
                 .horizontal => {
                     const item = &items[number - layout.base];
@@ -2240,16 +2264,20 @@ pub const Layout = struct {
                     switch (item.alignment(.vertical, layout.ownerTemplate(template, items, placed))) {
                         .baseline, .last_baseline => {
                             layout.has_baselines = true;
-                            placed.baseline = if (comptime std.meta.hasMethod(@TypeOf(context), "baseline"))
-                                context.baseline(number)
-                            else
-                                .{ .first = height, .last = 0 };
+                            placed.baseline = baselineOf(context, number, height);
                         },
                         else => {},
                     }
                 },
             }
         }
+    }
+
+    /// Where `context` says the baselines of item `number` lie, or at its
+    /// bottom edge, `height` down, for a context that says nothing of them.
+    fn baselineOf(context: anytype, number: usize, height: f32) Baseline {
+        if (comptime !std.meta.hasMethod(@TypeOf(context), "baseline")) return .{ .first = height, .last = 0 };
+        return context.baseline(number);
     }
 
     /// The template of the grid `placed` is an item of: this layout's, or a
@@ -2479,6 +2507,12 @@ pub const Layout = struct {
             const row = if (side == 0) placed.outer[1].start else placed.outer[1].end - 1;
             placed.shim = rows.items[row][side] - baselineReach(item, placed, side);
             const contribution = &placed.contribution[1];
+            if (item.minimum(.vertical) == .auto) {
+                // The space is a margin of the item's, which leaves less of
+                // fixed tracks to its automatic minimum.
+                placed.automatic[1] = @max(layout.automaticMinimum(.vertical, item, placed, null), item.padding[1]);
+                contribution.* = contributions(.vertical, item, placed, placed.automatic[1]);
+            }
             contribution.minimum += placed.shim;
             contribution.min_content += placed.shim;
             contribution.max_content += placed.shim;
@@ -2488,9 +2522,15 @@ pub const Layout = struct {
     /// Which baseline item `placed` shares down its row: 0 for its first, 1
     /// for its last, or null when it shares none.
     fn baselineSide(layout: *const Layout, template: *const Template, items: []const Item, item: *const Item, placed: *const Placed) ?u1 {
-        if (!layout.isSizing(placed, .vertical) or placed.child != Placed.none) return null;
+        if (!layout.isSizing(placed, .vertical)) return null;
+        return sharedSide(item, layout.ownerTemplate(template, items, placed));
+    }
+
+    /// `baselineSide` for `item` of the grid of `template`, in tracks that
+    /// size to it.
+    fn sharedSide(item: *const Item, template: *const Template) ?u1 {
         if (item.margin.top == .auto or item.margin.bottom == .auto) return null;
-        return switch (item.alignment(.vertical, layout.ownerTemplate(template, items, placed))) {
+        return switch (item.alignment(.vertical, template)) {
             .baseline => 0,
             .last_baseline => 1,
             else => null,
@@ -2506,6 +2546,87 @@ pub const Layout = struct {
             0 => (item.margin.top.resolve(width) orelse 0) + placed.extra[1][0] + placed.baseline.first,
             1 => (item.margin.bottom.resolve(width) orelse 0) + placed.extra[1][1] + placed.baseline.last,
         };
+    }
+
+    /// Sizes and places the rows of the grid container that is item `subgrid`,
+    /// or that this layout lays out for null, in a content box `height` high,
+    /// for `baselineItem` to be asked before the grid has its place. Returns
+    /// how far down the offsets of its items start. A subgrid that takes its
+    /// rows from the grid around it keeps where that one put them.
+    pub fn settleRows(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, subgrid: ?usize, space: Space, height: f32) Allocator.Error!f32 {
+        const index = subgrid orelse {
+            _ = try layout.sizeTracks(gpa, .vertical, template, items, space);
+            try layout.arrange(gpa, .vertical, template, items, height);
+            return 0;
+        };
+        const declared = items[index].subgrid.?;
+        const placed = &layout.placed.items[index];
+        if (declared.rows) return placed.offset[1] + declared.insets.top;
+        const child = &layout.subgrids.items[placed.child];
+        const own = items[index + 1 ..][0..subgridCount(items, index)];
+        _ = try child.sizeTracks(gpa, .vertical, &declared.template, own, .definite(height));
+        child.arrangeOwn(.vertical, &declared.template, own, height, 0);
+        return 0;
+    }
+
+    /// An item that gives its grid a baseline, and whether it is the item's
+    /// first baseline, or its last.
+    pub const BaselineItem = struct { index: usize, takes_first: bool };
+
+    /// The item that gives the grid container that is item `subgrid`, or that
+    /// this layout lays out for null, its first baseline, or its last where
+    /// `is_first` is false (css-grid-2 §10.7): of the first or the last row
+    /// that holds one of its items, an item that shares that baseline down the
+    /// row, or the other one, or else the first or the last item of the row.
+    /// Null for a grid with no item.
+    pub fn baselineItem(layout: *const Layout, template: *const Template, items: []const Item, subgrid: ?usize, is_first: bool) ?BaselineItem {
+        const owner: u32 = if (subgrid) |index| @intCast(index) else Placed.none;
+        var edge: ?usize = null;
+        for (layout.placed.items, 0..) |*placed, index| {
+            if (placed.owner != owner) continue;
+            if (edge) |other| if (!layout.placed.items[other].isPassedBy(placed, is_first)) continue;
+            edge = index;
+        }
+        const found = edge orelse return null;
+        const row = layout.placed.items[found].edgeRow(is_first);
+        const wanted: u1 = @intFromBool(!is_first);
+        var shared: ?BaselineItem = null;
+        for (items, layout.placed.items, 0..) |*item, *placed, index| {
+            if (placed.is_empty[1] or !layout.isInRowsOf(placed, owner)) continue;
+            const side = sharedSide(item, layout.ownerTemplate(template, items, placed)) orelse continue;
+            if (placed.edgeRow(side == 0) != row) continue;
+            if (shared != null and side != wanted) continue;
+            shared = .{ .index = index, .takes_first = side == 0 };
+            if (side == wanted) break;
+        }
+        return shared orelse .{ .index = found, .takes_first = is_first };
+    }
+
+    /// The place of item `index` among the items of the grid container that is
+    /// item `subgrid`, or that this layout lays out for null, or for an item
+    /// of a subgrid in it, that of the subgrid.
+    pub fn placeOf(layout: *const Layout, index: usize, subgrid: ?usize) u32 {
+        const owner: u32 = if (subgrid) |item| @intCast(item) else Placed.none;
+        const placed = layout.placed.items;
+        var at = index;
+        while (placed[at].owner != owner) at = placed[at].owner;
+        var count: u32 = 0;
+        for (placed[0..at]) |*other| {
+            if (other.owner == owner) count += 1;
+        }
+        return count;
+    }
+
+    /// Whether `placed` stands in the rows of the grid container `owner`: as
+    /// an item of it, or of a subgrid in it that takes its rows from it.
+    fn isInRowsOf(layout: *const Layout, placed: *const Placed, owner: u32) bool {
+        var at = placed;
+        while (at.owner != owner) {
+            if (at.owner == Placed.none) return false;
+            at = &layout.placed.items[at.owner];
+            if (!at.is_empty[1]) return false;
+        }
+        return true;
     }
 
     /// The sum of an item's margins along `axis` that sizing counts: an
@@ -2560,7 +2681,7 @@ pub const Layout = struct {
         const index = @backingInt(axis);
         var suggestion = item.size(axis).resolve(area) orelse placed.content[index][0];
         const margins = marginSum(axis, item, placed, area == null) + placed.extra[index][0] + placed.extra[index][1];
-        if (fixed) |room| suggestion = @min(suggestion, @max(room - margins, 0));
+        if (fixed) |room| suggestion = @min(suggestion, @max(room - margins - if (axis == .vertical) placed.shim else 0, 0));
         if (item.maximum(axis).resolve(area)) |most| suggestion = @min(suggestion, most);
         return @max(suggestion, 0);
     }

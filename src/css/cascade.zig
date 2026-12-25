@@ -23,6 +23,7 @@ test {
     _ = @import("cascade/attribute_examples.zig");
     _ = @import("cascade/color_examples.zig");
     _ = @import("cascade/alignment_examples.zig");
+    _ = @import("cascade/baseline_examples.zig");
     _ = @import("cascade/contour_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");

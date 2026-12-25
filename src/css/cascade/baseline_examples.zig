@@ -1,0 +1,191 @@
+//! The baselines that a box gives the row it is in (css-align-3 §9.1), as
+//! tests of what a user of zui sees. Each declares elements in a window on the
+//! testing backend, styles it with a sheet read at run time as `examples.zig`
+//! does, and reads back where they stand.
+
+const std = @import("std");
+const testing = std.testing;
+const examples = @import("examples.zig");
+const Element = examples.Element;
+
+/// An element with the class `name`, holding `children`.
+fn box(comptime name: []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .classes = examples.classes(&.{name}) }, .children = children };
+}
+
+fn named(comptime id: []const u8, comptime class: []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .id = .named(id), .classes = examples.classes(&.{class}) }, .children = children };
+}
+
+/// How far below the top of a box its first and its last baseline lie.
+const Baselines = struct { first: f32, last: f32 };
+
+/// Expects `expected` of a box with the class `subject` that holds `children`
+/// under `sheet`: beside a box whose baseline is its bottom edge, in a row that
+/// lines up first baselines and in one that lines up last ones.
+fn expectBaselines(comptime children: []const Element, comptime sheet: []const u8, expected: Baselines) !void {
+    const root = comptime box("root", &.{
+        box("first", &.{ named("first mark", "mark", &.{}), named("first subject", "subject", children) }),
+        box("last", &.{ named("last mark", "mark", &.{}), named("last subject", "subject", children) }),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.first { display: flex; flex-direction: row; align-items: baseline }
+        \\.last { display: flex; flex-direction: row; align-items: last baseline }
+        \\.mark { width: 10px; height: 100px }
+        \\
+    ++ sheet);
+    defer window.deinit();
+    const found: Baselines = .{ .first = apart(&window, "first"), .last = apart(&window, "last") };
+    try testing.expectEqual(expected, found);
+}
+
+/// How far below the top of the subject of row `which` the bottom of its mark
+/// lies.
+fn apart(window: anytype, comptime which: []const u8) f32 {
+    const mark = examples.rect(window, .named(which ++ " mark"));
+    return mark.y + mark.h - examples.rect(window, .named(which ++ " subject")).y;
+}
+
+const grid_sheet =
+    \\.subject { display: grid; grid-template: 50px 60px / 40px 40px; row-gap: 5px; padding: 3px }
+    \\.ten { width: 10px; height: 10px; align-self: start }
+    \\.twenty { width: 10px; height: 20px; align-self: start }
+    \\.end { width: 10px; height: 10px; align-self: end }
+    \\.shared { width: 10px; height: 20px; align-self: baseline }
+    \\.shared-last { width: 10px; height: 20px; align-self: last baseline }
+    \\
+;
+
+test "a grid container takes its baselines from its first and its last row: from an item that shares one, or from the first or the last item (css-grid-2 §10.7)" {
+    // The items at either end of the grid, whatever their rows align.
+    try expectBaselines(&.{ box("ten", &.{}), box("twenty", &.{}), box("twenty", &.{}), box("end", &.{}) }, grid_sheet, .{ .first = 13, .last = 118 });
+    // The items that share a baseline of the row that is asked for.
+    try expectBaselines(&.{ box("ten", &.{}), box("shared", &.{}), box("shared", &.{}), box("ten", &.{}) }, grid_sheet, .{ .first = 23, .last = 78 });
+    // One that shares the other baseline comes after one that shares the
+    // wanted one.
+    try expectBaselines(&.{ box("shared-last", &.{}), box("shared", &.{}), box("shared", &.{}), box("shared-last", &.{}) }, grid_sheet, .{ .first = 23, .last = 118 });
+    try expectBaselines(&.{ box("ten", &.{}), box("shared-last", &.{}), box("ten", &.{}), box("ten", &.{}) }, grid_sheet, .{ .first = 53, .last = 68 });
+    // The first row is the first with an item, wherever the items are
+    // declared, and one that spans rows is in the last of them.
+    try expectBaselines(&.{ box("low", &.{}), box("high", &.{}) }, grid_sheet ++
+        \\.low { grid-area: 3 / 1; width: 10px; height: 10px }
+        \\.high { grid-area: 2 / 2; width: 10px; height: 30px; align-self: start }
+    , .{ .first = 88, .last = 133 });
+    try expectBaselines(&.{ box("tall", &.{}), box("ten", &.{}) }, grid_sheet ++
+        \\.tall { grid-row: span 2; align-self: end; width: 10px; height: 10px }
+    , .{ .first = 118, .last = 118 });
+}
+
+test "a subgrid takes its baselines from the rows it stands in, its own or those of the grid around it (css-grid-2 §10.7)" {
+    const own = comptime [_]Element{ box("subgrid", &.{ box("ten", &.{}), box("shared", &.{}), box("shared", &.{}) }), box("thirty", &.{}) };
+    // Its rows are its own, so its first one is as high as what it holds.
+    try expectBaselines(&own,
+        \\.subject { display: grid; grid-template-columns: 40px 40px 40px; align-items: baseline }
+        \\.subgrid { grid-column: span 2; display: grid; grid-template-columns: subgrid; padding: 2px }
+        \\.ten { height: 10px }
+        \\.thirty { height: 30px }
+        \\.shared { height: 20px; align-self: baseline }
+    , .{ .first = 30, .last = 30 });
+    try expectBaselines(&own,
+        \\.subject { display: grid; grid-template: 50px 60px / 40px 40px 40px }
+        \\.subgrid { grid-column: span 2; grid-row: span 2; display: grid; grid-template-columns: subgrid; grid-template-rows: subgrid; padding: 2px }
+        \\.ten { height: 10px }
+        \\.thirty { height: 30px; align-self: end }
+        \\.shared { height: 20px; align-self: baseline }
+    , .{ .first = 22, .last = 70 });
+}
+
+test "a column that wraps takes its baselines from its first and its last line, which wrap-reverse and column-reverse turn (css-flexbox-1 §8.5)" {
+    const items = comptime [_]Element{ box("ten", &.{}), box("twenty", &.{}), box("thirty", &.{}), box("fifteen", &.{}) };
+    const sheet =
+        \\.ten { height: 10px; width: 10px }
+        \\.twenty { height: 20px; width: 10px }
+        \\.thirty { height: 30px; width: 10px }
+        \\.fifteen { height: 15px; width: 10px }
+        \\
+    ;
+    // Two lines: 10 and 20, then 30 and 15.
+    try expectBaselines(&items, sheet ++ ".subject { display: flex; flex-flow: column wrap; height: 50px }", .{ .first = 10, .last = 45 });
+    try expectBaselines(&items, sheet ++ ".subject { display: flex; flex-flow: column wrap-reverse; height: 50px }", .{ .first = 30, .last = 30 });
+    try expectBaselines(&items, sheet ++ ".subject { display: flex; flex-flow: column-reverse wrap; height: 50px }", .{ .first = 40, .last = 50 });
+    // The last line keeps 5 pixels free above its items.
+    try expectBaselines(&items, sheet ++ ".subject { display: flex; flex-flow: column wrap; height: 50px; justify-content: end }", .{ .first = 30, .last = 50 });
+}
+
+test "a table takes its last baseline from its last row, and a row with no text the bottom of its lowest content edge (css-align-3 §9.1, CSS 2.2 §17.5.3)" {
+    const row = comptime box("row", &.{ box("thin", &.{}), box("thick", &.{}) });
+    try expectBaselines(&.{ row, row },
+        \\.subject { display: table; border-spacing: 0 }
+        \\.row { display: table-row }
+        \\.thin { display: table-cell; padding: 5px }
+        \\.thick { display: table-cell; padding: 20px }
+    , .{ .first = 35, .last = 75 });
+}
+
+test "a scroll container keeps its baselines inside its border edges (css-align-3 §9.1)" {
+    const sheet =
+        \\.up { display: block; margin-top: -200px }
+        \\.ten { display: flex; height: 10px }
+        \\.dot { width: 10px; height: 10px }
+        \\
+    ;
+    const dots = comptime [_]Element{box("up", &.{box("ten", &.{box("dot", &.{})})})};
+    try expectBaselines(&dots, sheet ++ ".subject { display: block; overflow: hidden; height: 40px }", .{ .first = 0, .last = 0 });
+    try expectBaselines(&dots, sheet ++ ".subject { display: flex; overflow: auto; height: 40px } .up { margin-top: 70px }", .{ .first = 40, .last = 40 });
+    try expectBaselines(&dots, sheet ++ ".subject { display: grid; overflow: scroll; height: 40px } .up { margin-top: 70px }", .{ .first = 40, .last = 40 });
+    // What `clip` cuts scrolls nowhere, and leaves the baseline.
+    try expectBaselines(&dots, sheet ++ ".subject { display: flow-root; overflow: clip; height: 40px } .up { margin-top: 70px }", .{ .first = 80, .last = 80 });
+}
+
+test "a row that wraps back takes its baselines from its top and its bottom line, whose items it stretches from the top (css-flexbox-1 §8.5)" {
+    const items = comptime [_]Element{ box("twenty", &.{box("a", &.{})}), box("thirty", &.{box("b", &.{})}), box("ten", &.{box("c", &.{})}), box("forty", &.{box("d", &.{})}) };
+    const sheet =
+        \\.twenty, .thirty, .ten, .forty { width: 25px; flex-shrink: 0 }
+        \\.a { width: 5px; height: 20px }
+        \\.b { width: 5px; height: 30px }
+        \\.c { width: 5px; height: 10px }
+        \\.d { width: 5px; height: 40px }
+        \\
+    ;
+    // Two lines: 10 and 40 above 20 and 30.
+    try expectBaselines(&items, sheet ++ ".subject { display: flex; flex-flow: wrap-reverse; align-items: stretch; width: 50px }", .{ .first = 10, .last = 70 });
+    try expectBaselines(&items, sheet ++ ".subject { display: flex; flex-flow: row-reverse wrap-reverse; align-items: stretch; width: 50px }", .{ .first = 40, .last = 60 });
+    // A limit keeps an item from the top of its line.
+    try expectBaselines(&items, sheet ++ ".subject { display: flex; flex-flow: wrap-reverse; align-items: stretch; width: 50px } .ten { max-height: 25px }", .{ .first = 25, .last = 70 });
+}
+
+test "the space that lines an item up by its baseline counts as its margin in its automatic minimum, which fixed tracks hold (css-grid-2 §6.6, §12.5)" {
+    const root = comptime box("root", &.{named("grid", "grid", &.{ box("tall", &.{}), box("item", &.{box("five", &.{})}) })});
+    // The second item is 15 high and stands 35 down, where the first ends.
+    inline for (.{ .{ "auto", 50 }, .{ "48px", 48 }, .{ "40px", 45 } }) |case| {
+        errdefer std.log.err("a maximum of {s}", .{case[0]});
+        var window = try examples.open(&root,
+            \\.root { display: block }
+            \\.grid { display: grid; grid-template-columns: 20px 20px; align-items: baseline }
+            \\.tall { height: 40px }
+            \\.item { padding-bottom: 10px }
+            \\.five { height: 5px }
+            \\
+        ++ ".grid { grid-template-rows: minmax(auto, " ++ case[0] ++ ") }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("grid")).h);
+    }
+}
+
+test "a column is as wide as the items that share an edge across it take beside each other (css-flexbox-1 §9.4 step 8, css-align-3 §9.1)" {
+    const root = comptime box("root", &.{
+        named("first", "column", &.{ box("wide", &.{}), box("moved", &.{}) }),
+        named("last", "column", &.{ box("wide", &.{}), box("moved", &.{}) }),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: flex; flex-direction: row; align-items: start }
+        \\.column { display: flex; flex-direction: column; align-items: baseline }
+        \\#last { align-items: last baseline }
+        \\.wide { width: 100px; height: 10px }
+        \\.moved { width: 30px; height: 10px; margin: 0 7px 0 12px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(112, examples.rect(&window, .named("first")).w);
+    try testing.expectEqual(112, examples.rect(&window, .named("last")).w);
+}

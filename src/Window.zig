@@ -1407,6 +1407,10 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             const marks = views.items(.dirty)[index];
             if (marks.layout or (marks.takes_width and views.items(.space)[index].width != width)) return null;
             const tape = &views.items(.tape)[index];
+            if (tape.grids.items.len != 0 and !tape.layout_scratch.?.grid_edges.is_asked) {
+                @branchHint(.unlikely);
+                leaf.askGrids(index) catch return null;
+            }
             const nodes = tape.nodes.slice();
             const inner: @This() = .{
                 .core = leaf.core,
@@ -1417,6 +1421,15 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
                 .payloads = nodes.items(.payload),
             };
             return layout.laidOutBaselines(tape, inner);
+        }
+
+        /// Lays view `index` out again in its space, now that something takes
+        /// a baseline of its grids, which layout notes only for what asks.
+        noinline fn askGrids(leaf: @This(), index: u32) System.Error!void {
+            leaf.views.items(.tape)[index].layout_scratch.?.grid_edges.is_asked = true;
+            leaf.views.items(.dirty)[index].layout = true;
+            const space = leaf.views.items(.space)[index];
+            _ = try leaf.core.layoutView(leaf.system, leaf.views, index, space.width, space.height);
         }
 
         /// What a `fixed` element of the view is placed against: the
@@ -4004,6 +4017,48 @@ test "a slot in a row stands on the first baseline of its view's content, and on
     try testing.expectEqual(18, rects[1].y);
     try testing.expectEqual(8, rects[2].y);
     try testing.expectEqual(0, rects[3].y);
+}
+
+/// A row that lines up its first baselines and one that lines up its last,
+/// each of a box and a mounted view whose root is a grid of two rows.
+const GridBaselined = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *GridBaselined, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        for ([_]@import("style.zig").AlignCross{ .baseline, .last_baseline }, 0..) |alignment, index| {
+            const row = ui.open(.{ .id = .index(index), .direction = .row, .align_cross = alignment });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 100 } }));
+            _ = ui.mount(Two, .{}, .{});
+        }
+    }
+
+    const Two = struct {
+        pub const Props = struct {};
+
+        const template: @import("layout/grid.zig").Template = .{ .columns = &.{ .{ .track = .auto }, .{ .track = .auto } }, .align_items = .start };
+
+        pub fn render(_: *Two, ui: *Ui, _: Two.Props) !void {
+            const grid = ui.open(.{ .grid = &template });
+            defer ui.close(grid);
+            for ([_]f32{ 10, 30, 40, 20 }, 0..) |height, index| {
+                ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = height }, .align_self = if (index % 2 == 1) .baseline else .auto }));
+            }
+        }
+    };
+};
+
+test "a slot in a row stands on the baselines of the first and the last row of a grid in its view (css-grid-2 §10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, GridBaselined, .{}, .{ .size = .{ .w = 300, .h = 400 } });
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.tapeOf(0).nodes.items(.rect);
+    // A box stands on its bottom edge, 100 down, and the items that share a
+    // baseline end 30 below the top of the grid and 20 below its second row.
+    try testing.expectEqual(70, rects[3].y - rects[1].y);
+    try testing.expectEqual(50, rects[6].y - rects[4].y);
 }
 
 /// A grid of three columns that share 98 pixels, each holding a text of

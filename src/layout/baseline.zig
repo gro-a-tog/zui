@@ -2,10 +2,66 @@
 //! (css-flexbox-1 §8.5, css-grid-2 §10.7).
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const css_grid = @import("grid.zig");
 const css_position = @import("position.zig");
+
+/// The items that give the grids of a tape their baselines. Layout notes them
+/// while it has the rows of each grid, since where a laid-out item stands does
+/// not tell its row.
+pub const GridEdges = struct {
+    /// Whether something takes a baseline of a laid-out grid of the tape: a
+    /// line that holds an atomic inline, or the parent of its view.
+    is_asked: bool = false,
+    /// One for each of the tape's grids, named by `Tape.Grid.edges`.
+    edges: std.ArrayList(Edge) = .empty,
+
+    /// The items that give a grid container its first and its last baseline.
+    pub const Edge = struct { first: Item = .{}, last: Item = .{} };
+
+    /// The place of an item among the children in flow of its container, and
+    /// whether the item's first baseline is the one it gives, or its last.
+    pub const Item = struct { place: u32 = none, takes_first: bool = true };
+
+    pub const none = std.math.maxInt(u32);
+
+    pub fn deinit(edges: *GridEdges, gpa: Allocator) void {
+        edges.edges.deinit(gpa);
+        edges.* = undefined;
+    }
+
+    /// Gives each grid of `tape` a place for its items, where something may
+    /// ask for them, before a layout of the whole tape.
+    pub fn prepare(tape: *Tape) Allocator.Error!void {
+        const scratch = tape.layout_scratch.?;
+        const edges = &scratch.grid_edges;
+        if (!edges.is_asked and tape.declaredParagraphs().len == 0) return;
+        edges.is_asked = true;
+        edges.edges.clearRetainingCapacity();
+        for (tape.grids.items) |*record| {
+            record.edges = none;
+            if (record.template == null) continue;
+            record.edges = @intCast(edges.edges.items.len);
+            try edges.edges.append(scratch.gpa, .{});
+        }
+    }
+
+    /// Notes at `index` the items of the grid container that is item
+    /// `subgrid` of `items`, or that `layout` lays out for null, once its
+    /// rows are placed.
+    pub fn mark(edges: *GridEdges, index: u32, layout: *const css_grid.Layout, template: *const css_grid.Template, items: []const css_grid.Item, subgrid: ?usize) void {
+        if (index >= edges.edges.items.len) return;
+        const first = layout.baselineItem(template, items, subgrid, true) orelse return;
+        const last = layout.baselineItem(template, items, subgrid, false) orelse return;
+        edges.edges.items[index] = .{
+            .first = .{ .place = layout.placeOf(first.index, subgrid), .takes_first = first.takes_first },
+            .last = .{ .place = layout.placeOf(last.index, subgrid), .takes_first = last.takes_first },
+        };
+    }
+};
 
 /// Whether element `n` of `tape` lays out its children as flex or grid
 /// items.
@@ -17,23 +73,52 @@ pub fn hasItems(tape: *const Tape, n: u32) bool {
     };
 }
 
-fn isGrid(tape: *const Tape, n: u32) bool {
-    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return false;
-    return tape.grids.items[found].template != null;
+/// Whether element `n` of `tape` is a scroll container, which keeps the
+/// baselines of what it holds inside its border edges (css-align-3 §9.1).
+pub fn isScroller(tape: *const Tape, n: u32) bool {
+    return tape.nodes.items(.layout)[n].scroll != .none or css_position.rareLayoutOf(tape, n).context == .scroll_container;
 }
+
+fn gridOf(tape: *const Tape, n: u32) ?*const Tape.Grid {
+    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return null;
+    const record = &tape.grids.items[found];
+    return if (record.template != null) record else null;
+}
+
+/// The item of grid `record` of laid-out `tape` that has its first baseline,
+/// or its last, as layout noted it, or null where it noted none.
+fn notedItem(tape: *const Tape, record: *const Tape.Grid, is_first: bool) ?EdgeItem {
+    const scratch = tape.layout_scratch orelse return null;
+    const edges = scratch.grid_edges.edges.items;
+    if (record.edges >= edges.len) return null;
+    const item = if (is_first) edges[record.edges].first else edges[record.edges].last;
+    var place = item.place;
+    var children: Children = .init(tape, record.node);
+    // Layout numbers them as they are declared.
+    children.is_ordered = false;
+    while (children.next()) |c| : (place -= 1) {
+        if (place == 0) return .{ .node = c, .takes_first = item.takes_first };
+    }
+    return null;
+}
+
+/// An item that gives its container a baseline, and whether it is the item's
+/// first baseline, or its last.
+pub const EdgeItem = struct { node: u32, takes_first: bool };
 
 /// The item of `container`, which `hasItems`, of laid-out `tape` that has its
 /// first baseline, or its last where `is_first` is false: of the line at the
 /// start or the one at the end, an item of a row that aligns by a baseline,
-/// or else the item the line starts or ends with, and of a grid the first or
-/// the last. Null when none is in flow. `rects`
-/// holds where the elements from `base` on lie. Out of line, since only a
-/// box that a line or a row aligns by its baseline asks.
-pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: u32, container: u32, is_first: bool) ?u32 {
+/// or else the item the line starts or ends with, and of a grid the one that
+/// `GridEdges` holds. Null when none is in flow. `rects` holds where the
+/// elements from `base` on lie. Out of line, since only a box that a line or a
+/// row aligns by its baseline asks.
+pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: u32, container: u32, is_first: bool) ?EdgeItem {
+    const grid = gridOf(tape, container);
+    if (grid) |record| if (notedItem(tape, record, is_first)) |item| return item;
     const layout = tape.nodes.items(.layout)[container];
     const parent = css_position.rareLayoutOf(tape, container);
     const is_row = layout.direction == .row;
-    const is_grid = isGrid(tape, container);
     const is_backward = if (is_row) parent.reverse != parent.is_rtl else parent.reverse;
     const takes_first_line = is_first != (parent.wrap == .wrap_reverse);
     const takes_first = is_first != parent.reverse;
@@ -45,8 +130,8 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
     var aligned: ?u32 = null;
     var is_aligned_wanted = false;
     while (children.next()) |c| : (previous = c) {
-        if (is_grid) {
-            if (takes_first) return c;
+        if (grid != null) {
+            if (takes_first) return .{ .node = c, .takes_first = is_first };
             edge = c;
             continue;
         }
@@ -74,7 +159,8 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
         aligned = c;
         is_aligned_wanted = is_wanted;
     }
-    return aligned orelse edge;
+    if (aligned) |c| return .{ .node = c, .takes_first = is_aligned_wanted == is_first };
+    return .{ .node = edge orelse return null, .takes_first = is_first };
 }
 
 /// Whether an item at `rect` starts a line after one at `previous`: it does
@@ -113,7 +199,7 @@ const Children = struct {
         const ends = children.tape.nodes.items(.end);
         var c = if (children.is_ordered) children.first else if (children.current) |current| ends[current] else children.first;
         var best: ?u32 = null;
-        while (c < children.end) : (c = ends[c]) {
+        while (c < children.end) : (c = if (css_position.rareLayoutOf(children.tape, c).display == .contents) c + 1 else ends[c]) {
             if (!children.isInFlow(c)) continue;
             if (!children.is_ordered) {
                 best = c;
@@ -133,7 +219,11 @@ const Children = struct {
     }
 
     fn isInFlow(children: *const Children, c: u32) bool {
-        if (css_position.rareLayoutOf(children.tape, c).display == .none) return false;
+        switch (css_position.rareLayoutOf(children.tape, c).display) {
+            // The children of one that makes no box are children in its place.
+            .none, .contents => return false,
+            else => {},
+        }
         const positions = children.tape.declaredPositions();
         const found = std.sort.binarySearch(Tape.Position, positions, c, orderPosition) orelse return true;
         return !positions[found].position.isOutOfFlow();
