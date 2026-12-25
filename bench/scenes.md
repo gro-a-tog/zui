@@ -252,6 +252,35 @@ gpui has no style sheets and no transitions, so the scene has no gpui side,
 and `run.sh` does not run it. `zig-out/bin/zui-bench sizes <width|font>
 <frames> <warmup>` runs it, and `zig build bench-check` counts each variant.
 
+## The hovers scene
+
+A page of 200 elements that a sheet gives a transition, all of them at rest,
+and the pointer that goes back and forth between two elements. The window is
+800 by 1300 and works out what each frame changed.
+
+| Element | Count | What it is |
+|---|---|---|
+| Page | 1 | A column that fills the window, with a gap of 4 and padding of 8. |
+| Note | 2 | A box 32 high whose background a `:hover` rule sets, with no transition. |
+| Mark | 1 in each note | A box of 16 by 16 that shows while the pointer is over its note, by its `opacity`. |
+| Row | 40 | A row with a transition of its background, which nothing changes. Each is a view. |
+| Button | 4 in each row | A box of 96 by 20 with a transition of its background and its opacity, which a `:hover` rule sets. |
+
+| Variant | What a sample is | What it shows |
+|---|---|---|
+| `rest` | The pointer moves from one note to the other, and its frame. | What the restyles of a hover cost beside elements that could move and do not. |
+| `fade` | The pointer moves from a button to the one in the next row, its frame, and the 10 frames of a sixtieth of a second each in which both fade over 150 ms. | What a hover costs that starts two transitions, to the last frame of them. |
+
+No body and no layout runs. The scene checks that nothing moves at the end of
+a sample and that the element under the pointer alone has the color of its
+`:hover` rule.
+
+gpui has no transitions that a change of state starts, so the scene has no
+gpui side, and `run.sh` does not run it. zui's side is
+`bench/zui/hovers.zig`. `zig-out/bin/zui-bench hovers <rest|fade> <frames>
+<warmup>` runs it, where a frame is one sample, and `zig build bench-check`
+counts each variant.
+
 ## The gradients scene
 
 A hundred dots whose backgrounds are gradients sized by a radius that moves
