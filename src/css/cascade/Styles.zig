@@ -968,6 +968,14 @@ pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
     return styles.views.items[row].motions.items;
 }
 
+/// The group that element `node` of view `row` hands down, or null where no
+/// restyle of the view kept it.
+pub fn groupOf(styles: *const Styles, row: u32, node: u32) ?inherit.Group {
+    if (row >= styles.views.items.len) return null;
+    const groups = styles.views.items[row].groups.items;
+    return if (node < groups.len) groups[node] else null;
+}
+
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
 /// is empty, and the next view in its row starts from its own body.
 pub fn forget(styles: *Styles, row: u32) void {
@@ -4759,7 +4767,7 @@ fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Sty
 /// neither, which reads nothing more.
 fn currentOf(computed: *const Style, parent: *const Parent) Color {
     const l = computed.layers orelse return .transparent;
-    const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (!l.outline_style.isNone() and l.outline_color == null);
+    const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (l.outline_color == null and (!l.outline_style.isNone() or !l.isOutlineInitial()));
     if (!is_read) return .transparent;
     return computed.color orelse parent.color;
 }

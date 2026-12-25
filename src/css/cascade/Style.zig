@@ -318,6 +318,12 @@ pub const Layers = struct {
     /// pointer larger.
     text_shadow: ?[]const text_shadow.Shadow = null,
 
+    /// Whether each part of the outline but its style has its initial value.
+    pub fn isOutlineInitial(l: *const Layers) bool {
+        const initial_layers: Layers = .{};
+        return l.outline_width == initial_layers.outline_width and l.outline_color == null and l.outline_offset == initial_layers.outline_offset;
+    }
+
     /// The decoration these fields declare, or null when they declare none
     /// and hand down nothing.
     pub fn decoration(l: *const Layers) ?style.TextDecoration {
@@ -1670,6 +1676,8 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     try s.setRare(arena, .layers, layers);
 }
 
+const outline_parts: std.EnumSet(Property) = .initMany(&.{ .outline_width, .outline_color, .outline_offset });
+
 /// The decor of the element at `node` that this style computed, which
 /// paints otherwise than `declared_style`, what its body declared, or null
 /// where only borders that draw nothing make it so. It keeps the picture and
@@ -1693,7 +1701,8 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset },
+        // A motion starts from the parts of an outline that draws nothing.
+        .outline = if (l.outline_style.isNone() and (rules.sets.intersectWith(outline_parts).count() == 0 or l.isOutlineInitial())) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),

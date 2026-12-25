@@ -4145,7 +4145,7 @@ noinline fn appendInsetDecorated(out: *std.ArrayList(Record), rect: Rect, look: 
 /// and its quad: a border that is not solid or has a color for each side,
 /// an outline, background layers, or more shadows.
 fn hasOwnEffect(effect: Tape.Effect) bool {
-    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0 or effect.more_shadows_len != 0 or (effect.images != null and effect.images.?.border != null);
+    return !effect.border_styles.isSolid() or effect.border_colors != null or (effect.outline != null and !effect.outline.?.style.isNone()) or effect.backgrounds.len != 0 or effect.more_shadows_len != 0 or (effect.images != null and effect.images.?.border != null);
 }
 
 /// Appends the records of an element with a decor whose effect paints

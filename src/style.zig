@@ -1198,12 +1198,18 @@ pub const Animatable = enum(u6) {
     /// The color of the lines the element draws across its text, which
     /// paints its view again.
     text_decoration_color,
-    /// The one shadow that the texts inside the element cast, which paints
-    /// its view again. A list of more than one moves at once.
+    /// The shadows that the texts inside the element cast, which paint its
+    /// view again.
     text_shadow,
     /// `Visibility`, which shows through the whole of a motion that has
     /// `visible` at either end, and paints the view again when it flips.
     visibility,
+    /// The parts of `Box.outline`, which paint the element's view again. Its
+    /// style does not interpolate.
+    outline_color,
+    outline_width,
+    outline_offset,
+    outline_style,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -1596,7 +1602,9 @@ pub const Keyframe = struct {
     background: ?Color = null,
     border_color: ?Color = null,
     radius: ?geometry.Corners = null,
-    shadow: ?Shadow = null,
+    /// The shadows as `box-shadow` lists them, the first on top. An empty list
+    /// is `none`.
+    shadow: ?[]const Shadow = null,
     opacity: ?f32 = null,
     width: ?Sizing = null,
     height: ?Sizing = null,
@@ -1619,8 +1627,13 @@ pub const Keyframe = struct {
     offset_distance: ?paint.Distance = null,
     offset_rotate: ?Offset.Rotation = null,
     text_decoration_color: ?Color = null,
-    text_shadow: ?TextShadow = null,
+    /// The shadows as `text-shadow` lists them, as `shadow` holds a box's.
+    text_shadow: ?[]const TextShadow = null,
     visibility: ?Visibility = null,
+    outline_color: ?Color = null,
+    outline_width: ?f32 = null,
+    outline_offset: ?f32 = null,
+    outline_style: ?paint.BorderStyle = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
 

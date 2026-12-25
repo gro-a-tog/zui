@@ -639,10 +639,38 @@ pub fn needsOfKeyframe(sheet: *const Sheet, rule: Sheet.Rule) Needs {
     for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
         if (d.important or d.property == .custom) continue;
         var needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .background);
-        if (std.ascii.eqlIgnoreCase(sheet.propertyName(d), "text-shadow")) needs.remove(.color);
+        const name = sheet.propertyName(d);
+        if (std.ascii.eqlIgnoreCase(name, "text-shadow")) needs.remove(.color);
+        const takes_ink = std.ascii.eqlIgnoreCase(name, "box-shadow") or std.ascii.eqlIgnoreCase(name, "outline") or std.ascii.eqlIgnoreCase(name, "outline-color");
+        if (takes_ink and isUncolored(sheet.tokens[d.value.start..d.value.end], sheet.source)) needs.insert(.color);
         all.setUnion(needs);
     }
     return all;
+}
+
+/// Whether an item of the list `tokens` names no color. `none` is no item.
+fn isUncolored(tokens: []const Token, source: []const u8) bool {
+    var is_colored = true;
+    var depth: u32 = 0;
+    for (tokens, 0..) |token, i| {
+        switch (token.tag) {
+            .whitespace => continue,
+            .r_paren => depth -|= 1,
+            .comma => if (depth == 0) {
+                if (!is_colored) return true;
+                is_colored = false;
+                continue;
+            },
+            else => {},
+        }
+        if (depth == 0) {
+            if (i == 0) is_colored = false;
+            var reader: css_values.Reader = .{ .tokens = tokens[i..], .source = source };
+            if (css_color.parse(&reader, .{}) != null or tokenizer.eqlKeyword(token.loc.slice(source), "none")) is_colored = true;
+        }
+        if (token.tag == .function or token.tag == .l_paren) depth += 1;
+    }
+    return !is_colored;
 }
 
 /// Whether a value of `property` that names no color is drawn in the
@@ -1485,6 +1513,20 @@ pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
 /// `value` says `currentcolor`.
 pub fn isCurrentBackground(rules: *const Rules, rank: Rank, value: u32) bool {
     return !rules.isInitial(value) and (rules.namesCurrent(rank, value) orelse false);
+}
+
+/// Whether a shadow of the application of rank `rank` and value `value` is in
+/// `currentcolor`.
+pub fn holdsCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    if (rules.isInitial(value) or rank.band == .agent) return false;
+    const sheet = &rules.sheet;
+    if (rank.order >= sheet.declarations.len) return false;
+    const range = sheet.declarations[rank.order].value;
+    const tokens = sheet.tokens[range.start..range.end];
+    for (tokens) |token| {
+        if (token.tag == .ident and tokenizer.eqlKeyword(token.loc.slice(sheet.source), "currentcolor")) return true;
+    }
+    return isUncolored(tokens, sheet.source);
 }
 
 /// Whether the color that the application of rank `rank` and value `value`
