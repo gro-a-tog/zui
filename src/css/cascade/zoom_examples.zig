@@ -136,6 +136,8 @@ test "what an element inherits is a length at the zoom of its parent" {
     try testing.expectEqual(72, own.line_height);
     try testing.expectEqual(6, window.core.groups.spacingOf(own.spacing).letter_spacing);
     try testing.expectEqual(300, rect(&window, .named("own")).w);
+    // `rem` measures the root's own size, which the zoom of the root is not in.
+    try testing.expectEqual(60, rect(&window, .named("own")).h);
     try testing.expectEqual(300, rect(&window, .named("taken")).w);
     const plain = rect(&window, .named("plain"));
     try testing.expectEqual(.{ 40, 48 }, .{ plain.w, plain.h });

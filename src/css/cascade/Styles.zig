@@ -2114,7 +2114,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             groups[node] = try core.groups.step(gpa, outer, own);
             if (own.color != null) sources[node] = node;
         }
-        if (row == Core.root and node == 0) styles.root_font = core.groups.get(groups[node]);
+        if (row == Core.root and node == 0) {
+            const font = core.groups.get(groups[node]);
+            styles.root_font = if (styles.rules.has_zoom) zooming.unzoomedFont(styles, core, element, font) else font;
+        }
         if (styles_firsts and kinds[node] == .box) try followFirsts(styles, core, tape, view, element, groups, own_customs);
         if (kinds[node] == .slot) {
             const child = payloads[node];
