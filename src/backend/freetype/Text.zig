@@ -96,6 +96,14 @@ segments: std.ArrayList(Segment) = .empty,
 /// that `text.FeatureList.of` gives it, with the stack's own copy of each
 /// name.
 feature_lists: std.hash_map.Auto(text.FeatureList, []const text.FeatureList.Entry) = .empty,
+/// The palettes that a sheet defines, in order, whose memory `palettes_arena`
+/// holds, and each `palette-mix()`, whose parts the stack owns.
+palettes: []const text.PaletteValues = &.{},
+palettes_arena: std.heap.ArenaAllocator.State = .init,
+palette_mixes: std.ArrayList(text.PaletteMix) = .empty,
+/// The colors of each palette but a font's first that a face was opened with,
+/// by one less than `Settings.palette`.
+palette_colors: std.ArrayList([]const [4]u8) = .empty,
 /// What each name of a sheet's `@font-feature-values` gives, with the
 /// stack's own copies.
 feature_values: std.ArrayList(text.FeatureValues) = .empty,
@@ -192,6 +200,7 @@ const VariantKey = struct {
     synthesis: u8,
     variations: text.FeatureList,
     size_adjust: text.SizeAdjust,
+    palette: text.Palette,
     forms: ?text.Language.Han,
 
     fn of(font: text.Font, variant: *const text.Variant) VariantKey {
@@ -202,6 +211,7 @@ const VariantKey = struct {
             .synthesis = @bitCast(variant.synthesis),
             .variations = variant.variations,
             .size_adjust = variant.size_adjust,
+            .palette = variant.palette,
             .forms = variant.language.han(),
         };
     }
@@ -216,6 +226,8 @@ const Choice = struct {
     variations: text.FeatureList = .none,
     /// The aspect that `font-size-adjust` gives every face, or none.
     size_adjust: text.SizeAdjust = .none,
+    /// The palette that `font-palette` asks a color font for.
+    palette: text.Palette = .normal,
     /// The forms of Han the text's language asks for, which the installed fonts
     /// are sorted for, so that a generic family suits the language (css-fonts-4
     /// §2.1.3). `matchVariant` then finds only faces that draw the text's Han.
@@ -228,6 +240,7 @@ const Choice = struct {
             .synthesis = variant.synthesis,
             .variations = variant.variations,
             .size_adjust = variant.size_adjust,
+            .palette = variant.palette,
             .forms = variant.language.han(),
         };
     }
@@ -702,6 +715,11 @@ pub fn deinit(stack: *Text) void {
     stack.feature_lists.deinit(gpa);
     for (stack.feature_values.items) |values| freeFeatureValues(gpa, values);
     stack.feature_values.deinit(gpa);
+    stack.palettes_arena.promote(gpa).deinit();
+    for (stack.palette_mixes.items) |mix| gpa.free(mix.parts);
+    stack.palette_mixes.deinit(gpa);
+    for (stack.palette_colors.items) |colors| gpa.free(colors);
+    stack.palette_colors.deinit(gpa);
     stack.fallback_buffer.deinit();
     stack.buffer.deinit();
     stack.icons.deinit(gpa);
@@ -1003,6 +1021,129 @@ fn valuesOf(stack: *const Text, family: []const u8, alternate: text.Alternate) ?
         if (values.kind == alternate.kind and std.mem.eql(u8, values.name, alternate.name) and std.ascii.eqlIgnoreCase(values.family, family)) return values.values;
     }
     return null;
+}
+
+/// Gives the stack a copy of the palettes that a sheet defines, in order, in
+/// place of those before, and returns whether they differ, after which it
+/// finds its faces anew.
+pub fn setPalettes(stack: *Text, palettes: []const text.PaletteValues) Allocator.Error!bool {
+    if (stack.palettes.len == palettes.len) {
+        for (stack.palettes, palettes) |held, given| {
+            if (!held.eql(given)) break;
+        } else return false;
+    }
+    var arena: std.heap.ArenaAllocator = .init(stack.gpa);
+    errdefer arena.deinit();
+    const kept = try arena.allocator().dupe(text.PaletteValues, palettes);
+    for (kept) |*values| {
+        values.family = try arena.allocator().dupe(u8, values.family);
+        values.overrides = try arena.allocator().dupe(text.PaletteValues.Override, values.overrides);
+    }
+    stack.palettes_arena.promote(stack.gpa).deinit();
+    stack.palettes_arena = arena.state;
+    stack.palettes = kept;
+    stack.forgetPalettes();
+    return true;
+}
+
+/// Gives the stack a copy of a `palette-mix()`, and returns whether it learned
+/// something, after which it finds its faces anew.
+pub fn addPaletteMix(stack: *Text, mix: text.PaletteMix) Allocator.Error!bool {
+    const palette = mix.palette();
+    for (stack.palette_mixes.items) |held| if (held.palette() == palette) return false;
+    try stack.palette_mixes.ensureUnusedCapacity(stack.gpa, 1);
+    stack.palette_mixes.appendAssumeCapacity(.{ .method = mix.method, .parts = try stack.gpa.dupe(text.PaletteMix.Part, mix.parts) });
+    stack.forgetPalettes();
+    return true;
+}
+
+/// Forgets the faces found for requests, with those of the installed fonts
+/// that a palette of a sheet opened. The faces stay open.
+fn forgetPalettes(stack: *Text) void {
+    stack.forgetMatches();
+    for (stack.preferences.items) |*preference| switch (preference.choice.palette) {
+        .normal, .light, .dark => {},
+        _ => @memset(preference.slots, .untried),
+    };
+}
+
+/// The palette that a face of `font`, a font of `family`, draws in for a
+/// request of `palette`, as `Settings.palette` holds it.
+fn paletteOf(stack: *Text, font: harfbuzz.Font, family: []const u8, palette: text.Palette) Allocator.Error!u32 {
+    if (palette == .normal) return 0;
+    const len = font.paletteLen();
+    if (len == 0) return 0;
+    const gpa = stack.gpa;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const first = try arena.allocator().alloc([4]u8, len);
+    if (!font.palette(0, first)) return 0;
+    const colors = try gpa.alloc([4]u8, len);
+    errdefer gpa.free(colors);
+    try stack.writePalette(arena.allocator(), font, family, palette, colors);
+    const is_first = std.mem.eql(u8, std.mem.sliceAsBytes(first), std.mem.sliceAsBytes(colors));
+    const held: ?usize = if (is_first) 0 else for (stack.palette_colors.items, 1..) |known, place| {
+        if (std.mem.eql(u8, std.mem.sliceAsBytes(known), std.mem.sliceAsBytes(colors))) break place;
+    } else null;
+    if (held) |place| {
+        gpa.free(colors);
+        return @intCast(place);
+    }
+    try stack.palette_colors.append(gpa, colors);
+    return @intCast(stack.palette_colors.items.len);
+}
+
+/// Writes the colors of `palette` for `font`, a font of `family` with a
+/// palette of as many colors as `out` (css-fonts-4 §9.1), the font's first
+/// where nothing defines it.
+fn writePalette(stack: *const Text, arena: Allocator, font: harfbuzz.Font, family: []const u8, palette: text.Palette, out: [][4]u8) Allocator.Error!void {
+    var base: ?u32 = null;
+    var overrides: []const text.PaletteValues.Override = &.{};
+    switch (palette) {
+        .normal => {},
+        .light => base = font.paletteFor(.light),
+        .dark => base = font.paletteFor(.dark),
+        _ => {
+            for (stack.palette_mixes.items) |mix| if (mix.palette() == palette) return stack.mixPalettes(arena, font, family, mix, out);
+            var at = stack.palettes.len;
+            while (at != 0) {
+                at -= 1;
+                const values = stack.palettes[at];
+                if (values.palette != palette or !std.ascii.eqlIgnoreCase(values.family, family)) continue;
+                base = switch (values.base) {
+                    .light => font.paletteFor(.light),
+                    .dark => font.paletteFor(.dark),
+                    .index => |index| index,
+                };
+                overrides = values.overrides;
+                break;
+            }
+        },
+    }
+    if (!font.palette(base orelse 0, out)) std.safety.assert(font.palette(0, out));
+    for (overrides) |override| {
+        if (override.index < out.len) out[override.index] = .{ override.color.r, override.color.g, override.color.b, override.color.a };
+    }
+}
+
+/// Writes into `out` the colors of `mix`, each mixed from those of the same
+/// index in its parts.
+fn mixPalettes(stack: *const Text, arena: Allocator, font: harfbuzz.Font, family: []const u8, mix: text.PaletteMix, out: [][4]u8) Allocator.Error!void {
+    const css_color = zui.css.color;
+    const items = try arena.alloc(css_color.Item, out.len * mix.parts.len);
+    for (mix.parts, 0..) |part, at| {
+        try stack.writePalette(arena, font, family, part.palette, out);
+        for (out, 0..) |color, index| {
+            items[index * mix.parts.len + at] = .{
+                .color = .fromColor(.{ .r = color[0], .g = color[1], .b = color[2], .a = color[3] }),
+                .percentage = part.percentage,
+            };
+        }
+    }
+    for (out, 0..) |*color, index| {
+        const mixed = css_color.mixColors(items[index * mix.parts.len ..][0..mix.parts.len], mix.method).toColor();
+        color.* = .{ mixed.r, mixed.g, mixed.b, mixed.a };
+    }
 }
 
 /// The family the font of face `id` names itself, whatever family a rule
@@ -1560,6 +1701,9 @@ const Settings = struct {
     /// The rule whose `size-adjust` or metrics the face has, by its place in
     /// `rules`, or null where it has its font's own.
     measured: ?u32 = null,
+    /// The palette its glyphs draw in: 0 for the font's first, and else one
+    /// more than the place of its colors in `palette_colors`.
+    palette: u32 = 0,
     made: Made = .{},
 };
 
@@ -1622,6 +1766,11 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
             error.AxisNotFound => return error.Unusable,
         };
     }
+    if (settings.palette != 0) raster.setPalette(stack.palette_colors.items[settings.palette - 1]) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // A FreeType built without colors draws in none.
+        error.PaletteNotFound => {},
+    };
 
     stack.faces.appendAssumeCapacity(.{
         .source = source,
@@ -1667,15 +1816,17 @@ fn variationsIn(stack: *const Text, list: text.FeatureList, font: harfbuzz.Font)
 }
 
 /// What the stack opens `font` with, a font read to look at its axes, for a
-/// request of `asked` and `choice`: what `settingsFor` gives, the axes that
-/// the property sets, and what the rule at `place`, or no rule, sets.
-fn settingsOf(stack: *const Text, font: harfbuzz.Font, asked: text.Font, choice: Choice, serves: select.Face, place: ?u32) Settings {
+/// request of `asked` and `choice` for `family`: what `settingsFor` gives, the
+/// axes and the palette that the properties set, and what the rule at `place`,
+/// or no rule, sets.
+fn settingsOf(stack: *Text, font: harfbuzz.Font, family: []const u8, asked: text.Font, choice: Choice, serves: select.Face, place: ?u32) Allocator.Error!Settings {
     var settings = settingsFor(asked, choice, serves, .of(font));
     settings.variations = stack.variationsIn(choice.variations, font);
     if (place) |rule| {
         settings.ruled = stack.variationsIn(stack.rules.items[rule].variations, font);
         settings.measured = stack.measuredBy(rule);
     }
+    settings.palette = try stack.paletteOf(font, family, choice.palette);
     return settings;
 }
 
@@ -1812,7 +1963,7 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     const serves = servesOfPattern(pattern);
     if (pattern.isVariable()) index &= 0xffff;
     var settings = settingsFor(font, choice, serves, .{});
-    if (pattern.isVariable() or choice.variations != .none) {
+    if (pattern.isVariable() or choice.variations != .none or choice.palette != .normal) {
         var blob = harfbuzz.Blob.openFile(path) catch return error.Unusable;
         defer blob.close();
         var probe = harfbuzz.Font.init(blob, index & 0xffff, null) catch |err| switch (err) {
@@ -1822,6 +1973,7 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
         defer probe.deinit();
         if (pattern.isVariable()) settings = settingsFor(font, choice, serves, .of(probe));
         settings.variations = stack.variationsIn(choice.variations, probe);
+        settings.palette = try stack.paletteOf(probe, pattern.family(0) orelse "", choice.palette);
     }
     return stack.open(.{ .file = .{ .path = path, .index = index } }, &.{}, index, if (instance == 0) null else instance - 1, preference, settings);
 }
@@ -1913,6 +2065,7 @@ fn servedFace(stack: *Text, opened: FontId, rule: Rule) Allocator.Error!FontId {
 /// null when it does not load.
 fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choice: Choice, place: u32) Allocator.Error!?FontId {
     const serves = stack.rules.items[place].serves;
+    const family = stack.rules.items[place].family;
     switch (source) {
         .url => |url| {
             const name = url.name;
@@ -1934,7 +2087,7 @@ fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choic
                 // §3.7), and the next source serves.
                 if (!url.matches(file.handed())) return null;
                 const face_index = file.faces[0].index;
-                return try stack.openFile(@intCast(index), face_index, font, choice, serves, place);
+                return try stack.openFile(@intCast(index), face_index, family, font, choice, serves, place);
             }
             return null;
         },
@@ -1959,7 +2112,7 @@ fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choic
                 error.UnsupportedFont => return null,
             };
             defer probe.deinit();
-            return stack.openFace(.{ .file = .{ .path = path, .index = index } }, &.{}, index, stack.settingsOf(probe, font, choice, serves, place));
+            return stack.openFace(.{ .file = .{ .path = path, .index = index } }, &.{}, index, try stack.settingsOf(probe, family, font, choice, serves, place));
         },
     }
 }
@@ -1987,16 +2140,16 @@ fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
     }
     const chosen = select.best(stack.candidates.items, mappedRequestOf(font, choice)) orelse return null;
     const place = stack.places.items[chosen];
-    const id = try stack.openFile(place[0], place[1], font, choice, stack.candidates.items[chosen], null) orelse return null;
+    const id = try stack.openFile(place[0], place[1], name, font, choice, stack.candidates.items[chosen], null) orelse return null;
     for (stack.files.items[place[0]].faces) |face| {
         if (face.index == place[1]) stack.nameFace(id, face.family);
     }
     return id;
 }
 
-/// Opens face `index` of the app's file `file` for `font`, as one that
-/// serves `serves`, with what the descriptors of the rule at `place` set.
-fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice, serves: select.Face, place: ?u32) Allocator.Error!?FontId {
+/// Opens face `index` of the app's file `file` for `font` of `family`, as one
+/// that serves `serves`, with what the descriptors of the rule at `place` set.
+fn openFile(stack: *Text, file: u32, index: u32, family: []const u8, font: text.Font, choice: Choice, serves: select.Face, place: ?u32) Allocator.Error!?FontId {
     const bytes = stack.files.items[file].bytes;
     var blob: harfbuzz.Blob = try .fixed(bytes);
     defer blob.close();
@@ -2005,7 +2158,7 @@ fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice
         error.UnsupportedFont => return null,
     };
     defer probe.deinit();
-    return stack.openFace(.{ .app = .{ .file = file, .index = index } }, bytes, index, stack.settingsOf(probe, font, choice, serves, place));
+    return stack.openFace(.{ .app = .{ .file = file, .index = index } }, bytes, index, try stack.settingsOf(probe, family, font, choice, serves, place));
 }
 
 /// The face of a family list whose first family that is here has the
@@ -3410,7 +3563,8 @@ pub const RasterizeError = Allocator.Error || error{
 /// Appends the bitmap of one glyph to `out`, row by row, and returns its
 /// size and where it sits. An outline renders to coverage, as `a8`. A color
 /// bitmap comes out as `rgba8` with straight alpha, resized to the key's
-/// size when the face carries it at another. A glyph with no ink has an
+/// size when the face carries it at another, and one of layers that all draw
+/// in the color of the text as the coverage they make. A glyph with no ink has an
 /// empty image, and so has any glyph at size zero.
 pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) RasterizeError!text.GlyphImage {
     // A face that `scaledFace` made draws at its share of the key's size.
@@ -3428,7 +3582,8 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         .embolden = if (face.settings.made.bold) madeBoldStrength(size) else 0,
         .slant = face.settings.made.slant,
     });
-    const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
+    const is_colored = bitmap.format == .bgra and !face.font.isInTextColor(key.glyph);
+    const format: zui.scene.AtlasFormat = if (is_colored) .rgba8 else .a8;
     if (bitmap.width == 0 or bitmap.height == 0) {
         return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
     }
@@ -3447,7 +3602,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     if (bitmap.format == .gray and rendered_size == size) {
         for (0..bitmap.height) |y| out.appendSliceAssumeCapacity(bitmap.row(y)[0..bitmap.width]);
     } else {
-        appendResized(out, bitmap, image.width, image.height);
+        appendResized(out, bitmap, format, image.width, image.height);
     }
     return image;
 }
@@ -3479,7 +3634,7 @@ fn pixelCount(comptime T: type, length: f32) error{GlyphTooLarge}!T {
 /// Appends `bitmap` at `width` by `height` texels, in the atlas's format.
 /// Each texel averages the part of the bitmap it covers. The caller has
 /// made room.
-fn appendResized(out: *std.ArrayList(u8), bitmap: freetype.Bitmap, width: u16, height: u16) void {
+fn appendResized(out: *std.ArrayList(u8), bitmap: freetype.Bitmap, format: zui.scene.AtlasFormat, width: u16, height: u16) void {
     const Sum = @Vector(4, f32);
     const step_x = @as(f32, @floatFromInt(bitmap.width)) / @as(f32, width);
     const step_y = @as(f32, @floatFromInt(bitmap.height)) / @as(f32, height);
@@ -3502,7 +3657,7 @@ fn appendResized(out: *std.ArrayList(u8), bitmap: freetype.Bitmap, width: u16, h
                     sum += texel(bitmap, column, row) * @as(Sum, @splat(covered));
                 }
             }
-            appendTexel(out, bitmap.format, sum / @as(Sum, @splat(step_x * step_y)));
+            appendTexel(out, format, sum / @as(Sum, @splat(step_x * step_y)));
         }
     }
 }
@@ -3524,11 +3679,11 @@ fn texel(bitmap: freetype.Bitmap, x: u32, y: u32) @Vector(4, f32) {
     }
 }
 
-fn appendTexel(out: *std.ArrayList(u8), format: freetype.Bitmap.Format, premultiplied: @Vector(4, f32)) void {
+fn appendTexel(out: *std.ArrayList(u8), format: zui.scene.AtlasFormat, premultiplied: @Vector(4, f32)) void {
     const alpha = premultiplied[3];
     switch (format) {
-        .mono, .gray => out.appendAssumeCapacity(byte(alpha)),
-        .bgra => {
+        .a8 => out.appendAssumeCapacity(byte(alpha)),
+        .rgba8 => {
             // The atlas holds straight alpha, and FreeType's colors come
             // multiplied by it.
             const unit: f32 = if (alpha > 0) 255 / alpha else 0;
@@ -4710,6 +4865,15 @@ test "small capitals that a face lacks are its capitals at 70 percent of the siz
     try testing.expectEqual(1, glyphs.items[1].cluster);
     try testing.expectEqual(1, glyphs.items[2].cluster);
     try testing.expectEqual(glyphs.items[1].glyph, glyphs.items[2].glyph);
+
+    // Those of \u{149}, an apostrophe and an N, take a byte more than it does.
+    glyphs.clearRetainingCapacity();
+    try stack.shapeWith(gpa, "\u{149}b", font, 20, .left_to_right, .{ .variant = &small_caps }, &glyphs);
+    try testing.expectEqual(3, glyphs.items.len);
+    for (glyphs.items, [_]u32{ 0, 0, 2 }) |glyph, cluster| {
+        try testing.expectEqual(cluster, glyph.cluster);
+        try testing.expectEqual(70, stack.faces.items[@backingInt(glyph.font)].percent);
+    }
 }
 
 test "a face with small capitals of its own shows them, and petite capitals fall back on them" {
@@ -4979,6 +5143,124 @@ test "font-size-adjust brings a metric of every face of a list to its aspect, ov
     try stack.shape(gpa, "x\u{2192}", id, 100, .left_to_right, &glyphs);
     try testing.expect(glyphs.items[0].font != glyphs.items[1].font);
     for (glyphs.items) |glyph| try testing.expectApproxEqAbs(75, stack.xHeight(glyph.font, 100), 0.001);
+}
+
+/// `file`, a font, with a `COLR` and a `CPAL` table, whose bytes the caller
+/// owns: each of `glyphs`, in the order of their indices, is one layer of
+/// itself in a color of a palette, by its index, and each palette of
+/// `palettes` has as many colors, as red, green, blue and alpha, and the flags
+/// of `marks`.
+fn withPalettes(gpa: Allocator, file: []const u8, glyphs: []const [2]u16, palettes: []const [2][4]u8, marks: []const u32) ![]u8 {
+    var made: std.Io.Writer.Allocating = .init(gpa);
+    defer made.deinit();
+    const w = &made.writer;
+    const count = std.mem.readInt(u16, file[4..6], .big);
+    const colr_len: u32 = @intCast(14 + 10 * glyphs.len);
+    const cpal_len: u32 = @intCast(24 + 14 * palettes.len);
+    const tables = 12 + 16 * (@as(u32, count) + 2);
+    const pad = std.mem.alignForward(u32, colr_len, 4) - colr_len;
+    const start = std.mem.alignForward(u32, tables + colr_len + pad + cpal_len, 4);
+    try w.writeAll(file[0..4]);
+    try w.writeInt(u16, count + 2, .big);
+    try w.writeAll(file[6..12]);
+    try w.writeAll("COLR");
+    for ([_]u32{ 0, tables, colr_len }) |field| try w.writeInt(u32, field, .big);
+    try w.writeAll("CPAL");
+    for ([_]u32{ 0, tables + colr_len + pad, cpal_len }) |field| try w.writeInt(u32, field, .big);
+    for (0..count) |at| {
+        const record = file[12 + 16 * at ..][0..16];
+        try w.writeAll(record[0..8]);
+        try w.writeInt(u32, std.mem.readInt(u32, record[8..12], .big) + start, .big);
+        try w.writeAll(record[12..16]);
+    }
+
+    for ([_]u16{ 0, @intCast(glyphs.len) }) |field| try w.writeInt(u16, field, .big);
+    for ([_]u32{ 14, @intCast(14 + 6 * glyphs.len) }) |field| try w.writeInt(u32, field, .big);
+    try w.writeInt(u16, @intCast(glyphs.len), .big);
+    for (glyphs, 0..) |glyph, at| for ([_]u16{ glyph[0], @intCast(at), 1 }) |field| try w.writeInt(u16, field, .big);
+    for (glyphs) |glyph| for (glyph) |field| try w.writeInt(u16, field, .big);
+    try w.splatByteAll(0, pad);
+
+    const colors: u32 = @intCast(24 + 2 * palettes.len);
+    for ([_]u16{ 1, 2, @intCast(palettes.len), @intCast(2 * palettes.len) }) |field| try w.writeInt(u16, field, .big);
+    try w.writeInt(u32, colors, .big);
+    for (0..palettes.len) |at| try w.writeInt(u16, @intCast(2 * at), .big);
+    for ([_]u32{ @intCast(colors + 8 * palettes.len), 0, 0 }) |field| try w.writeInt(u32, field, .big);
+    for (palettes) |palette| for (palette) |color| try w.writeAll(&.{ color[2], color[1], color[0], color[3] });
+    for (marks) |mark| try w.writeInt(u32, mark, .big);
+    try w.splatByteAll(0, start - w.end);
+    try w.writeAll(file);
+    return made.toOwnedSlice();
+}
+
+test "font-palette draws a color font in a palette of its own or of a sheet, and a glyph in the text's color as coverage" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const plain = stack.faces.items[@backingInt(try stack.matchFont(.{ .family = .named("Roboto") }))].font;
+    const letters = [_]u16{ @intCast(plain.glyph('H').?), @intCast(plain.glyph('a').?), @intCast(plain.glyph('x').?) };
+    const red: [4]u8 = .{ 255, 0, 0, 255 };
+    const green: [4]u8 = .{ 0, 255, 0, 255 };
+    const blue: [4]u8 = .{ 0, 0, 255, 255 };
+    const white: [4]u8 = @splat(255);
+    // The second palette is for a dark background, and the third for a light.
+    const bytes = try withPalettes(gpa, roboto.bytes, &.{ .{ letters[0], 0 }, .{ letters[1], 1 }, .{ letters[2], 0xffff } }, &.{ .{ red, green }, .{ blue, white }, .{ green, blue } }, &.{ 0, 2, 1 });
+    defer gpa.free(bytes);
+    try stack.addFile(.{ .name = "colors.ttf", .bytes = bytes });
+    const families = [_][]const u8{ "Color", "Other" };
+    for (families) |name| {
+        _ = try stack.addFaceRule(.{ .family = name, .sources = &.{.{ .url = .{ .name = "colors.ttf" } }} });
+        _ = try stack.addFamily(.named(name), &.{.{ .name = name }});
+    }
+
+    const Drawn = struct {
+        fn colors(of: *Text, name: []const u8, palette: text.Palette, glyphs: [3]u16) ![2][4]u8 {
+            const id = try of.matchVariant(.{ .family = .named(name) }, &.{ .palette = palette });
+            var made: [2][4]u8 = undefined;
+            for (&made, glyphs[0..2]) |*color, glyph| {
+                var out: std.ArrayList(u8) = .empty;
+                defer out.deinit(testing.allocator);
+                const image = try of.rasterize(testing.allocator, .{ .font = id, .glyph = glyph, .size = 100 * 64, .subpixel_x = 0 }, &out);
+                try testing.expectEqual(zui.scene.AtlasFormat.rgba8, image.format);
+                color.* = for (0..out.items.len / 4) |at| {
+                    const pixel = out.items[4 * at ..][0..4].*;
+                    if (pixel[3] == 255) break pixel;
+                } else return error.TestUnexpectedResult;
+            }
+            return made;
+        }
+    };
+    const own: text.Palette = .named("--own");
+    const mix: text.PaletteMix = .{ .method = .{ .space = .srgb }, .parts = &.{ .{ .palette = .normal, .percentage = 25 }, .{ .palette = own } } };
+    try testing.expectEqual([2][4]u8{ red, green }, try Drawn.colors(&stack, "Color", .normal, letters));
+    try testing.expectEqual([2][4]u8{ green, blue }, try Drawn.colors(&stack, "Color", .light, letters));
+    try testing.expectEqual([2][4]u8{ blue, white }, try Drawn.colors(&stack, "Color", .dark, letters));
+    // Nothing defines either yet, and then a palette shares the font's face.
+    try testing.expectEqual([2][4]u8{ red, green }, try Drawn.colors(&stack, "Color", own, letters));
+    try testing.expectEqual(try stack.matchFont(.{ .family = .named("Color") }), try stack.matchVariant(.{ .family = .named("Color") }, &.{ .palette = mix.palette() }));
+
+    const palettes = [_]text.PaletteValues{
+        .{ .palette = own, .family = "Color", .base = .{ .index = 2 } },
+        .{ .palette = own, .family = "color", .base = .dark, .overrides = &.{ .{ .index = 1, .color = .rgb(0x000000) }, .{ .index = 1, .color = .rgb(0xff0000) }, .{ .index = 9, .color = .rgb(0) } } },
+        .{ .palette = own, .family = "Other", .base = .{ .index = 7 }, .overrides = &.{.{ .index = 0, .color = .rgb(0xffffff) }} },
+    };
+    try testing.expect(try stack.setPalettes(&palettes));
+    try testing.expect(!try stack.setPalettes(&palettes));
+    try testing.expect(try stack.addPaletteMix(mix));
+    try testing.expect(!try stack.addPaletteMix(mix));
+    try testing.expectEqual([2][4]u8{ blue, red }, try Drawn.colors(&stack, "Color", own, letters));
+    try testing.expectEqual([2][4]u8{ white, green }, try Drawn.colors(&stack, "Other", own, letters));
+    try testing.expectEqual([2][4]u8{ .{ 64, 0, 191, 255 }, .{ 191, 64, 0, 255 } }, try Drawn.colors(&stack, "Color", mix.palette(), letters));
+    try testing.expect(try stack.setPalettes(&.{}));
+    try testing.expectEqual([2][4]u8{ red, green }, try Drawn.colors(&stack, "Color", own, letters));
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const id = try stack.matchVariant(.{ .family = .named("Color") }, &.{ .palette = .dark });
+    const covered = try stack.rasterize(gpa, .{ .font = id, .glyph = letters[2], .size = 100 * 64, .subpixel_x = 0 }, &out);
+    try testing.expectEqual(zui.scene.AtlasFormat.a8, covered.format);
+    try testing.expectEqual(@as(usize, covered.width) * covered.height, out.items.len);
+    try testing.expect(std.mem.findScalar(u8, out.items, 255) != null);
 }
 
 test "a file whose name table gives no family serves a @font-face rule, and no family of its own" {

@@ -867,6 +867,27 @@ pub fn System(comptime Stack: type) type {
             return true;
         }
 
+        /// Gives the stack the palettes of a sheet's `@font-palette-values`, in
+        /// order, in place of those before, where it declares `setPalettes`.
+        /// Returns whether they differ, after which the window forgets the lines
+        /// it shaped.
+        pub fn setPalettes(system: *Self, gpa: Allocator, palettes: []const text.PaletteValues) !bool {
+            if (comptime !@hasDecl(Stack, "setPalettes")) return false;
+            if (!try system.stack.setPalettes(palettes)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Tells the stack the parts of a `palette-mix()`, where it declares
+        /// `addPaletteMix`. Returns whether it learned something, after which
+        /// the window forgets the lines it shaped.
+        pub fn addPaletteMix(system: *Self, gpa: Allocator, mix: text.PaletteMix) !bool {
+            if (comptime !@hasDecl(Stack, "addPaletteMix")) return false;
+            if (!try system.stack.addPaletteMix(mix)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
         /// Gives the stack the languages the reader of the window reads,
         /// where it declares `setLanguages`. Returns whether that changed
         /// how a text that says no language of its own shapes, after which

@@ -343,15 +343,15 @@ test "a var() that gives only a CSS-wide keyword acts as the keyword (css-variab
     try testing.expectEqual(Color.rgb(0x000005), computed(&window, .named("dropped")).background);
 }
 
-test "the window tells its text stack the families and features that a var() names" {
+test "the window tells its text stack the families, features and palettes that a var() names" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .classes = classes(&.{"a"}) } },
         .{ .box = .{ .classes = classes(&.{"b"}) } },
     } };
     var window = try open(&root,
-        \\:root { --family: Lato; --feature: "smcp" }
+        \\:root { --family: Lato; --feature: "smcp"; --share: 30% }
         \\.a { font-family: var(--family), serif }
-        \\.b { font: 10px var(--family); font-feature-settings: var(--feature) }
+        \\.b { font: 10px var(--family); font-feature-settings: var(--feature); font-palette: palette-mix(light var(--share), dark) }
     );
     defer window.deinit();
     const resolver = &window.core.styles.?.resolver;
@@ -362,6 +362,8 @@ test "the window tells its text stack the families and features that a var() nam
     try testing.expectEqual(text.Family.serif, lists[0].entries[1].generic);
     try testing.expectEqual(1, lists[1].entries.len);
     try testing.expectEqual(1, resolver.named.?.feature_lists.items.len);
+    try testing.expectEqual(1, resolver.named.?.mixes.items.len);
+    try testing.expectEqual(30, resolver.named.?.mixes.items[0].parts[0].percentage);
 }
 
 /// The testing stack, which keeps the families it is told, as a stack of

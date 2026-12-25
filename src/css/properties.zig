@@ -330,6 +330,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "font-feature-settings", .target = .box, .fields = &.{} },
     .{ .property = "font-kerning", .target = .box, .fields = &.{} },
     .{ .property = "font-language-override", .target = .box, .fields = &.{} },
+    .{ .property = "font-palette", .target = .box, .fields = &.{} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
     .{ .property = "font-size-adjust", .target = .box, .fields = &.{} },
     .{ .property = "font-stretch", .target = .box, .fields = &.{} },

@@ -8,13 +8,16 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const text = @import("../text.zig");
 const Sheet = @import("Sheet.zig");
+const css_color = @import("color.zig");
+const css_values = @import("values.zig");
 const properties = @import("properties.zig");
+const query = @import("query.zig");
 const tokenizer = @import("tokenizer.zig");
 const Token = tokenizer.Token;
-const Custom = @import("values.zig").Custom;
-const Substitution = @import("values.zig").Substitution;
-const eqlCustomName = @import("values.zig").eqlCustomName;
-const isVar = @import("values.zig").isVar;
+const Custom = css_values.Custom;
+const Substitution = css_values.Substitution;
+const eqlCustomName = css_values.eqlCustomName;
+const isVar = css_values.isVar;
 const Features = text.Features;
 
 /// The tokens of one value, read in order past the whitespace between
@@ -117,6 +120,21 @@ pub const Reader = struct {
         if (token.tag != .number) return null;
         r.index += 1;
         return tokenizer.numberValue(r.textOf(token));
+    }
+
+    /// An integer of 0 or more that comes next, a number or a math
+    /// function, read past. A length in the function takes the initial font
+    /// size, since a descriptor has no element.
+    fn index32(r: *Reader) ?u32 {
+        const accepts: css_values.Accepts = .{ .numbers = true, .integer = true, .min = 0 };
+        const font: css_values.Font = .{ .size = query.Node.initial_font_size };
+        var reader: css_values.Reader = .{ .tokens = r.tokens[0..r.end], .source = r.source, .index = r.index };
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parse(&reader, accepts, &table) orelse return null;
+        const known = value.resolve(nodes[0..table.len], .{ .font = font, .root = font }, accepts) orelse return null;
+        r.index = @intCast(reader.index);
+        return std.math.lossyCast(u32, known.value);
     }
 
     /// A percentage that comes next, as its number, read past.
@@ -672,6 +690,69 @@ pub fn readEmoji(r: *Reader) ?Features.Emoji {
     return r.keyword(Features.Emoji, &.{ .{ "normal", .normal }, .{ "text", .text }, .{ "emoji", .emoji }, .{ "unicode", .unicode } });
 }
 
+/// The palette that a `font-palette` (css-fonts-4 §9.1) names: a keyword, a
+/// dashed name, or a `palette-mix()`. Keeps no part of a mix, so it allocates
+/// nothing.
+pub fn readPalette(r: *Reader) ?text.Palette {
+    return readPaletteKept(null, r) catch |err| switch (err) {
+        // With nowhere to keep them nothing is allocated.
+        error.OutOfMemory => unreachable,
+    };
+}
+
+/// Where a reader keeps each `palette-mix()` it reads, once each, those
+/// inside another before it.
+pub const KeptMixes = struct {
+    arena: Allocator,
+    mixes: *std.ArrayList(text.PaletteMix),
+
+    fn add(kept: KeptMixes, mix: text.PaletteMix) Allocator.Error!void {
+        for (kept.mixes.items) |held| if (held.palette() == mix.palette()) return;
+        try kept.mixes.append(kept.arena, .{ .method = mix.method, .parts = try kept.arena.dupe(text.PaletteMix.Part, mix.parts) });
+    }
+};
+
+/// Reads a palette as `readPalette` does, and keeps each mix where `kept`
+/// says.
+pub fn readPaletteKept(kept: ?KeptMixes, r: *Reader) Allocator.Error!?text.Palette {
+    if (r.keyword(text.Palette, &.{ .{ "normal", .normal }, .{ "light", .light }, .{ "dark", .dark } })) |keyword| return keyword;
+    const token = r.next() orelse return null;
+    const raw = r.textOf(token);
+    if (token.tag == .ident) return paletteOf(raw);
+    if (token.tag != .function or !tokenizer.eqlKeyword(raw, "palette-mix(")) return null;
+    var after: css_values.Reader = .{ .tokens = r.tokens[r.index..r.end], .source = r.source };
+    const method = css_color.readMethod(&after) orelse return null;
+    r.index += @intCast(after.index);
+    var parts: [css_color.max_mix_items]text.PaletteMix.Part = undefined;
+    var len: usize = 0;
+    while (true) {
+        if (len == parts.len) return null;
+        const before = r.percentage();
+        const palette = try readPaletteKept(kept, r) orelse return null;
+        const percentage = before orelse r.percentage();
+        if (percentage) |share| if (share < 0 or share > 100) return null;
+        parts[len] = .{ .palette = palette, .percentage = percentage };
+        len += 1;
+        if (!r.isAtComma()) break;
+        r.index += 1;
+    }
+    // The end of the value closes what it left open.
+    if (r.next()) |close| if (close.tag != .r_paren) return null;
+    const mix: text.PaletteMix = .{ .method = method, .parts = parts[0..len] };
+    if (kept) |into| try into.add(mix);
+    return mix.palette();
+}
+
+/// The palette of the dashed name `raw`, with its escapes decoded, or null for
+/// a name that starts with no two dashes.
+fn paletteOf(raw: []const u8) ?text.Palette {
+    if (std.mem.findScalar(u8, raw, '\\') == null) return if (std.mem.startsWith(u8, raw, "--")) .named(raw) else null;
+    var buffer: [1024]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
+    const name = decodeName(fixed.allocator(), raw) catch return null;
+    return if (std.mem.startsWith(u8, name, "--")) .named(name) else null;
+}
+
 /// `font-language-override` (css-fonts-4): `normal`, or a string of one
 /// to four ASCII characters that names an OpenType language system.
 pub fn readLanguageOverride(r: *Reader) ?text.LanguageSystem {
@@ -961,6 +1042,11 @@ pub const Found = struct {
     places: std.ArrayList(u32) = .empty,
     feature_lists: std.ArrayList(Listed) = .empty,
     feature_values: std.ArrayList(text.FeatureValues) = .empty,
+    /// The palettes of the `@font-palette-values` rules, in order, one for
+    /// each family that a rule names, and the place of each one's rule.
+    palettes: std.ArrayList(text.PaletteValues) = .empty,
+    palette_places: std.ArrayList(u32) = .empty,
+    mixes: std.ArrayList(text.PaletteMix) = .empty,
 
     /// One list of families, by the family a text holds for it.
     pub const List = struct {
@@ -988,10 +1074,12 @@ pub const Found = struct {
 /// names, once for each family, each face of an `@font-face` rule whose family and
 /// sources read, in order, each list of features or axes that
 /// `font-feature-settings`, `font-variation-settings`,
-/// `font-variant-alternates` or `font-variant` names, once for each list, and each name of an `@font-feature-values`
-/// rule for each family it names. A list of one generic family needs no
-/// telling, and neither does an empty list of features. A list of families
-/// that a `var()` gives is found as `findSubstituted` says.
+/// `font-variant-alternates` or `font-variant` names, once for each list, each
+/// name of an `@font-feature-values` rule for each family it names, and each
+/// palette of an `@font-palette-values` rule or a `palette-mix()`. A list of
+/// one generic family needs no telling, and neither does an empty list of
+/// features. A list of families that a `var()` gives is found as
+/// `findSubstituted` says.
 pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
     const arena = found.arena.allocator();
     var has_substituted = false;
@@ -1008,6 +1096,11 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
                 try findFeatureValues(arena, sheet, index, &found.feature_values);
                 continue;
             },
+            .font_palette_values => {
+                try findPalette(arena, sheet, rule, &found.palettes);
+                try found.palette_places.appendNTimes(arena, @intCast(index), found.palettes.items.len - found.palette_places.items.len);
+                continue;
+            },
             .stylistic, .historical_forms, .styleset, .character_variant, .swash, .ornaments, .annotation => continue,
             else => {},
         };
@@ -1017,6 +1110,10 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
             // no comparison of names here.
             if (declaration.property != comptime properties.lookup("font-family").?) {
                 if (declaration.property != comptime properties.lookup("font").?) {
+                    if (declaration.property == comptime properties.lookup("font-palette").?) {
+                        _ = try readPaletteKept(.{ .arena = arena, .mixes = &found.mixes }, &value);
+                        continue;
+                    }
                     try findFeatures(arena, sheet.propertyName(declaration), value, &found.feature_lists);
                     continue;
                 }
@@ -1215,6 +1312,55 @@ fn findFeatureValues(arena: Allocator, sheet: *const Sheet, index: usize, values
                 .generic => {},
             };
         }
+    }
+}
+
+/// Adds to `palettes` the palette that `rule`, an `@font-palette-values`,
+/// defines for each family it names (css-fonts-4 §9.2), or nothing for a rule
+/// whose name or family does not read. A generic family makes the family
+/// unreadable, and so does a color that is not absolute the overrides.
+fn findPalette(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, palettes: *std.ArrayList(text.PaletteValues)) Allocator.Error!void {
+    var prelude: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = rule.prelude.start, .end = rule.prelude.end };
+    const name = prelude.next() orelse return;
+    if (name.tag != .ident or !prelude.isEnd()) return;
+    const palette = paletteOf(prelude.textOf(name)) orelse return;
+    var families: FamilyList = .{};
+    var made: text.PaletteValues = .{ .palette = palette, .family = "" };
+    for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
+        var r: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
+        const descriptor = sheet.propertyName(declaration);
+        if (tokenizer.eqlKeyword(descriptor, "font-family")) {
+            var read: FamilyList = .{};
+            if (!try readFamiliesInto(arena, &r, &read)) continue;
+            for (read.slice()) |entry| {
+                if (entry == .generic) break;
+            } else families = read;
+        } else if (tokenizer.eqlKeyword(descriptor, "base-palette")) {
+            const base: text.PaletteValues.Base = if (r.isKeyword("light")) .light else if (r.isKeyword("dark")) .dark else .{ .index = r.index32() orelse continue };
+            if (r.isEnd()) made.base = base;
+        } else if (tokenizer.eqlKeyword(descriptor, "override-colors")) {
+            made.overrides = try readOverrides(arena, &r) orelse continue;
+        }
+    }
+    for (families.slice()) |entry| {
+        made.family = entry.name;
+        try palettes.append(arena, made);
+    }
+}
+
+/// Reads `override-colors` (css-fonts-4 §9.2.3): an index and an absolute
+/// color, and more after commas.
+fn readOverrides(arena: Allocator, r: *Reader) Allocator.Error!?[]const text.PaletteValues.Override {
+    var overrides: std.ArrayList(text.PaletteValues.Override) = .empty;
+    while (true) {
+        const index = r.index32() orelse return null;
+        var after: css_values.Reader = .{ .tokens = r.tokens[r.index..r.end], .source = r.source };
+        const read = css_color.parseColor(&after, .{}) orelse return null;
+        r.index += @intCast(after.index);
+        try overrides.append(arena, .{ .index = index, .color = read });
+        if (r.isEnd()) return overrides.items;
+        if (!r.isAtComma()) return null;
+        r.index += 1;
     }
 }
 
@@ -1595,6 +1741,59 @@ test "font-variant-alternates and font-variant-emoji read as css-fonts-4 writes 
     try testing.expectEqual(Features.Caps.small_caps, variants.caps);
     try testing.expectEqual(Features.Emoji.text, variants.emoji);
     try testing.expectEqual(text.FeatureList.of(&.{.{ .alternate = .{ .kind = .styleset, .name = "fancy" } }}), variants.alternates.list);
+}
+
+test readPalette {
+    for ([_]struct { [:0]const u8, ?text.Palette }{
+        .{ "normal", .normal },
+        .{ "Light", .light },
+        .{ "dark", .dark },
+        .{ "--Mine", .named("--Mine") },
+        .{ "--\\4dine", .named("--Mine") },
+        .{ "palette-mix(in lch longer hue, dark 30%, 20% --Mine)", (text.PaletteMix{ .method = .{ .space = .lch, .hue = .longer }, .parts = &.{ .{ .palette = .dark, .percentage = 30 }, .{ .palette = .named("--Mine"), .percentage = 20 } } }).palette() },
+        .{ "palette-mix(light, palette-mix(in srgb, dark, normal))", (text.PaletteMix{ .parts = &.{ .{ .palette = .light }, .{ .palette = (text.PaletteMix{ .method = .{ .space = .srgb }, .parts = &.{ .{ .palette = .dark }, .{ .palette = .normal } } }).palette() } } }).palette() },
+        .{ "Mine", null },
+        .{ "\"--Mine\"", null },
+        .{ "palette-mix(in lch dark, light)", null },
+        .{ "palette-mix(dark -1%, light)", null },
+        .{ "palette-mix(dark 101%, light)", null },
+        .{ "palette-mix(dark light)", null },
+        .{ "palette-mix()", null },
+    }) |case| {
+        var buffer: [64]Token = undefined;
+        var r = readerOf(case[0], &buffer);
+        try testing.expectEqual(case[1], readPalette(&r));
+        if (case[1] != null) try testing.expect(r.isEnd());
+    }
+}
+
+test "find tells each palette of @font-palette-values and each palette-mix()" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-palette-values --One { font-family: A, "B c"; base-palette: 2; override-colors: 0 red, calc(2 + sign(1em - 1px)) rgb(0 0 255 / 50%) }
+        \\@font-palette-values --Two { font-family: A; base-palette: dark; base-palette: -1; base-palette: 1.5; override-colors: 0 currentcolor }
+        \\@font-palette-values --None { base-palette: 1 }
+        \\@font-palette-values --Generic { font-family: A, serif }
+        \\@media print { @font-palette-values --Three { font-family: C } }
+        \\.a { font-palette: palette-mix(in srgb, --One, palette-mix(light, dark)) }
+        \\.b { font-palette: palette-mix(light, dark) }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    const overrides: []const text.PaletteValues.Override = &.{ .{ .index = 0, .color = .rgb(0xff0000) }, .{ .index = 3, .color = .{ .r = 0, .g = 0, .b = 255, .a = 128 } } };
+    for ([_]text.PaletteValues{
+        .{ .palette = .named("--One"), .family = "A", .base = .{ .index = 2 }, .overrides = overrides },
+        .{ .palette = .named("--One"), .family = "B c", .base = .{ .index = 2 }, .overrides = overrides },
+        .{ .palette = .named("--Two"), .family = "A", .base = .dark },
+        .{ .palette = .named("--Three"), .family = "C" },
+    }, found.palettes.items) |expected, read| try testing.expect(expected.eql(read));
+    try testing.expectEqual(found.palettes.items.len, found.palette_places.items.len);
+    try testing.expectEqual(found.palette_places.items[0], found.palette_places.items[1]);
+    // The inner mix comes before the one around it, and once.
+    try testing.expectEqual(2, found.mixes.items.len);
+    try testing.expectEqual(.dark, found.mixes.items[0].parts[1].palette);
+    try testing.expectEqual(found.mixes.items[0].palette(), found.mixes.items[1].parts[1].palette);
 }
 
 test "find tells each list of features and each name of @font-feature-values" {

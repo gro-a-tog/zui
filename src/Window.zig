@@ -39,6 +39,7 @@ const Runs = @import("inspect/Runs.zig");
 const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const fonts = @import("css/fonts.zig");
+const Sheet = @import("css/Sheet.zig");
 const Scene = @import("scene.zig").Scene;
 const layers = @import("scene/layers.zig");
 const stale_views = @import("debug/stale.zig");
@@ -714,8 +715,8 @@ noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     try styles.restyleAll(core);
 }
 
-/// Tells the text stack each list of families and of features that a
-/// restyle read from custom properties, and lays out again when it learned
+/// Tells the text stack each list of families and of features and each mix of
+/// palettes that a restyle read from custom properties, and lays out again when it learned
 /// one. Out of line, as it happens once for each list.
 noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const resolver = &core.styles.?.resolver;
@@ -726,6 +727,9 @@ noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     }
     for (resolver.named.?.feature_lists.items) |listed| {
         if (try system.addFeatures(core.gpa, listed.list, listed.entries)) has_learned = true;
+    }
+    for (resolver.named.?.mixes.items) |mix| {
+        if (try system.addPaletteMix(core.gpa, mix)) has_learned = true;
     }
     if (!has_learned) return;
     core.relayoutText();
@@ -2107,10 +2111,10 @@ fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, variant: text
     };
 }
 
-/// Tells `system` each family list, `@font-face`, list of features and name
-/// of `@font-feature-values` that the sheet names, and returns whether it
-/// learned something. A face inside a group rule is offered only while the
-/// rule's condition holds (css-conditional-3 §2). `has_gated_faces` of
+/// Tells `system` each family list, `@font-face`, list of features, name of
+/// `@font-feature-values` and palette that the sheet names, and returns whether
+/// it learned something. A face or a palette inside a group rule is offered
+/// only while the rule's condition holds (css-conditional-3 §2). `has_gated_faces` of
 /// `system` marks one: a flag in the window cost the scroll scenes an instruction.
 fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error!bool {
     const styles = core.styles orelse {
@@ -2131,22 +2135,28 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     // first gated face alone, since the styles evaluate theirs at a frame.
     var media_open: []bool = &.{};
     defer gpa.free(media_open);
-    for (found.rules.items, found.places.items) |rule, place| {
-        var is_offered = try cascade.Rules.isSupported(gpa, sheet, place);
-        var gate = if (gates.of_rule.len == 0) query.Gates.none else gates.of_rule[place];
-        if (is_offered and gate != query.Gates.none) {
+    for ([_][]const u32{ found.places.items, found.palette_places.items }) |places| {
+        for (places) |place| {
+            if (gates.of_rule.len == 0 or gates.of_rule[place] == query.Gates.none) continue;
             has_gated = true;
-            if (media_open.len == 0) {
-                media_open = try gpa.alloc(bool, gates.gates.len);
-                @memset(media_open, false);
-                _ = gates.evaluateMedia(core.environment(), media_open);
-            }
-            // A container gate asks an element, which a face has none of.
-            while (gate != query.Gates.none) : (gate = gates.gates[gate].parent) {
-                if (gates.gates[gate].kind == .media and !media_open[gate]) is_offered = false;
-            }
+            media_open = try gpa.alloc(bool, gates.gates.len);
+            @memset(media_open, false);
+            _ = gates.evaluateMedia(core.environment(), media_open);
+            break;
         }
-        const has_changed = if (is_offered) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
+        if (has_gated) break;
+    }
+    var palettes: std.ArrayList(text.PaletteValues) = .empty;
+    defer palettes.deinit(gpa);
+    for (found.palettes.items, found.palette_places.items) |values, place| {
+        if (try isOffered(gpa, sheet, gates, media_open, place)) try palettes.append(gpa, values);
+    }
+    if (try system.setPalettes(gpa, palettes.items)) has_learned = true;
+    for (found.mixes.items) |mix| {
+        if (try system.addPaletteMix(gpa, mix)) has_learned = true;
+    }
+    for (found.rules.items, found.places.items) |rule, place| {
+        const has_changed = if (try isOffered(gpa, sheet, gates, media_open, place)) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
         if (has_changed) has_learned = true;
     }
     for (found.feature_lists.items) |listed| {
@@ -2157,6 +2167,19 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     }
     system.has_gated_faces = has_gated;
     return has_learned;
+}
+
+/// Whether the conditions around the at-rule at `place` of `sheet` hold, by
+/// `media_open`, which of `gates` are open, empty where none is around any.
+fn isOffered(gpa: Allocator, sheet: *const Sheet, gates: *const query.Gates, media_open: []const bool, place: u32) Allocator.Error!bool {
+    if (!try cascade.Rules.isSupported(gpa, sheet, place)) return false;
+    if (media_open.len == 0) return true;
+    var gate = gates.of_rule[place];
+    // A container gate asks an element, which a face has none of.
+    while (gate != query.Gates.none) : (gate = gates.gates[gate].parent) {
+        if (gates.gates[gate].kind == .media and !media_open[gate]) return false;
+    }
+    return true;
 }
 
 /// The size in device pixels of `size` logical pixels at `scale`.
@@ -3465,6 +3488,14 @@ const OfferedFaces = struct {
     }
 
     pub fn addFeatureValues(_: *OfferedFaces, _: Allocator, _: text.FeatureValues) !bool {
+        return false;
+    }
+
+    pub fn setPalettes(_: *OfferedFaces, _: Allocator, _: []const text.PaletteValues) !bool {
+        return false;
+    }
+
+    pub fn addPaletteMix(_: *OfferedFaces, _: Allocator, _: text.PaletteMix) !bool {
         return false;
     }
 };

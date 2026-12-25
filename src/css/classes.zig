@@ -688,11 +688,13 @@ pub const Longhands = struct {
     /// `font-feature-settings` (§7.1), `font-variation-settings` (§8.2), the
     /// `font-variant-*` properties (§6), `font-kerning` (§6.5) and
     /// `font-synthesis` (§2.8), among the variant properties
-    /// `font-variant-alternates` (§6.8) and `font-variant-emoji` (§9.3), and
+    /// `font-variant-alternates` (§6.8) and `font-variant-emoji` (§9.3),
+    /// `font-palette` (§9.1), and
     /// `font-language-override`.
     font_style: ?fonts.Slant = null,
     font_stretch: ?text.Stretch = null,
     font_size_adjust: ?text.SizeAdjust = null,
+    font_palette: ?text.Palette = null,
     font_feature_settings: ?fonts.Settings = null,
     font_variation_settings: ?fonts.Variations = null,
     font_variant_ligatures: ?fonts.Ligatures = null,
@@ -845,7 +847,7 @@ pub const Longhands = struct {
         .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
-        .wrap_inside,           .box_orient,            .font_size_adjust,
+        .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -3050,6 +3052,8 @@ const Builder = struct {
             setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
         } else if (eql(u8, property, "font-feature-settings")) {
             setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-palette")) {
+            setLonghand(entry, .font_palette, fonts.readPalette(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variation-settings")) {
             setLonghand(entry, .font_variation_settings, fonts.readVariations(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant")) {
@@ -4336,6 +4340,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-style", &[_]Longhands.Name{.font_style} },
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
     .{ "font-width", &[_]Longhands.Name{.font_stretch} },
+    .{ "font-palette", &[_]Longhands.Name{.font_palette} },
     .{ "font-size-adjust", &[_]Longhands.Name{.font_size_adjust} },
     .{ "font-feature-settings", &[_]Longhands.Name{.font_feature_settings} },
     .{ "font-variation-settings", &[_]Longhands.Name{.font_variation_settings} },
