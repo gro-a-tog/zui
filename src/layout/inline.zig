@@ -4843,6 +4843,7 @@ fn orderAlignment(node: u32, record: Tape.InlineAlign) std.math.Order {
 }
 
 const testing = std.testing;
+const accessibility = @import("../accessibility.zig");
 const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
@@ -5033,6 +5034,48 @@ test "a paragraph whose runs and width did not change is neither shaped nor cut 
     try testing.expectEqual(5, window.text.stack.shape_calls);
     try testing.expectEqual(layouts + 2, kept.layouts);
     try testing.expectEqual(Rect{ .x = 32, .w = 32, .h = 16 }, rectsOf(&window)[4]);
+}
+
+/// A paragraph around a box that a tool reads by a name, whose bytes the tape
+/// keeps between those of the texts.
+const Named = struct {
+    pub const Props = struct { name: *const []const u8, last: *const []const u8 };
+
+    pub fn render(_: *Named, ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 200 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("aaa ", .{});
+        const box = ui.open(.{});
+        ui.describe(box, .{ .role = .link, .name = props.name.* });
+        ui.write("bbb ", .{});
+        ui.close(box);
+        ui.write(props.last.*, .{});
+    }
+};
+
+test "a paragraph with other bytes between its texts is cut again when a text changes, and not when those do" {
+    var name: []const u8 = "one";
+    var last: []const u8 = "ccc";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Named, .{ .name = &name, .last = &last }, .{});
+    defer window.deinit();
+    // The name of a box stays in the tape only while a tool listens.
+    accessibility.setListening(&window.core, true);
+    try window.frame();
+    const tape = window.core.tapeOf(Core.root);
+    const kept = &tape.paragraphScratch().?.kept.items[0];
+    const layouts = kept.layouts;
+    try testing.expectEqualStrings("aaa onebbb ccc", tape.bytes.items);
+
+    name = "another";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(layouts, kept.layouts);
+
+    last = "zzz";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(layouts + 1, kept.layouts);
 }
 
 fn declareSplitBox(ui: *Ui, _: TestProps) void {
