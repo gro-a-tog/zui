@@ -1130,7 +1130,10 @@ fn clampRange(t: f32) f32 {
 /// distance.
 fn centerOf(center: style.paint.Position, w: f32, h: f32) geometry.Point {
     const far = 1 << 40;
-    return .{ .x = std.math.clamp(center.x.resolve(w), -far, far), .y = std.math.clamp(center.y.resolve(h), -far, far) };
+    const at: geometry.Point = .{ .x = center.x.resolve(w), .y = center.y.resolve(h) };
+    // Compared first, as a clamp costs each gradient more.
+    if (@abs(at.x) <= far and @abs(at.y) <= far) return at;
+    return .{ .x = std.math.clamp(at.x, -far, far), .y = std.math.clamp(at.y, -far, far) };
 }
 
 /// The radii of a radial gradient's ending shape, across and down, as
