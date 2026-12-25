@@ -998,6 +998,10 @@ test "a picture in a line takes the width that its share of the height gives it 
         .{ .box = .{ .height = .{ .percent = 1 }, .padding = .all(5) }, .size = .{ 60, 30 } },
         .{ .box = .{ .height = .{ .percent = 0.5 }, .padding = .all(5), .box_sizing = .content_box }, .size = .{ 40, 20 } },
         .{ .box = .{ .width = .{ .fixed = 30 }, .height = .{ .percent = 1 } }, .size = .{ 30, 40 } },
+        // The line has room for less, and a picture does not shrink to it.
+        .{ .box = .{}, .size = .{ 120, 60 } },
+        .{ .box = .{ .height = .{ .percent = 2 } }, .size = .{ 160, 80 } },
+        .{ .box = .{ .height = .{ .fixed = 80 }, .aspect_ratio = 2 }, .size = .{ 160, 80 } },
     };
     for (pictures, 0..) |picture, i| {
         errdefer std.debug.print("picture {d}\n", .{i});

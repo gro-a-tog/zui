@@ -4111,6 +4111,9 @@ fn Pass(
             // The room of a box out of flow is not its containing block's
             // width, so the positioned layout holds the box to it itself.
             if ((flexible or comptime keepsRects(@TypeOf(pass.context))) and pass.scratch.padding_basis != null) return width;
+            // A width that a height gives by the ratio fits no content
+            // (css-sizing-4 §5.1).
+            if (flexible and pass.transferred(.horizontal, 0) != null) return width;
             const taken = @floor((x + width) * pass.scale + 0.5) - @floor(x * pass.scale + 0.5);
             if (hasRoom(taken / pass.scale, room, pass.scale)) return width;
             return atLeast(atMost(width, atLeast(try pass.minContent(0), room)), pass.columns.layout[0].width.fit.min);
@@ -10160,6 +10163,15 @@ test "a maximum width of max-content holds a table where nothing else has such a
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
 
     try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 10 }, tape.nodes.items(.rect)[@backingInt(table)]);
+}
+
+test "a root whose height gives its width by a ratio does not shrink to its room (css-sizing-4 §5.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .height = .{ .fixed = 40 }, .aspect_ratio = 2, .flex = .initial });
+    _ = try append(&tape, .box, root, fixed(10, 10));
+    const size = try run(Allocator.Error, &tape, .{ .width = 50, .height = 600 }, {}, noLeaf);
+    try std.testing.expectEqual(geometry.Size{ .w = 80, .h = 40 }, size);
 }
 
 test "an aspect ratio with auto is of the content box, and gives a block its width from its height (css-sizing-4 §5)" {
