@@ -729,7 +729,7 @@ noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     }
     if (!has_learned) return;
     core.relayoutText();
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -794,7 +794,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
 fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!void {
     try core.render();
     markStage(stages, .declare);
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     if (core.overlays.is_active) try Layer.sync(core);
     markStage(stages, .layout);
     try core.paint(system);
@@ -809,7 +809,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.scene.has_damage) core.damageLooks(core.pending.records_patched);
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
@@ -837,7 +837,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// before the call.
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (!animation.measure(core)) return;
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     if (core.styles) |styles| if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
 }
 
@@ -852,11 +852,11 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     // frame lays out again with the element's own.
     if (styles.fonts.is_wanting) {
         try core.measureFonts(system);
-        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
     for (0..3) |_| {
         if (!try styles.requery(core)) break;
-        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
     if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
 }
@@ -877,7 +877,7 @@ noinline fn settleClamps(core: *Self, system: anytype) @TypeOf(system.*).Error!v
             is_settled = false;
         }
         if (is_settled) return;
-        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
         try core.settleRows(system);
     }
 }
@@ -889,7 +889,7 @@ fn settleRows(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         inherit.markLayout(core, @intCast(row));
         is_settled = false;
     }
-    if (!is_settled) _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    if (!is_settled) _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Whether a view has work to do or the scene is behind the views, which is
@@ -1451,26 +1451,41 @@ fn viewSize(core: *Self, system: anytype, noalias views: *const Rows.Slice, inde
 /// `viewSize` for a view that is not known at `width`. Out of line, since a
 /// frame asks for the size of every slot and measures few views.
 noinline fn measureView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
-    const marks = &views.items(.dirty)[index];
-    const measured = &views.items(.measured)[index];
-    const measured_width = &views.items(.measured_width)[index];
-    if (width) |given| {
-        if (marks.has_measured and !marks.takes_width and core.keepsWidth(measured_width.*, given, measured.w)) {
-            measured_width.* = given;
-            return measured.*;
-        }
-    }
+    if (!views.items(.dirty)[index].layout) return core.measureClean(system, views, index, width);
     const unbounded = std.math.inf(f32);
     const size = try core.layoutView(system, views, index, width orelse unbounded, unbounded);
+    keepMeasure(views, index, width, size);
+    return size;
+}
+
+/// `measureView` for a view that has not changed, whose last measure or last
+/// layout may hold at `width` too. Out of line, as a view that changed has
+/// neither, and saves no register for them.
+noinline fn measureClean(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
+    const marks = views.items(.dirty)[index];
+    const measured = views.items(.measured)[index];
+    const unbounded = std.math.inf(f32);
+    const holds = if (width) |given|
+        marks.has_measured and !marks.takes_width and core.keepsWidth(views.items(.measured_width)[index], given, measured.w)
+    else
+        false;
+    const size = if (holds) measured else try core.layoutIfNeeded(system, views, index, width orelse unbounded, unbounded);
+    keepMeasure(views, index, width, size);
+    return size;
+}
+
+/// Keeps `size` as what view `index` measures at `width`, or as the size of
+/// its content.
+fn keepMeasure(views: *const Rows.Slice, index: u32, width: ?f32, size: geometry.Size) void {
+    const marks = &views.items(.dirty)[index];
     if (width) |given| {
-        measured.* = size;
-        measured_width.* = given;
+        views.items(.measured)[index] = size;
+        views.items(.measured_width)[index] = given;
         marks.has_measured = true;
     } else {
         views.items(.content)[index] = .{ .size = size };
         marks.has_content = true;
     }
-    return size;
 }
 
 /// The least width of view `index` in a slot that fits its content
@@ -1493,7 +1508,7 @@ noinline fn viewLeastWidth(core: *Self, system: anytype, noalias views: *const R
         first.width = .auto;
         marks.layout = true;
     }
-    const size = try core.layoutView(system, views, index, 0, std.math.inf(f32));
+    const size = try core.layoutIfNeeded(system, views, index, 0, std.math.inf(f32));
     // These rectangles are at no slot's width, so the view's next measure lays
     // it out again.
     if (is_fitted) marks.layout = true;
@@ -1533,6 +1548,13 @@ fn keepsWidth(core: *const Self, before: f32, width: f32, taken: f32) bool {
     return !has_room and !layout.hasRoom(taken, before, scale);
 }
 
+/// The size of view `index` in `width` by `height`, which lays it out where
+/// it is not laid out so.
+fn layoutIfNeeded(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
+    if (core.isLaidOut(views, index, width, height)) return views.items(.size)[index];
+    return core.layoutView(system, views, index, width, height);
+}
+
 /// Lays out the tape of view `index` in `width` by `height`, and then the
 /// views it mounts, and returns the view's size. A generic body shared with
 /// `layoutStandingIn` cost `table past` 206 instructions, so that one repeats
@@ -1540,7 +1562,6 @@ fn keepsWidth(core: *const Self, before: f32, width: f32, taken: f32) bool {
 /// the loop over a view's slots.
 fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
-    if (core.isLaidOut(views, index, width, height)) return views.items(.size)[index];
     const marks = &views.items(.dirty)[index];
     if (!marks.paint) {
         if (core.repaint.items.len == core.repaint.capacity) try core.reserveRepaint();
@@ -1750,14 +1771,14 @@ fn viewSizeFilling(core: *Self, system: anytype, noalias views: *const Rows.Slic
     return core.layoutFilling(system, views, index, width orelse unbounded, unbounded);
 }
 
-/// `layoutView` for view `index`, whose slot's `display` is `contents`, as
+/// `layoutIfNeeded` for view `index`, whose slot's `display` is `contents`, as
 /// `Filling` lays it out.
 fn layoutFilling(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const tape = &views.items(.tape)[index];
-    if (tape.nodes.len == 0) return core.layoutView(system, views, index, width, height);
+    if (tape.nodes.len == 0) return core.layoutIfNeeded(system, views, index, width, height);
     const kept: Filling = .begin(tape);
     defer kept.end(tape);
-    return core.layoutView(system, views, index, width, height);
+    return core.layoutIfNeeded(system, views, index, width, height);
 }
 
 /// Makes room for one more view to paint. Out of line, so that `layoutView`
