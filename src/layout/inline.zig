@@ -1676,7 +1676,7 @@ pub const Lines = struct {
     /// it reads the lines `above` it, and the first one takes `first_boxes`,
     /// which only the paths a paragraph with either takes look at.
     fn stack(lines: *Lines, content: Content, line: *Line, above: []const Line, is_last: bool, on: OnLine, comptime is_rare: bool) void {
-        const boxes = if (is_rare and line.first == 0 and lines.first_boxes.items.len != 0) lines.first_boxes.items else content.boxes;
+        const boxes = if (is_rare and above.len == 0 and lines.first_boxes.items.len != 0) lines.first_boxes.items else content.boxes;
         const units = content.units[on.first..on.end];
         const shifts = lines.shifts.items;
         const roots = lines.roots.items;

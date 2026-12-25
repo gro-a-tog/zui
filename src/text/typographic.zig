@@ -45,6 +45,8 @@ pub fn letterRange(bytes: []const u8, options: LetterOptions) ?[2]u32 {
     var clusters = grapheme.iterator(bytes);
     while (clusters.peek()) |cluster| {
         if (!isSpace(cluster)) break;
+        // The letter after a line that ends stands on no first line.
+        if (isLineEnd(cluster)) return null;
         _ = clusters.next();
     }
     const start = clusters.index;
@@ -194,13 +196,17 @@ pub fn isTransforming(firsts: Firsts) bool {
 
 /// Appends to the text of `shaped` what the run at element `n` shows in a
 /// paragraph whose first line or first letter changes the case, and ends the
-/// run's unit there. Text before byte `line_end` takes the first line's case,
-/// the first letter the letter's, and the rest the run's. Out of line, as
-/// `runOf` says.
-pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, n: u32, shaped: *inline_layout.Shaped, line_end: u32) Allocator.Error!void {
+/// run's unit there. `source` is the text of the run past its trimming. What
+/// comes before byte `line_end` takes the first line's case, the first letter
+/// the letter's, and the rest the run's. Out of line, as `runOf` says.
+pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, n: u32, source: []const u8, shaped: *inline_layout.Shaped, line_end: u32) Allocator.Error!void {
     const run = tape.texts.items[tape.nodes.items(.payload)[n]];
-    const bytes = tape.textBytes(run);
     const own = spacingOfRun(tape, run);
+    var collapsed: std.ArrayList(u8) = .empty;
+    defer collapsed.deinit(gpa);
+    const is_collapsing = own.wrapping.changesText();
+    if (is_collapsing) try element.collapseInto(gpa, &collapsed, source, own, shaped);
+    const bytes = if (is_collapsing) collapsed.items else source;
     const anchor = spacingOfRun(tape, tape.texts.items[declared.anchor]);
     const on_line = if (firsts.line) |line| lineSpacing(line.look, anchor, own) else own;
     const text_out = &shaped.text;
@@ -962,6 +968,7 @@ test "a first letter takes the punctuation before and after it, with the white s
         .{ "\u{201c}Quoted words,\u{201d}", "\u{201c}Q" },
         .{ "(A) letter", "(A)" },
         .{ "  Spaced", "S" },
+        .{ " \nSecond line", null },
         .{ "\u{201c} Q", "\u{201c} Q" },
         // A space ends it, since it is a word separator, and an em space is
         // none.
@@ -1257,6 +1264,17 @@ test "a first line in letter spacing and capitals breaks where they break it, an
     try testing.expectEqual(7, glyphs[1].x - glyphs[0].x);
     // The second line keeps the paragraph's spacing.
     try testing.expectEqual(5, glyphs[lines[1].first + 1].x - glyphs[lines[1].first].x);
+}
+
+test "white space collapses before a first line changes the case of its text (css-text-3 §2.1)" {
+    var window = try open(testing.allocator, "  aaa \n bbb   ccc",
+        \\.para { font-size: 10px; width: 45px; white-space: normal }
+        \\.para::first-line { text-transform: uppercase }
+    );
+    defer window.deinit();
+    const kept = keptOf(&window);
+    try testing.expectEqualStrings("AAA BBB ccc", kept.shaped.text.items);
+    try testing.expectEqual(2, kept.lines.lines.items.len);
 }
 
 test "a first letter takes its family, its spacing and its case, and the rest of the text keeps the paragraph's" {

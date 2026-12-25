@@ -1484,10 +1484,11 @@ fn buildParagraph(
                     .text_end = offset + run.len,
                 });
                 if (is_rare) {
+                    const bytes = white_space_trim.keptOf(paragraphs.cuts.items, n, tape.textBytes(run));
                     if (is_transforming)
-                        try typographic.appendRun(own_gpa, tape, declared, firsts.?, n, shaped, typographic.lineEnd(kept, firsts.?))
+                        try typographic.appendRun(own_gpa, tape, declared, firsts.?, n, bytes, shaped, typographic.lineEnd(kept, firsts.?))
                     else
-                        try appendShown(own_gpa, tape, run, white_space_trim.keptOf(paragraphs.cuts.items, n, tape.textBytes(run)), shaped);
+                        try appendShown(own_gpa, tape, run, bytes, shaped);
                 } else if (run.spacing != .none) {
                     try appendShown(own_gpa, tape, run, tape.textBytes(run), shaped);
                 } else {
@@ -1835,19 +1836,10 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
     const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
     const unit = &shaped.units.items[shaped.units.items.len - 1];
     if (value.wrapping.changesText()) {
-        // A collapsible space after the paragraph's start or after another
-        // goes, the one before it in another run among them (css-text-3
-        // §4.1.1). A float is out of flow and stands between neither, so
-        // the bytes before are those before the floats just ahead of the
-        // run, as Blink collapses spaces around a float.
-        const before = shaped.text.items[0..flowingEnd(shaped)];
+        var state = spaceBefore(shaped, value.variant.language);
+        const before = state.before;
         // One that starts a line leaves no place for that line to end.
         const follows_space = std.mem.endsWith(u8, before, " ");
-        var state: white_space.State = .{
-            .is_after_space = before.len == 0 or follows_space or before[before.len - 1] == '\n',
-            .before = before,
-            .language = value.variant.language,
-        };
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, bytes, value.wrapping.collapse, &state);
         } else {
@@ -1861,6 +1853,28 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
         try transform.appendAfter(gpa, &shaped.text, flowingEnd(shaped), bytes, value.text_transform);
     }
     unit.text_end = @intCast(shaped.text.items.len);
+}
+
+/// What the run that comes next in `shaped` collapses its white space after. A
+/// collapsible space after the paragraph's start or after another goes, the one
+/// before it in another run among them (css-text-3 §4.1.1). A float is out of
+/// flow and stands between neither, as Blink collapses spaces around a float.
+fn spaceBefore(shaped: *const inline_layout.Shaped, language: text.Language) white_space.State {
+    const before = shaped.text.items[0..flowingEnd(shaped)];
+    return .{
+        .is_after_space = before.len == 0 or before[before.len - 1] == ' ' or before[before.len - 1] == '\n',
+        .before = before,
+        .language = language,
+    };
+}
+
+/// Appends to `out` what `bytes`, of the last unit of `shaped`, show of their
+/// white space, and notes in the unit where a space that starts it went.
+pub noinline fn collapseInto(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, value: style.TextSpacing, shaped: *inline_layout.Shaped) Allocator.Error!void {
+    var state = spaceBefore(shaped, value.variant.language);
+    const follows_space = std.mem.endsWith(u8, state.before, " ");
+    try white_space.append(gpa, out, bytes, value.wrapping.collapse, &state);
+    shaped.units.items[shaped.units.items.len - 1].has_lost_space = state.has_lost_space and follows_space;
 }
 
 /// Takes the collapsible space at the end of the last run from the text of
