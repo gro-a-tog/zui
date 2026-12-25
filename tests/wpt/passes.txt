@@ -8693,6 +8693,7 @@ css/css-grid/grid-lanes/abspos/column-grid-lanes-out-of-flow-004.html
 css/css-grid/grid-lanes/abspos/row-grid-lanes-intrinsic-sizing-oof.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
 css/css-grid/grid-lanes/alignment/column-justify-items-001.tentative.html
+css/css-grid/grid-lanes/alignment/column-overflow-alignment-001.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-content-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-002.tentative.html
 css/css-grid/grid-lanes/alignment/grid-lanes-content-distribution-001.html
@@ -9872,6 +9873,7 @@ css/css-nesting/contextually-invalid-selectors-003.html
 css/css-nesting/has-nesting.html
 css/css-nesting/implicit-nesting.html
 css/css-nesting/nest-containing-forgiving.html
+css/css-nesting/nesting-basic.html
 css/css-nesting/nesting-type-selector.html
 css/css-nesting/supports-is-consistent.html
 css/css-nesting/supports-rule.html

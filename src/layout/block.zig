@@ -254,7 +254,7 @@ pub const Entry = struct {
     has_definite_height: bool = false,
     /// For a block container, whether it reads from right to left.
     is_right_to_left: bool = false,
-    /// For a block-level box, the `justify-self` that moves it, or `auto`.
+    /// For a block-level box, the alignment across that moves it, or `auto`.
     justify: SelfAlignment = .auto,
 };
 
@@ -273,6 +273,9 @@ pub const Scratch = struct {
     boxes: Tape = .empty,
     /// The index on the original tape of each element of `boxes`.
     nodes: std.ArrayList(u32) = .empty,
+    /// Whether `boxes` is made from the copy of a tape in which each
+    /// paragraph is a text.
+    is_of_paragraphs: bool = false,
     /// For each index of the original tape, how many elements before it
     /// make a box, with one more at the end for the length of `boxes`.
     before: std.ArrayList(u32) = .empty,

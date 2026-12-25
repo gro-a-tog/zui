@@ -796,6 +796,7 @@ const anonymous: style.Box = (style.Box{}).with(.{
     .float = .none,
     .clear = .none,
     .position = .static,
+    .justify_self = .normal,
 });
 
 /// `anonymous` for a paragraph after another block, which the sheet of the
