@@ -1188,7 +1188,7 @@ test "a cell whose borders collapse shows its background and its hover look in e
 /// A table of two cells, one under the other, whose borders collapse, in the
 /// columns of `Broken`, where a header 12 tall may stand again in each.
 const CollapsedRows = struct {
-    pub const Props = struct { first: f32, second: f32, has_header: bool = false };
+    pub const Props = struct { first: f32, second: f32, break_inside: style.columns.Inside = .auto, has_header: bool = false };
 
     pub fn render(_: *CollapsedRows, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
@@ -1203,7 +1203,7 @@ const CollapsedRows = struct {
             ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 12 }, .border = .{ .color = at_rest, .widths = .all(4) } }));
         }
         for ([_]f32{ props.first, props.second }) |height| {
-            const row = ui.open(.{ .display = .table_row });
+            const row = ui.open(.{ .display = .table_row, .lengths = &.{ .columns = .{ .break_inside = props.break_inside } } });
             defer ui.close(row);
             ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = height }, .border = .{ .color = black, .widths = .all(4) } }));
         }
@@ -1244,6 +1244,17 @@ test "the collapsed borders of a table go on in each column that it stands in, c
         .{ .x = 110, .y = 38, .w = 90, .h = 4 },
         .{ .x = 0, .y = 0, .w = 4, .h = 60 },
         .{ .x = 86, .y = 0, .w = 4, .h = 60 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
+    });
+    // The first column has room left under its row.
+    try expectColored(.{ .first = 48, .second = 40, .break_inside = .avoid }, black, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 48, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 50 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 50 },
         .{ .x = 110, .y = 0, .w = 4, .h = 42 },
         .{ .x = 196, .y = 0, .w = 4, .h = 42 },
     });
