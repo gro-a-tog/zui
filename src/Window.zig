@@ -1404,7 +1404,7 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
         /// null when that layout was at another width.
         fn viewBaselines(leaf: @This(), index: u32, width: f32) ?layout.Baselines {
             const views = leaf.views;
-            if (views.items(.dirty)[index].layout or !leaf.core.holdsWidth(views, index, width)) return null;
+            if (views.items(.dirty)[index].layout or (views.items(.space)[index].width != width and !leaf.core.keepsLayout(views, index, width))) return null;
             const tape = &views.items(.tape)[index];
             const nodes = tape.nodes.slice();
             const inner: @This() = .{
@@ -1441,13 +1441,25 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
 /// at that width. A view that is clean answers from what its last layout
 /// left.
 fn viewSize(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
+    const marks = views.items(.dirty)[index];
+    if (width) |given| {
+        if (marks.has_measured and views.items(.measured_width)[index] == given) return views.items(.measured)[index];
+    } else if (marks.has_content) return views.items(.content)[index].size;
+    return core.measureView(system, views, index, width);
+}
+
+/// `viewSize` for a view that is not known at `width`. Out of line, since a
+/// frame asks for the size of every slot and measures few views.
+noinline fn measureView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
     const marks = &views.items(.dirty)[index];
     const measured = &views.items(.measured)[index];
     const measured_width = &views.items(.measured_width)[index];
-    const content = &views.items(.content)[index];
     if (width) |given| {
-        if (marks.has_measured and (if (marks.takes_width) measured_width.* == given else core.keepsWidth(measured_width.*, given, measured.w))) return measured.*;
-    } else if (marks.has_content) return content.size;
+        if (marks.has_measured and !marks.takes_width and core.keepsWidth(measured_width.*, given, measured.w)) {
+            measured_width.* = given;
+            return measured.*;
+        }
+    }
     const unbounded = std.math.inf(f32);
     const size = try core.layoutView(system, views, index, width orelse unbounded, unbounded);
     if (width) |given| {
@@ -1455,7 +1467,7 @@ fn viewSize(core: *Self, system: anytype, noalias views: *const Rows.Slice, inde
         measured_width.* = given;
         marks.has_measured = true;
     } else {
-        content.* = .{ .size = size };
+        views.items(.content)[index] = .{ .size = size };
         marks.has_content = true;
     }
     return size;
@@ -1495,22 +1507,26 @@ noinline fn viewLeastWidth(core: *Self, system: anytype, noalias views: *const R
 /// that takes it from its space.
 fn isLaidOut(core: *const Self, views: *const Rows.Slice, index: u32, width: f32, height: f32) bool {
     const marks = views.items(.dirty)[index];
-    return !marks.layout and core.holdsWidth(views, index, width) and
-        (!marks.takes_height or views.items(.space)[index].height == height);
+    const space = views.items(.space)[index];
+    return !marks.layout and
+        (space.width == width or core.keepsLayout(views, index, width)) and
+        (!marks.takes_height or space.height == height);
 }
 
-/// Whether the last layout of view `index` is also its layout in `width`.
-fn holdsWidth(core: *const Self, views: *const Rows.Slice, index: u32, width: f32) bool {
-    const space = views.items(.space)[index];
-    if (views.items(.dirty)[index].takes_width) return space.width == width;
-    return core.keepsWidth(space.width, width, views.items(.size)[index].w);
+/// Whether the last layout of view `index` is also its layout in `width`,
+/// another than its space has, which its space then becomes. Out of line,
+/// since a frame that resizes no slot has the widths of the last one.
+noinline fn keepsLayout(core: *const Self, views: *const Rows.Slice, index: u32, width: f32) bool {
+    const space = &views.items(.space)[index];
+    if (views.items(.dirty)[index].takes_width or !core.keepsWidth(space.width, width, views.items(.size)[index].w)) return false;
+    space.width = width;
+    return true;
 }
 
 /// Whether a view that fits its content and took `taken` in `before` takes it
 /// in `width` too: both have room for the content, or both are under the least
 /// width. In a `before` about as wide as `taken`, it may have been either.
 fn keepsWidth(core: *const Self, before: f32, width: f32, taken: f32) bool {
-    if (width == before) return true;
     const scale = core.scene.scale;
     const has_room = layout.hasRoom(taken, width, scale);
     if (!layout.hasRoom(before, taken, scale)) return has_room;
