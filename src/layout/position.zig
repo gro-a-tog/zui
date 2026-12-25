@@ -3437,14 +3437,21 @@ pub const Applying = struct {
     /// Leaves out the clips that do not apply past element `n` when it is
     /// out of flow: those up to its containing block, which a transformed
     /// element may be for a `fixed` element too.
-    fn skipFor(walk: *Applying, n: u32) void {
+    inline fn skipFor(walk: *Applying, n: u32) void {
         if (walk.resume_at != none) return;
-        const placed = walk.scratch.positionOf(n);
-        switch (placed) {
-            .absolute, .fixed => walk.resume_at = containerAround(walk.scratch, walk.tape, n, placed) orelse all,
-            .anchored => walk.resume_at = all,
+        const record = walk.scratch.recordOf(n) orelse return;
+        switch (record.position) {
             .static, .relative, .sticky => {},
+            .absolute, .fixed, .anchored => walk.skipOut(n),
         }
+    }
+
+    /// `skipFor` for an element out of flow. Out of line, so that a walk asks
+    /// each of the others, which are most, without a call.
+    noinline fn skipOut(walk: *Applying, n: u32) void {
+        const placed = walk.scratch.positionOf(n);
+        const container = if (placed == .anchored) null else containerAround(walk.scratch, walk.tape, n, placed);
+        walk.resume_at = container orelse all;
     }
 
     /// The next element around, or null past the root.
