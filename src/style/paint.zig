@@ -8,6 +8,7 @@ const geometry = @import("../geometry.zig");
 const luminanceOf = @import("../color.zig").luminance;
 const space = @import("../space.zig");
 const images = @import("../image.zig");
+const Calculation = @import("calculation.zig").Calculation;
 const Color = geometry.Color;
 
 /// How one side of a border or an outline is drawn, as css-backgrounds-3
@@ -495,6 +496,18 @@ pub const LayerLength = union(enum) {
     /// other side when that is given: a gradient fills the box.
     auto,
     length: Distance,
+    /// The length that a math function gives, such as `min(100%, 300px)`,
+    /// where no `Distance` holds it.
+    calculation: *const Calculation,
+
+    /// The length, in logical pixels, against `basis`, or null for `auto`.
+    pub fn resolve(length: LayerLength, basis: f32) ?f32 {
+        return switch (length) {
+            .auto => null,
+            .length => |distance| distance.resolve(basis),
+            .calculation => |calculation| calculation.resolve(basis, 0),
+        };
+    }
 };
 
 /// How large a background layer's image is, as `background-size`.

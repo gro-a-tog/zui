@@ -421,36 +421,22 @@ pub const Prepared = struct {
 pub fn tileSize(size: style.paint.LayerSize, intrinsic: ?geometry.Size, area: geometry.Size) ?geometry.Size {
     const own = intrinsic orelse return switch (size) {
         .contain, .cover => area,
-        .size => |given| .{
-            .w = switch (given.width) {
-                .auto => area.w,
-                .length => |d| d.resolve(area.w),
-            },
-            .h = switch (given.height) {
-                .auto => area.h,
-                .length => |d| d.resolve(area.h),
-            },
-        },
+        .size => |given| .{ .w = given.width.resolve(area.w) orelse area.w, .h = given.height.resolve(area.h) orelse area.h },
     };
     if (!(own.w > 0 and own.h > 0)) return null;
-    return switch (size) {
+    switch (size) {
         .contain, .cover => {
             const across = area.w / own.w;
             const down = area.h / own.h;
             const factor = if (size == .contain) @min(across, down) else @max(across, down);
             return .{ .w = own.w * factor, .h = own.h * factor };
         },
-        .size => |given| switch (given.width) {
-            .auto => switch (given.height) {
-                .auto => own,
-                .length => |d| .{ .w = d.resolve(area.h) * own.w / own.h, .h = d.resolve(area.h) },
-            },
-            .length => |w| switch (given.height) {
-                .auto => .{ .w = w.resolve(area.w), .h = w.resolve(area.w) * own.h / own.w },
-                .length => |h| .{ .w = w.resolve(area.w), .h = h.resolve(area.h) },
-            },
+        .size => |given| {
+            const height = given.height.resolve(area.h);
+            if (given.width.resolve(area.w)) |width| return .{ .w = width, .h = height orelse (width * own.h / own.w) };
+            return if (height) |h| .{ .w = h * own.w / own.h, .h = h } else own;
         },
-    };
+    }
 }
 
 /// The least whole multiple of `length` that is a device pixel or longer:
@@ -1418,6 +1404,8 @@ test tileSize {
     try testing.expectEqual(geometry.Size{ .w = 100, .h = 100 }, tileSize(.contain, .{ .w = 50, .h = 50 }, area).?);
     try testing.expectEqual(geometry.Size{ .w = 200, .h = 200 }, tileSize(.cover, .{ .w = 50, .h = 50 }, area).?);
     try testing.expectEqual(geometry.Size{ .w = 40, .h = 20 }, tileSize(.{ .size = .{ .width = .{ .length = .pixels(40) } } }, .{ .w = 80, .h = 40 }, area).?);
+    try testing.expectEqual(geometry.Size{ .w = 100, .h = 50 }, tileSize(.{ .size = .{ .height = .{ .length = .share(0.5) } } }, .{ .w = 80, .h = 40 }, area).?);
+    try testing.expectEqual(geometry.Size{ .w = 40, .h = 100 }, tileSize(.{ .size = .{ .width = .{ .length = .pixels(40) } } }, null, area).?);
 }
 
 /// A window's wake queue whose loop is an event that a test waits on.
