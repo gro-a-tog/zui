@@ -163,6 +163,14 @@ pub fn find(readers: *LiveReaders, element: Tape.Key) ?usize {
     return index;
 }
 
+/// The node of `element` as its last restyle found it, when the reader that
+/// `find` looks at first is its own, or null.
+pub fn nextNode(readers: *const LiveReaders, element: Tape.Key) ?u32 {
+    const items = readers.readers.items;
+    if (readers.hint >= items.len or items[readers.hint].element != element) return null;
+    return items[readers.hint].node;
+}
+
 /// Takes out the reader at `at` and its reads.
 pub fn remove(readers: *LiveReaders, at: usize) void {
     const reader = readers.readers.orderedRemove(at);
