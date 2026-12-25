@@ -88,7 +88,8 @@ pub const Transform = struct {
     /// rest.
     target: Mat4,
     /// The functions a sheet declared `target` with, when it gave a list
-    /// and its matrix is `target`.
+    /// and its matrix is `target`. The sheet's, or `Table.lists`' once that
+    /// sheet is gone, as `declared` is.
     functions: ?*const style.TransformList = null,
     /// What the body declared `target` with, when it takes shares of the
     /// element's box.
@@ -479,6 +480,8 @@ pub const Table = struct {
     /// What the views that asked to hear of an element's motions are told,
     /// or null in a window where no view asked.
     hearing: ?*Hearing = null,
+    /// The lists of functions that transforms hold of a sheet that is gone.
+    lists: std.heap.ArenaAllocator.State = .init,
     stats: Stats = .{},
 
     pub const empty: Table = .{};
@@ -501,7 +504,33 @@ pub const Table = struct {
         table.moved.deinit(gpa);
         table.before.deinit(gpa);
         table.hidden_nodes.deinit(gpa);
+        table.lists.promote(gpa).deinit();
         table.* = undefined;
+    }
+
+    /// Copies the lists of functions that the transforms hold, for a sheet
+    /// that is about to free them. A list there is no memory for goes, and
+    /// its transform is known by its matrix alone.
+    pub fn keepLists(table: *Table, gpa: Allocator) void {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        for (table.entries.values()) |*entry| switch (entry.value) {
+            .transform => |*transform| {
+                transform.functions = copyOf(arena.allocator(), transform.functions);
+                transform.declared = copyOf(arena.allocator(), transform.declared);
+                // Known by where it stands, which another sheet's may take.
+                transform.sized = null;
+            },
+            .property, .keyframes => {},
+        };
+        table.lists.promote(gpa).deinit();
+        table.lists = arena.state;
+    }
+
+    fn copyOf(arena: Allocator, list: ?*const style.TransformList) ?*const style.TransformList {
+        const functions = arena.dupe(style.TransformFunction, (list orelse return null).functions) catch return null;
+        const copy = arena.create(style.TransformList) catch return null;
+        copy.* = .{ .functions = functions };
+        return copy;
     }
 
     /// Whether a take-in has something to find.
@@ -5419,6 +5448,36 @@ test "a sheet's transition moves transform functions in any order, and back from
         try expectNear(shown(0), try swatchPlane(driver));
         try testing.expect(!driver.window.hasFrameTimers());
     }
+}
+
+test "a transform's transition outlives the sheet it began with: the next sheet's functions start from the last one's" {
+    const rule = ".swatch {{ width: 100px; height: 50px; background-color: #ff0000; transform: perspective(400px) rotateY({d}deg); transition: transform 1s linear; }}";
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const still = try testing.allocator.print(rule, .{0});
+    defer testing.allocator.free(still);
+    const turned = try testing.allocator.print(rule, .{360});
+    defer testing.allocator.free(turned);
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = still });
+    for (0..2) |_| {
+        // The same functions in another sheet change nothing.
+        try driver.window.setSheet(still, null);
+        try harness.advance(.zero);
+        try testing.expect(!driver.window.hasFrameTimers());
+    }
+    try driver.window.setSheet(turned, null);
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(Mat4.perspective(400).times(.rotationY(std.math.pi / 2.0)), try swatchPlane(driver));
+    // A sheet that comes on the way leaves the way as it is.
+    try driver.window.setSheet(turned, null);
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(Mat4.perspective(400).times(.rotationY(std.math.pi)), try swatchPlane(driver));
+    try driver.window.setSheet(null, null);
+    try harness.advance(.fromSeconds(1));
+    try testing.expectError(error.TestExpectedPlane, swatchPlane(driver));
 }
 
 test "a percentage of a transform is of the element's box: another percentage moves in the transition, and another size of the box at once" {
