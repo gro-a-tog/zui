@@ -3805,9 +3805,11 @@ css/CSS2/tables/table-anonymous-objects-089.xht
 css/CSS2/tables/table-anonymous-objects-090.xht
 css/CSS2/tables/table-anonymous-objects-091.xht
 css/CSS2/tables/table-anonymous-objects-092.xht
+css/CSS2/tables/table-anonymous-objects-093.xht
 css/CSS2/tables/table-anonymous-objects-094.xht
 css/CSS2/tables/table-anonymous-objects-095.xht
 css/CSS2/tables/table-anonymous-objects-096.xht
+css/CSS2/tables/table-anonymous-objects-097.xht
 css/CSS2/tables/table-anonymous-objects-098.xht
 css/CSS2/tables/table-anonymous-objects-167.xht
 css/CSS2/tables/table-anonymous-objects-168.xht
@@ -9960,6 +9962,7 @@ css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
 css/css-properties-values-api/registered-property-computation-color-004.html
+css/css-properties-values-api/registered-property-computation-color-006.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/first-letter-002.html
 css/css-pseudo/first-letter-003.html
@@ -10594,6 +10597,7 @@ css/css-tables/table-cell-overflow-explicit-height-001.html
 css/css-tables/table-cell-overflow-explicit-height-002.html
 css/css-tables/table-cell-tiny-width-excess-width-distribution.html
 css/css-tables/table-cell-width-0-excess-width-distribution.html
+css/css-tables/table-cell-width-0.html
 css/css-tables/table-colspan-percent-auto.html
 css/css-tables/table-has-box-sizing-border-box-001.html
 css/css-tables/table-has-box-sizing-border-box-002.html
