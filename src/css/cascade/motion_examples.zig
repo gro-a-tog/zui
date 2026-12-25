@@ -703,6 +703,80 @@ fn expectQuad(window: *const TestWindow, level: u8) !void {
     return error.TestExpectedQuad;
 }
 
+test "a property that an animation holds shows over a look, but not over one that is important (css-cascade-5 §6.1)" {
+    for ([_][]const u8{ "", "transform: perspective(90px) translateZ(0);" }) |plane| {
+        errdefer std.debug.print("plane: {s}\n", .{plane});
+        var buffer: [640]u8 = undefined;
+        for ([_][]const u8{ "", "!important" }, [_][3]u8{ .{ 0x40, 0x80, 0x80 }, .{ 0xff, 0xff, 0xff } }) |important, levels| {
+            var window = try Family.open(try std.mem.print(&buffer,
+                \\@keyframes light {{ from {{ background-color: #000000 }} to {{ background-color: #808080 }} }}
+                \\.card {{ width: 200px; height: 60px }}
+                \\.inner {{ width: 50px; height: 20px; {s} animation: light 1s linear forwards }}
+                \\.inner:hover {{ background-color: #ffffff {s} }}
+            , .{ plane, important }));
+            defer window.deinit();
+            try stepTo(&window, 500);
+            try expectGray(&window, 0x40);
+            try Family.hover(&window, 5, 5);
+            try expectGray(&window, levels[0]);
+            for ([_]i96{ 1000, 1500 }, levels[1..]) |ms, level| {
+                try stepTo(&window, ms);
+                try expectGray(&window, level);
+            }
+            try Family.hover(&window, 500, 500);
+            try expectGray(&window, 0x80);
+        }
+    }
+}
+
+test "a look shows once the animation over it ends, unless the animation fills" {
+    var window = try Family.open(
+        \\@keyframes light { from, to { background-color: #808080 } }
+        \\.card { width: 200px; height: 60px }
+        \\.inner { width: 50px; height: 20px; background-color: #202020; animation: light 1s linear 500ms }
+        \\.inner:hover { background-color: #ffffff }
+    );
+    defer window.deinit();
+    // Before it starts, while it runs, as it ends and once it ended.
+    for ([_]i96{ 200, 600, 1600, 1700 }, [_]u8{ 0x20, 0x80, 0x20, 0x20 }, [_]u8{ 0xff, 0x80, 0xff, 0xff }) |ms, rest, over| {
+        try stepTo(&window, ms);
+        try expectQuad(&window, if (ms == 1600) over else rest);
+        try Family.hover(&window, 5, 5);
+        try expectQuad(&window, over);
+        if (ms == 600) continue;
+        try Family.hover(&window, 500, 500);
+        try expectQuad(&window, rest);
+    }
+}
+
+test "a color that an animation holds shows over a look in the texts that take it" {
+    var window = try Linked.open(
+        \\@keyframes tint { from, to { color: #00ff00 } }
+        \\.box { width: 50px; height: 20px }
+        \\.link { width: 30px; height: 20px; color: #ff0000; animation: tint 1s linear forwards }
+        \\.link:hover { color: #0000ff }
+    );
+    defer window.deinit();
+    for ([_]i96{ 0, 500, 1500 }) |ms| {
+        try stepTo(&window, ms);
+        try Family.hover(&window, 5, 25);
+        try expectTextColor(&window, .rgb(0x00ff00));
+        try Family.hover(&window, 500, 500);
+        try expectTextColor(&window, .rgb(0x00ff00));
+    }
+}
+
+/// Fails unless each glyph that the root of `window` paints has `color`.
+fn expectTextColor(window: *const TestWindow, color: Color) !void {
+    var glyphs: usize = 0;
+    for (window.core.scene.segments.items[window.core.views.items(.segment)[Core.root]].records.items) |record| {
+        if (record.kind != .glyph) continue;
+        try testing.expectEqual(color, record.color);
+        glyphs += 1;
+    }
+    try testing.expect(glyphs != 0);
+}
+
 test "an animation that ended shows its other end once it runs the other way" {
     var window = try Family.open(
         \\@keyframes tint { from { background-color: #404040 } to { background-color: #808080 } }

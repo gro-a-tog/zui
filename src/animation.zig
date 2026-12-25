@@ -2743,9 +2743,9 @@ fn paintOf(core: *const Core, tape: *const Tape, node: u32, target: Tape.Target,
     var paint = looks.resolve(own, target, state);
     var decor = looks.resolveDecor(own_decor, target, state);
     const key = tape.nodes.items(.key)[node];
-    if (isAnimated(table, key, .background)) paint.background = own.background;
-    if (isAnimated(table, key, .border_color)) paint.border_color = own.border_color;
-    if (isAnimated(table, key, .shadow)) decor.shadow = own_decor.shadow;
+    if (hidesLook(table, key, .background)) paint.background = own.background;
+    if (hidesLook(table, key, .border_color)) paint.border_color = own.border_color;
+    if (hidesLook(table, key, .shadow)) decor.shadow = own_decor.shadow;
     return .{ .paint = paint, .decor = decor };
 }
 
@@ -2759,6 +2759,26 @@ fn isAnimated(table: *const Table, key: Tape.Key, property: Property) bool {
         if (entry.value.keyframes.keyframes.properties().contains(property)) return true;
     }
     return false;
+}
+
+/// Whether an animation of the element with `key` that applies now moves or
+/// holds one of `properties`, and so shows it over the element's looks
+/// (css-cascade-5 §cascade-sort).
+pub fn isHeld(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
+    if (table.entries.count() == 0) return false;
+    var index: u8 = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        if (entry.value != .keyframes) return false;
+        const keyframed = &entry.value.keyframes;
+        if (keyframed.applied and keyframed.keyframes.properties().intersectWith(properties).count() != 0) return true;
+    }
+    return false;
+}
+
+/// Whether a transition or an animation shows `property` of the element with
+/// `key`, so that no look does.
+fn hidesLook(table: *const Table, key: Tape.Key, property: Property) bool {
+    return table.entries.contains(.{ .element = key, .property = property }) or isHeld(table, key, .initOne(property));
 }
 
 /// Gives the glyph records of the texts and icons inside element `node` of
@@ -2816,16 +2836,16 @@ noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) 
 /// The properties a look sets, which `restate` moves.
 const look_properties = [_]Property{ .background, .border_color, .shadow, .color };
 
-/// Whether a transition moves a property that a look of the element with
-/// `key` sets, so that `looks.apply` hands the look to `restate`, as it
-/// does for an element whose body declared a transition. An element that a
-/// sheet gives a transition has no flag that says so.
+/// Whether a transition or an animation moves a property that a look of the
+/// element with `key` sets, so that `looks.apply` hands the look to
+/// `restate`, as it does for an element whose body declared a transition. An
+/// element that a sheet gives a motion has no flag that says so.
 pub fn movesLook(table: *const Table, key: Tape.Key) bool {
     if (table.entries.count() == 0) return false;
     for (look_properties) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) return true;
     }
-    return false;
+    return isHeld(table, key, .initMany(&look_properties));
 }
 
 /// Takes in what the pointer and the keyboard now do to the element `at`
