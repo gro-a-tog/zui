@@ -310,6 +310,21 @@ pub fn leafSizeAround(comptime Error: type, context: anytype, node: Tape.Node, w
     return context.sizeAround(node, width, around);
 }
 
+/// `run` for a tape some of whose slots stand in for what they mount, as
+/// `leaf_callback.StandIn` sizes them.
+pub fn runStandingIn(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    try prepareCorners(Error, tape, context);
+    const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
+    const own: leaf_callback.StandIn(Error, Outer) = .{ .context = context };
+    return run(Error, tape, space, Outer.Around.hold(&own), Outer.Around.size);
+}
+
 /// `run` with every element in flow where it stands, its position aside,
 /// which `position.run` lays out the parts of a tape with.
 pub fn runInFlow(

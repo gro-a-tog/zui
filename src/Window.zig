@@ -1303,10 +1303,8 @@ fn markFractions(dirty: *view.Dirty, first: *const Tape.RareLayout) void {
 }
 
 /// The context `layout.run` hands back with each leaf it sizes: the rows, the
-/// tape being laid out, and the text system that sizes its texts. With
-/// `standing_in`, a slot may have a `display` of `contents`, sized as
-/// `standIn` has it.
-fn Leaf(comptime System: type, comptime standing_in: bool) type {
+/// tape being laid out, and the text system that sizes its texts.
+fn Leaf(comptime System: type) type {
     return struct {
         core: *Self,
         system: *System,
@@ -1323,12 +1321,17 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             const payload = leaf.payloads[@backingInt(node)];
             return switch (leaf.kinds[@backingInt(node)]) {
                 .box, .icon => unreachable,
-                .slot => if (standing_in and isStandIn(leaf.tape, @backingInt(node)))
-                    core.viewSizeFilling(leaf.system, leaf.views, payload, width)
-                else
-                    core.viewSize(leaf.system, leaf.views, payload, width),
+                .slot => core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
+        }
+
+        /// `size` for a tape that `layoutStandingIn` lays out: a slot whose
+        /// `display` is `contents` has the size that `standIn` gave its view.
+        pub fn sizeStandingIn(leaf: @This(), node: Tape.Node, width: ?f32) System.Error!geometry.Size {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .slot or !isStandIn(leaf.tape, n)) return leaf.size(node, width);
+            return leaf.core.viewSizeFilling(leaf.system, leaf.views, leaf.payloads[n], width);
         }
 
         /// Where each node of the tape keeps how far its corner stood from
@@ -1403,7 +1406,14 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
         pub fn leastWidth(leaf: @This(), node: Tape.Node) System.Error!?f32 {
             const n = @backingInt(node);
             if (leaf.kinds[n] != .slot) return null;
-            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], standing_in and isStandIn(leaf.tape, n));
+            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], false);
+        }
+
+        /// `leastWidth` for a tape that `layoutStandingIn` lays out.
+        pub fn leastWidthStandingIn(leaf: @This(), node: Tape.Node) System.Error!?f32 {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .slot) return null;
+            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], isStandIn(leaf.tape, n));
         }
 
         /// What a `fixed` element of the view is placed against: the
@@ -1556,7 +1566,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         if (prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
     }
     const nodes = tape.nodes.slice();
-    const leaf: Leaf(System, false) = .{
+    const leaf: Leaf(System) = .{
         .core = core,
         .system = system,
         .views = views,
@@ -1564,7 +1574,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size);
+    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System).size);
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1608,13 +1618,13 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
 /// `contents`, or with a clamp, which it lays out until the clamp is settled.
-/// Out of line, through a leaf of its own type, so that the passes `layoutView`
-/// runs keep the one caller LLVM inlines them into.
+/// Out of line, through passes of their own, so that those `layoutView` runs
+/// keep the one caller LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
     const nodes = tape.nodes.slice();
-    const leaf: Leaf(System, true) = .{
+    const leaf: Leaf(System) = .{
         .core = core,
         .system = system,
         .views = views,
@@ -1630,7 +1640,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         defer if (has_clamp) css_clamp.restore(tape);
         var rounds: css_clamp.Rounds = .{};
         while (true) {
-            const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System, true).size);
+            const size = try layout.runStandingIn(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System).size);
             core.stats.layouts += 1;
             core.stats.elements_laid_out += @intCast(nodes.len);
             if (!has_clamp or !try rounds.next(system, core.gpa, tape, scale, core.frame)) break :settled size;

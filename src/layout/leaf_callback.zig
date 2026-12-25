@@ -5,7 +5,8 @@
 //! compiled for every type of callback they are given. A wrapper of the
 //! program's own callback is a type of its own, which costs no more than its
 //! work. A wrapper of another wrapper is given as `Nested`, one type for all of
-//! them, which finds out at run time which it is.
+//! them, which finds out at run time which it is. So is the callback of a tape
+//! with a slot that stands in for its view.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -59,15 +60,53 @@ pub inline fn given(wrapper: anytype) Given(@TypeOf(wrapper.*)) {
     return if (Given(Wrapper) == Wrapper) wrapper.* else Wrapper.Around.hold(wrapper);
 }
 
-/// A wrapper that wraps another one, or that another one wraps, where
-/// `Innermost` is the program's callback. It holds pointers, so it lives no
-/// longer than the call that made what they point to.
+/// The leaf callback of a tape some of whose slots stand in for what they
+/// mount. It asks the program's context for `sizeStandingIn` and
+/// `leastWidthStandingIn` in the place of its callback and `leastWidth`.
+pub fn StandIn(comptime Error: type, comptime Innermost: type) type {
+    return struct {
+        context: Context,
+
+        const Context = Innermost.Context;
+
+        pub fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            if (comptime !std.meta.hasMethod(Context, "sizeStandingIn")) unreachable;
+            return leaf.context.sizeStandingIn(node, width);
+        }
+
+        pub fn leastWidth(leaf: @This(), node: Tape.Node) Error!?f32 {
+            if (comptime !std.meta.hasMethod(Context, "leastWidthStandingIn")) unreachable;
+            return leaf.context.leastWidthStandingIn(node);
+        }
+
+        pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
+            return layout.leafBaselines(leaf.context, node, width);
+        }
+
+        pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
+            return layout.leafSizeAround(Error, leaf.context, node, width, around);
+        }
+
+        pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
+
+        fn cornerOf(leaf: @This(), node: Tape.Node) *LineCache.Corner {
+            return layout.leafCorner(leaf.context, node);
+        }
+    };
+}
+
+/// A wrapper that wraps another one, one that another one wraps, or a
+/// `StandIn`, where `Innermost` is the program's callback. It holds a pointer,
+/// so it lives no longer than the call that made what that points to.
 pub fn Nested(comptime Error: type, comptime Innermost: type) type {
     return union(enum) {
         whole: *const position.Whole(Error, Innermost),
         part: *const position.Part(Error, Innermost),
         float: *const layout.FloatLeaf(Error, Innermost),
         paragraphs: *const layout.ParagraphLeaf(Error, Innermost),
+        stand_in: *const StandIn(Error, Innermost),
+        nested_whole: *const position.Whole(Error, @This()),
+        nested_part: *const position.Part(Error, @This()),
         nested_float: *const layout.FloatLeaf(Error, @This()),
         nested_paragraphs: *const layout.ParagraphLeaf(Error, @This()),
         /// No wrapper wraps a tape of boxes, so this is only ever outermost.
@@ -147,19 +186,28 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
             };
         }
 
+        pub const viewport = if (std.meta.hasMethod(Innermost.Context, "viewport")) viewportOf else {};
+
+        fn viewportOf(leaf: Self) ?geometry.Size {
+            return switch (leaf) {
+                .stand_in => |stand_in| stand_in.context.viewport(),
+                else => null,
+            };
+        }
+
         /// Whether the tape laid out is a float or an atomic inline.
         pub fn isFloat(leaf: Self) bool {
             return switch (leaf) {
                 .float, .nested_float => true,
-                .whole, .part, .paragraphs, .nested_paragraphs, .nested_boxes => false,
+                else => false,
             };
         }
 
         /// `position.Part.shiftOf` of a part, and no shift for any other tape.
         pub fn shiftOf(leaf: Self, shift: LineCache.Corner) LineCache.Corner {
             return switch (leaf) {
-                .part => |part| part.shiftOf(shift),
-                .whole, .float, .paragraphs, .nested_float, .nested_paragraphs, .nested_boxes => .{},
+                inline .part, .nested_part => |part| part.shiftOf(shift),
+                else => .{},
             };
         }
     };
