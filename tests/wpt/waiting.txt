@@ -88,7 +88,6 @@ css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-002.
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-column-002.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-row-002.html
 css/css-grid/grid-lanes/alignment/column-fill-reverse-align-content-003.tentative.html
-css/css-grid/grid-lanes/alignment/column-overflow-alignment-001.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-align-properties.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-content-001.tentative.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-008.html

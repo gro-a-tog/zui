@@ -7149,6 +7149,10 @@ css/css-display/run-in/run-in-text-between-001.xht
 css/css-display/run-in/text-decoration-applies-to-004.xht
 css/css-display/run-in/text-transform-applies-to-004.xht
 css/css-display/run-in/width-applies-to-011.xht
+css/css-easing/step-jump-both.html # positions
+css/css-easing/step-jump-end.html # positions
+css/css-easing/step-jump-none.html # positions
+css/css-easing/step-jump-start.html # positions
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html
 css/css-flexbox/abspos/abspos-autopos-vlr-ltr.html
@@ -8678,6 +8682,7 @@ css/css-grid/grid-lanes/abspos/column-grid-lanes-out-of-flow-004.html
 css/css-grid/grid-lanes/abspos/row-grid-lanes-intrinsic-sizing-oof.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
 css/css-grid/grid-lanes/alignment/column-justify-items-001.tentative.html
+css/css-grid/grid-lanes/alignment/column-overflow-alignment-001.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-content-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-002.tentative.html
 css/css-grid/grid-lanes/alignment/grid-lanes-content-distribution-001.html
@@ -13188,6 +13193,7 @@ css/css-values/viewport-units-scrollbars-scroll-vw-003.html
 css/css-variables/css-vars-custom-property-case-sensitive-001.html
 css/css-variables/css-vars-custom-property-inheritance.html
 css/css-variables/registered-property-light-dark.html
+css/css-variables/variable-animation-guaranteed-invalid.html # positions
 css/css-variables/variable-declaration-01.html
 css/css-variables/variable-declaration-02.html
 css/css-variables/variable-declaration-03.html
