@@ -96,6 +96,17 @@ pub const Mat4 = extern struct {
         };
     }
 
+    /// The matrix with a scale by `factor` along every axis after it, which
+    /// is `scaling` times it for less than a product.
+    pub fn scaled(self: Mat4, factor: f32) Mat4 {
+        var result = self;
+        inline for (.{ "r0", "r1", "r2" }) |name| {
+            const row = @field(self, name);
+            @field(result, name) = .{ .x = row.x * factor, .y = row.y * factor, .z = row.z * factor, .w = row.w * factor };
+        }
+        return result;
+    }
+
     pub fn timesVec4(self: Mat4, v: Vec4) Vec4 {
         return .{
             .x = self.r0.innerProd(v),
@@ -367,6 +378,11 @@ pub const Homography = struct {
         };
     }
 };
+
+test "a scale after a matrix is the product with that scale" {
+    const m = Mat4.perspective(600).times(Mat4.rotation(.{ .x = 1, .y = 2, .z = 3 }, 0.7).about(.{ .x = 30, .y = 40, .z = 0 }));
+    try std.testing.expectEqual(Mat4.scaling(.{ .x = 1.5, .y = 1.5, .z = 1.5 }).times(m), m.scaled(1.5));
+}
 
 test "a perspective draws a point in front of the plane larger and keeps it in front" {
     const m = Mat4.translation(.{ .x = 640, .y = 400, .z = 0 }).times(Mat4.perspective(1000));

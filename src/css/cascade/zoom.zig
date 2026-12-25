@@ -47,7 +47,7 @@ pub const Kept = struct {
     fn eqlLists(a: Style.Value, b: Style.Value) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         switch (a) {
-            inline .clip_path, .offset_path, .image_group, .border_shape => |shape, tag| {
+            inline .clip_path, .offset_path, .image_group, .border_shape, .basic_shape => |shape, tag| {
                 const other = @field(b, @tagName(tag)) orelse return shape == null;
                 return Style.eqlDeep((shape orelse return false).*, other.*);
             },

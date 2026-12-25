@@ -164,6 +164,37 @@ pub const Corners = struct {
         traceCorner(points, radius, radius - outsetRadius(size, radius, -inset), curve, scale);
     }
 
+    /// As `trace`, for what fills `around`, whose sides may lie past those of
+    /// the edge. Each corner then cuts the side clockwise of it as well, so
+    /// that no side is cut twice.
+    pub fn traceIn(corners: Corners, gpa: Allocator, points: *std.ArrayList([2]f32), insets: geometry.Edges, scale: f32, around: Rect) Allocator.Error!Shape {
+        const own = try corners.trace(gpa, points, insets, scale);
+        if (own.rect.x <= around.x and own.rect.y <= around.y and own.rect.x + own.rect.w >= around.x + around.w and own.rect.y + own.rect.h >= around.y + around.h) return own;
+        const far: Vec2 = .{ around.w + 1, around.h + 1 };
+        var shape: Shape = .{ .rect = around };
+        for (&shape.cuts, own.cuts, 0..) |*cut, curve, corner| {
+            const beside: Vec2 = .{
+                if (isLeft(corner)) own.rect.x - around.x else around.x + around.w - own.rect.x - own.rect.w,
+                if (isTop(corner)) own.rect.y - around.y else around.y + around.h - own.rect.y - own.rect.h,
+            };
+            const first = points.items.len;
+            try points.ensureUnusedCapacity(gpa, curve.len + 4);
+            const takes_across = corner % 2 == 0;
+            const outside = @min(beside, zero2) - @as(Vec2, @splat(1));
+            const line: []const [2]f32 = if (curve.len == 0) &.{.{ 0, 0 }} else points.items[curve.first..][0..curve.len];
+            const start = beside + @max(@as(Vec2, line[0]), zero2);
+            const end = beside + @max(@as(Vec2, line[line.len - 1]), zero2);
+            if (!takes_across) points.appendAssumeCapacity(.{ outside[0], far[1] });
+            points.appendAssumeCapacity(if (takes_across) .{ outside[0], start[1] } else .{ start[0], far[1] });
+            for (line) |point| points.appendAssumeCapacity(beside + @max(@as(Vec2, point), zero2));
+            points.appendAssumeCapacity(if (takes_across) .{ far[0], end[1] } else .{ end[0], outside[1] });
+            if (takes_across) points.appendAssumeCapacity(.{ far[0], outside[1] });
+            cut.* = .{ .first = @intCast(first), .len = @intCast(points.items.len - first), .reach = if (takes_across) .{ far[0], end[1] } else .{ start[0], far[1] } };
+            for (points.items[first + 1 .. points.items.len - 1]) |point| cut.reach = @max(cut.reach, @as(Vec2, point));
+        }
+        return shape;
+    }
+
     /// Whether `point` is inside the edge `insets` inside the border box.
     pub fn holds(corners: Corners, insets: geometry.Edges, point: geometry.Point) bool {
         var buffer: [4 * max_points][2]f32 = undefined;
@@ -241,6 +272,35 @@ pub const Edge = struct {
     pub fn underCell(rect: Rect, contour: Contour, own: geometry.Corners, widths: geometry.Edges, insets: geometry.Edges) Corners {
         const declared = contour.border_shape orelse return .init(rect, contour, own);
         return shaped(declared.outer, rect, widths, insets);
+    }
+
+    /// Whether a border shape of `contour` has no area in the element at
+    /// `rect`, which then shows no background.
+    pub fn isCollapsed(rect: Rect, contour: Contour, widths: geometry.Edges, insets: geometry.Edges) bool {
+        const declared = contour.border_shape orelse return false;
+        for ([_]?style.paint.BorderShape.Edge{ declared.outer, declared.inner }) |edge| {
+            const box = shaped(edge orelse continue, rect, widths, insets).rect;
+            if (box.w <= 0 or box.h <= 0) return true;
+        }
+        return false;
+    }
+
+    /// The corners that the border of the element at `rect` ends at, where
+    /// the second shape of its `contour` gives others than those of the edge
+    /// moved in by its widths, or null. The rest is as `init` takes it.
+    pub fn innerOf(edge: Edge, rect: Rect, contour: Contour, widths: geometry.Edges, insets: geometry.Edges) ?Corners {
+        const shape = contour.border_shape orelse return null;
+        const inner = shaped(shape.inner orelse return null, rect, widths, insets);
+        const size: Vec2 = .{ @max(edge.corners.rect.w, 0), @max(edge.corners.rect.h, 0) };
+        for (inner.radii, edge.corners.radii, 0..) |own, outer, corner| {
+            const inset: Vec2 = .{
+                if (isLeft(corner)) edge.widths.left else edge.widths.right,
+                if (isTop(corner)) edge.widths.top else edge.widths.bottom,
+            };
+            const moved = if (outer[0] == 0) zero2 else @max(outsetRadius(size, outer, -inset), zero2);
+            if (@reduce(.Max, @abs(own - moved)) > 1.0 / 64.0) return inner;
+        }
+        return null;
     }
 
     /// `Corners.plain` where the edge is that of the box `rect` with a

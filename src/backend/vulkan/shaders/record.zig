@@ -327,12 +327,14 @@ export fn vertex() callconv(.spirv_vertex) void {
         const w = b / vec4(fixed_steps);
         const r = fitRadii(a / vec4(fixed_steps), size);
         const hole_origin = origin + Vec2{ w[3], w[0] } + shift + vec2(spread);
-        const hole_size = size - Vec2{ w[3] + w[1], w[0] + w[2] } - vec2(2.0 * spread);
+        const padding_size = size - Vec2{ w[3] + w[1], w[0] + w[2] };
+        const edge = @min(padding_size[0], padding_size[1]);
+        const hole_size = padding_size - vec2(2.0 * spread);
         const hole_radii: Vec4 = .{
-            holeRadius(r[0], w[3], w[0], spread),
-            holeRadius(r[1], w[1], w[0], spread),
-            holeRadius(r[2], w[1], w[2], spread),
-            holeRadius(r[3], w[3], w[2], spread),
+            holeRadius(r[0], w[3], w[0], edge, spread),
+            holeRadius(r[1], w[1], w[0], edge, spread),
+            holeRadius(r[2], w[1], w[2], edge, spread),
+            holeRadius(r[3], w[3], w[2], edge, spread),
         };
         const blur = @as(f32, @floatFromInt(page)) / fixed_steps;
         if (blur > 0.0 and @min(hole_size[0], hole_size[1]) > 0.0) {
@@ -1064,11 +1066,15 @@ fn sideFactor(side: f32, sum: f32) f32 {
 }
 
 /// A hole's corner, as `record.vert`'s `holeRadius` takes it.
-fn holeRadius(radius: f32, across: f32, down: f32, spread: f32) f32 {
+fn holeRadius(radius: f32, across: f32, down: f32, edge: f32, spread: f32) f32 {
     if (!(radius > 0.0)) return 0.0;
     const inside = @max(radius - (across + down) * 0.5, 0.0);
     if (!(inside > 0.0)) return 0.0;
-    return @max(inside - spread, 0.0);
+    if (spread >= 0.0 or inside > -spread) return @max(inside - spread, 0.0);
+    const share = 2.0 * inside / edge;
+    if (share > 1.0) return inside - spread;
+    const rest = 1.0 + inside / spread;
+    return inside - spread * (1.0 - rest * rest * rest * (1.0 - share * share * share));
 }
 
 /// The alpha of a blurred rounded rectangle at `at`, as `record.frag`'s

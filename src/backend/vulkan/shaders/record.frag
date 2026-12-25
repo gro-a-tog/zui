@@ -657,7 +657,9 @@ vec4 styledBorder(vec2 p, vec4 background, vec2 from_outer, vec2 from_inner, vec
     // shape to the inner one.
     float into = -edgeDistance(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)));
     float out_of = edgeDistance(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width_at, 0.0));
-    int corner = from_outer.x < 0.0 ? (from_outer.y < 0.0 ? 0 : 3) : (from_outer.y < 0.0 ? 1 : 2);
+    // The line of a corner ends at the inner box, however far the sides'
+    // widths put that from the middle of the outer one.
+    int corner = from_inner.x < 0.0 ? (from_inner.y < 0.0 ? 0 : 3) : (from_inner.y < 0.0 ? 1 : 2);
     uint corner_flags = uint(texel_bounds.x + 0.5);
     if (((corner_flags >> uint(corner)) & 1u) != 0u) {
         int h = corner < 2 ? 0 : 2;
