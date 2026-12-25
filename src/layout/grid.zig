@@ -2481,6 +2481,7 @@ pub const Layout = struct {
             rows.items[row][side] = @max(rows.items[row][side], reach);
         }
         for (items, layout.view) |*item, *placed| {
+            placed.shim = 0;
             const side = layout.baselineSide(template, items, item, placed) orelse continue;
             const row = if (side == 0) placed.outer[1].start else placed.outer[1].end - 1;
             placed.shim = rows.items[row][side] - baselineReach(item, placed, side);
@@ -2496,6 +2497,13 @@ pub const Layout = struct {
     fn baselineSide(layout: *const Layout, template: *const Template, items: []const Item, item: *const Item, placed: *const Placed) ?u1 {
         if (!layout.isSizing(placed, .vertical) or placed.child != Placed.none) return null;
         if (item.margin.top == .auto or item.margin.bottom == .auto) return null;
+        // A share of rows that their content sizes leaves the item its
+        // fallback alignment (§row-align).
+        if (item.height == .percent or item.height == .mixed) {
+            for (layout.tracks[1].items[placed.outer[1].start..placed.outer[1].end]) |track| {
+                if (track.max.isIntrinsic() or (track.min.isIntrinsic() and track.max != .fr)) return null;
+            }
+        }
         return switch (item.alignment(.vertical, layout.ownerTemplate(template, items, placed))) {
             .baseline => 0,
             .last_baseline => 1,
@@ -4285,6 +4293,22 @@ test "§algo-baseline-shims: the items that end in a row line up their last base
     // Both last baselines stand 10 above the row's end, at 40.
     try expectRect(&layout, 0, .{ .x = 0, .y = 25, .w = 10, .h = 20 });
     try expectRect(&layout, 1, .{ .x = 10, .y = 20, .w = 10, .h = 30 });
+}
+
+test "§row-align: an item whose height is a share of rows that their content sizes aligns by no baseline" {
+    const items = [_]Item{ .{ .height = .{ .percent = 1 } }, .{} };
+    const lettered: Lettered = .{
+        .heights = &.{ 10, 40 },
+        .baselines = &.{ .{ .first = 10 }, .{ .first = 30 } },
+    };
+    inline for (comptime .{ trackList(&.{.auto}), trackList(&.{.fixed(40)}) }, [_]f32{ 0, 20 }) |rows, y| {
+        const template: Template = .{ .columns = trackList(&.{ .auto, .auto }), .rows = rows, .align_items = .baseline };
+        var layout: Layout = .empty;
+        defer layout.deinit(testing.allocator);
+        _ = try layout.layOut(testing.allocator, &template, &items, fitting, lettered);
+        try expectRect(&layout, 0, .{ .x = 0, .y = y, .w = 10, .h = 40 });
+        try expectRect(&layout, 1, .{ .x = 10, .y = 0, .w = 10, .h = 40 });
+    }
 }
 
 test "§grid-item-sizing: an item that fits its content in a narrow area" {
