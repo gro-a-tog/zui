@@ -157,6 +157,46 @@ test "a line with no room for its box beside a shape goes down to where it has s
     }
 }
 
+/// A float, and boxes of the heights 24 and 36 beside it.
+const Uneven = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Uneven, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .classes = classes(&.{"root"}) });
+        defer ui.close(root);
+        const words = ui.openParagraph(.{ .classes = classes(&.{"words"}) }, .{});
+        defer ui.closeParagraph(words);
+        ui.close(ui.open(.{ .classes = classes(&.{"float"}) }));
+        for ([_]f32{ 24, 36, 36, 24 }) |height| {
+            ui.close(ui.open(.{ .classes = classes(&.{"item"}), .height = .{ .fixed = height } }));
+            ui.write(" ", .{});
+        }
+    }
+};
+
+test "a line is as wide as the floats beside its own height leave it, and not as beside a taller box that went to the next line (CSS 2.2 §9.5)" {
+    for ([_]struct { []const u8, [4][2]f32 }{
+        .{ ".float { width: 120px; height: 120px; shape-outside: circle() }", .{ .{ 108, 0 }, .{ 120, 24 }, .{ 120, 60 }, .{ 108, 96 } } },
+        // With the whole width the first line takes a box that reaches the shape.
+        .{ ".float { width: 120px; height: 90px; shape-outside: inset(30px 0 0 0) }", .{ .{ 120, 0 }, .{ 120, 24 }, .{ 120, 60 }, .{ 0, 96 } } },
+        .{ ".float { width: 90px; height: 90px; margin-top: 30px }", .{ .{ 90, 0 }, .{ 90, 24 }, .{ 90, 60 }, .{ 90, 96 } } },
+    }) |case| {
+        const sheet, const places = case;
+        errdefer std.debug.print("{s}\n", .{sheet});
+        const whole = try std.mem.concat(testing.allocator, u8, &.{ rules, ".root { width: 200px } .item { width: 60px } ", sheet });
+        defer testing.allocator.free(whole);
+        var window: TestWindow = try .init(testing.allocator, testing.io, Uneven, .{}, .{ .sheet = whole });
+        defer window.deinit();
+        try window.frame();
+        var n: usize = 0;
+        for (rectsOf(&window)) |rect| if (rect.w == 60) {
+            try testing.expectEqual(places[n], [2]f32{ rect.x, rect.y });
+            n += 1;
+        };
+        try testing.expectEqual(places.len, n);
+    }
+}
+
 /// A float with a shape, another float, a box that starts a formatting context
 /// and a line, one after the other.
 const Stacked = struct {

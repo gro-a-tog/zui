@@ -47,13 +47,15 @@ pub const Area = struct {
 
     /// The left and the right edge of its shape beside the stretch from `top`
     /// down to `bottom`, or null where the shape leaves that all of the room.
-    /// Out of line, as few floats have a shape.
+    /// Lines ask in device pixels, and the edges are on the nearest ones, so
+    /// that the curve of a shape puts no text between two. Out of line, as few
+    /// floats have a shape.
     noinline fn shapeEdges(area: Area, top: f32, bottom: f32) ?[2]f32 {
         const shape = area.shape.?;
         const scale = area.shapeScale();
         const left, const right = shape.reach((top - area.top) / scale, (@max(bottom, top + tolerance) - area.top) / scale) orelse return null;
         const is_beside = if (area.side == .left) right > 0 else left < shape.size.w;
-        return if (is_beside) .{ area.left + left * scale, area.left + right * scale } else null;
+        return if (is_beside) .{ @round(area.left + left * scale), @round(area.left + right * scale) } else null;
     }
 
     /// How large a pixel of its shape is in it.

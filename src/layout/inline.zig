@@ -1538,6 +1538,10 @@ pub const Lines = struct {
         var widest: f32 = 0;
         var on: OnLine = .start;
         var height = strut;
+        // Where the line may start, and whether it was cut again as short as it
+        // came out.
+        var from = top;
+        var is_shortened = false;
         while (lines.lines.items.len < wraps.most) {
             const before = cutter;
             const on_before = on;
@@ -1563,7 +1567,12 @@ pub const Lines = struct {
             lines.stack(content, line, above, is_last, on, true);
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
             const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
-            if (isNarrowerBelow(around, band, top, height, tall, limit)) {
+            const is_longer = isNarrowerBelow(around, band, top, height, tall, limit);
+            if (is_longer or (height > strut and !is_shortened and isWiderAbove(around, band, indent, from, height, tall, limit))) {
+                if (!is_longer) {
+                    is_shortened = true;
+                    top = from;
+                }
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
@@ -1571,8 +1580,10 @@ pub const Lines = struct {
                 continue;
             }
             height = strut;
+            is_shortened = false;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
             top += line.height;
+            from = top;
             widest = @max(widest, line.offset + line.width);
         }
         lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
@@ -1613,6 +1624,10 @@ pub const Lines = struct {
         var widest: f32 = 0;
         var on: OnLine = .start;
         var height = strut;
+        // Where the line may start, and whether it was cut again as short as it
+        // came out.
+        var from = top;
+        var is_shortened = false;
         while (lines.lines.items.len < wraps.most) {
             const before = cutter;
             const on_before = on;
@@ -1657,7 +1672,12 @@ pub const Lines = struct {
             @call(.always_inline, stack, .{ lines, content, line, above, is_last, on, true });
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
             const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
-            if (isNarrowerBelow(lines.areas.items, band, top, height, tall, limit)) {
+            const is_longer = isNarrowerBelow(lines.areas.items, band, top, height, tall, limit);
+            if (is_longer or (height > strut and !is_shortened and isWiderAbove(lines.areas.items, band, indent, from, height, tall, limit))) {
+                if (!is_longer) {
+                    is_shortened = true;
+                    top = from;
+                }
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
@@ -1665,10 +1685,12 @@ pub const Lines = struct {
                 continue;
             }
             height = strut;
+            is_shortened = false;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
             const beside = if (std.math.isInf(limit)) lines.rightFloats(top, top + line.height) else 0;
             widest = @max(widest, line.offset + line.width + beside);
             top += line.height;
+            from = top;
             // The floats left on the line go to the top of the next one.
             while (floats.peek()) |unit| {
                 if (unit.first >= end) break;
@@ -2420,6 +2442,16 @@ fn isNarrowerBelow(areas: []const float.Area, band: float.Room, top: f32, height
     if (line_height <= height + wrap.tolerance) return false;
     const tall = float.room(areas, top, top + line_height, 0, limit);
     return tall.left > band.left + wrap.tolerance or tall.right < band.right - wrap.tolerance;
+}
+
+/// Whether a line `line_height` tall, cut in `band` for a taller one of
+/// `height`, has more room where it may start, at `from`: a box that made it
+/// tall went to the next line, and the floats that the box reached no longer
+/// stand beside it.
+noinline fn isWiderAbove(areas: []const float.Area, band: float.Room, indent: LineIndent, from: f32, height: f32, line_height: f32, limit: f32) bool {
+    if (line_height >= height - wrap.tolerance) return false;
+    const own = indent.of(float.room(areas, from, from + line_height, 0, limit));
+    return own.left < band.left - wrap.tolerance or own.right > band.right + wrap.tolerance;
 }
 
 /// The leftmost and the rightmost edge of the glyphs from `first` up to
