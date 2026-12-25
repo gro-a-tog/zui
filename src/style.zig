@@ -2740,8 +2740,10 @@ test "resolved text properties take what a text sets over what it inherits" {
 }
 
 test {
+    _ = Offset;
     _ = paint;
     _ = line_height;
+    _ = shape;
     _ = text_spacing;
 }
 

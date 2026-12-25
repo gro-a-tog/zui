@@ -459,5 +459,6 @@ test "a path's content size is its view box, or how far it and its stroke reach"
 }
 
 test {
+    _ = curve;
     _ = @import("path/test.zig");
 }

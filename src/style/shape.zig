@@ -383,6 +383,10 @@ pub const ClipPath = struct {
     }
 };
 
+test {
+    _ = @import("figure.zig");
+}
+
 test "a shape's radius reaches a side or a corner of its box, in a circle and in an ellipse (css-shapes-1 §typedef-shape-radius)" {
     const size: geometry.Size = .{ .w = 300, .h = 400 };
     const center: geometry.Point = .{ .x = 60, .y = 80 };
