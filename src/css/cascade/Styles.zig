@@ -1138,10 +1138,11 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
-    styles.rules.evaluateTests(environment);
+    const is_flipped = styles.rules.evaluateTests(environment);
     // A test that flipped in a value an app declared changes what every
     // element that reads it computes, which a restyle of every view finds.
     const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
+    if (is_flipped or declared != 0) styles.resolver.forgetSubstitutions();
     if (declared != 0) styles.is_reordered = true;
     if (!styles.rules.gates.has_media) return declared;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
@@ -3355,7 +3356,7 @@ pub fn controlColorsOf(styles: *const Styles, core: *const Core, row: u32, node:
     if (!styles.rules.has_control_colors or row >= styles.views.items.len) return .{};
     const maps = styles.views.items[row].customs.items;
     if (node >= maps.len) return .{};
-    const properties = styles.customs.get(maps[node]);
+    const properties = styles.customs.carried(maps[node]);
     const source = styles.customs.sourceOf(styles.rules.sheet.source);
     const preferred: css_color.Scheme = switch (core.preferences.color_scheme) {
         .light => .light,
@@ -3606,7 +3607,7 @@ pub const Parent = struct {
             .dark => .dark,
         };
         const source = styles.customs.sourceOf(styles.rules.sheet.source);
-        const scheme: css_color.Scheme = for (styles.customs.get(parent.customs)) |property| {
+        const scheme: css_color.Scheme = for (styles.customs.carried(parent.customs)) |property| {
             if (tokenizer.eqlKeyword(property.name, "color-scheme")) break color_scheme.used(property.value orelse &.{}, source, preferred);
         } else .light;
         parent.scheme = scheme;

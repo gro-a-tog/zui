@@ -1276,11 +1276,17 @@ fn parseMedia(gpa: Allocator, comptime format: []const u8, text: []const u8, nod
     return root;
 }
 
-/// Evaluates each `media()` test of `if()` for `environment`.
-pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
+/// Evaluates each `media()` test of `if()` for `environment`, and returns
+/// whether one of them flipped.
+pub fn evaluateTests(rules: *Rules, environment: query.Environment) bool {
+    var is_flipped = false;
     for (rules.tests, rules.test_queries) |*one, root| {
-        if (root != query.Node.none) one.is_true = query.evaluate.media(rules.test_nodes, root, environment);
+        if (root == query.Node.none) continue;
+        const now = query.evaluate.media(rules.test_nodes, root, environment);
+        if (now != one.is_true) is_flipped = true;
+        one.is_true = now;
     }
+    return is_flipped;
 }
 
 /// What a unit measures of a font past its size: the advance of "水", or

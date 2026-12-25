@@ -302,21 +302,7 @@ pub fn registrationOf(customs: *const Customs, name: []const u8) ?*const Registr
     return null;
 }
 
-/// Whether `a` and `b` name the same custom property, as
-/// `values.eqlCustomName` compares them, decoding neither when their bytes
-/// are the same or neither holds an escape, a NUL or a byte past ASCII.
-pub fn eqlName(a: []const u8, b: []const u8) bool {
-    if (std.mem.eql(u8, a, b)) return true;
-    if (isPlainName(a) and isPlainName(b)) return false;
-    return values.eqlCustomName(a, b);
-}
-
-fn isPlainName(name: []const u8) bool {
-    for (name) |c| {
-        if (c == '\\' or c == 0 or c >= 0x80) return false;
-    }
-    return true;
-}
+pub const eqlName = values.eqlCustomName;
 
 /// The text the tokens of every map and every value point into, of a
 /// window whose sheet's source is `sheet_source`.
@@ -541,6 +527,25 @@ pub fn hasLive(customs: *const Customs) bool {
     return false;
 }
 
+/// Whether one of `tokens` lies in the region of a live value, open or left,
+/// whose text changes in its place.
+pub fn hasLiveToken(customs: *const Customs, tokens: []const Token) bool {
+    if (customs.places.items.len == 0) return false;
+    for (tokens) |token| {
+        if (customs.placeAt(token.loc.start) != null) return true;
+    }
+    return false;
+}
+
+/// Whether a property of `map` holds a live value, as `hasLiveToken` finds it.
+pub fn isLiveIn(customs: *const Customs, map: Map) bool {
+    if (customs.places.items.len == 0) return false;
+    for (customs.get(map)) |property| {
+        if (customs.hasLiveToken(property.value.?)) return true;
+    }
+    return false;
+}
+
 /// Where the region that the token starting at `start` lies in begins, or
 /// null when it lies in none.
 fn regionAt(customs: *const Customs, start: u32) ?u32 {
@@ -678,6 +683,17 @@ fn writeFixed(w: *std.Io.Writer, value: f32, unit: []const u8) void {
 pub fn get(customs: *const Customs, map: Map) []const values.Custom {
     if (map == .empty) return &.{};
     return customs.maps.items[@backingInt(map) - 1].properties;
+}
+
+/// The properties of `map` that are not custom ones but go with them, such as
+/// `color-scheme` (`Rules.isColorScheme`). They are its last, since a map is
+/// sorted by name and a custom property's name starts with two dashes, but for
+/// one with an escape there, which may be among them.
+pub fn carried(customs: *const Customs, map: Map) []const values.Custom {
+    const properties = customs.get(map);
+    var first = properties.len;
+    while (first > 0 and !std.mem.startsWith(u8, properties[first - 1].name, "--")) first -= 1;
+    return properties[first..];
 }
 
 /// Whether the properties of `map` hold one an element inside it does not
@@ -889,7 +905,7 @@ fn substitutionOver(customs: *Customs, gpa: Allocator, sheet_source: []const u8,
     const all = try customs.withInitials(gpa, properties);
     try customs.memo.resize(gpa, all.len);
     @memset(customs.memo.items, .{});
-    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests, .declared_tests = customs.declared_tests.items };
+    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .has_unique_names = true, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests, .declared_tests = customs.declared_tests.items };
 }
 
 fn ensureRoom(customs: *Customs, gpa: Allocator) Allocator.Error!void {
