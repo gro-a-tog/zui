@@ -3360,15 +3360,26 @@ fn hanFor(stack: *Text, han: FontId, cluster: []const u8, presentation: ?text.Pr
 /// `presentation` asks: the first later family of its list that has every
 /// character of `cluster`, or else the first Fontconfig prefers for
 /// `language`. Only a color face serves `emoji`, and only a plain one `text`.
+/// Each font gives a private character a meaning of its own, so one that no
+/// family of the list has takes no installed font (css-fonts-4 §5.3).
 fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?text.Presentation, language: text.Language) Allocator.Error!?FontId {
     var characters: Characters = .init(cluster);
-    if (characters.next() == null) return null;
+    const first = characters.next() orelse return null;
 
     const requested = stack.faces.items[@backingInt(font)];
     for (requested.fallbacks) |id| {
         if (stack.servesCluster(id, cluster, presentation)) return id;
     }
+    if (isPrivate(first)) return null;
     return stack.installedFor(font, cluster, presentation, language);
+}
+
+/// Whether Unicode leaves `code_point` to private use (General_Category Co).
+fn isPrivate(code_point: u21) bool {
+    return switch (code_point) {
+        0xE000...0xF8FF, 0xF0000...0xFFFFD, 0x100000...0x10FFFD => true,
+        else => false,
+    };
 }
 
 /// The first installed font that Fontconfig prefers for `font` and
@@ -5695,6 +5706,22 @@ test "warm requests for a family of faces by unicode-range allocate nothing" {
     try testing.expect(allocations[0] > 0);
     try testing.expectEqual(allocations[0], allocations[1]);
     try testing.expectEqual(bytes[0], bytes[1]);
+}
+
+test "a private character that no family of the list has takes no installed font" {
+    // The arrow of the prompts that Powerline draws.
+    const arrow = "\u{E0B0}";
+    try skipUnlessInstalled(arrow);
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .files = &.{roboto} });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Roboto") });
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, arrow, font, 16, .left_to_right, &glyphs);
+    try testing.expectEqual(1, glyphs.items.len);
+    try testing.expectEqual(0, glyphs.items[0].glyph);
+    try testing.expectEqual(font, glyphs.items[0].font);
 }
 
 test "a text of several scripts and emoji takes each cluster whole from one face" {
