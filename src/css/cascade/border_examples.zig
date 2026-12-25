@@ -141,7 +141,7 @@ test "a side that names no color resets the one of a weaker border-color (css-ba
     const green: Color = .rgb(0x008000);
     const red: Color = .rgb(0xff0000);
     inline for (names[0..4]) |name| {
-        const colors = decorOf(&window, .named(name)).?.effect.border_colors.?;
+        const colors = if (decorOf(&window, .named(name))) |decor| decor.effect.border_colors else null;
         try testing.expectEqual(style.BorderColors{ .top = green, .right = red, .bottom = red, .left = red }, colors);
     }
     // One color for all sides needs no colors of the sides.
@@ -157,13 +157,15 @@ test "a border color that the body attaches is every side's, over a side the she
         fields.set(style.Box.attachedBit("border.color").?);
         break :fields fields;
     };
-    const root: Element = .{ .children = &.{
-        .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}), .border = .{ .color = .rgb(0x0000ff) }, .attached = attached } },
-    } };
-    var window = try open(&root, ".box { border: 2px solid; border-top: 3px solid; border-left-color: red }");
-    defer window.deinit();
-    try testing.expectEqual(Color.rgb(0x0000ff), computed(&window, .named("box")).border_color);
-    try testing.expectEqual(null, decorOf(&window, .named("box")));
+    inline for (.{ Color.rgb(0x0000ff), Color.transparent }) |color| {
+        const root: Element = .{ .children = &.{
+            .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}), .border = .{ .color = color }, .attached = attached } },
+        } };
+        var window = try open(&root, ".box { border: 2px solid; border-top: 3px solid; border-left-color: red }");
+        defer window.deinit();
+        try testing.expectEqual(color, computed(&window, .named("box")).border_color);
+        try testing.expectEqual(null, decorOf(&window, .named("box")));
+    }
 }
 
 test "a border that inherits currentcolor takes the element's own color (css-color-4 §resolving-other-colors)" {
