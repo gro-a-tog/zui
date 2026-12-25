@@ -5735,7 +5735,7 @@ test "a polygon and a path move point by point to one of as many, and to any oth
         var buffer: [600]u8 = undefined;
         const is_animation = std.mem.startsWith(u8, motion_of, "animation");
         var clipped: Clipped = undefined;
-        try clipped.open(testing.allocator, try std.fmt.bufPrint(&buffer,
+        try clipped.open(testing.allocator, try std.mem.print(&buffer,
             \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; clip-path: {s}; {s} }}
             \\.swatch:open {{ clip-path: {s} }}
             \\@keyframes turn {{ from {{ clip-path: {s} }} to {{ clip-path: {s} }} }}
@@ -5785,7 +5785,7 @@ test "a clip path on its way turns back from where it shows, and goes on from th
     try clipped.expectPoint(20, 10);
     for ([_][]const u8{ "60px 10px", "20px 50px" }, [_]geometry.Point{ .{ .x = 40, .y = 10 }, .{ .x = 30, .y = 30 } }) |to, half| {
         var buffer: [300]u8 = undefined;
-        try window.setSheet(try std.fmt.bufPrint(&buffer,
+        try window.setSheet(try std.mem.print(&buffer,
             \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon({s}, 80px 0px, 0px 40px); transition: clip-path 1s linear }}
         , .{to}), null);
         try clipped.harness.advance(.zero);
