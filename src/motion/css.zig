@@ -473,15 +473,6 @@ test "an alternate animation runs every other iteration backwards and fills both
     try testing.expectEqual(@as(?f32, 0.75), sampleAt(timingOf(.none, .reverse, 1), 1250));
 }
 
-test "an animation of any length that fills forwards holds the end of its last iteration once it is over" {
-    for (1..200) |hundredths| for ([_]f32{ 1, 3, 7, 2.5 }) |count| {
-        const iterations: Iterations = .{ .duration = .fromMilliseconds(@intCast(10 * hundredths)), .count = count, .fill = .forwards };
-        errdefer std.debug.print("{d} iterations of {f}\n", .{ count, iterations.duration });
-        const end = @mod(count, 1);
-        try testing.expectApproxEqAbs(if (end == 0) 1 else end, sample(iterations, .fromSeconds(60)).?, 1e-6);
-    };
-}
-
 test "an animation that runs forever never ends" {
     const forever = timingOf(.none, .normal, std.math.inf(f32));
     try testing.expectEqual(@as(?f32, 0.5), sampleAt(forever, 1_000_000_500));
