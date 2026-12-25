@@ -19,6 +19,7 @@ const Seen = @import("../invalidate/Seen.zig");
 const Sets = @import("../invalidate/Sets.zig");
 const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
+const LinearPoints = @import("../LinearPoints.zig");
 const OwnKeyframes = @import("OwnKeyframes.zig");
 const query = @import("../query.zig");
 const tree = @import("../tree.zig");
@@ -79,6 +80,8 @@ afters: std.ArrayList(After) = .empty,
 motions: Motions,
 /// The keyframes read for the elements whose values they need.
 own_keyframes: OwnKeyframes = .{},
+/// The points of the `linear()` easings of every sheet so far.
+linear_points: LinearPoints = .{},
 matched: Matched = .{},
 /// By view, as an index into the window's views.
 views: std.ArrayList(View) = .empty,
@@ -697,7 +700,8 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.generated.deinit(gpa);
     styles.counters = try .init(gpa, &styles.rules, &styles.generated);
     errdefer styles.counters.deinit(gpa);
-    styles.motions = try .init(gpa, &styles.rules);
+    errdefer styles.linear_points.deinit(gpa);
+    styles.motions = try .init(gpa, &styles.rules, &styles.linear_points);
     errdefer styles.motions.deinit(gpa);
     styles.moves_customs = styles.movesCustoms();
     if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
@@ -714,6 +718,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.matched.deinit(gpa);
     styles.motions.deinit(gpa);
     styles.own_keyframes.deinit(gpa);
+    styles.linear_points.deinit(gpa);
     styles.sets.deinit(gpa);
     styles.seen.deinit(gpa);
     styles.pending.deinit(gpa);
@@ -828,7 +833,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     };
     var next: Rules = undefined;
     try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
-    var next_motions = Motions.init(gpa, &next) catch |err| {
+    var next_motions = Motions.init(gpa, &next, &styles.linear_points) catch |err| {
         next.deinit(gpa);
         return err;
     };
@@ -5559,4 +5564,5 @@ test "a cell takes what a sibling that declared the same computed, and one that 
 test {
     _ = @import("plain_examples.zig");
     _ = OwnKeyframes;
+    _ = LinearPoints;
 }

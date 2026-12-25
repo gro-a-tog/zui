@@ -206,3 +206,18 @@ test "a grid sizes its rows again for each frame of a calculation in motion" {
         try testing.expectEqual(100 + (50 * at), examples.rect(&dial.window, .named("inner")).y);
     }
 }
+
+test "a transition under way keeps the points of its linear() when the sheet is read again" {
+    const sheet = ".card { width: 400px } .inner { width: 100px; height: 10px; transition: width 1s linear(0, 0.2, 1) } .on .inner { width: 200px }";
+    var dial: Dial = .{};
+    try dial.init(sheet);
+    defer dial.window.deinit();
+    try dial.turn(true);
+    try dial.step(500);
+    try expectInner(&dial, 120, 10);
+    try dial.window.setSheet(sheet ++ " .none { color: red }", null);
+    try dial.window.frame();
+    try expectInner(&dial, 120, 10);
+    try dial.step(750);
+    try expectInner(&dial, 160, 10);
+}

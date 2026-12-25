@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("classes.zig");
 const Index = @import("match/Index.zig");
+const LinearPoints = @import("LinearPoints.zig");
 const properties = @import("properties.zig");
 const Rules = @import("cascade/Rules.zig");
 const Style = @import("cascade/Style.zig");
@@ -47,8 +48,10 @@ gated: []Gated = &.{},
 /// `built` for the other sets of `gated` that applied before, by a hash of
 /// which did.
 built_before: std.hash_map.Auto(u64, BuiltMap) = .empty,
-/// What `built` holds, and the points of each `linear()` easing.
+/// What `built` holds.
 arena: std.heap.ArenaAllocator,
+/// Where the points of each `linear()` easing are kept.
+points: *LinearPoints,
 /// Whether the sheet declares a longhand of `transition` or the shorthand.
 has_transitions: bool = false,
 /// Whether an item of `transition-property` names a custom property, or
@@ -327,9 +330,10 @@ pub const CustomTransition = struct {
 };
 
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
-/// it keeps pointers into, so `rules` outlives it.
-pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom, .contextual = rules.contextual };
+/// it keeps pointers into, so `rules` outlives it. The points of each
+/// `linear()` go in `points`, which outlives the transitions they time.
+pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocator.Error!Motions {
+    var builder: Builder = .{ .gpa = gpa, .points = points, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom, .contextual = rules.contextual };
     errdefer builder.deinitOutput();
     defer builder.keyframe_rules.deinit(gpa);
     try builder.readKeyframes();
@@ -373,6 +377,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .startings = startings,
         .starting_runs = builder.starting_runs,
         .arena = builder.arena,
+        .points = points,
         .has_transitions = builder.reads_transforms,
         .moves_customs = builder.moves_customs or custom_frames.len != 0,
         .sets_sizes = builder.sets_sizes,
@@ -520,10 +525,10 @@ fn winnerOf(motions: *const Motions, rules: *const Rules, longhand: Longhand, su
 /// Reads the one `@keyframes` rule of the sheet `source` into `arena` as the
 /// keyframes of `item`, which the rule stands in the place of, with their
 /// lengths times `zoom` and without the properties `fixed`.
-pub fn readKeyframesOf(gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
+pub fn readKeyframesOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
     var sheet = try Sheet.parseRecovering(gpa, source);
     defer sheet.deinit(gpa);
-    var builder: Builder = .{ .gpa = gpa, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.* };
+    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.* };
     defer {
         arena.* = builder.arena;
         builder.arena = .init(gpa);
@@ -1297,9 +1302,9 @@ fn numericOf(cursor: Cursor, part: Cursor.Part, accepts: values.Accepts) ?values
 }
 
 /// An easing function of css-easing-2: a keyword, `cubic-bezier()`,
-/// `steps()` or `linear()`, whose points go in `arena`, or WebKit's
+/// `steps()` or `linear()`, whose points go in `points`, or WebKit's
 /// `spring()`, which `timed` gives its duration.
-fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
+fn easingOf(gpa: Allocator, points: *LinearPoints, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
     const keywords = [_]struct { []const u8, motion.Easing }{
         .{ "linear", .linear },
         .{ "ease", .ease },
@@ -1339,7 +1344,7 @@ fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error
             .velocity = @floatCast(numbers[3].value),
         } };
     }
-    if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(arena, cursor, part);
+    if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(gpa, points, cursor, part);
     if (std.ascii.eqlIgnoreCase(name, "steps(")) {
         var count: ?u32 = null;
         var jump: motion.Steps.Jump = .end;
@@ -1376,9 +1381,10 @@ fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error
 /// A `linear()` function, as css-easing-2 §2.1 writes it: items split by
 /// commas, each a number with up to two percentages before it or after it,
 /// with its points made canonical. Null for one that is not valid.
-fn linearOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
+fn linearOf(gpa: Allocator, kept: *LinearPoints, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
     const Point = motion.Easing.Points.Point;
     var points: std.ArrayList(Point) = .empty;
+    defer points.deinit(gpa);
     var output: ?f32 = null;
     var inputs: [2]f32 = undefined;
     var before: u8 = 0;
@@ -1400,8 +1406,8 @@ fn linearOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error
             .comma => {
                 const value = output orelse return null;
                 const count = before + after;
-                try points.append(arena, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
-                if (count == 2) try points.append(arena, .{ .input = inputs[1], .output = value });
+                try points.append(gpa, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
+                if (count == 2) try points.append(gpa, .{ .input = inputs[1], .output = value });
                 if (at + 1 >= part.end) break;
                 output = null;
                 before = 0;
@@ -1411,7 +1417,7 @@ fn linearOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error
         }
     }
     motion.Easing.Points.canonicalize(points.items);
-    return .{ .linear_points = .{ .points = points.items } };
+    return .{ .linear_points = .{ .points = try kept.keep(gpa, points.items) } };
 }
 
 /// The value of one keyword of `options`, by its CSS name.
@@ -1480,6 +1486,7 @@ const Builder = struct {
     starting_rules: *const std.bit_set.Dynamic,
     /// What `Motions` keeps in its own arena.
     arena: std.heap.ArenaAllocator,
+    points: *LinearPoints,
     /// Whether the sheet declares a transition, without which no
     /// declaration of `transform` is read.
     reads_transforms: bool = false,
@@ -1688,7 +1695,7 @@ const Builder = struct {
         var cursor: Cursor = .{ .sheet = sheet, .at = d.value.start, .end = d.value.end };
         if (std.ascii.eqlIgnoreCase(name, "animation-timing-function")) {
             const part = cursor.next() orelse return;
-            if (try easingOf(b.arena.allocator(), cursor, part)) |easing| frame.easing = easing;
+            if (try easingOf(b.gpa, b.points, cursor, part)) |easing| frame.easing = easing;
             return;
         }
         if (std.ascii.eqlIgnoreCase(name, "transform")) {
@@ -2035,7 +2042,7 @@ const Builder = struct {
                     .transition_property => unreachable,
                     .transition_duration, .animation_duration => .{ .time = timeOf(cursor, part, values.Accepts.time.nonNegative()) orelse return false },
                     .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part, .time) orelse return false },
-                    .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.arena.allocator(), cursor, part)) orelse return false },
+                    .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.gpa, b.points, cursor, part)) orelse return false },
                     .transition_behavior => .{ .allows_discrete = keywordOf(bool, cursor, part, &behavior_names) orelse return false },
                     .animation_name => .{ .keyframes = b.keyframesNamed(cursor, part) orelse return false },
                     .animation_iteration_count => .{ .count = countOf(cursor, part) orelse return false },
@@ -2130,7 +2137,7 @@ const Builder = struct {
             while (cursor.next()) |part| {
                 if (timeOf(cursor, part, if (duration == null) values.Accepts.time.nonNegative() else .time)) |time| {
                     if (duration == null) duration = time else if (delay == null) delay = time else return false;
-                } else if (try easingOf(b.arena.allocator(), cursor, part)) |found| {
+                } else if (try easingOf(b.gpa, b.points, cursor, part)) |found| {
                     if (easing != null) return false;
                     easing = found;
                 } else if (keywordOf(bool, cursor, part, &behavior_names)) |allows| {
@@ -2174,7 +2181,7 @@ const Builder = struct {
             var item: [8]?Item = @splat(null);
             while (cursor.next()) |part| {
                 const time = timeOf(cursor, part, if (item[1] == null) values.Accepts.time.nonNegative() else .time);
-                const easing = if (item[2] == null and time == null) try easingOf(b.arena.allocator(), cursor, part) else null;
+                const easing = if (item[2] == null and time == null) try easingOf(b.gpa, b.points, cursor, part) else null;
                 const count = if (item[4] == null and time == null) countOf(cursor, part) else null;
                 if (time) |found| {
                     if (item[1] == null) item[1] = .{ .time = found } else if (item[3] == null) item[3] = .{ .time = found } else return false;
@@ -2447,13 +2454,15 @@ fn scale3(t: *style.Transforms, args: []const Amount) bool {
 
 const testing = std.testing;
 
-fn motionsOf(source: [:0]const u8, rules: *Rules) !Motions {
+fn motionsOf(source: [:0]const u8, rules: *Rules, points: *LinearPoints) !Motions {
     try rules.init(testing.allocator, source, null);
-    return init(testing.allocator, rules);
+    return init(testing.allocator, rules, points);
 }
 
 test "a keyframes rule reads its offsets, its values and its easings, merged and in order" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes pulse {
         \\  to { background-color: #0000ff; width: 200px; }
@@ -2461,7 +2470,7 @@ test "a keyframes rule reads its offsets, its values and its easings, merged and
         \\  50%, 75% { opacity: 0.5; transform: translateX(10px) rotate(90deg); }
         \\  50% { opacity: 0.25; }
         \\}
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(1, motions.keyframes.len);
@@ -2483,10 +2492,12 @@ test "a keyframes rule reads its offsets, its values and its easings, merged and
 
 test "a transition shorthand and its longhands cascade one by one and pair up by index" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: opacity 1s ease-in 250ms, width 2s; }
         \\.a.b { transition-duration: 3s; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var entries: [2]u32 = undefined;
@@ -2508,10 +2519,12 @@ test "a transition shorthand and its longhands cascade one by one and pair up by
 
 test "a transition names custom properties one by one and as all, and allow-discrete lets it move those whose values interpolate only discretely" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: --r 1s ease-in 250ms, opacity 2s, --flag 3s allow-discrete; }
         \\.b { transition-property: all, --x; transition-duration: 1s, 2s; transition-behavior: normal, allow-discrete; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expect(motions.moves_customs);
@@ -2547,7 +2560,9 @@ test "a transition names custom properties one by one and as all, and allow-disc
 
 test "a sheet whose transitions name no custom property and allow no discrete motion moves none" {
     var rules: Rules = undefined;
-    var motions = try motionsOf(".a { transition: opacity 1s, width 2s normal; }", &rules);
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf(".a { transition: opacity 1s, width 2s normal; }", &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expect(motions.has_transitions);
@@ -2558,11 +2573,13 @@ test "a sheet whose transitions name no custom property and allow no discrete mo
 
 test "a keyframe's custom properties are kept by offset with its easing, an important one left out, and an animation of those keyframes carries them" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes grow { to { --r: 100px; } 0%, 50% { --r: 0px; --k: a !important; animation-timing-function: linear; opacity: 0.5; } 50% { --r: 10px; } }
         \\@keyframes fade { to { opacity: 0; } }
         \\.a { animation: fade 1s, grow 2s 250ms infinite paused; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expect(motions.moves_customs);
@@ -2594,11 +2611,13 @@ test "a keyframe's custom properties are kept by offset with its easing, an impo
 
 test "an animation shorthand reads its parts in any order, with a keyword of a longhand taken as the name only when the longhand has one" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes spin { to { transform: rotate(360deg); } }
         \\@keyframes reverse { to { opacity: 0; } }
         \\.a { animation: infinite linear spin 2s -500ms paused, reverse reverse 1s both; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     const entries = [_]u32{0};
@@ -2618,9 +2637,11 @@ test "an animation shorthand reads its parts in any order, with a keyword of a l
 
 test "a declaration of motion that is not valid applies nothing" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: opacity -1s; transition-timing-function: cubic-bezier(2, 0, 1, 1); animation-duration: 1s 2s; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(0, motions.reads.len);
@@ -2628,12 +2649,14 @@ test "a declaration of motion that is not valid applies nothing" {
 
 test "a linear() easing reads its points, on either side of their number, and makes them canonical" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: width 1s linear(0, 0.25 75%, 1); }
         \\.b { transition-timing-function: linear(0, 25% 75% 0.5, 1 90%, 1); }
         \\.c { transition: width 1s linear(0, 0.5 10% 20% 30%, 1); }
         \\.d { transition-timing-function: linear(0 10% 0.5); }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // The last two are not valid and apply nothing: three percentages, and
@@ -2653,7 +2676,9 @@ test "a linear() easing reads its points, on either side of their number, and ma
 
 test "a keyframe leaves out its important declarations (css-animations-1 §keyframes)" {
     var rules: Rules = undefined;
-    var motions = try motionsOf("@keyframes x { to { opacity: 0.5; opacity: 1 !important; width: 1px !important } }", &rules);
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf("@keyframes x { to { opacity: 0.5; opacity: 1 !important; width: 1px !important } }", &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(0.5, motions.keyframes[0].frames[0].opacity.?);
@@ -2662,11 +2687,13 @@ test "a keyframe leaves out its important declarations (css-animations-1 §keyfr
 
 test "an important declaration holds its property against an animation (css-cascade-5 §cascade-sort)" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes x { from { opacity: 0; margin: 1px; width: 1px; } }
         \\.a { animation: x 1s; opacity: 1 !important; margin-top: 2px !important; width: 3px; }
         \\.b { width: 4px !important; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var of_rule: [4]u32 = undefined;
@@ -2682,7 +2709,9 @@ test "an important declaration holds its property against an animation (css-casc
 
 test "a name of keyframes may start with two dashes, as any custom-ident (css-animations-1 §keyframes)" {
     var rules: Rules = undefined;
-    var motions = try motionsOf("@keyframes --x { from { opacity: 0.5 } } .a { animation: 1s --x }", &rules);
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf("@keyframes --x { from { opacity: 0.5 } } .a { animation: 1s --x }", &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(1, motions.keyframes.len);
@@ -2692,11 +2721,13 @@ test "a name of keyframes may start with two dashes, as any custom-ident (css-an
 
 test "keyframes inside a @supports that holds are read, and those inside a false one are not" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@supports (display: flex) { @layer a { @keyframes x { from { opacity: 0.5 } } } }
         \\@supports not (display: flex) { @keyframes x { from { opacity: 0.25 } } }
         \\.a { animation: x 1s }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(1, motions.keyframes.len);
@@ -2705,13 +2736,15 @@ test "keyframes inside a @supports that holds are read, and those inside a false
 
 test "a transition inside @media and @container is read, and one inside a false @supports is not" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@media (min-width: 100px) { .a { transition: width 1s; } }
         \\@container (min-width: 100px) { .b { transition: width 2s; } }
         \\@supports (display: flex) { .c { transition: width 3s; } }
         \\@supports (display: no-such-thing) { .d { transition: width 4s; } }
         \\@layer base { .e { animation-duration: 5s; } }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var read: [4]std.Io.Duration = undefined;
@@ -2725,6 +2758,8 @@ test "a transition inside @media and @container is read, and one inside a false 
 
 test "a time and an iteration count take a math function, clamped to what they take (css-values-4 §calc-range)" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes x { from { opacity: 0.5 } }
         \\.a { animation: x calc(1s + 500ms) calc(2 * -1s) calc(1 + 2) }
@@ -2732,7 +2767,7 @@ test "a time and an iteration count take a math function, clamped to what they t
         \\.c { transition: width min(2s, 3s) calc(-1 * 250ms) }
         \\.d { animation-duration: calc(1s * infinity) }
         \\.e { animation: x 1s; animation-duration: calc(1 + 1); animation-delay: calc(1px); animation-iteration-count: calc(1s); animation-duration: -1s }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     const Expected = struct { u32, Longhand, Item };
@@ -2765,6 +2800,8 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
     // later in the sheet. zui maps no `translate` or `margin-left`, so
     // `width` and `height` stand in.
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@layer framework, override;
         \\@layer override {
@@ -2774,7 +2811,7 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
         \\  @keyframes slide-left { from { height: 0px; } to { height: 100px; } }
         \\}
         \\.sidebar { animation: slide-left 300ms; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     const entries = [_]u32{0};
@@ -2786,10 +2823,12 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
 
 test "a transition straight inside a group rule nested in a style rule is read behind that rule's condition (CSS Nesting §nested-group-rules)" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { width: 10px; @media (min-width: 100px) { transition: width 2s; } }
         \\.b { @supports (display: no-such-thing) { transition: width 4s; } }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // The false `@supports` reads nothing.
@@ -2809,17 +2848,21 @@ test "a transition straight inside a group rule nested in a style rule is read b
 test "a transform is read as its functions only in a sheet that declares a transition, and a value of no list wins with none" {
     {
         var rules: Rules = undefined;
-        var motions = try motionsOf(".a { transform: rotate(10deg); }", &rules);
+        var points: LinearPoints = .{};
+        defer points.deinit(testing.allocator);
+        var motions = try motionsOf(".a { transform: rotate(10deg); }", &rules, &points);
         defer rules.deinit(testing.allocator);
         defer motions.deinit(testing.allocator);
         try testing.expectEqual(0, motions.reads.len);
     }
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: transform 1s; transform: translateX(5px) rotate(360deg); }
         \\.a.b { transform: matrix(1, 0, 0, 1, 0, 0); }
         \\.c { transition: opacity 1s; transform: rotate(90deg); }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var of_rule: [3]u32 = undefined;
@@ -2837,12 +2880,14 @@ test "a transform is read as its functions only in a sheet that declares a trans
 
 test "@starting-style gives a value where its declaration wins the cascade among the rules that match, css-transitions-2 §defining-before-change-style" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@starting-style { .a { opacity: 0; width: 10px; } }
         \\.a { transition: opacity 1s, width 1s; opacity: 1; }
         \\.b { transition: opacity 1s; @starting-style { opacity: 0.25; transform: rotate(90deg); } }
         \\.c { opacity: 0.5; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // The rules are the first `@starting-style`, the `.a` inside it, `.a`,
@@ -2868,6 +2913,8 @@ test "@starting-style gives a value where its declaration wins the cascade among
 
 test "a spring() easing reads as WebKit's and runs over its transition's or its animation's duration" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: transform 1.2s spring(1 199.25 11 5.5); animation: swing 2s spring(2 50 4 -1); }
         \\@keyframes swing { from { width: 0px; animation-timing-function: spring(1 100 10 0); } to { width: 10px; } }
@@ -2875,7 +2922,7 @@ test "a spring() easing reads as WebKit's and runs over its transition's or its 
         \\.c { transition-timing-function: spring(1 100 -1 0); }
         \\.d { transition-timing-function: spring(1 100 10); }
         \\.e { transition-timing-function: spring(1 100px 10 0); }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // A mass of none, a negative damping, three numbers and a length are
