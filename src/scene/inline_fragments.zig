@@ -6,10 +6,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const bidi = @import("../text/bidi.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
 const position = @import("../layout/position.zig");
-const block_fragments = @import("fragments.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
@@ -62,32 +62,35 @@ pub const Iterator = struct {
     /// The length of the whole box, and how much of it is passed.
     length: f32,
     passed: f32 = 0,
+    /// The room of an edge that no fragment has, since the lines end before
+    /// the box does.
+    hidden: f32,
     index: usize = 0,
     is_cloned: bool,
-    /// Whether the box starts on its right.
-    is_reversed: bool,
 
     pub fn next(it: *Iterator) ?Piece {
-        const all = it.fragments.all;
-        while (it.index < all.len and all[it.index].box != it.fragments.box) it.index += 1;
+        const fragments = &it.fragments;
+        const all = fragments.all;
+        while (it.index < all.len and all[it.index].box != fragments.box) it.index += 1;
         if (it.index == all.len) return null;
-        const rect = it.rectOf(it.index);
         const fragment = &all[it.index];
+        const rect = it.rectOf(it.index);
         it.index += 1;
-        if (it.is_cloned) return .{
-            .whole = rect,
-            .band = .{ .x = rect.x - far, .y = rect.y - far, .w = far + rect.w + far, .h = far + rect.h + far },
-            .rect = rect,
-            .has_left = true,
-            .has_right = true,
-        };
         defer it.passed += rect.w;
+        const is_reversed = fragments.direction == .right_to_left;
+        // A cloned fragment is a box of its own, which the string of
+        // `text-overflow` may cut.
+        const is_cut = !(fragment.has_left and fragment.has_right);
+        const passed, const length = if (!it.is_cloned)
+            .{ it.passed, it.length + if (fragments.is_open) it.hidden else 0 }
+        else
+            .{ 0, rect.w + if (is_cut) it.hidden else 0 };
         // How much of the whole box stands on the fragment's left.
-        const past = if (it.is_reversed) it.length - it.passed - rect.w else it.passed;
+        const past = if (is_reversed) length - passed - rect.w else passed;
         const before: f32 = if (fragment.has_left) far else 0;
         const after: f32 = if (fragment.has_right) far else 0;
         return .{
-            .whole = .{ .x = rect.x - past, .y = rect.y, .w = it.length, .h = rect.h },
+            .whole = .{ .x = rect.x - past, .y = rect.y, .w = length, .h = rect.h },
             .band = .{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far },
             .rect = rect,
             .has_left = fragment.has_left,
@@ -101,31 +104,46 @@ pub const Iterator = struct {
 };
 
 /// The fragments of element `n` of `tape`, at `scale`, or null when it is
-/// no inline box that lines cut.
+/// no inline box that lines cut or end before.
 pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     const scratch = tape.paragraphScratch() orelse return null;
     if (tape.nodes.items(.kind)[n] != .box) return null;
     const fragments = scratch.fragmentsOf(tape, n) orelse return null;
-    if (fragments.count() < 2) return null;
+    if (fragments.count() < 2 and !fragments.is_open) return null;
     const box = tape.nodes.items(.rect)[fragments.paragraph];
     const padding = tape.nodes.items(.layout)[fragments.paragraph].padding;
-    var it: Iterator = .{ .fragments = fragments, .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top }, .scale = scale, .length = 0, .is_cloned = block_fragments.isCloned(tape, n), .is_reversed = false };
-    var is_first = true;
+    var it: Iterator = .{
+        .fragments = fragments,
+        .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top },
+        .scale = scale,
+        .length = 0,
+        .hidden = endRoomOf(tape.nodes.items(.paint)[n], fragments.direction),
+        .is_cloned = fragments.lines.isCloned(fragments.box),
+    };
     for (fragments.all, 0..) |fragment, i| {
-        if (fragment.box != fragments.box) continue;
-        if (is_first) it.is_reversed = fragment.has_right and !fragment.has_left;
-        is_first = false;
-        it.length += it.rectOf(i).w;
+        if (fragment.box == fragments.box) it.length += it.rectOf(i).w;
     }
     return it;
 }
 
+/// The room that the end edge of a box takes with its border and its corners.
+fn endRoomOf(look: Tape.Paint, direction: bidi.Direction) f32 {
+    return switch (direction) {
+        .left_to_right => look.border_widths.right + @max(look.radius.top_right, look.radius.bottom_right),
+        .right_to_left => look.border_widths.left + @max(look.radius.top_left, look.radius.bottom_left),
+    };
+}
+
 /// Whether an element of `tape` with a decor is an inline box that lines
-/// cut, which `paint` draws in runs of its own.
+/// cut or end before, which `paint` draws in runs of its own.
 pub noinline fn hasBroken(tape: *const Tape) bool {
     const scratch = tape.paragraphScratch() orelse return false;
     for (scratch.kept.items[0..scratch.declared.items.len]) |*kept| {
-        if (kept.lines.lines.items.len > 1 and kept.lines.fragments.items.len > 1) break;
+        const count = kept.lines.fragments.items.len;
+        if (count == 0) continue;
+        const lines = kept.lines.lines.items;
+        const is_cut = lines.len > 1 or kept.shaped.levels.items.len != 0;
+        if ((is_cut and count > 1) or lines[lines.len - 1].end < kept.shaped.glyphs.items.len) break;
     } else return false;
     for (tape.decors.items) |*decor| if (iterate(tape, decor.node, 1) != null) return true;
     return false;

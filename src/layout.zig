@@ -420,6 +420,7 @@ fn forgetLast(tape: *Tape) void {
     scratch.is_ordered = false;
     scratch.has_block = false;
     if (scratch.floats) |floats| floats.forgetTexts();
+    if (scratch.clamp) |clamp| clamp.start();
 }
 
 /// `run` for a tape with a flexbox or a grid. An element whose `display`
@@ -2982,7 +2983,7 @@ fn Pass(
             }
             try pass.walkBlocks(root, &walk, floats);
             const flow = @max(walk.edge + walk.margins.collapsed(), 0);
-            if (pass.columns.rareLayoutOf(root).is_clamped) return flow;
+            if (pass.columns.rareLayoutOf(root).marks.is_clamped) return flow;
             return @max(flow, css_float.lowest(floats.current()));
         }
 
@@ -5917,7 +5918,9 @@ fn runParagraphs(
     if (has_parts and try findExtremes(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // A float or an atomic inline sized in another width than its
     // paragraph's is sized again in that width, and the copy laid out again.
-    if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) {
+        size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    }
     // Paint reads which elements are hidden by their place in the tape.
     if (copy.rare_layouts.items.len != 0) {
         for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
@@ -5986,7 +5989,10 @@ fn sizeFloats(
     var current: ?*inline_layout.Kept = null;
     var met: usize = 0;
     var met_atomics: usize = 0;
-    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].is_float_met = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        kept.is_float_met = false;
+    }
     var f: usize = 0;
     while (f < tape.rare_layouts.items.len) : (f += 1) {
         const record = tape.rare_layouts.items[f];
@@ -6072,9 +6078,10 @@ fn sizeFloats(
         const has_extremes = !is_float and kept.is_least_asked;
         const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, kept, scale, context, leafSize) else null;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
-        if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(kept.float_extents.items[offset - 1].w));
-        if (!std.meta.eql(had, kept.float_extents.items[offset - 1])) kept.is_shaped = false;
-        if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
+        const extent = kept.float_extents.items[offset - 1];
+        if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(extent.w));
+        if (!std.meta.eql(had, extent)) kept.is_shaped = false;
+        if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = extent.size();
     }
     if (current) |done| {
         if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
@@ -6117,7 +6124,7 @@ fn boundParts(
         for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
         for (kept.atomics.items) |offset| {
             try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
-            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
+            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
         }
     }
     return is_sized;
@@ -6272,7 +6279,7 @@ fn sizePartIn(
     scale: f32,
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
-) Error!geometry.Size {
+) Error!inline_layout.PartSize {
     const gpa = paragraphs.gpa;
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[n];
@@ -6282,6 +6289,7 @@ fn sizePartIn(
     part.grids.clearRetainingCapacity();
     try part.nodes.ensureTotalCapacity(gpa, end - n);
     var holds_paragraph = false;
+    var extent: inline_layout.PartSize = .{};
     for (n..end) |at| {
         var element = nodes.get(at);
         element.end -= n;
@@ -6299,6 +6307,8 @@ fn sizePartIn(
         // block start a block formatting context of their own (CSS 2.2
         // section 9.4.1), where their children stack as blocks.
         if (record.node == 0) {
+            extent.float = record.float;
+            extent.clear = record.clear;
             record.float = .none;
             record.display = switch (record.display) {
                 .@"inline", .inline_block, .block => .flow_root,
@@ -6324,8 +6334,10 @@ fn sizePartIn(
         try sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
     else
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
+    extent.w = size.w;
+    extent.h = size.h;
     if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, n);
-    return size;
+    return extent;
 }
 
 /// `copyPadding` for `part`, which holds the elements of `tape` from
@@ -6606,7 +6618,7 @@ noinline fn noteFloat(paragraphs: *inline_layout.Scratch, tape: *const Tape, n: 
     // Its record is the last one copied, as what is inside it comes after it.
     const records = paragraphs.copy.rare_layouts.items;
     if (records.len == 0 or records[records.len - 1].node != before[at]) return;
-    records[records.len - 1].holds_float = true;
+    records[records.len - 1].marks.holds_float = true;
     paragraphs.has_floats = true;
 }
 
@@ -6872,7 +6884,7 @@ fn aroundFloats(paragraphs: *inline_layout.Scratch, floats: *css_float.Scratch, 
     floats.is_heard = true;
     floats.heard = paragraphs.found.items[index].paragraph;
     const lines = &paragraphs.kept.items[paragraphs.found.items[index].paragraph].lines;
-    lines.is_asked = true;
+    lines.setAsked(true);
     const asked = floats.asked.items;
     if (lines.around.items.len == asked.len) {
         for (lines.around.items, asked) |had, wants| {
@@ -6893,7 +6905,7 @@ fn setAround(paragraphs: *inline_layout.Scratch, index: usize, areas: []const cs
 /// Notes that no walk has asked any paragraph of the tape for its floats
 /// yet.
 fn markUnasked(paragraphs: *inline_layout.Scratch) void {
-    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].lines.is_asked = false;
+    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].lines.setAsked(false);
 }
 
 /// Takes its floats from each paragraph that has some and that no walk
@@ -7044,9 +7056,10 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
 
 /// Takes each float out of the flow of the block container it is in, and
 /// marks the root of the block formatting context it floats in, which the
-/// pass going up walks once it has measured what is inside. A float whose
-/// parent lays out as a flex or a grid container is an item there, and
-/// does not float, as css-flexbox-1 section 3 has it.
+/// pass going up walks once it has measured what is inside, and that of each
+/// paragraph with a float among its runs. A float whose parent lays out as a
+/// flex or a grid container is an item there, and does not float, as
+/// css-flexbox-1 section 3 has it.
 noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, keys: []const Tape.Key) Allocator.Error!void {
     const gpa = scratch.gpa;
     const floats = scratch.floats orelse made: {
@@ -7078,7 +7091,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
         if (flexbox.float == .none) {
             // A paragraph that starts a context of its own holds the floats
             // on its lines itself.
-            if (!flexbox.holds_float or !entries[n].is_in_flow or !flexbox.isInContext(columns.layout[n].scroll)) continue;
+            if (!flexbox.marks.holds_float or !entries[n].is_in_flow or !flexbox.isInContext(columns.layout[n].scroll)) continue;
             floats.is_active = true;
         }
         var root = parents[n];

@@ -2954,7 +2954,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
-        if (styles.rules.features.contains(.white_space_trim)) try styled.computed.trimRecords(&next_records, styles.rare.allocator(), node);
+        if (styles.rules.features.contains(.inline_align)) try styled.computed.alignRecords(&next_records, styles.rare.allocator(), node);
         if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
@@ -3307,6 +3307,7 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
         made.variant.language = own.variant.language;
     }
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
+    if (group.text_wrap) |own| made.overflow_strings = try own.stringsOver(arena, made.overflow_strings);
     made.text_box = group.scope(made.text_box, element.node);
     if (group.emphasis) |own| {
         const emphasis = own.over(if (made.emphasis) |inherited| inherited.* else .{});
@@ -4079,7 +4080,7 @@ fn put(
         break :next next;
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
-    if (extended and rules.features.contains(.white_space_trim)) try computed.trimRecords(&next_records, arena, node);
+    if (extended and rules.features.contains(.inline_align)) try computed.alignRecords(&next_records, arena, node);
     if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(declared.records);

@@ -12,6 +12,7 @@ const utf8 = @import("../edit/utf8.zig");
 const hyphenation = @import("hyphenation.zig");
 const white_space = @import("white_space.zig");
 const strictness = @import("line_break/strictness.zig");
+const southeast = @import("line_break/southeast.zig");
 
 pub const Strictness = strictness.Strictness;
 
@@ -44,11 +45,26 @@ pub const Break = struct {
 /// start. The start is never one, and the end only after a hard line break,
 /// as a mandatory break at `text.len`. A byte that starts no valid UTF-8
 /// sequence counts as a code point that allows no break, as a word joiner.
+/// A script that `southeast` holds breaks between its letters.
 /// Returns whether a place follows a solidus, so that a caller ranks the
 /// breaks of only a text that holds one. Asserts that `text.len` fits a `u32`.
 pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!bool {
-    assert(text.len <= std.math.maxInt(u32));
     const first = out.items.len;
+    if (try appendByRules(gpa, text, out)) {
+        @branchHint(.unlikely);
+        try southeast.add(gpa, text, out, first);
+    }
+    // The solidus is the one character of class SY, and its byte stands in no
+    // other character's UTF-8, so a text without it pays one search: a test of
+    // each place in the loop cost a paragraph of 1,000 words 0.3% more.
+    if (std.mem.findScalar(u8, text, '/') == null) return false;
+    return markAfterSolidus(text, out.items[first..]);
+}
+
+/// Appends the places that the rules of UAX #14 give, and returns whether
+/// `text` holds a character of `southeast`.
+inline fn appendByRules(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!bool {
+    assert(text.len <= std.math.maxInt(u32));
     var units: Units = .init(text);
     var state: State = .start_of_text;
     // LB2: never break at the start of text.
@@ -66,11 +82,7 @@ pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break
     if (hard_breaks.contains(state.before.properties.class)) {
         try appendPlace(gpa, out, .{ .offset = @intCast(text.len), .mandatory = true });
     }
-    // The solidus is the one character of class SY, and its byte stands in no
-    // other character's UTF-8, so a text without it pays one search: a test of
-    // each place in the loop cost a paragraph of 1,000 words 0.3% more.
-    if (std.mem.findScalar(u8, text, '/') == null) return false;
-    return markAfterSolidus(text, out.items[first..]);
+    return units.has_southeast;
 }
 
 /// Marks each place in `places` that follows a solidus, with the combining
@@ -109,7 +121,7 @@ inline fn appendPlace(gpa: Allocator, out: *std.ArrayList(Break), place: Break) 
 
 /// What `word-break` asks of the places between two letters (css-text-3
 /// §5.2).
-pub const WordBreak = enum(u2) { normal, break_all, keep_all };
+pub const WordBreak = enum(u2) { normal, break_all, keep_all, manual };
 
 /// Which places inside a word that does not fit a line alone may start a
 /// new line, as `overflow-wrap` asks (css-text-3 §5.5): none, each place
@@ -259,6 +271,7 @@ fn decided(text: []const u8, end: u32, offset: u32, given: ?Break, rules: Rules)
     var is_soft = given != null;
     const is_letters = word_letters.contains(before) and word_letters.contains(after);
     if (rules.word_break == .keep_all and is_letters) is_soft = false;
+    if ((rules.word_break == .keep_all or rules.word_break == .manual) and southeast.isBetween(before_point, after_point)) is_soft = false;
     if (rules.word_break == .break_all and (is_letters or isBreakOfIdeographs(before, after))) is_soft = true;
     if (rules.is_soft_hyphen_off and std.mem.endsWith(u8, text[0..end], "\u{ad}")) is_soft = false;
     if (rules.is_any) is_soft = true;
@@ -405,7 +418,8 @@ const baseless_mark: Properties = .{ .class = .al, .is_east_asian = false, .is_u
 /// What a byte that starts no valid sequence counts as.
 const invalid_byte: Properties = .{ .class = .wj, .is_east_asian = false, .is_unassigned_pictographic = false };
 
-fn lookup(code_point: u21) Properties {
+/// The properties of `code_point` that the rules read.
+pub fn lookup(code_point: u21) Properties {
     const block: usize = table.stage1[code_point >> table.block_bits];
     const offset = code_point & ((1 << table.block_bits) - 1);
     return @bitCast(table.stage2[(block << table.block_bits) | offset]);
@@ -435,6 +449,8 @@ const Units = struct {
     /// The units that `peek` took before `next` asked for them.
     ahead: [2]Unit,
     ahead_len: u2,
+    /// Whether a code point so far is one of `southeast`.
+    has_southeast: bool,
 
     fn init(text: []const u8) Units {
         var units: Units = .{
@@ -444,6 +460,7 @@ const Units = struct {
             .upcoming_len = 0,
             .ahead = undefined,
             .ahead_len = 0,
+            .has_southeast = false,
         };
         units.decode();
         return units;
@@ -504,9 +521,13 @@ const Units = struct {
         const bytes = units.text[units.index..];
         if (bytes.len == 0) {
             units.upcoming_len = 0;
+        } else if (bytes[0] < 0x80) {
+            units.upcoming_len = 1;
+            units.upcoming = lookup(bytes[0]);
         } else if (decodeFirst(bytes)) |decoded| {
             const code_point, units.upcoming_len = decoded;
             units.upcoming = lookup(code_point);
+            if (units.upcoming_len >= 3 and southeast.contains(code_point)) units.has_southeast = true;
         } else {
             units.upcoming = invalid_byte;
             units.upcoming_len = 1;
@@ -1005,6 +1026,48 @@ test "ideographs, marks and emoji" {
     try expectBreaks("🇩🇪🇫🇷", &.{.{ .offset = 8, .mandatory = false }});
 }
 
+test "Thai, Khmer and Burmese break between two letters of a word" {
+    // A vowel that stands before its consonant starts a line with it, and one
+    // that stands after it ends the line with it.
+    try expectBreaks("ไทยภาษา", &.{
+        .{ .offset = 6, .mandatory = false },
+        .{ .offset = 9, .mandatory = false },
+        .{ .offset = 15, .mandatory = false },
+    });
+    // A mark stays with its letter, and the sign that sets the next consonant
+    // below keeps the two together.
+    try expectBreaks("\u{e01}\u{e31}\u{e01}", &.{.{ .offset = 6, .mandatory = false }});
+    try expectBreaks("\u{1780}\u{17d2}\u{1781}\u{1782}", &.{.{ .offset = 9, .mandatory = false }});
+    try expectBreaks("\u{1000}\u{1039}\u{1000}\u{1001}", &.{.{ .offset = 9, .mandatory = false }});
+    // So does a vowel sign that UAX #29 leaves a cluster of its own.
+    try expectBreaks("\u{1000}\u{102c}\u{1000}", &.{.{ .offset = 6, .mandatory = false }});
+    // Between such a letter and one of another script the word goes on.
+    try expectBreaks("a\u{e01}b \u{e01}\u{e02}\n", &.{
+        .{ .offset = 6, .mandatory = false },
+        .{ .offset = 9, .mandatory = false },
+        .{ .offset = 13, .mandatory = true },
+    });
+}
+
+test "word-break: manual and keep-all break Thai only where the author says" {
+    const text = "\u{e01}\u{e02}\u{200b}\u{e03}日本";
+    try expectTailored(text, .{ .word_break = .manual }, &.{
+        .{ .offset = 9, .mandatory = false },
+        .{ .offset = 12, .mandatory = false },
+        .{ .offset = 15, .mandatory = false },
+    });
+    try expectTailored(text, .{ .word_break = .keep_all }, &.{.{ .offset = 9, .mandatory = false }});
+}
+
+test "a letter of southeast has the class that UAX #14 resolves SA to" {
+    for (0..0x110000) |index| {
+        const code_point: u21 = @intCast(index);
+        if (!southeast.contains(code_point)) continue;
+        const class = lookup(code_point).class;
+        try std.testing.expect(class == .al or class == .cm);
+    }
+}
+
 test "invalid UTF-8 allows no break around the bad byte" {
     // Ideographs break on both sides of a letter, and on neither side of a
     // byte that starts no sequence.
@@ -1126,7 +1189,7 @@ test "LineBreakTest.txt" {
         if (is_after_hard_break) try expected.append(gpa, .{ .offset = @intCast(text.items.len), .mandatory = true });
 
         breaks.clearRetainingCapacity();
-        _ = try opportunities(gpa, text.items, &breaks);
+        _ = try appendByRules(gpa, text.items, &breaks);
         // The file says where a line may break and not how a break ranks.
         const is_equal = breaks.items.len == expected.items.len and for (breaks.items, expected.items) |found, wanted| {
             if (found.offset != wanted.offset or found.mandatory != wanted.mandatory) break false;

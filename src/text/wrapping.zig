@@ -86,8 +86,8 @@ pub const OverflowWrap = enum(u2) {
     anywhere,
 };
 
-/// css-text-3's `word-break`. `auto-phrase` reads as `normal`.
-pub const WordBreak = enum(u2) {
+/// css-text-4's `word-break`. `auto-phrase` reads as `normal`.
+pub const WordBreak = enum(u3) {
     normal,
     /// A line may break between any two letters.
     break_all,
@@ -95,6 +95,9 @@ pub const WordBreak = enum(u2) {
     keep_all,
     /// `normal` with `overflow-wrap: anywhere`.
     break_word,
+    /// `normal`, but a line may not break between two letters of a script
+    /// that puts no space between words, such as Thai.
+    manual,
 };
 
 /// css-text-3's `line-break`.
@@ -105,6 +108,13 @@ pub const LineBreak = enum(u3) {
     strict,
     /// A line may break around every typographic character unit.
     anywhere,
+};
+
+/// css-text-4's `wrap-inside`, for an inline box.
+pub const Inside = enum(u1) {
+    auto,
+    /// A line ends inside the box only where it has no other place to end.
+    avoid,
 };
 
 /// css-text-3's `hyphens`.
@@ -173,9 +183,9 @@ pub const Overflow = enum(u3) {
     }
 };
 
-/// css-overflow-4's `line-clamp`: the most lines a block shows, and
-/// whether the last one shown ends in an ellipsis.
-pub const Clamp = bitpack struct(u23) {
+/// css-overflow-4's `line-clamp`: the most lines a block shows, whether its
+/// height limits them, and whether the last one shown ends in an ellipsis.
+pub const Clamp = bitpack struct(u22) {
     /// The most lines, when `is_set` and above 0. Zero with `is_set` is
     /// `none`.
     lines: u16 = 0,
@@ -193,18 +203,46 @@ pub const Clamp = bitpack struct(u23) {
     /// `-webkit-line-clamp` asks for. The cascade takes the mark off a clamp
     /// that applies (css-overflow-4 §webkit-line-clamp).
     is_legacy: bool = false,
-    _: u3 = 0,
+    /// Whether the block shows no more than its height holds, as the `auto` of
+    /// `max-lines` asks.
+    is_auto: bool = false,
+    /// Whether the block hides all that follows the last line shown, as
+    /// `line-clamp` makes it a line-clamp container (css-overflow-4 §5.3.1),
+    /// which `max-lines` alone does not.
+    is_container: bool = false,
 
     pub const unset: Clamp = .{};
     pub const none: Clamp = .{ .is_set = true };
 
-    /// A clamp of `count` lines, to at most `max_lines`.
+    /// A clamp of `count` lines, to at most `max_lines`: that of `line-clamp`,
+    /// or where it has no ellipsis, that of `max-lines`.
     pub fn of(count: u32, has_ellipsis: bool) Clamp {
-        return .{ .lines = @intCast(@min(count, max_lines)), .is_set = true, .has_ellipsis = has_ellipsis };
+        return .{ .lines = @intCast(@min(count, max_lines)), .is_set = true, .has_ellipsis = has_ellipsis, .is_container = has_ellipsis };
+    }
+
+    /// Whether it cuts the lines of its block.
+    pub fn isCutting(clamp: Clamp) bool {
+        return clamp.is_set and (clamp.lines != 0 or clamp.is_auto);
+    }
+
+    /// The most lines it leaves its block before layout knows how many the
+    /// block's height holds.
+    pub fn most(clamp: Clamp) u32 {
+        return if (clamp.lines == 0) std.math.maxInt(u32) else clamp.lines;
     }
 
     /// The most lines a clamp holds.
     pub const max_lines = std.math.maxInt(u16);
+};
+
+/// css-overflow-4's `continue`: what a block does with the content past its
+/// clamp point (§5.3).
+pub const Continue = enum(u8) {
+    normal,
+    /// It hides that content, as `discard` does here too.
+    collapse,
+    /// `collapse` for a vertical `-webkit-box` alone (§5.1.1).
+    legacy,
 };
 
 /// Every property with its value, as the texts inside an element take
@@ -259,6 +297,7 @@ pub const Wrapping = bitpack struct(u64) {
                 .normal, .break_word => .normal,
                 .break_all => .break_all,
                 .keep_all => .keep_all,
+                .manual => .manual,
             },
             .is_any = wrapping.line_break == .anywhere,
             .is_soft_hyphen_off = wrapping.hyphens == .none,
@@ -320,10 +359,10 @@ pub const Wrapping = bitpack struct(u64) {
             wrapping.clamp.is_set or wrapping.rules().emergency != .none;
     }
 
-    /// Whether `clamp` holds a number of lines, which the texts inside the
-    /// element that set it count against.
+    /// Whether `clamp` cuts the lines of the texts inside the element that set
+    /// it, which count against it together.
     pub fn isClamped(wrapping: Wrapping) bool {
-        return wrapping.clamp.is_set and wrapping.clamp.lines != 0;
+        return wrapping.clamp.isCutting();
     }
 
     /// `clamp_owner` for the element at `node`.

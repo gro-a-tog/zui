@@ -20,6 +20,7 @@ const css_columns = @import("layout/columns.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
+const css_clamp = @import("layout/clamp.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
@@ -288,11 +289,7 @@ pub const RareLayout = struct {
     /// block's width in its lengths, or what `align_content` moves the
     /// lines of a text by, which may be one where `alignsLines` says so.
     has_padding_share: bool = false,
-    /// Whether a clamp counts its lines, so that its floats make it no taller
-    /// (css-overflow-4 §line-clamp-containers).
-    is_clamped: bool = false,
-    /// Written by layout: whether a paragraph has a float on its lines.
-    holds_float: bool = false,
+    marks: Marks = .{},
     /// The formatting context its children lay out in by what it declares
     /// beside its `display` and its `scroll`.
     context: Context = .around,
@@ -377,6 +374,18 @@ pub const RareLayout = struct {
         /// which has no automatic minimum either (css-flexbox-1 §4.5). A
         /// body's `clip` stands for `hidden`, so a box that sets it is one.
         scroll_container,
+    };
+
+    /// What few elements are, in one byte, since the next one would make every
+    /// record four larger.
+    pub const Marks = bitpack struct(u8) {
+        /// Whether a `line-clamp` cuts its content, so that its floats make it
+        /// no taller (css-overflow-4 §5.3.1). `InlineAlign.clamp` holds it.
+        is_clamped: bool = false,
+        /// Written by layout: whether the element is a paragraph with a float
+        /// among its runs.
+        holds_float: bool = false,
+        _: u6 = 0,
     };
 
     /// The aspect ratio of an element that has none and a `calc-size()`
@@ -685,8 +694,8 @@ pub const Paragraph = struct {
     unicode_bidi: text.bidi.UnicodeBidi = .normal,
 };
 
-/// What an element inside a paragraph declared of its place on the line.
-/// An element that declares none sits on the baseline.
+/// What an element inside a paragraph declared of its place on the line, or
+/// a block of its lines. An element that declares none sits on the baseline.
 pub const InlineAlign = struct {
     /// The element, as an index into `nodes`.
     node: u32,
@@ -697,6 +706,12 @@ pub const InlineAlign = struct {
     /// The `white-space-trim` of an inline box, an atomic inline or a
     /// paragraph.
     white_space_trim: text.white_space_trim.Trim = .none,
+    /// The `wrap-inside` of an inline box.
+    wrap_inside: style.text_wrap.Inside = .auto,
+    /// The `box-decoration-break` of an inline box or of a block's lines.
+    decoration_break: style.columns.Decoration = .slice,
+    /// The `line-clamp` of a block whose `RareLayout.Marks.is_clamped` is set.
+    clamp: style.text_wrap.Clamp = .unset,
 };
 
 /// The `max_lines` of a paragraph's anchor. No text asks for that many
@@ -1984,6 +1999,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
+    /// null for a tape that never had one.
+    clamp: ?*css_clamp.Scratch = null,
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
@@ -2144,6 +2162,10 @@ pub const LayoutScratch = struct {
         if (scratch.tables) |tables| {
             tables.deinit();
             gpa.destroy(tables);
+        }
+        if (scratch.clamp) |clamp| {
+            clamp.deinit(gpa);
+            gpa.destroy(clamp);
         }
         if (scratch.columns) |columns| {
             columns.deinit();
@@ -2393,7 +2415,7 @@ pub fn appendParagraph(tape: *Tape, gpa: Allocator, record: Paragraph) Allocator
 /// Keeps the vertical alignment an element inside a paragraph declared.
 pub fn appendInlineAlign(tape: *Tape, gpa: Allocator, record: InlineAlign) Allocator.Error!void {
     const paragraphs = try tape.ensureParagraphScratch(gpa);
-    if (record.white_space_trim != text.white_space_trim.Trim.none) paragraphs.is_trimming = true;
+    paragraphs.noteAlignment(record);
     const alignments = &paragraphs.alignments;
     // A second alignment for the same element goes over the first.
     if (alignments.items.len != 0 and alignments.items[alignments.items.len - 1].node == record.node) {

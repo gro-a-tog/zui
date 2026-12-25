@@ -251,7 +251,15 @@ fn mapCase(code_point: u21, case: Case, context: Context, out: *[max_mapped]u21)
     } else switch (case) {
         .none => unreachable,
         .upper => uucode.get(.uppercase_mapping, code_point).with(&buffer, code_point),
-        .lower => uucode.get(.lowercase_mapping, code_point).with(&buffer, code_point),
+        .lower => found: {
+            // `lowercase_mapping` leaves out the row without a condition of
+            // a code point that has one with a condition too, as U+0130 has.
+            if (conditions.len != 0) {
+                const special = uucode.get(.special_lowercase_mapping, code_point).with(&buffer, code_point);
+                if (special.len != 0) break :found special;
+            }
+            break :found uucode.get(.lowercase_mapping, code_point).with(&buffer, code_point);
+        },
         .title => uucode.get(.titlecase_mapping, code_point).with(&buffer, code_point),
     };
     const len = @min(found.len, max_mapped);
@@ -398,6 +406,13 @@ test "small kana show full-size, and a lone letter of a formula in italics" {
     try expectTransformed("アア", "ァｧ", .{ .full_size_kana = true, .full_width = true });
     try expectTransformed("\u{1d465}", "x", .{ .math_auto = true });
     try expectTransformed("xy", "xy", .{ .math_auto = true });
+}
+
+test "a capital dotted I keeps its dot in lowercase outside Turkic text" {
+    try expectTransformed("i\u{307}i", "İI", .{ .case = .lowercase });
+    try expectTransformed("ii", "İİ", .{ .case = .lowercase, .language = .turkic });
+    try expectTransformed("İ", "İ", .{ .case = .uppercase });
+    try testing.expectEqual(3, mapOffset("İx", .{ .case = .lowercase }, 2));
 }
 
 test "a final sigma lowercases to the final form" {

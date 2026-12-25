@@ -21,6 +21,7 @@ const PlaneGroups = @import("scene/PlaneGroups.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
+const css_clamp = @import("layout/clamp.zig");
 const css_table = @import("layout/table.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
@@ -1101,7 +1102,8 @@ pub const Segment = struct {
     clips: std.ArrayList(Clip) = .empty,
     /// A rectangle that holds everything the segment draws and every
     /// element of its view that input can reach, in the segment's
-    /// coordinates.
+    /// coordinates. It holds the glyphs that reach past the line boxes of
+    /// their texts only where the window keeps damage, as `holdInk` says.
     bounds: Rect = .{},
     /// What its last paint kept for a scroll when it followed its view's
     /// stacking contexts, and nothing otherwise.
@@ -2701,7 +2703,7 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top or (curves and step.kind == .cell));
+        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .floor or step.kind == .top or (curves and step.kind == .cell));
         tops += @intFromBool(step.kind == .top);
     }
     // A loop of its own, since a fifth kind keeps the first out of vectors.
@@ -2839,6 +2841,12 @@ fn paintStacked(
                 // With no scroll container around it, it moves inside its
                 // parent's content box.
                 break :drawn sticky.bounds;
+            },
+            .floor => drawn: {
+                scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
+                openRun(out, .{}, aboveFloor(tape, step.index));
+                out.stacking.sources.appendAssumeCapacity(position.none);
+                break :drawn null;
             },
             .cut => drawn: {
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
@@ -3191,7 +3199,7 @@ const StackedGroup = struct {
         const node = group.node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own, .cut, .cell, .borders => step.index,
+            .own, .floor, .cut, .cell, .borders => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
@@ -3217,6 +3225,13 @@ const StackedGroup = struct {
         return bounds;
     }
 };
+
+/// What `line-clamp` leaves of float `n` of `tape`: all above its floor. No
+/// edge is so far that adding one to it loses a fraction of a pixel.
+fn aboveFloor(tape: *const Tape, n: u32) Rect {
+    const far = 1 << 17;
+    return .{ .x = -far, .y = css_clamp.floorOf(tape, n).? - far, .w = 2 * far, .h = far };
+}
 
 /// Finds the stacking contexts of `tape`, painted into segment `index`,
 /// whose descendants blend with what is behind them, and which draw into a
@@ -3353,6 +3368,7 @@ fn paintHeldStep(
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, sticky.offset(port, scroll, scene.scale), everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
+        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, aboveFloor(tape, step.index), position.none, false),
         .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
         .close => {
             const closed = &spatial.runs.items[scratch.pending.pop().? & ~held_mark];
@@ -5627,17 +5643,36 @@ inline fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     return tape.paragraphScratch().?.holderOf(tape, p, n);
 }
 
-/// `paintInlineText` for anchor `n` of paragraph `p` in a tape where a
-/// paragraph gives its first line a look: what that look paints under the
-/// line, and the rectangle of both.
-noinline fn paintFirstLine(scene: *const Scene, gpa: Allocator, tape: *Tape, segment: *Segment, p: u32, n: usize) Allocator.Error!Rect {
+/// `paintInlineText` for anchor `n` of a paragraph that may give its first
+/// line a look or end a line in a mark: what that look paints under the line,
+/// the marks, and the rectangle of them all.
+noinline fn paintAnchor(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *Segment,
+    p: u32,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
-    const line = try typographic.paintLine(gpa, tape, p, scene.scale, nodes.len + tape.decors.items.len, &segment.records);
+    const room = nodes.len + tape.decors.items.len;
+    const line = try typographic.paintLine(gpa, tape, p, scene.scale, room, &segment.records);
     const anchor = &tape.texts.items[nodes.items(.payload)[n]];
     anchor.first_record = @intCast(segment.records.items.len);
     anchor.end_record = anchor.first_record;
-    const rect = nodes.items(.rect)[n];
-    return if (line.w == 0) rect else hull(rect, line);
+    var rect = nodes.items(.rect)[n];
+    if (line.w != 0) rect = hull(rect, line);
+    const paragraphs = tape.paragraphScratch().?;
+    if (!paragraphs.kept.items[p].marks.cutsOff()) return rect;
+    const paragraph = paragraphs.declared.items[p].node;
+    const box = nodes.items(.rect)[paragraph];
+    const padding = nodes.items(.layout)[paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    try text_element.paintMarks(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    for (segment.records.items[anchor.first_record..anchor.end_record]) |record| rect = hull(rect, record.rect);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
+    return rect;
 }
 
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
@@ -5659,7 +5694,8 @@ noinline fn paintInlineText(
     const rect = nodes.items(.rect)[n];
     const paragraph = paragraphs.declared[p].node;
     if (n == paragraph + 1) {
-        if (tape.paragraphScratch().?.firsts.items.len != 0) return paintFirstLine(scene, gpa, tape, segment, p, n);
+        const scratch = tape.paragraphScratch().?;
+        if (scratch.paints_anchors) return paintAnchor(scene, gpa, system, tape, segment, p, n);
         const anchor = &tape.texts.items[nodes.items(.payload)[n]];
         anchor.first_record = @intCast(segment.records.items.len);
         anchor.end_record = anchor.first_record;
@@ -5703,8 +5739,7 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, has_left: bool, has_right: bool) R
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
 /// css-break-3 §5.4 slices a box across lines: the border and the corners of
 /// an edge only on the fragment that has it, unless `box-decoration-break`
-/// clones the box.
-/// With `always`, the box has a look, and its first fragment has a record
+/// clones the box. With `always`, the box has a look, and its first fragment has a record
 /// even when it shows nothing, which the look rewrites. Returns a rectangle
 /// that holds the quads, or null when there are none.
 noinline fn paintInlineBox(
@@ -5737,7 +5772,6 @@ noinline fn paintInlineBox(
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + count + nodes.len - n + tape.decors.items.len);
     // Where each quad goes, for `orderLines`.
     try kept.fragment_records.resize(paragraphs.gpa, kept.lines.fragments.items.len);
-    const is_cloned = count > 1 and scene_fragments.isCloned(tape, @intCast(n));
     var drawn: ?Rect = null;
     var seen: usize = 0;
     for (kept.lines.fragments.items, kept.fragment_records.items) |fragment, *record| {
@@ -5747,7 +5781,7 @@ noinline fn paintInlineBox(
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, fragment.has_left or is_cloned, fragment.has_right or is_cloned));
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, fragment.has_left, fragment.has_right));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;
@@ -5794,7 +5828,7 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
     const firsts = kept.glyph_records.items;
     if (kept.fragment_records.items.len != fragments.len or kept.records_layouts != kept.layouts) return;
     const records = segment.records.items;
-    const start = tape.texts.items[payloads[paragraph + 1]].first_record;
+    const start = tape.texts.items[payloads[paragraph + 1]].end_record;
     // The records paint drew for the paragraph: its quads and its runs'.
     var end = start;
     var count: usize = 0;
@@ -6961,7 +6995,6 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     const offset = placement.offset;
     const clip = placement.clip;
     const opacity = placement.opacity;
-    if (drawn.is_painted) segment.bounds = withInk(segment.bounds, segment.records.items);
     const covered: Rect = if (is_visible) intersect(.{
         .x = offset.x + segment.bounds.x,
         .y = offset.y + segment.bounds.y,
@@ -6989,16 +7022,43 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     damageScrolls(scene, index, is_damaged or is_whole);
 }
 
-/// `bounds` grown to hold what the glyphs of `records` draw past the line
-/// boxes of their texts, which are lower than the font where `line-height`
-/// is. Damage alone needs it, to draw again all that a text drew.
-noinline fn withInk(bounds: Rect, records: []const Record) Rect {
-    var grown = bounds;
-    for (records) |record| switch (record.kind) {
-        .glyph, .image => grown = hull(grown, record.rect),
-        else => {},
+/// Grows the bounds that a paint of the view whose segment is `index` left
+/// by `overhang`, the farthest that a text draws past its own rectangle:
+/// those of its segment and of each segment it hands on. Only a window that
+/// keeps damage asks, before `compose`, once after each paint.
+pub noinline fn holdInk(scene: *Scene, index: u32, overhang: f32) void {
+    const segments = scene.segments.items;
+    const segment = &segments[index];
+    segment.bounds = withInk(segment.bounds, segment.records.items.len, overhang);
+    if (index < scene.lifted.items.len) for (scene.lifted.items[index].segments.items) |lifted| {
+        segments[lifted].bounds = withInk(segments[lifted].bounds, segments[lifted].records.items.len, overhang);
     };
-    return grown;
+    // A plane that moves without a paint starts from these again.
+    if (index < scene.spatial.items.len) {
+        const spatial = &scene.spatial.items[index];
+        if (spatial.gpa != null) spatial.flat_bounds = withInk(spatial.flat_bounds, segment.records.items.len, overhang);
+    }
+}
+
+/// `bounds`, which hold the rectangles of the texts among `count` records,
+/// grown to hold their glyphs.
+fn withInk(bounds: Rect, count: usize, overhang: f32) Rect {
+    if (count == 0) return bounds;
+    return .{ .x = bounds.x - overhang, .y = bounds.y - overhang, .w = bounds.w + 2 * overhang, .h = bounds.h + 2 * overhang };
+}
+
+/// How far `records`, the glyphs of a text, reach out of `rect` at most.
+pub fn overhangOf(records: []const Record, rect: Rect) f32 {
+    const Sides = @Vector(4, f32);
+    // The right and the bottom edges negated, so that the least of each lane is
+    // the farthest out.
+    var ink: Sides = .{ rect.x, rect.y, -rect.x - rect.w, -rect.y - rect.h };
+    const inside = ink;
+    for (records) |record| {
+        const glyph: Sides = .{ record.rect.x, record.rect.y, -record.rect.x - record.rect.w, -record.rect.y - record.rect.h };
+        ink = @select(f32, glyph < ink, glyph, ink);
+    }
+    return @reduce(.Max, inside - ink);
 }
 
 /// Adds to the damage the part of the window that each run of segment
@@ -7450,12 +7510,13 @@ noinline fn paintSpatial(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    // A tape that positions an element, or that a view mounted in it hands
-    // something, walks the steps of `position.plan`, and so does one that
-    // `Tape.markStepped` marked. The rest walk in declaration order, where a
-    // scroll moves this segment's runs by their indices again.
+    // A tape that positions or floats an element, or that a view mounted in
+    // it hands something, walks the steps of `position.plan`, and so does one
+    // that `Tape.markStepped` marked. The rest walk in declaration order,
+    // where a scroll moves this segment's runs by their indices again.
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
-    const is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
+    const is_layered = !broken and position.isLayered(tape);
+    const is_stacked = broken or is_layered or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (is_stacked) {
         _ = try readyPositions(tape);
     } else {
@@ -8793,6 +8854,7 @@ test {
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/planes_test.zig");
     _ = @import("scene/attached_layers_test.zig");
+    _ = @import("scene/ink_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
@@ -8842,44 +8904,6 @@ test "a tape with a plane paints nothing of an element whose display is none, an
             try testing.expect(!std.meta.eql(record.color, red));
             try testing.expect(!std.meta.eql(record.color, blue));
         }
-    }
-}
-
-/// A text whose lines are half as tall as its font, which goes.
-const Tight = struct {
-    pub const Props = struct { shows: *const bool, in_paragraph: bool };
-
-    pub fn render(_: *Tight, ui: *Ui, props: Props) !void {
-        const page = ui.open(.{ .padding = .all(20) });
-        defer ui.close(page);
-        if (!props.shows.*) return;
-        ui.styleText(.{ .size = 16, .line_height = 8, .color = red });
-        const p = if (props.in_paragraph) ui.openParagraph(.{}, .{}) else null;
-        ui.write("abc", .{});
-        if (p) |open| ui.closeParagraph(open);
-    }
-};
-
-test "damage takes in what a text draws past its line boxes" {
-    for ([_]bool{ false, true }) |in_paragraph| {
-        var shows = true;
-        var window: TestWindow = try .init(testing.allocator, testing.io, Tight, .{ .shows = &shows, .in_paragraph = in_paragraph }, .{ .has_damage = true, .size = .{ .w = 200, .h = 100 } });
-        defer window.deinit();
-        try window.frame();
-        var ink: ?Rect = null;
-        for (window.core.scene.segments.items) |segment| {
-            for (segment.records.items) |record| {
-                if (record.kind == .glyph) ink = if (ink) |so_far| hull(so_far, record.rect) else record.rect;
-            }
-        }
-        try testing.expect(ink.?.h > 8);
-        window.core.scene.damage.clear();
-        shows = false;
-        window.invalidate();
-        try window.frame();
-        var damaged: PixelRect = .{};
-        for (window.core.scene.damage.rects()) |rect| damaged = if (damaged.isEmpty()) rect else damaged.join(rect);
-        try testing.expect(damaged.contains(.of(ink.?, 1, window.core.scene.pixelSize())));
     }
 }
 
