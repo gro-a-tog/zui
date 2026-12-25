@@ -14,14 +14,16 @@ const Background = style.Background;
 const MovingLayers = @This();
 
 pairs: std.ArrayList(Pair) = .empty,
+/// The address of the list that each pair's element paints, by pair.
+painted: std.ArrayList(usize) = .empty,
 /// The pairs handed back, by index, which `take` gives again.
 free: std.ArrayList(u32) = .empty,
 /// The pair and the list of each list's room, in the order of its address.
 owners: std.ArrayList(Owner) = .empty,
-/// The owner after the one `ownerOf` found last, which the next element
-/// most often looks for, since elements take their rooms in the order the
-/// cascade reaches them.
-hint: usize = 0,
+/// The pair after the one `pairOf` found last, which the next element most
+/// often looks for, since elements take their pairs in the order the cascade
+/// reaches them.
+hint: u32 = 0,
 /// The images' lists of the layers given to `Rules.painted`.
 kept: std.heap.ArenaAllocator.State = .init,
 /// How many pairs may be taken at once.
@@ -52,6 +54,7 @@ pub fn deinit(moving: *MovingLayers, gpa: Allocator) void {
         for (pair.lists) |list| gpa.free(list.room);
     }
     moving.pairs.deinit(gpa);
+    moving.painted.deinit(gpa);
     moving.free.deinit(gpa);
     moving.owners.deinit(gpa);
     moving.kept.promote(gpa).deinit();
@@ -67,16 +70,16 @@ pub fn count(moving: *const MovingLayers) usize {
 /// from: `current` when it holds them, one that `rules` keeps, or one of
 /// the element's pair.
 pub fn intern(moving: *MovingLayers, gpa: Allocator, rules: *Rules, current: []const Background, layers: []const Background) Allocator.Error![]const Background {
-    const owner: ?Owner = if (current.len == 0) null else moving.ownerOf(@intFromPtr(current.ptr));
-    if (owner) |found| {
+    const pair: ?u32 = if (current.len == 0) null else moving.pairOf(@intFromPtr(current.ptr));
+    if (pair) |found| {
         if (Style.eqlDeep(current, layers)) return current;
         if (paintedOf(rules, layers)) |kept| {
             // The cascade puts the kept list in the decor in place of the
             // pair's, which then paints nothing.
-            moving.free.appendAssumeCapacity(found.pair);
+            moving.free.appendAssumeCapacity(found);
             return kept;
         }
-        return moving.write(gpa, found.pair, layers);
+        return moving.write(gpa, found, layers);
     }
     if (paintedOf(rules, layers)) |kept| return kept;
     if (current.len != 0 and isPainted(rules, current) and moving.count() < moving.limit) {
@@ -92,22 +95,25 @@ pub fn intern(moving: *MovingLayers, gpa: Allocator, rules: *Rules, current: []c
 /// knows moved.
 pub fn rewrite(moving: *MovingLayers, gpa: Allocator, current: []const Background, layers: []const Background) Allocator.Error!?[]const Background {
     if (current.len == 0) return null;
-    const owner = moving.ownerOf(@intFromPtr(current.ptr)) orelse return null;
-    return try moving.write(gpa, owner.pair, layers);
+    const pair = moving.pairOf(@intFromPtr(current.ptr)) orelse return null;
+    return try moving.write(gpa, pair, layers);
 }
 
 /// Whether `layers` is a list of a pair, which one element alone paints.
 pub fn isOwned(moving: *MovingLayers, layers: []const Background) bool {
-    return layers.len != 0 and moving.ownerOf(@intFromPtr(layers.ptr)) != null;
+    return layers.len != 0 and moving.pairOf(@intFromPtr(layers.ptr)) != null;
 }
 
-/// The owner of the room at `at`, or null when no list's room is there.
-fn ownerOf(moving: *MovingLayers, at: usize) ?Owner {
-    const items = moving.owners.items;
+/// The pair of the list whose room is at `at`, or null when none is there.
+fn pairOf(moving: *MovingLayers, at: usize) ?u32 {
+    const painted = moving.painted.items;
     const hint = moving.hint;
-    const index = if (hint < items.len and items[hint].at == at) hint else std.sort.binarySearch(Owner, items, at, orderOwner) orelse return null;
+    const index = if (hint < painted.len and painted[hint] == at) hint else index: {
+        const owner = std.sort.binarySearch(Owner, moving.owners.items, at, orderOwner) orelse return null;
+        break :index moving.owners.items[owner].pair;
+    };
     moving.hint = index + 1;
-    return items[index];
+    return index;
 }
 
 fn orderOwner(at: usize, owner: Owner) std.math.Order {
@@ -134,9 +140,11 @@ fn isPainted(rules: *const Rules, layers: []const Background) bool {
 fn take(moving: *MovingLayers, gpa: Allocator) Allocator.Error!u32 {
     if (moving.free.pop()) |index| return index;
     try moving.pairs.ensureUnusedCapacity(gpa, 1);
+    try moving.painted.ensureUnusedCapacity(gpa, 1);
     // Room to hand each pair back, so that `intern` never allocates for it.
     try moving.free.ensureTotalCapacity(gpa, moving.pairs.items.len + 1);
     moving.pairs.appendAssumeCapacity(.{});
+    moving.painted.appendAssumeCapacity(0);
     return @intCast(moving.pairs.items.len - 1);
 }
 
@@ -169,6 +177,7 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
     }
     std.safety.assert(@intFromPtr(list.layers.ptr) == @intFromPtr(list.room.ptr));
     pair.current = next;
+    moving.painted.items[index] = @intFromPtr(list.room.ptr);
     return list.layers;
 }
 

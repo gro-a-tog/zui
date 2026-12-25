@@ -383,7 +383,7 @@ pub inline fn get(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.Glyph
                 if (set[1].tag == tag) break :found &set[1].glyph;
             }
         }
-        break :found try atlas.findRecent(gpa, stack, key, target);
+        break :found try atlas.findRecent(gpa, stack, key.font, key.glyph, key.size, key.subpixel_x, target);
     };
     return found.*;
 }
@@ -391,8 +391,20 @@ pub inline fn get(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.Glyph
 /// `get` for a key that `recent` does not hold: finds it in `glyphs` or
 /// rasterizes it, and puts it in its slot of `recent`, or in `wide` for a
 /// key too large to pack. Out of line, so that a lookup that finds its
-/// glyph in `recent` is a few instructions where it is called.
-noinline fn findRecent(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !*const Glyph {
+/// glyph in `recent` is a few instructions where it is called. It takes the
+/// fields of the key, since a key it took by its address would be written to
+/// memory for every lookup.
+noinline fn findRecent(
+    atlas: *Atlas,
+    gpa: Allocator,
+    stack: anytype,
+    font: text.FontId,
+    glyph_id: u32,
+    size: u32,
+    subpixel_x: u2,
+    target: *scene.Scene,
+) !*const Glyph {
+    const key: text.GlyphKey = .{ .font = font, .glyph = glyph_id, .size = size, .subpixel_x = subpixel_x };
     if (atlas.recent.len == 0) {
         atlas.recent = try gpa.alloc(Recent, 2 << recent_bits);
         @memset(atlas.recent, .{});

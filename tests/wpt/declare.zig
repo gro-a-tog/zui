@@ -137,6 +137,9 @@ pub const Plan = struct {
     /// Whether it has a margin, a border or padding on its left or its right,
     /// as the cascade said when it first styled it.
     has_edges: []bool,
+    /// Whether each fragment repeats its edges, as the cascade said when it
+    /// first styled it.
+    is_cloned: []bool,
     /// Whether it draws the lines of `text-decoration`, as the cascade said
     /// when it first styled it.
     is_decorating: []bool,
@@ -185,6 +188,8 @@ pub const Plan = struct {
         @memset(clears, .none);
         const has_edges = try arena.alloc(bool, n);
         @memset(has_edges, false);
+        const is_cloned = try arena.alloc(bool, n);
+        @memset(is_cloned, false);
         const is_decorating = try arena.alloc(bool, n);
         @memset(is_decorating, false);
         const is_inline_box = try arena.alloc(bool, n);
@@ -207,7 +212,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -263,6 +268,7 @@ pub const Plan = struct {
             // An element of `display: contents` has no box to have either.
             if (plan.displays[i].outer != .contents) {
                 plan.has_edges[i] = hasEdges(&try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node }));
+                plan.is_cloned[i] = isCloned(&core.views.items(.tape)[0], tape_node);
                 plan.is_decorating[i] = isDecorating(&core.views.items(.tape)[0], tape_node);
             }
             if (plan.isBroken(node)) is_changed = true;
@@ -420,6 +426,12 @@ fn isDecorating(tape: *const Tape, node: u32) bool {
     const decor = tape.decorOf(node) orelse return false;
     const index = tape.decors.items[decor].effect.text_decoration;
     return index != 0 and !std.meta.eql(tape.decorations.?.entries.items[index - 1].declared.line, .none);
+}
+
+/// Whether each fragment of the element at `node` of `tape` repeats its edges.
+fn isCloned(tape: *const Tape, node: u32) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    return paragraphs.isCloned(node);
 }
 
 /// The spacing that the cascade of `core`'s last frame gave the element at
@@ -664,6 +676,9 @@ const Part = enum { start, middle, end, blocks };
 
 /// The attribute that the user agent sheet reads a `Part` from.
 const part_attribute = "zui-wpt-part";
+
+/// The attribute of a part that keeps both edges of its box.
+const cloned_attribute = "zui-wpt-cloned";
 
 const Walk = struct {
     ui: *zui.Ui,
@@ -942,7 +957,8 @@ const Walk = struct {
     /// Opens the part of inline box `node` that stands before, between or
     /// after its blocks.
     fn openPart(walk: *Walk, node: Document.Index, part: Part) Tape.Node {
-        const opened = walk.ui.open(walk.partOf(walk.plan.boxes[node], part));
+        const box = walk.partOf(walk.plan.boxes[node], part);
+        const opened = walk.ui.open(if (walk.plan.is_cloned[node]) walk.marked(box, cloned_attribute, "") else box);
         // An empty text carries the font of a part that holds none of its own.
         walk.ui.write("", .{});
         return opened;
@@ -952,7 +968,12 @@ const Walk = struct {
     /// part of a broken inline box the edges and the generated content that
     /// another part has.
     fn partOf(walk: *Walk, box: style.Box, part: Part) style.Box {
-        return withAttribute(walk.plan.arena, box, .{ .name = .named(part_attribute), .value = @tagName(part) }) catch @panic("OOM");
+        return walk.marked(box, part_attribute, @tagName(part));
+    }
+
+    /// `box` with one attribute more, `name` of `value`.
+    fn marked(walk: *Walk, box: style.Box, name: []const u8, value: []const u8) style.Box {
+        return withAttribute(walk.plan.arena, box, .{ .name = .fromName(name), .value = value }) catch @panic("OOM");
     }
 
     /// Declares the children of table or part of a table `node`: each block a

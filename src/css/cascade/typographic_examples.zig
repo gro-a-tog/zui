@@ -82,6 +82,24 @@ test "a first line takes the font, color and background its rules give, and a fi
     try testing.expectEqual(null, letter.look.color);
 }
 
+test "a first line takes the slope and the variant of its font, and a first letter those of the line" {
+    var window = try open(
+        \\.lead { font-variant-numeric: tabular-nums }
+        \\.lead::first-line { font-style: italic; font-variant-caps: small-caps }
+        \\.lead::first-letter { font-style: normal; font-synthesis: none }
+    );
+    defer window.deinit();
+    const firsts = firstsOf(&window);
+    const line = firsts[0].line.?.look;
+    try testing.expectEqual(true, line.italic.?);
+    try testing.expectEqual(.small_caps, line.variant.?.features.caps);
+    try testing.expectEqual(.tabular, line.variant.?.features.figure_spacing);
+    const letter = firsts[0].letter.?.look;
+    try testing.expectEqual(false, letter.italic.?);
+    try testing.expectEqual(.small_caps, letter.variant.?.features.caps);
+    try testing.expect(letter.variant.?.synthesis.no_weight);
+}
+
 test "a first letter inherits what its paragraph computed, which is its parent (css-pseudo-4 §2.2)" {
     var window = try open(
         \\.lead { float: right; padding: 7px }

@@ -131,7 +131,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .hyphenation => ".a { hyphenate-character: \"=\" }",
         .attributes => ".b { width: attr(data-width px, 5px) }",
         .corner_radii => ".a { border-radius: 50% }",
-        .white_space_trim => ".p { white-space-trim: discard-inner }",
+        .inline_align => ".p { white-space-trim: discard-inner; wrap-inside: avoid }",
     };
 }
 
@@ -166,7 +166,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         // Neither box takes the style of the other.
         .attributes => styles.stats.shared == 0,
         .corner_radii => tape.contourOf(0) != null,
-        .white_space_trim => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming else false,
+        .inline_align => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming and paragraphs.has_avoids else false,
     };
 }
 

@@ -603,7 +603,7 @@ const Painter = struct {
         const rect = nodes.items(.rect)[n];
         const at = tape.cornerOf(n).offset();
         const line = try text_element.cutRows(system, painter.gpa, tape, nodes.items(.payload)[n], rect.w, painter.scale, painter.frame);
-        var insets = painter.rowInsets(line, run, px);
+        var insets = painter.rowInsets(tape, line, run, px, decorator);
         for (line.rowSlice(), 0..) |row, index| {
             if (!(row.width > 0)) continue;
             const top = rect.y * painter.scale;
@@ -645,7 +645,7 @@ const Painter = struct {
             after += extent.right - extent.left;
         }
         const anchor = tape.texts.items[tape.nodes.items(.payload)[paragraph + 1]];
-        var box: decoration_inset.Box = .{ .scale = painter.scale, .size = anchor.size * painter.scale, .is_right_to_left = anchor.bidi.direction == .right_to_left };
+        var box: decoration_inset.Box = .{ .scale = painter.scale, .size = anchor.size * painter.scale, .is_right_to_left = anchor.bidi.direction == .right_to_left, .is_cloned = tape.paragraphScratch().?.isCloned(decorator) };
         // The lines of an element around the paragraph belong to the inline
         // box around all of it (css-text-decor-4 §2), as wide as its text.
         var size = after;
@@ -653,6 +653,7 @@ const Painter = struct {
             if (paragraph + own.element != decorator) continue;
             box.size = (text_element.boxRun(tape, decorator) orelse run).size * painter.scale;
             box.is_right_to_left = own.direction == .right_to_left;
+            box.edges = own.padding.left + own.padding.right;
             size = 0;
             for (kept.lines.fragments.items) |fragment| {
                 if (fragment.box == b) size += fragment.rect.w;
@@ -662,7 +663,7 @@ const Painter = struct {
     }
 
     /// `insetsOf` for the rows of `line`, a text of its own in no paragraph.
-    fn rowInsets(painter: *const Painter, line: anytype, run: Tape.Text, px: f32) ?decoration_inset.Fragments {
+    fn rowInsets(painter: *const Painter, tape: *const Tape, line: anytype, run: Tape.Text, px: f32, decorator: u32) ?decoration_inset.Fragments {
         const inset = painter.look.declared.inset;
         if (std.meta.eql(inset, decoration.Inset.zero)) return null;
         var count: usize = 0;
@@ -672,7 +673,8 @@ const Painter = struct {
             count += 1;
             width += row.width;
         }
-        return .init(inset, .{ .scale = painter.scale, .size = px, .is_right_to_left = run.bidi.direction == .right_to_left }, count, width, width);
+        const is_cloned = if (tape.paragraphScratch()) |paragraphs| paragraphs.isCloned(decorator) else false;
+        return .init(inset, .{ .scale = painter.scale, .size = px, .is_right_to_left = run.bidi.direction == .right_to_left, .is_cloned = is_cloned }, count, width, width);
     }
 
     /// Appends the lines of `part` across one span, whose glyphs are
