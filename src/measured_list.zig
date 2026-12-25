@@ -431,8 +431,9 @@ pub const State = struct {
     /// The anchor's row as the list's view left it when it went, which the
     /// list looks for among the rows it declares when it comes back.
     kept: ?Kept = null,
-    /// Whether the list came back and no paint has placed it since, so
-    /// that each render puts its clip at the anchor.
+    /// Whether the list came back, or an element that is not displayed holds
+    /// it, and no paint has placed it since, so that each render puts its
+    /// clip at the anchor.
     is_back: bool = false,
 
     /// The row at the top of a list whose view went, by the key its body
@@ -597,7 +598,7 @@ fn render(ui: *Ui, key: Tape.Key, options: Options, box: style.Box) Allocator.Er
         // A new list shows its padding above the first row, or its end.
         state.anchor = .{ .within = -box.padding.top };
         if (options.alignment == .bottom or options.follow == .end) state.anchor = .{ .is_end = true };
-    } else if ((options.follow == .end or options.alignment == .bottom) and isAtEnd(clip.*)) {
+    } else if ((options.follow == .end or options.alignment == .bottom) and !state.is_back and isAtEnd(clip.*)) {
         state.anchor = .{ .is_end = true };
     }
     var rows = state.window(state.anchor, room, options.overscan);
@@ -670,6 +671,14 @@ fn settle(core: *Core, index: u32, at: u32) void {
     const n = clip.node;
     const space = n + 1;
     if (space >= ends[n]) return;
+    // Rows that are not displayed have no box (css-display-3 §2.5), which
+    // says nothing of their heights: taken as heights of zero, they would
+    // have the body declare every row.
+    if (rects[n].w == 0 and rects[n].h == 0) {
+        state.is_placed = false;
+        state.is_back = true;
+        return;
+    }
 
     // Each row from the top of one to the top of the next, which counts a
     // margin between them, and the last by its own box.
@@ -1073,6 +1082,8 @@ const Log = struct {
         edit: Edit = .none,
         /// Whether the body leaves the list out.
         is_hidden: bool = false,
+        /// The `display` of the element that the list is in.
+        display: style.Display = .flex,
         /// The list the body last declared, by which a body of another
         /// view tells it of rows it replaced.
         list: ?Ui.List = null,
@@ -1126,6 +1137,8 @@ const Log = struct {
         const is_clicked = ui.wasClicked(bar);
         ui.close(bar);
         if (state.is_hidden) return;
+        const frame = ui.open(.{ .classes = comptime &.{.fromName("frame")}, .width = .fill, .height = .fill, .display = state.display });
+        defer ui.close(frame);
         const list = ui.measuredList(.named("log"), .{
             .count = state.ids.items.len,
             .estimate = state.estimate,
@@ -1163,7 +1176,9 @@ fn openLog(harness: *Harness, state: *Log.Data) !*Harness.Driver {
 /// The rows the log's list declared, and its clip, from the root's tape.
 fn logClip(driver: *Harness.Driver) Tape.Clip {
     const core = &driver.window.core;
-    return core.tapeOf(Core.root).clips.items[0];
+    for (core.tapeOf(Core.root).clips.items) |clip| {
+        if (clip.list != null) return clip;
+    } else unreachable;
 }
 
 /// Where row `id` of the log stands in the window.
@@ -1819,4 +1834,124 @@ test "a window keeps the places of the measured lists that went last, as many as
     try show(rooms, &shown, 0);
     try rooms.settle();
     try testing.expectEqual(Placed{ .id = 0, .y = 40 }, try topRow(rooms, &logs[0], 40));
+}
+
+test "a measured list in an element that is not displayed declares no more rows from frame to frame, runs its body once in each, and shows the row it showed when it is displayed again" {
+    const By = enum { body, sheet };
+    for ([_]Alignment{ .top, .bottom }) |alignment| for ([_]Follow{ .none, .end }) |follow| for ([_]f32{ 0, 12 }) |padding| for ([_]By{ .body, .sheet }) |by| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Log.Data = try .init(testing.allocator, 200);
+        defer state.deinit(testing.allocator);
+        state.alignment = alignment;
+        state.follow = follow;
+        state.padding = padding;
+        state.display = .none;
+        const log = try openLog(&harness, &state);
+        try expectWarm(log, &state);
+
+        // Shown for the first time, it starts as a new list does.
+        state.display = .flex;
+        log.window.invalidate();
+        try log.settle();
+        const is_at_end = alignment == .bottom or follow == .end;
+        const edge = try rowRect(log, if (is_at_end) 199 else 0);
+        try testing.expectEqual(if (is_at_end) 120 - padding else 20 + padding, if (is_at_end) edge.y + edge.h else edge.y);
+
+        try log.scroll(log_target, .{ .y = if (is_at_end) -1000 else 1000 });
+        const middle = middleRow(log);
+        const before = try rowRect(log, middle);
+        for (0..2) |_| {
+            switch (by) {
+                .body => {
+                    state.display = .none;
+                    log.window.invalidate();
+                },
+                .sheet => try log.window.setSheet(".frame { display: none }", null),
+            }
+            try log.settle();
+            try expectWarm(log, &state);
+            switch (by) {
+                .body => {
+                    state.display = .flex;
+                    log.window.invalidate();
+                },
+                .sheet => try log.window.setSheet(null, null),
+            }
+            try log.settle();
+            try testing.expectEqual(before, try rowRect(log, middle));
+        }
+    };
+}
+
+/// Expects frames in which the log's body runs, and nothing it reads
+/// changed, to run it once each and to declare the rows it declared.
+fn expectWarm(log: *Harness.Driver, state: *const Log.Data) !void {
+    // A scroll that ran no body leaves the next run other rows to declare.
+    log.window.invalidate();
+    try log.settle();
+    const rows = logClip(log).list.?.rows;
+    for (0..3) |_| {
+        const runs = state.runs;
+        log.window.invalidate();
+        try log.window.frame();
+        try testing.expectEqual(runs + 1, state.runs);
+        try testing.expectEqual(rows, logClip(log).list.?.rows);
+        try testing.expect(!log.window.core.needsFrame());
+    }
+}
+
+/// The row in the middle of those the log's list declared, which shows.
+fn middleRow(log: *Harness.Driver) u32 {
+    const rows = logClip(log).list.?.rows;
+    return (rows.first + rows.end) / 2;
+}
+
+test "rows put in front of those a measured list shows while it is not displayed leave them in place" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 200);
+    defer state.deinit(testing.allocator);
+    try state.ids.ensureTotalCapacity(testing.allocator, 300);
+    state.alignment = .bottom;
+    state.follow = .end;
+    state.edit = .{ .replace = .{ .start = 0, .len = 0, .count = 100 } };
+    const log = try openLog(&harness, &state);
+    try log.scroll(log_target, .{ .y = -1000 });
+    const shown = try topRow(log, &state, 20);
+
+    // The rows that come are taller together than all those from the one at
+    // the top down, and the body runs more than once before the list shows.
+    state.display = .none;
+    try log.click(.{ .id = .named("bar") });
+    try testing.expectEqual(300, state.ids.items.len);
+    for (0..2) |_| {
+        log.window.invalidate();
+        try log.settle();
+    }
+    state.display = .flex;
+    log.window.invalidate();
+    try log.settle();
+    try testing.expectEqual(shown, try topRow(log, &state, 20));
+}
+
+test "a body that scrolls a measured list while it is not displayed shows it there when it is displayed again" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 200);
+    defer state.deinit(testing.allocator);
+    @memset(state.heights.items, 20);
+    const log = try openLog(&harness, &state);
+    try log.scroll(log_target, .{ .y = 1000 });
+
+    state.display = .none;
+    log.window.invalidate();
+    try log.settle();
+    state.scroll_to = 2000;
+    log.window.invalidate();
+    try log.settle();
+    state.display = .flex;
+    log.window.invalidate();
+    try log.settle();
+    try testing.expectEqual(Placed{ .id = 100, .y = 20 }, try topRow(log, &state, 20));
 }
