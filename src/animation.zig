@@ -1047,16 +1047,8 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Bef
 /// when the element was not there or not displayed, and null with no kept
 /// tape. A text color is read from the view's tape, which holds the texts.
 fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Before.Showed {
-    if (core.kept.items.len == 0) return null;
-    const renders = core.views.items(.renders)[row];
-    const was_kept = for (core.kept.items) |kept| {
-        if (kept.view == row and kept.renders == renders) break true;
-    } else false;
-    if (!was_kept or row >= core.spares.items.len) return null;
-    const old = core.spares.items[row].tape orelse return null;
-    const node: u32 = for (old.nodes.items(.key), 0..) |found, i| {
-        if (found == key) break @intCast(i);
-    } else return .none;
+    const old = keptTape(core, row) orelse return null;
+    const node = nodeOf(old, key) orelse return .none;
     if (isHidden(old, node)) return .none;
     return switch (property) {
         .transform => .{ .transform = ownTransform(old, node) },
@@ -1065,10 +1057,26 @@ fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?
     };
 }
 
+/// The tape that `Window.allowKeep` let the window keep while the body of
+/// view `row` ran, or null when it kept none.
+pub fn keptTape(core: *const Core, row: u32) ?*const Tape {
+    if (core.kept.items.len == 0) return null;
+    const renders = core.views.items(.renders)[row];
+    for (core.kept.items) |kept| {
+        if (kept.view == row and kept.renders == renders) break;
+    } else return null;
+    return if (row < core.spares.items.len) core.spares.items[row].tape else null;
+}
+
+/// The element of `tape` with `key`, or null when it has none.
+pub fn nodeOf(tape: *const Tape, key: Tape.Key) ?u32 {
+    return if (std.mem.findScalar(Tape.Key, tape.nodes.items(.key), key)) |node| @intCast(node) else null;
+}
+
 /// Whether element `node` of `tape`, or one around it, declares
 /// `display: none`, and so makes no box. A tape's rare layout records need
 /// not follow its elements, so this walks them for each.
-fn isHidden(tape: *const Tape, node: u32) bool {
+pub fn isHidden(tape: *const Tape, node: u32) bool {
     const parents = tape.nodes.items(.parent);
     var at = node;
     while (true) {
