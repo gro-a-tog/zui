@@ -13,7 +13,6 @@ const Io = std.Io;
 const zui = @import("zui");
 const Ui = zui.Ui;
 const Color = zui.geometry.Color;
-const PixelRect = zui.scene.PixelRect;
 const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
 const paragraph = @import("paragraph.zig");

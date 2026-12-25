@@ -2,7 +2,6 @@
 
 const std = @import("std");
 const testing = std.testing;
-const scenes = @import("../scene.zig");
 const Stops = @import("Stops.zig");
 const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
