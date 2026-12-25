@@ -820,6 +820,8 @@ pub const Clamped = struct {
     max_rows: u32 = wrap.Cut.unlimited,
     has_ellipsis: bool = false,
     goes_on: bool = false,
+    /// Whether the block is a container of columns, which no clamp cuts.
+    is_lifted: bool = false,
     /// Whether lines that `text-wrap-style` balances wait for the clamp point.
     is_unbalanced: bool = false,
     /// The edges that the `text-box-trim` of an element around a
@@ -868,6 +870,9 @@ fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32,
             before += try rowsOf(system, gpa, tape, at, scale, frame, may_shape);
         }
         const t = target orelse continue;
+        // A clamp has no effect on a container of columns (css-overflow-4
+        // §line-clamp).
+        if (tape.columnScratch()) |columns| if (columns.containerAt(owner) != null) return .{ .is_lifted = true };
         const clamp = wrapping.clamp;
         const is_own = parents[t] == owner;
         const own_rows: ?u32 = if (run.max_lines == Tape.paragraph_lines or run.declared.is_clamped) null else run.max_lines;
@@ -950,7 +955,7 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         const limit = kept.placedLimit(width * scale);
         if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
-            try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
+            try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .is_lifted = !kept.lines.wrapping.isClamped(), .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
     }
@@ -2609,6 +2614,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.lines.is_unbalanced = clamped.is_unbalanced;
     if (anchor_spacing != .none) {
         setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
+        if (clamped.is_lifted) kept.lines.wrapping.clamp = .none;
     } else if (kept.shaped.tailored.emergency) {
         // A run inside may still ask for breaks inside a word.
         kept.lines.indent = .{};
@@ -2872,10 +2878,7 @@ pub fn paintRun(
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
-    // Neither `addManyAsSlice` nor `ensureUnusedCapacity`, which paint
-    // calls on the path of every text: a second caller kept LLVM from
-    // inlining them there.
-    try out.ensureTotalCapacity(gpa, out.items.len + records.len);
+    try scene.ensureUnusedRecords(out, gpa, records.len);
     text_system.placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);
 }

@@ -1,0 +1,90 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `justify-items` of a block whose blocks stand among its text (css-align-3
+   section 6.1): it aligns each, between the lines that the block breaks
+   (CSS 2.2 section 9.2.1.1), and leaves the lines to `text-align`. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 12px; padding: 12px; width: 400px }
+.page > * { display: block; width: 116px; height: 112px; background: #e2e8f0; line-height: 0 }
+.center { justify-items: center }
+.end { justify-items: end }
+.left { justify-items: left }
+.safe { justify-items: safe end }
+.mirrored { direction: rtl }
+.fit, .half, .wide { display: block; margin-bottom: 2px; padding: 1px 3px; background: #94a3b8 }
+.dot { display: block; width: 20px; height: 8px; background: #0f766e }
+.bar { display: inline-block; vertical-align: top; width: 14px; height: 8px; background: #f59e0b }
+.half { width: 50%; height: 8px; background: #1d4ed8 }
+.pushed { margin-left: auto }
+.own { justify-self: stretch }
+.wide { width: 130px; height: 8px; background: #7c3aed }
+</style>
+<div class="page">
+  <div class="center">
+    <div class="bar"></div>
+    <div class="fit"><div class="dot"></div></div>
+    <div class="half"></div>
+    <div class="bar"></div><div class="bar"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="wide"></div>
+    <div class="bar"></div>
+  </div>
+  <div class="end">
+    <div class="bar"></div>
+    <div class="fit"><div class="dot"></div></div>
+    <div class="half"></div>
+    <div class="bar"></div><div class="bar"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="wide"></div>
+    <div class="bar"></div>
+  </div>
+  <div class="left">
+    <div class="bar"></div>
+    <div class="fit"><div class="dot"></div></div>
+    <div class="half"></div>
+    <div class="bar"></div><div class="bar"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="wide"></div>
+    <div class="bar"></div>
+  </div>
+  <div class="safe">
+    <div class="bar"></div>
+    <div class="fit"><div class="dot"></div></div>
+    <div class="half"></div>
+    <div class="bar"></div><div class="bar"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="wide"></div>
+    <div class="bar"></div>
+  </div>
+  <div class="mirrored">
+    <div class="bar"></div>
+    <div class="fit"><div class="dot"></div></div>
+    <div class="half"></div>
+    <div class="bar"></div><div class="bar"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="wide"></div>
+    <div class="bar"></div>
+  </div>
+  <div class="center mirrored">
+    <div class="bar"></div>
+    <div class="fit"><div class="dot"></div></div>
+    <div class="half"></div>
+    <div class="bar"></div><div class="bar"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="wide"></div>
+    <div class="bar"></div>
+  </div>
+</div>

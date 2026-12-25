@@ -792,8 +792,9 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, customs: *Customs
             }
         }
         animated.applied_before = animated.applied;
-        animated.applied = animated.progressAt(now) != null;
-        animated.is_over = animated.isPast(now);
+        const phase = animated.timing.phaseOf(animated.elapsed(now));
+        animated.applied = animated.timing.applies(phase);
+        animated.is_over = phase == .after;
         if (animated.applied or animated.applied_before) animated.moved = now;
     }
 }
