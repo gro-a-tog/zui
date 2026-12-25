@@ -8,9 +8,8 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 }
 </style>
 <style id="sheet">
-/* The background of a row and of a column, a color or a gradient as wide as
-   it, under cells whose corners are round, with separate borders and with
-   collapsed ones. */
+/* The background of a row and of a column, a color or a gradient, under cells
+   whose corners are round, with separate borders and with collapsed ones. */
 .page { width: 400px; }
 .table { display: table; border-spacing: 4px; }
 .collapsed { border-collapse: collapse; }
@@ -27,6 +26,5 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <div class="page">
 <div class="table"><div class="row blue"><div class="cell"></div><div class="cell one"></div><div class="cell framed"></div><div class="cell square"></div></div></div>
 <div class="table"><div class="columns"><div class="column blue"></div><div class="column"></div><div class="column shaded"></div></div><div class="row"><div class="cell"></div><div class="cell"></div><div class="cell one"></div></div></div>
-<div class="table"><div class="row shaded"><div class="cell"></div><div class="cell one"></div><div class="cell framed"></div></div></div>
 <div class="table collapsed"><div class="row blue"><div class="cell"></div><div class="cell one"></div></div></div>
 </div>

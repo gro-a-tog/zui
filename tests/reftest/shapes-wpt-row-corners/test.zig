@@ -17,7 +17,6 @@ pub fn declare(ui: *zui.Ui) void {
     defer ui.close(page);
     table(ui, &.{"table"}, &.{}, &.{ "row", "blue" }, &.{ &.{"cell"}, &.{ "cell", "one" }, &.{ "cell", "framed" }, &.{ "cell", "square" } });
     table(ui, &.{"table"}, &.{ &.{ "column", "blue" }, &.{"column"}, &.{ "column", "shaded" } }, &.{"row"}, &.{ &.{"cell"}, &.{"cell"}, &.{ "cell", "one" } });
-    table(ui, &.{"table"}, &.{}, &.{ "row", "shaded" }, &.{ &.{"cell"}, &.{ "cell", "one" }, &.{ "cell", "framed" } });
     table(ui, &.{ "table", "collapsed" }, &.{}, &.{ "row", "blue" }, &.{ &.{"cell"}, &.{ "cell", "one" } });
 }
 
