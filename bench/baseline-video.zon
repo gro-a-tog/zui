@@ -34,5 +34,7 @@
         .{ .name = "blocks resize", .instructions_per_frame = 577478 },
         .{ .name = "damage rows", .instructions_per_frame = 93092 },
         .{ .name = "damage paragraph", .instructions_per_frame = 1057649 },
+        .{ .name = "variables hover", .instructions_per_frame = 220000 },
+        .{ .name = "variables accent", .instructions_per_frame = 6200000 },
     },
 }
