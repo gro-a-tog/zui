@@ -2750,7 +2750,7 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     // A look's color colored the texts where it goes, and they show where
     // the transition has them.
     const recolored = has_color and recolorTexts(core, at.view, node);
-    if (target.record == Tape.Target.no_record) return recolored;
+    if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
     if (tape.transforms != null) {

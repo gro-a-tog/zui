@@ -564,8 +564,10 @@ test "a frame of a fade rewrites the records of the element that fades, and dama
         .{ "transition: background-color 1s linear", "background-color: #ffffff" },
         .{ "border: 1px solid #000000; transition: background-color 1s linear, border-color 1s linear", "border-color: #ff0000; background-color: #ffffff" },
         .{ "opacity: 0.2; transition: background-color 1s linear, opacity 1s linear", "opacity: 1; background-color: #ffffff" },
-        // An element with a plane, whose soft edge reaches one pixel out.
-        .{ "transform: perspective(180px) translateZ(0); transition: background-color 1s linear, border-radius 1s linear", "background-color: #ffffff; border-radius: 4px" },
+        // An element with a plane, which a transition of `transform` gives
+        // it at rest too, and whose soft edge reaches one pixel out.
+        .{ "transition: all 1s linear", "background-color: #ffffff" },
+        .{ "transform: perspective(180px) translateZ(0); transition: background-color 1s linear", "background-color: #ffffff" },
     }, 0..) |case, i| {
         errdefer std.debug.print("{s}; hover: {s}\n", .{ case[0], case[1] });
         var buffer: [512]u8 = undefined;
