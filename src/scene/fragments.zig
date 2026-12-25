@@ -512,7 +512,7 @@ const Repeater = struct {
         var depth: usize = 0;
         for (repeater.steps[i..], i..) |step, at| {
             switch (step.kind) {
-                .open, .copy, .sticky, .top, .plane_open => depth += 1,
+                .open, .copy, .sticky, .floor, .cut, .cell, .top, .plane_open => depth += 1,
                 .close, .plane_close => depth -= 1,
                 else => {},
             }
@@ -1086,6 +1086,41 @@ test "a box broken inside a box that a transform moves draws its fragments, css-
         try testing.expectEqual(2, count);
         try testing.expectEqual([2]Rect{ .{ .y = 40, .w = 100, .h = 20 }, .{ .x = 100, .w = 100, .h = 10 } }, shown);
     }
+}
+
+/// A plane over two columns 100 wide and 60 high, with a box in it that the
+/// class `cut` may cut.
+const CutInPlane = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *CutInPlane, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto } } });
+        defer ui.close(page);
+        const plane = ui.open(.{ .display = .block, .height = .{ .fixed = 100 }, .transform = .translation(.{ .x = 5, .y = 0, .z = 0 }) });
+        defer ui.close(plane);
+        ui.close(ui.open(.{ .classes = comptime &.{.fromName("cut")}, .display = .block, .position = .absolute, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = at_rest }));
+    }
+};
+
+test "a box that clip cuts shows once in the planes of a broken box, css-masking-1 §clip-property" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(CutInPlane, .{}, .{ .size = .{ .w = 300, .h = 200 }, .sheet = ".cut { clip: rect(0, 10px, 15px, 0) }" });
+    const spatial = spatialOf(driver);
+    const planes = spatial.planes.items;
+    try testing.expectEqual(2, planes.len);
+    // The first plane closes before the second opens.
+    try testing.expectEqual(planes[1].run, spatial.runs.items[planes[0].run].end_run);
+    const held = &driver.window.core.scene.segments.items[spatial.segment];
+    var shown: usize = 0;
+    for (spatial.runs.items) |run| {
+        for (held.records.items[run.first..run.end]) |record| {
+            if (!std.meta.eql(record.color, at_rest)) continue;
+            try testing.expectEqual(Rect{ .w = 10, .h = 15 }, run.rect);
+            shown += 1;
+        }
+    }
+    try testing.expectEqual(1, shown);
 }
 
 /// A table over two columns 100 wide and 60 high, whose header holds a box in
