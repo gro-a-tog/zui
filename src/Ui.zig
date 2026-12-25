@@ -1095,9 +1095,10 @@ fn appendKnown(ui: *Ui, start: usize, comptime look: style.Text) Allocator.Error
 
 /// Opens a paragraph, an inline formatting context of css-inline-3, that
 /// `box` sizes and paints: a text inside it is a run, a box an inline box, and
-/// an icon or a mounted view an atomic inline. Its text style is the strut of
-/// each line. It needs a width its content does not set, as a wrapping text
-/// does. `closeParagraph` closes it.
+/// an icon or a mounted view an atomic inline. A box whose `display` is
+/// `block`, `flow_root` or `table` breaks the lines around it. Its text style is
+/// the strut of each line. It needs a width its content does not set, as a
+/// wrapping text does. `closeParagraph` closes it.
 pub fn openParagraph(ui: *Ui, box: style.Box, look: paragraph.Look) Node {
     ui.defers_before = true;
     const node = ui.open(box);

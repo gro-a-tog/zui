@@ -187,3 +187,6 @@ css/css-overflow/text-overflow-string-005.html
 
 # Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
 css/CSS2/floats-clear/floats-141.xht
+
+# Waits for a picture under `filter()` to be scaled so that its edge and the edge of its shadow add up to opaque. zui scales the picture smoothly and draws its shadow after, so four columns where the two edges meet stay half transparent, as in WebKitGTK. The test passed while zui did not read `filter()` as an image and dropped the mask. (FPP)
+css/filter-effects/filter-function/filter-function-008.html

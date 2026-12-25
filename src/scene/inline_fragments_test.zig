@@ -227,3 +227,28 @@ test "a cloned inline box that text-overflow cuts has no end on that line, and b
         }
     }
 }
+
+/// `Broken` with a block in place of the letters.
+const Alone = struct {
+    pub const Props = struct { box: *const style.Box };
+
+    pub fn render(_: *Alone, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(10) });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 40 } }, .{});
+        defer ui.closeParagraph(p);
+        const box = ui.open(props.box.*);
+        defer ui.close(box);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 } }));
+    }
+};
+
+test "an inline box that holds only a block paints nothing (CSS 2.2 §9.2.1.1)" {
+    for ([_]style.Box{ .{ .background = red }, .{ .backgrounds = &ramp }, .{ .background = red, .outline = &.{ .width = 2, .color = blue } } }) |box| {
+        var window: Window = try .init(testing.allocator, testing.io, Alone, .{ .box = &box }, .{ .size = .{ .w = width, .h = 60 } });
+        defer window.deinit();
+        window.core.scene.background = white;
+        try window.frame();
+        for ([_][2]usize{ .{ 11, 11 }, .{ 30, 20 }, .{ 48, 28 }, .{ 9, 20 } }) |point| try testing.expectEqual(white, at(&window, point[0], point[1]));
+    }
+}

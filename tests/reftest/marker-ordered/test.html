@@ -19,7 +19,11 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    outside marker hangs before the first line, and an inside one starts
    it. zui has no font-variant-numeric, so the page asks WebKit for the
    proportional digits zui draws in place of the tabular ones its user
-   agent sheet gives a marker. */
+   agent sheet gives a marker. WebKit starts an outside marker on a whole
+   pixel, and zui at any part of one, as Chrome and Firefox do. So the
+   markers are in Whole, the glyphs of Inter with advances of whole pixels
+   at 14px, which makes each marker a whole number of pixels wide. */
+@font-face { font-family: Whole; src: url("Inter-Whole-Subset.ttf"); }
 .page { padding: 12px 8px; gap: 12px }
 .row { flex-direction: row; gap: 8px }
 .ol { display: block; counter-reset: list-item; padding-left: 36px; width: 124px }
@@ -29,7 +33,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .alpha .li { list-style-type: upper-alpha }
 .alpha { counter-reset: list-item 4 }
 .alpha .li { counter-increment: list-item -1 }
-.li::marker { font-variant-numeric: normal }
+.li::marker { font-family: Whole; font-variant-numeric: normal }
 .inside { list-style-position: inside; width: 180px }
 .wide { width: 180px }
 .value { counter-set: list-item 10 }

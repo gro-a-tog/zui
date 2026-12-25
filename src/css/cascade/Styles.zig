@@ -44,6 +44,7 @@ const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
+const scrollable_overflow = @import("../../scene/scrollable_overflow.zig");
 const classes = @import("../classes.zig");
 const attributes = @import("attributes.zig");
 const color_scheme = @import("../color_scheme.zig");
@@ -1621,7 +1622,7 @@ fn scrollableOf(core: *const Core, element: tree.Element) query.evaluate.Scrolla
         .w = @max(rect.w - widths.left - widths.right, 0),
         .h = @max(rect.h - widths.top - widths.bottom, 0),
     };
-    const content = scene.contentOf(tape, index, inner);
+    const content = scrollable_overflow.contentOf(tape, index, inner, core.scene.scale);
     const most_x = if (clip.scroll.isHorizontal()) @max(content.w - inner.w, 0) else 0;
     const most_y = if (clip.scroll.isVertical()) @max(content.h - inner.h, 0) else 0;
     const offset: geometry.Point = .{ .x = std.math.clamp(clip.offset.x, 0, most_x), .y = std.math.clamp(clip.offset.y, 0, most_y) };
