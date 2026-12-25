@@ -44,6 +44,8 @@ const State = struct {
 
     const Look = enum {
         backdrop,
+        /// A backdrop under a `Lid`.
+        lidded,
         filter,
         /// No filter at all, so that the clip path alone makes the glass a
         /// group, whose own records change only their own pixels.
@@ -69,10 +71,16 @@ const Glass = struct {
             .gap = 4,
             .radius = .all(14),
             .background = .rgba(0xffffff40),
-            .backdrop_filter = if (state.look == .backdrop) &shell_filter else &.{},
+            .backdrop_filter = switch (state.look) {
+                .backdrop, .lidded => &shell_filter,
+                .filter, .clip => &.{},
+            },
             .filter = if (state.look == .filter) &own_filter else &.{},
             .clip_path = if (state.clip != null) &state.clip.? else null,
         });
+        defer if (state.look == .lidded) {
+            _ = ui.mount(Lid, .{}, .{ .position = .absolute, .inset = &Lid.inset, .height = .{ .fixed = Lid.height } });
+        };
         defer ui.close(glass);
         for (0..rows) |row| {
             const line = ui.open(.{
@@ -88,6 +96,20 @@ const Glass = struct {
             ui.close(ui.open(.{ .width = .{ .fixed = 12 }, .height = .{ .fixed = 12 }, .radius = .all(6), .background = .rgb(0x334155) }));
             ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 6 }, .radius = .all(3), .background = .rgba(0x0f172ab0) }));
         }
+    }
+};
+
+/// A strip across the top of the window with a filter of its own, in a view
+/// that no step runs again. The glass's filter and its texture leave its
+/// texture no home, so it lies where the glass's filter draws.
+const Lid = struct {
+    pub const Props = struct {};
+
+    const height = 100;
+    const inset: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
+
+    pub fn render(_: *Lid, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgba(0x16a34a80), .filter = &own_filter }));
     }
 };
 
@@ -202,6 +224,16 @@ test "every frame of glass drawn from its damage gives the bytes of the frame dr
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(testing.io, build_options.images_dir);
     try cwd.writeFile(testing.io, .{ .sub_path = build_options.images_dir ++ "/backdrop-damage.txt", .data = report.written() });
+}
+
+fn checkLid(step: Step, scale: f32, drawn: Drawn) !void {
+    const at = drawn.differs_at orelse return;
+    std.debug.print("{s} at scale {d}: the lid over the glass differs from the frame drawn whole at byte {d}\n", .{ step.name, scale, at });
+    return error.TestUnexpectedResult;
+}
+
+test "a texture that lies where the filter of glass draws is drawn again after it" {
+    for (scales) |scale| try walk(scale, .lidded, checkLid);
 }
 
 fn checkInside(step: Step, scale: f32, drawn: Drawn) !void {

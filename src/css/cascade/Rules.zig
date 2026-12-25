@@ -160,6 +160,10 @@ has_legacy_box: bool = false,
 /// Whether a declaration sets `top`, `right`, `bottom` or `left` to
 /// `inherit`, so that a static element keeps its own for its children.
 inherits_inset: bool = false,
+/// Whether a rule may give an element what the element around it holds of a
+/// property that CSS does not inherit, as `takesFromParent` says, so that a
+/// restyle of one element alone goes on to those inside that take from it.
+hands_down: bool = false,
 /// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
 /// which `Tape.LayoutScratch.may_overlap` tells paint of.
 may_overlap: bool = false,
@@ -864,6 +868,9 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
         if (application.contain.trims_start or application.contain.trims_end) break true;
     } else false;
     rules.inherits_inset = inheritsInset(rules);
+    rules.hands_down = for (rules.applications) |application| {
+        if (rules.takesFromParent(application)) break true;
+    } else false;
     rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
@@ -1361,6 +1368,23 @@ fn handsBorderColor(rules: *const Rules) bool {
 /// Whether `value` of an application is `inherit`.
 pub fn isInherit(rules: *const Rules, value: u32) bool {
     return value & (contextual_value | scaled_value) == 0 and rules.values[value] == .inherit;
+}
+
+/// Whether `application` may give an element what the element around it
+/// holds of a property that CSS does not inherit: its value is `inherit`, or
+/// one that a substitution may make it. The style keeps `text-align` as one
+/// that CSS does not inherit, and the cascade hands it down.
+pub fn takesFromParent(rules: *const Rules, application: Application) bool {
+    if (application.property.isInherited() or application.property == .text_align) return false;
+    if (application.value & contextual_value == 0) return rules.isInherit(application.value);
+    if (application.value & scaled_value != 0) return false;
+    const contextual = rules.contextualOf(application.value);
+    if (!contextual.needs.contains(.customs)) return false;
+    const range = rules.sheet.declarations[contextual.declaration].value;
+    for (rules.sheet.tokens[range.start..range.end]) |token| {
+        if (token.tag == .ident and tokenizer.eqlKeyword(token.loc.slice(rules.sheet.source), "inherit")) return true;
+    }
+    return false;
 }
 
 /// Whether the application of a border's color of rank `rank` and value
@@ -3109,6 +3133,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
         .text_direction => .{ .text_direction = named.class.line.direction orelse return null },
         // A class that sets one sets it to a side, and null is inherit.
+        .border_collapse => if (box.border_collapse orelse return null) |model| .{ .border_collapse = model } else .inherit,
+        .border_spacing => if (box.border_spacing orelse return null) |spacing| .{ .spacing = spacing } else .inherit,
         .caption_side => if (box.caption_side orelse return null) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (box.empty_cells orelse return null) |cells| .{ .empty_cells = cells } else .inherit,
         .unicode_bidi => .{ .unicode_bidi = named.class.line.unicode_bidi orelse return null },
