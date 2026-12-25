@@ -7882,16 +7882,13 @@ fn isAfterPlane(transforms: []const Tape.Transform, joined: u32, around: u32) bo
 }
 
 /// Whether no transform applies to the element at `node`: an inline box of
-/// a paragraph (css-transforms-1 §terminology), or an element that makes no
-/// box, whose `display` is `contents`.
+/// a paragraph or a ruby annotation (css-transforms-1 §terminology), or an
+/// element that makes no box, whose `display` is `contents`.
 fn isUntransformable(tape: *const Tape, node: u32) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (!scratch.lacks_boxes and tape.declaredParagraphs().len == 0) return false;
-    return switch (displayOf(tape, node)) {
-        .@"inline" => lineHolderOf(tape, node) == .paragraph,
-        .contents => true,
-        else => false,
-    };
+    const display = displayOf(tape, node);
+    return display == .contents or display == .ruby_text or (display.isInlineBox() and lineHolderOf(tape, node) == .paragraph);
 }
 
 fn displayOf(tape: *const Tape, node: u32) style.Display {

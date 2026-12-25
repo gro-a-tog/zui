@@ -14,6 +14,7 @@ const text_overflow = @import("../text/wrapping.zig").text_overflow;
 pub const Emphasis = @import("../text/emphasis.zig").Emphasis;
 pub const Autospace = @import("../text/autospace.zig").Autospace;
 pub const Hanging = @import("../text/hanging.zig").Hanging;
+pub const Ruby = @import("../layout/ruby.zig").Ruby;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -38,6 +39,9 @@ pub const TextSpacing = struct {
     autospace_size: f32 = 0.125,
     /// The marks that hang outside a line: CSS's `hanging-punctuation`.
     hanging: Hanging = .none,
+    /// Where the annotations of the text stand, and how they and their bases
+    /// fill the wider of the two: CSS's `ruby-position` and `ruby-align`.
+    ruby: Ruby = .initial,
     /// How far the first line of a paragraph starts in from its start edge,
     /// as `Indent` says.
     text_indent: Indent = .{},
@@ -375,7 +379,7 @@ const Key = extern struct {
     /// `each-line`, `full-size-kana` and `math-auto`.
     flags: u8,
     /// One bit each for a trimmed start and a trimmed end, then two bits
-    /// of the over edge and one of the under edge.
+    /// of the over edge and one of the under edge, then the three of `ruby`.
     text_box: u8,
     autospace: u8,
     hanging: u8,
@@ -409,7 +413,7 @@ const Key = extern struct {
                 (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3) |
                 (@as(u8, @intFromBool(transform.full_size_kana)) << 4) | (@as(u8, @intFromBool(transform.math_auto)) << 5),
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
-                (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4),
+                (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4) | (@as(u8, @as(u3, @bitCast(spacing.ruby))) << 5),
             .autospace = @bitCast(spacing.autospace),
             .hanging = @bitCast(spacing.hanging),
             .autospace_size = bits(spacing.autospace_size),
@@ -441,6 +445,7 @@ const Key = extern struct {
             },
             .autospace = @bitCast(key.autospace),
             .hanging = @bitCast(key.hanging),
+            .ruby = @bitCast(@as(u3, @truncate(key.text_box >> 5))),
             .autospace_size = @bitCast(key.autospace_size),
             .variant = key.variant,
             .wrapping = @bitCast(key.wrapping),

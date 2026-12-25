@@ -12,6 +12,7 @@ const text_element = @import("../text/element.zig");
 const Strut = @import("block.zig").Strut;
 const inline_layout = @import("inline.zig");
 const position = @import("position.zig");
+const ruby = @import("ruby.zig");
 
 /// Where the content that a block shows ends (css-overflow-4 §5.3.1).
 pub const Point = struct {
@@ -342,11 +343,13 @@ fn Walk(comptime System: type) type {
         /// `flow` where it ends.
         fn visitContent(w: *Self, n: u32, flow: *Flow) Error!void {
             if (w.tape.paragraphScratch()) |paragraphs| if (paragraphs.paragraphOfNode(n)) |p| {
-                const lines = &paragraphs.kept.items[p].lines;
+                const kept = &paragraphs.kept.items[p];
+                const lines = &kept.lines;
                 const top = flow.y;
                 for (lines.lines.items, 1..) |line, count| {
                     if (line.height == 0) continue;
-                    w.addLine(flow, top + (line.top + line.height) / w.scale);
+                    const under = if (lines.rubies.items.len != 0) ruby.roomUnder(lines, kept.shaped.boxes.items, line) else 0;
+                    w.addLine(flow, top + (line.top + line.height + under) / w.scale);
                     if (count < lines.natural_count) w.offer(n, flow.*, w.nodes.items(.end)[n]);
                     if (w.found != null) return;
                 }
