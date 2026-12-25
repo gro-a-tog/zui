@@ -9823,6 +9823,7 @@ css/css-nesting/conditional-rules.html
 css/css-nesting/contextually-invalid-selectors-001.html
 css/css-nesting/contextually-invalid-selectors-002.html
 css/css-nesting/contextually-invalid-selectors-003.html
+css/css-nesting/has-nesting.html
 css/css-nesting/implicit-nesting.html
 css/css-nesting/nest-containing-forgiving.html
 css/css-nesting/nesting-type-selector.html
@@ -13083,6 +13084,7 @@ css/css-values/calc-size/calc-size-no-body-height-quirk-001.html
 css/css-values/calc-text-indent-1.html
 css/css-values/calc-text-indent-intrinsic-1.html
 css/css-values/calc-transform-origin-1.html
+css/css-values/calc-vertical-align-1.html
 css/css-values/calc-width-block-1.html
 css/css-values/calc-width-block-intrinsic-1.html
 css/css-values/calc-width-table-auto-1.html
