@@ -67,6 +67,11 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "viewport-both.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { overflow: hidden } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "viewport-contain.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { contain: paint } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "placed.html", .bytes = "<!DOCTYPE html><link rel=match href=placed-ref.html><style>html { position: absolute; right: 0; bottom: 0; width: 25%; height: 50% }" ++ filled },
+    .{ .name = "placed-ref.html", .bytes = "<!DOCTYPE html><body><div style='position: fixed; right: 0; bottom: 0; width: 25%; height: 50%; background: green'></div>" },
+    .{ .name = "wide.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>:root { width: 50px; height: 2rem; font-size: 25px }" ++ filled },
+    .{ .name = "wide-table.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>html { display: table; height: 50px } div { padding-left: 50px }" ++ filled },
+    .{ .name = "wide-ref.html", .bytes = "<!DOCTYPE html><body style='margin: 0'>" ++ square },
     .{ .name = "split.html", .bytes = "<!DOCTYPE html><link rel=match href=split-ref.html>" ++ edged ++ "<style>span { padding: 0 20px 0 50px }</style><body><span>" ++ square ++ "</span>" },
     .{ .name = "split-ref.html", .bytes = "<!DOCTYPE html>" ++ edged ++ "<body><div><span style='padding-left: 50px'></span></div>" ++ square ++ "<div><span style='padding-right: 20px'></span></div>" },
     .{ .name = "indented.html", .bytes = "<!DOCTYPE html><link rel=match href=indented-ref.html><style>body { text-indent: 50px } b::before { content: ''; display: block } b { display: block; font-weight: 400 }</style><body>a<div>b</div>c<b>d</b>" },
@@ -82,6 +87,9 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "auto.html", .bytes = "<!DOCTYPE html><link rel=match href=auto-ref.html>" ++ hebrew ++ "<body><div dir=auto>\u{5d0}<b></b></div>" },
     .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
 };
+
+/// The end of a sheet and a body that is as large as its root and green.
+const filled = " body { margin: 0; height: 100% } div { height: 100%; background: green }</style><body><div></div>";
 
 /// The style of a green inline box.
 const edged = "<style>span { font: 50px/50px serif; background: green }</style>";
@@ -205,6 +213,15 @@ test "white space keeps an element from :empty, though no line shows it" {
 
 test "the overflow of the root, or else of the body, is the viewport's (css-overflow-3 §overflow-propagation)" {
     for ([_][]const u8{ "viewport.html", "viewport-body.html", "viewport-both.html", "viewport-contain.html" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        const outcome = try runPage(name);
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    }
+}
+
+test "a root that has a width or a place of its own stands in the initial containing block (CSS 2.2 §10.1)" {
+    for ([_][]const u8{ "placed.html", "wide.html", "wide-table.html" }) |name| {
         errdefer std.debug.print("{s}\n", .{name});
         const outcome = try runPage(name);
         defer outcome.deinit(testing.allocator);
