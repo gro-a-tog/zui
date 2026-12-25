@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.page { flex-direction: row; padding: 8px; gap: 8px; font-family: Inter; font-size: 16px }
+.column { gap: 6px }
+.line { width: 188px; background: #e2e8f0 }
+.start { ruby-align: start }
+.center { ruby-align: center }
+.between { ruby-align: space-between }
+.under { ruby-position: under; ruby-align: center }
+.narrow { width: 74px; ruby-align: center }
+.leading { width: 100px; line-height: 30px; ruby-align: center }
+.rtl { direction: rtl; ruby-align: start }
+.end { text-align: right; ruby-align: center }
+.ruby { display: ruby; ruby-overhang: none }
+.annotation { display: ruby-text; font-size: 50%; line-height: normal; white-space: nowrap }
+</style>
+<div class="page">
+<div class="column">
+<p class="line center">私は<ruby class="ruby">文字<rt class="annotation">もんじ</rt></ruby>を<ruby class="ruby">読<rt class="annotation">よ</rt></ruby>む。</p>
+<p class="line start"><ruby class="ruby">中学生<rt class="annotation">とう</rt></ruby>と<ruby class="ruby">志<rt class="annotation">し</rt></ruby>と<ruby class="ruby">abcdef<rt class="annotation">a</rt></ruby>b</p>
+<p class="line between"><ruby class="ruby">国<rt class="annotation">くに</rt></ruby>と<ruby class="ruby">北京<rt class="annotation">Běijīng</rt></ruby></p>
+<p class="line under">私は<ruby class="ruby">文字<rt class="annotation">もんじ</rt></ruby>を<ruby class="ruby">読<rt class="annotation">よ</rt></ruby>む。</p>
+<p class="line narrow">国家<ruby class="ruby">文字<rt class="annotation">もんじ</rt></ruby>国<ruby class="ruby">志<rt class="annotation">こころざし</rt></ruby>家</p>
+</div>
+<div class="column">
+<p class="line leading">国家<ruby class="ruby">文字<rt class="annotation">もんじ</rt></ruby>国<ruby class="ruby">志<rt class="annotation">こころざし</rt></ruby>家国家</p>
+<p class="line rtl"><ruby class="ruby">טקסט<rt class="annotation">ab</rt></ruby>ו<ruby class="ruby">טקסט<rt class="annotation">ab</rt></ruby> ב</p>
+<p class="line end">to<ruby class="ruby">word<rt class="annotation">a longer note</rt></ruby></p>
+</div>
+</div>

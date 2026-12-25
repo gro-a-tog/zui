@@ -2033,8 +2033,8 @@ fn isHiding(tape: *const Tape) bool {
 /// `isHiding`, or whether `tape` has no plane and an element declares a
 /// float or an `order`: what takes a tape with no list of transforms out of
 /// the walk that `paint` inlines. A tape with no rare layout record pays what
-/// it paid for `isHiding` alone.
-fn isReordered(tape: *const Tape) bool {
+/// it paid for `isHiding` alone. Inline, as every view painted asks.
+inline fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
     return scratch.block.hidden.items.len != 0 or position.isLayeredInFlow(tape) or position.isOrdered(tape);
@@ -7229,7 +7229,7 @@ pub fn intersect(a: Rect, b: Rect) Rect {
 /// renderer uploads nothing, and the next `compose` places the run anew.
 pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void {
     const segment = &scene.segments.items[view];
-    if (segment.stacking.sources.items.len != 0) return moveStackedView(scene, view, index, placed);
+    if (segment.stacking.sources.items.len != 0) return moveStackedView(scene, view, index, placed.x, placed.y);
     // A paint that failed may have left the run out.
     if (index >= segment.clips.items.len) return;
     segment.clips.items[index].origin = .{ .x = -placed.x, .y = -placed.y };
@@ -7237,8 +7237,10 @@ pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void
 
 /// `moveClip` for the segment of view `view` painted in the order of
 /// stacking contexts, and for each segment of what the view hands to the
-/// view around it, whose runs of the view's clips a scroll moves too.
-noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, placed: Point) void {
+/// view around it, whose runs of the view's clips a scroll moves too. Two
+/// numbers for the place cross the call in registers.
+noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, x: f32, y: f32) void {
+    const placed: Point = .{ .x = x, .y = y };
     moveStacked(&scene.segments.items[view], index, placed);
     if (view >= scene.lifted.items.len) return;
     for (scene.lifted.items[view].segments.items) |lift| moveStacked(&scene.segments.items[lift], index, placed);
@@ -7595,7 +7597,7 @@ inline fn placePlanes(tape: *Tape) void {
             declared.role = .none;
             continue;
         }
-        if (isInlineBox(tape, declared.node)) {
+        if (isUntransformable(tape, declared.node)) {
             declared.outer = innermost;
             declared.plane = none;
             declared.role = .none;
@@ -7622,10 +7624,12 @@ inline fn placePlanes(tape: *Tape) void {
     }
 }
 
-/// Whether the element at `node` is an inline box of a paragraph, which no
-/// transform applies to (css-transforms-1 §terminology).
-fn isInlineBox(tape: *const Tape, node: u32) bool {
-    return tape.declaredParagraphs().len != 0 and displayOf(tape, node) == .@"inline" and lineHolderOf(tape, node) == .paragraph;
+/// Whether the element at `node` is an inline box of a paragraph or a ruby
+/// annotation, which no transform applies to (css-transforms-1 §terminology).
+fn isUntransformable(tape: *const Tape, node: u32) bool {
+    if (tape.declaredParagraphs().len == 0) return false;
+    const display = displayOf(tape, node);
+    return display == .ruby_text or (display.isInlineBox() and lineHolderOf(tape, node) == .paragraph);
 }
 
 fn displayOf(tape: *const Tape, node: u32) style.Display {
@@ -8032,7 +8036,7 @@ fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
     while (true) {
         if (tape.transformOf(at)) |found| {
             const holder = tape.declaredTransforms()[found];
-            if (holder.perspective) |distance| if (!isInlineBox(tape, at)) {
+            if (holder.perspective) |distance| if (!isUntransformable(tape, at)) {
                 result = space.Mat4.perspective(@max(distance, 1)).about(holder.perspective_origin.in(rects[at])).times(result);
             };
         }

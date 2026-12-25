@@ -177,7 +177,10 @@ pub const Class = struct {
             merged.calculations.height = top.calculations.height;
             merged.is_height_calc_size = top.is_height_calc_size;
         }
-        if (over.inset != null) merged.inset = top.inset;
+        if (over.inset != null) {
+            merged.inset = top.inset;
+            merged.calculations.inset = top.calculations.inset;
+        }
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
         inline for (.{ "min_width", "max_width", "min_height", "max_height", "transform_origin", "perspective_origin" }) |name| {
             if (@field(over, name) != null) {
@@ -186,8 +189,16 @@ pub const Class = struct {
             }
         }
         const sides = .{ "top", "right", "bottom", "left" };
-        if (over.margin != null) merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left }).?;
-        if (over.padding != null) merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, .{ .padding_top, .padding_right, .padding_bottom, .padding_left }).?;
+        if (over.margin != null) {
+            const tags = .{ .margin_top, .margin_right, .margin_bottom, .margin_left };
+            merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, tags).?;
+            merged.calculations.margin = mergeParts(style.CalculatedSides, merged.calculations.margin, top.calculations.margin, set, sides, tags).?;
+        }
+        if (over.padding != null) {
+            const tags = .{ .padding_top, .padding_right, .padding_bottom, .padding_left };
+            merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, tags).?;
+            merged.calculations.padding = mergeParts(style.CalculatedSides, merged.calculations.padding, top.calculations.padding, set, sides, tags).?;
+        }
         if (over.flex != null) {
             const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
             if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) {
@@ -396,6 +407,11 @@ pub const Display = enum(u5) {
     inline_flex,
     table,
     inline_table,
+    ruby,
+    ruby_base,
+    ruby_text,
+    ruby_base_container,
+    ruby_text_container,
     table_row_group,
     table_header_group,
     table_footer_group,
@@ -651,6 +667,8 @@ pub const Longhands = struct {
     text_autospace_size: ?f32 = null,
     /// css-text-3's `hanging-punctuation` (§8.2).
     hanging_punctuation: ?style.text_spacing.Hanging = null,
+    ruby_position: ?style.text_spacing.Ruby.Position = null,
+    ruby_align: ?style.text_spacing.Ruby.Align = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -811,7 +829,8 @@ pub const Longhands = struct {
         .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
         .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
         .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
-        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .wrap_inside,
+        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .ruby_position,
+        .ruby_align,          .wrap_inside,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2070,6 +2089,7 @@ const Builder = struct {
             const sides = values.paddings() orelse return false;
             box.padding = sides.px;
             entry.lengths.padding = sides.share;
+            entry.lengths.calculations.padding = sides.calculations;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
             // What a percent adds goes with it, and any other size adds
             // nothing, so that a later size takes away an earlier sum.
@@ -2145,10 +2165,11 @@ const Builder = struct {
             const radii = values.cornerRadii() orelse return false;
             for (std.enums.values(Corner), radii) |corner, radius| corner.setRadius(entry, radius);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
-            var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding };
+            var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding, .calculations = entry.lengths.calculations.padding };
             if (!values.paddingSides(&sides, property["padding-".len..])) return false;
             box.padding = sides.px;
             entry.lengths.padding = sides.share;
+            entry.lengths.calculations.padding = sides.calculations;
         } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
             const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
             var widths = box.border.widths orelse geometry.Edges{};
@@ -2848,6 +2869,10 @@ const Builder = struct {
             setLonghand(entry, .text_autospace_size, size, at);
         } else if (eql(u8, property, "hanging-punctuation")) {
             setLonghand(entry, .hanging_punctuation, values.hangingPunctuation() orelse return false, at);
+        } else if (eql(u8, property, "ruby-position")) {
+            setLonghand(entry, .ruby_position, values.keyword(style.text_spacing.Ruby.Position, &.{ .{ "over", .over }, .{ "under", .under } }) orelse return false, at);
+        } else if (eql(u8, property, "ruby-align")) {
+            setLonghand(entry, .ruby_align, values.keyword(style.text_spacing.Ruby.Align, &.{ .{ "start", .start }, .{ "center", .center }, .{ "space-between", .space_between }, .{ "space-around", .space_around } }) orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -3438,6 +3463,7 @@ const Builder = struct {
             const sides = [4]style.Mixed(style.Length){ l.margin_top orelse zero, l.margin_right orelse zero, l.margin_bottom orelse zero, l.margin_left orelse zero };
             box.margin = .{ .top = sides[0].length, .right = sides[1].length, .bottom = sides[2].length, .left = sides[3].length };
             entry.lengths.margin = offsetsOf(sides);
+            entry.lengths.calculations.margin = calculationsOf(sides);
         }
         inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
             if (@field(l, name)) |limit| {
@@ -3457,6 +3483,7 @@ const Builder = struct {
             const sides = [4]style.Mixed(style.Length){ l.inset_top orelse auto, l.inset_right orelse auto, l.inset_bottom orelse auto, l.inset_left orelse auto };
             box.inset = b.keepOne(style.Inset, .{ .top = sides[0].length, .right = sides[1].length, .bottom = sides[2].length, .left = sides[3].length }) orelse return;
             entry.lengths.inset = offsetsOf(sides);
+            entry.lengths.calculations.inset = calculationsOf(sides);
         }
         if (!std.meta.eql(entry.lengths, style.Lengths{})) {
             box.lengths = b.keepOne(style.Lengths, entry.lengths) orelse return;
@@ -4261,6 +4288,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
     .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
     .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
+    .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
+    .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
@@ -4333,6 +4362,8 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         if (std.mem.eql(u8, property, "padding-inline")) {
             if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
             std.mem.swap(f32, &entry.lengths.padding.left, &entry.lengths.padding.right);
+            const calculations = &entry.lengths.calculations.padding;
+            std.mem.swap(?*const style.Calculation, &calculations.left, &calculations.right);
         } else if (std.mem.eql(u8, property, "border-inline-width")) {
             if (entry.class.box.border.widths) |*widths| std.mem.swap(f32, &widths.left, &widths.right);
         }
@@ -4453,7 +4484,7 @@ const FlexDirection = struct { direction: style.Direction, reverse: bool };
 
 /// The keywords of CSS Box Alignment, as the alignment properties take them
 /// (css-align-3 §typedef-self-position and its kin).
-const AlignKeyword = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
+const AlignKeyword = enum { auto, normal, stretch, start, end, center, anchor_center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
 
 /// A keyword of an alignment, and the overflow keyword before it. A
 /// position alone is `unsafe`, as browsers have it (css-align-3 §4.4), but
@@ -4495,7 +4526,7 @@ fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
         .stretch => .stretch,
         .start, .flex_start => .start,
         .end, .flex_end => alignment.pick(grid.SelfAlignment, .end_safe, .end),
-        .center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
+        .center, .anchor_center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
         .self_start => alignment.pick(grid.SelfAlignment, .self_start, .self_start_unsafe),
         .self_end => alignment.pick(grid.SelfAlignment, .self_end, .self_end_unsafe),
         .left => alignment.pick(grid.SelfAlignment, .left, .left_unsafe),
@@ -4516,7 +4547,9 @@ fn alignSelf(alignment: Alignment) ?style.AlignSelf {
         .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
         .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
         .flex_end => alignment.pick(style.AlignSelf, .end, .end_unsafe),
-        .center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
+        // zui has no anchor for CSS to name, and without one it is `center`
+        // (css-anchor-position-1 §anchor-center).
+        .center, .anchor_center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
         .self_start => alignment.pick(style.AlignSelf, .self_start, .self_start_unsafe),
         .self_end => alignment.pick(style.AlignSelf, .self_end, .self_end_unsafe),
         .baseline => .baseline,
@@ -4549,7 +4582,7 @@ fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: g
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        .auto, .self_start, .self_end, .baseline, .last_baseline => null,
+        .auto, .anchor_center, .self_start, .self_end, .baseline, .last_baseline => null,
     };
 }
 
@@ -4569,7 +4602,7 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        .auto, .self_start, .self_end, .left, .right => null,
+        .auto, .anchor_center, .self_start, .self_end, .left, .right => null,
     };
 }
 
@@ -4600,17 +4633,35 @@ const Side = enum {
 const Paddings = struct {
     px: geometry.Edges = .{},
     share: geometry.Edges = .{},
+    calculations: style.CalculatedSides = .{},
 
-    fn set(sides: *Paddings, side: Side, distance: style.Distance) void {
-        side.set(&sides.px, distance.px);
-        side.set(&sides.share, distance.percent);
+    fn set(sides: *Paddings, side: Side, padding: Padding) void {
+        side.set(&sides.px, padding.distance.px);
+        side.set(&sides.share, padding.distance.percent);
+        switch (side) {
+            inline else => |tag| @field(sides.calculations, @tagName(tag)) = padding.calculation,
+        }
     }
+};
+
+/// One side of the padding. Where a calculation gives it, the distance is
+/// what that comes to for a percentage of nothing, and the share
+/// `style.Calculation.placeholder`.
+const Padding = struct {
+    distance: style.Distance = .{},
+    calculation: ?*const style.Calculation = null,
 };
 
 /// What each of four lengths, top, right, bottom and left, adds to its
 /// percentage, as `style.Lengths` holds it for the margins and the insets.
 fn offsetsOf(sides: [4]style.Mixed(style.Length)) geometry.Edges {
     return .{ .top = sides[0].offset, .right = sides[1].offset, .bottom = sides[2].offset, .left = sides[3].offset };
+}
+
+/// What gives each of four lengths, top, right, bottom and left, in the
+/// place of its percentage.
+fn calculationsOf(sides: [4]style.Mixed(style.Length)) style.CalculatedSides {
+    return .{ .top = sides[0].calculation, .right = sides[1].calculation, .bottom = sides[2].calculation, .left = sides[3].calculation };
 }
 
 /// Whether `box` sets a field whose sum `style.Lengths` holds.
@@ -5064,8 +5115,8 @@ const Values = struct {
     fn paddingSides(v: *Values, sides: *Paddings, name: []const u8) bool {
         var result = sides.*;
         if (std.mem.eql(u8, name, "block") or std.mem.eql(u8, name, "inline")) {
-            const first = v.padding() orelse return false;
-            const second = if (v.isEnd()) first else v.padding() orelse return false;
+            const first = v.paddingSide() orelse return false;
+            const second = if (v.isEnd()) first else v.paddingSide() orelse return false;
             if (std.mem.eql(u8, name, "block")) {
                 result.set(.top, first);
                 result.set(.bottom, second);
@@ -5075,7 +5126,7 @@ const Values = struct {
             }
         } else {
             const side = sideOf(name) orelse return false;
-            result.set(side, v.padding() orelse return false);
+            result.set(side, v.paddingSide() orelse return false);
         }
         sides.* = result;
         return true;
@@ -5093,13 +5144,23 @@ const Values = struct {
         };
     }
 
+    /// One side of the padding, as `padding` reads it, or a calculation of
+    /// which only layout knows the length.
+    fn paddingSide(v: *Values) ?Padding {
+        if (v.calculation()) |found| return .{
+            .distance = .{ .px = @max(found.resolve(0, 0), 0), .percent = style.Calculation.placeholder },
+            .calculation = found,
+        };
+        return .{ .distance = v.padding() orelse return null };
+    }
+
     /// 1 to 4 sides of the padding, spread over the four sides as
     /// `lengths` spreads them.
     fn paddings(v: *Values) ?Paddings {
-        var found: [4]style.Distance = undefined;
+        var found: [4]Padding = undefined;
         var len: usize = 0;
-        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.padding() orelse return null;
-        const spread: [4]style.Distance = switch (len) {
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.paddingSide() orelse return null;
+        const spread: [4]Padding = switch (len) {
             0 => return null,
             1 => @splat(found[0]),
             2 => .{ found[0], found[1], found[0], found[1] },
@@ -5107,7 +5168,7 @@ const Values = struct {
             else => found,
         };
         var result: Paddings = .{};
-        for (spread, [_]Side{ .top, .right, .bottom, .left }) |distance, side| result.set(side, distance);
+        for (spread, [_]Side{ .top, .right, .bottom, .left }) |padding_side, side| result.set(side, padding_side);
         return result;
     }
 
@@ -6352,10 +6413,6 @@ const Values = struct {
                 if (v.peek()) |token| if (token.tag == .percentage) {
                     v.index += 1;
                     return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
-                } else if (token.tag == .function) {
-                    v.index += 1;
-                    const turned = v.numericOf(.{ .dimension = .angle, .percentages = .dimension }, 360) orelse return null;
-                    return .pixels(@floatCast(turned.value));
                 };
                 const token = v.next() orelse return null;
                 if (token.tag == .number and tokenizer.numberValue(v.textOf(token)) == 0) return .{};
@@ -7483,8 +7540,13 @@ const Values = struct {
         if (outer.tag != .ident) return null;
         const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse {
             if (!v.isEnd()) return null;
-            if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-box")) return .webkit_box;
-            return if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-inline-box")) .webkit_inline_box else null;
+            // The last two are those of the Compatibility Standard §3.4.5.
+            const legacy = [_]struct { []const u8, Display }{
+                .{ "-webkit-box", .webkit_box }, .{ "-webkit-inline-box", .webkit_inline_box },
+                .{ "-webkit-flex", .flex },      .{ "-webkit-inline-flex", .inline_flex },
+            };
+            for (legacy) |pair| if (tokenizer.eqlKeyword(v.textOf(outer), pair[0])) return pair[1];
+            return null;
         };
         if (v.isEnd()) return switch (first) {
             .list_item => unreachable,
@@ -7496,7 +7558,7 @@ const Values = struct {
             .none => .none,
             .flow => .block,
             .math => .@"inline",
-            inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
+            inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .ruby, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
         };
         const inner = v.next() orelse return null;
         if (inner.tag != .ident) return null;
@@ -7509,6 +7571,7 @@ const Values = struct {
                 .flex => .inline_flex,
                 .grid => .inline_grid,
                 .table => .inline_table,
+                .ruby => .ruby,
                 else => null,
             };
         }
@@ -7576,6 +7639,11 @@ const Values = struct {
         inline_grid,
         table,
         inline_table,
+        ruby,
+        ruby_base,
+        ruby_text,
+        ruby_base_container,
+        ruby_text_container,
         table_row_group,
         table_header_group,
         table_footer_group,
@@ -7689,7 +7757,7 @@ const Values = struct {
         const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
         return switch (found) {
             .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
-            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+            .auto, .normal, .stretch, .anchor_center, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
         };
     }
 
@@ -7697,6 +7765,7 @@ const Values = struct {
     /// calculation of both.
     fn margin(v: *Values) ?style.Mixed(style.Length) {
         if (v.isKeyword("auto")) return .{ .length = .auto };
+        if (v.calculation()) |found| return .calculatedSide(found);
         return v.mixed(style.Length, .any);
     }
 
@@ -9284,10 +9353,13 @@ test "display maps each box zui lays out, the inline kinds among them and a list
         \\.m { display: block; display: grid } .n { display: grid; display: block }
         \\.o { display: inline-flex } .p { display: inline flow-root } .q { display: flex inline } .r { display: inline table }
         \\.s { display: inline-grid } .t { display: inline flow } .u { display: flow list-item block } .v { display: inline list-item }
-        \\.w { display: math } .x { display: block math }
+        \\.w { display: -webkit-flex } .x { display: -WebKit-inline-flex } .y { display: -webkit-box } .z { display: -webkit-inline-box }
+        \\.aa { display: math } .ab { display: block math }
     );
-    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .@"inline", .block };
-    inline for (expected, "abcdefghijklopqrstuwx") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .flex, .inline_flex, .flex, .inline_flex };
+    inline for (expected, "abcdefghijklopqrstuwxyz") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    try expectSome(style.Display, .@"inline", app.class("aa").box.display);
+    try expectSome(style.Display, .block, app.class("ab").box.display);
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
@@ -9323,6 +9395,7 @@ test "order and the alignment of one item, of the lines and of the content" {
         \\.b { order: 1.5; align-self: normal; justify-self: left; align-content: normal; justify-content: normal; align-items: normal }
         \\.c { place-self: start end; place-items: center; place-content: end space-between }
         \\.d { align-self: space-between }
+        \\.e { place-self: anchor-center; justify-content: anchor-center }
     );
     const a = app.class("a").box;
     try expectSome(i32, -2, a.order);
@@ -9348,8 +9421,12 @@ test "order and the alignment of one item, of the lines and of the content" {
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
     try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
-    // An order that is not an integer, and a distribution of one item.
-    try expectReasons(app, &.{ .value, .value });
+    const e = app.class("e").box;
+    try expectSome(style.AlignSelf, .center_unsafe, e.align_self);
+    try expectSome(grid.SelfAlignment, .center, e.justify_self);
+    // An order that is not an integer, a distribution of one item, and
+    // content that has no anchor.
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "an overflow keyword before a position (css-align-3 4.4)" {

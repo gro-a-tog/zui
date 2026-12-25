@@ -9,6 +9,7 @@ const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
 const Color = @import("../geometry.zig").Color;
 const inline_layout = @import("../layout/inline.zig");
+const ruby = @import("../layout/ruby.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
@@ -87,6 +88,15 @@ pub const Side = enum(u2) {
         return switch (language.han() orelse .japanese) {
             .simplified_chinese, .traditional_chinese, .hong_kong_chinese => .under,
             .japanese, .korean => .over,
+        };
+    }
+
+    /// The same side of ruby. Not for `auto`.
+    pub fn ofRuby(side: Side) ruby.Ruby.Position {
+        return switch (side) {
+            .over => .over,
+            .under => .under,
+            .auto => unreachable,
         };
     }
 };
@@ -258,6 +268,8 @@ pub noinline fn makeRoom(
         const mark = try system.shapeEmphasis(gpa, &emphasis.mark, run.font, run.size * scale);
         const above, const below = reachOf(unit.ascent, unit.descent, mark, emphasis.position.side);
         try shaped.fallbacks.append(paragraphs.gpa, .{ .first = unit.first, .end = unit.end, .box = unit.box, .bounds = .{ -above, below } });
+        const columns = paragraphs.kept.items[p].lines.rubies.items;
+        if (columns.len != 0) ruby.noteMarks(columns, unit.element, emphasis.position.side.ofRuby(), mark.height());
     }
 }
 

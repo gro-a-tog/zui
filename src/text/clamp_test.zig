@@ -7,6 +7,7 @@ const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const css_clamp = @import("../layout/clamp.zig");
 const inline_layout = @import("../layout/inline.zig");
+const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
@@ -21,6 +22,9 @@ pub const Item = union(enum) {
     /// A paragraph that declares no `display`.
     bare: []const u8,
     inside: []const u8,
+    /// An inline box and a paragraph of a class and a `display`.
+    inline_kind: struct { []const u8, style.Display },
+    paragraph_kind: struct { []const u8, style.Display },
     text: []const u8,
     close,
 };
@@ -44,6 +48,14 @@ pub fn Page(comptime items: []const Item) type {
                 },
                 .bare => |class| {
                     opened[depth] = .{ .paragraph = ui.openParagraph(.{ .classes = comptime &.{.fromName(class)} }, .{}) };
+                    depth += 1;
+                },
+                .inline_kind => |kind| {
+                    opened[depth] = .{ .node = ui.open(.{ .classes = comptime &.{.fromName(kind[0])}, .display = kind[1] }) };
+                    depth += 1;
+                },
+                .paragraph_kind => |kind| {
+                    opened[depth] = .{ .paragraph = ui.openParagraph(.{ .classes = comptime &.{.fromName(kind[0])}, .display = kind[1] }, .{}) };
                     depth += 1;
                 },
                 .text => |bytes| ui.write(bytes, .{}),
@@ -73,7 +85,7 @@ fn tapeOf(window: *const Window) *const Tape {
 }
 
 /// The rectangle layout gave element `n` of the page.
-fn rectOf(window: *const Window, n: u32) geometry.Rect {
+pub fn rectOf(window: *const Window, n: u32) geometry.Rect {
     return tapeOf(window).nodes.items(.rect)[n];
 }
 
@@ -113,10 +125,13 @@ test "an auto clamp shows the lines that fit in the most height of its block, wi
     try expectLines(&window, 0, &.{ "aa", "bb", "cc" }, .ellipsis);
     try testing.expectEqual(48, rectOf(&window, 0).h);
 
-    var margin = try open(items, ".c { line-clamp: auto; max-height: 56px } .m { margin-bottom: 10px }");
-    defer margin.deinit();
-    try expectLines(&margin, 0, &.{ "aa", "bb" }, .ellipsis);
-    try testing.expectEqual(42, rectOf(&margin, 0).h);
+    inline for (.{ "10px", "5%", "max(5%, 1px)" }) |value| {
+        errdefer std.debug.print("margin-bottom: {s}\n", .{value});
+        var margin = try open(items, ".c { line-clamp: auto; max-height: 56px } .m { margin-bottom: " ++ value ++ " }");
+        defer margin.deinit();
+        try expectLines(&margin, 0, &.{ "aa", "bb" }, .ellipsis);
+        try testing.expectEqual(42, rectOf(&margin, 0).h);
+    }
 
     // The content of a box with a height of its own takes that much.
     var fixed = try open(items, ".c { line-clamp: auto; max-height: 56px } .m { height: 20px }");

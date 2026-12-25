@@ -32,6 +32,7 @@ pub const text_decoration = @import("style/text_decoration.zig");
 pub const TextDecoration = text_decoration.TextDecoration;
 pub const Calculation = @import("style/calculation.zig").Calculation;
 pub const Calculations = @import("style/calculation.zig").Calculations;
+pub const CalculatedSides = @import("style/calculation.zig").Sides;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// How the content of a box breaks into columns, and how the box breaks.
@@ -114,7 +115,9 @@ pub const Sizing = union(enum) {
 /// The inline kinds (css-display-3 §2.1) matter inside a paragraph: there
 /// `inline` makes an inline box, and `inline_block`, `inline_flex` and
 /// `inline_table` an atomic inline whose inside is a flow root, a flex
-/// container or a table, on the line by its baseline. Anywhere else zui
+/// container or a table, on the line by its baseline. The kinds of ruby
+/// (css-ruby-1 §2.1) are inline boxes too, but for `ruby_text`, which
+/// `layout/ruby.zig` places over or under its base. Anywhere else zui
 /// has no inline formatting context to put them in, and lays each out as
 /// the block-level box of the same inside, as css-display-3 §2.7
 /// blockifies the children of a flex or a grid container.
@@ -126,6 +129,16 @@ pub const Display = enum(u5) {
     /// container: CSS's `inline-flex`, and with a grid template,
     /// `inline-grid`. Anywhere else it is a `flex`.
     inline_flex,
+    /// An inline box around bases and the annotations that read them.
+    ruby,
+    /// A base of its own.
+    ruby_base,
+    /// An annotation, whose inside is a flow root.
+    ruby_text,
+    /// A row of bases.
+    ruby_base_container,
+    /// A row of annotations, or one that spans every base.
+    ruby_text_container,
     /// A block container, whose children stack down its content box with
     /// their vertical margins collapsed, as CSS 2.2 sections 9.4.1 and
     /// 8.3.1 lay out a block formatting context. In such a container it is
@@ -214,7 +227,22 @@ pub const Display = enum(u5) {
     /// Whether inside a paragraph it is an atomic inline, which the line
     /// places whole by its baseline (css-display-3 §2.1, CSS 2.2 §10.8.1).
     pub inline fn isAtomicInline(display: Display) bool {
-        return display == .inline_block or display == .inline_flex or display == .inline_table;
+        return display == .inline_block or display == .inline_flex or display == .inline_table or display == .ruby_text;
+    }
+
+    /// Whether inside a paragraph it is an inline box, which its lines may
+    /// split.
+    pub inline fn isInlineBox(display: Display) bool {
+        return switch (display) {
+            .@"inline", .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => true,
+            else => false,
+        };
+    }
+
+    /// Whether it is an inline kind that lays out as a block container
+    /// outside a paragraph.
+    pub inline fn isInlineContainer(display: Display) bool {
+        return display.isInlineBox() or display == .inline_block or display == .ruby_text;
     }
 
     /// Whether layout stacks its children as blocks where no table places
@@ -562,13 +590,19 @@ pub fn Mixed(comptime T: type) type {
         /// other length ignores it.
         offset: f32 = 0,
         /// What gives the length in place of the two, or null. The length
-        /// is then 0 percent and the offset `Calculation.placeholder`.
+        /// is then 0 percent, and the offset `Calculation.placeholder`, or
+        /// for a margin or an inset `Calculation.unresolved`.
         calculation: ?*const Calculation = null,
 
         const Self = @This();
 
         pub fn calculated(calculation: *const Calculation) Self {
             return .{ .length = .{ .percent = 0 }, .offset = Calculation.placeholder, .calculation = calculation };
+        }
+
+        /// A side of a margin or an inset that `calculation` gives.
+        pub fn calculatedSide(calculation: *const Calculation) Self {
+            return .{ .length = .{ .percent = 0 }, .offset = calculation.unresolved(), .calculation = calculation };
         }
 
         /// The size of content `length` as `calculation` makes it.
@@ -605,7 +639,8 @@ pub const Lengths = struct {
     /// padding adds to its length in `Box.padding`, along both axes, as CSS
     /// 2.2 §8.4 resolves a percentage of padding. Layout resolves it once
     /// its parent's width is final, and while it measures content, as
-    /// WebKit does, it adds nothing.
+    /// WebKit does, it adds nothing. The share of a side with a calculation
+    /// is `Calculation.placeholder`.
     padding: geometry.Edges = .{},
     /// What the shares of `transform_origin` and `perspective_origin` add
     /// across the box and down it.
@@ -625,7 +660,8 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
-    /// What gives a size in place of its percentage and what that adds.
+    /// What gives a size or a side in place of its percentage and what that
+    /// adds.
     calculations: Calculations = .{},
     /// What the content of a box counts for along an axis whose size is
     /// contained.
@@ -642,6 +678,40 @@ pub const Lengths = struct {
     /// opens the element.
     pub fn hasPaddingShare(lengths: *const Lengths) bool {
         return !std.meta.eql(lengths.padding, geometry.Edges{});
+    }
+
+    /// What each side of a `percent` margin adds in a containing block
+    /// `width` wide.
+    pub fn marginIn(lengths: *const Lengths, width: f32) geometry.Edges {
+        const sides = &lengths.calculations.margin;
+        return if (sides.isAny()) sides.resolve(lengths.margin, .{ .w = width, .h = width }) else lengths.margin;
+    }
+
+    /// What each `percent` inset adds in a containing block of `size`.
+    pub fn insetIn(lengths: *const Lengths, size: geometry.Size) geometry.Edges {
+        const sides = &lengths.calculations.inset;
+        return if (sides.isAny()) sides.resolve(lengths.inset, size) else lengths.inset;
+    }
+
+    /// What the shares of the padding add to its lengths in a containing
+    /// block `width` wide.
+    pub fn paddingIn(lengths: *const Lengths, width: f32) geometry.Edges {
+        const shares = lengths.padding;
+        const added: geometry.Edges = .{ .top = shares.top * width, .right = shares.right * width, .bottom = shares.bottom * width, .left = shares.left * width };
+        return if (lengths.calculations.padding.isAny()) lengths.calculatedPadding(added, width) else added;
+    }
+
+    /// `added` with each side of the padding that has a calculation at what
+    /// it adds to the length that the padding holds for it, which it has
+    /// where a percentage is of nothing.
+    noinline fn calculatedPadding(lengths: *const Lengths, added: geometry.Edges, width: f32) geometry.Edges {
+        var result = added;
+        inline for (.{ "top", "right", "bottom", "left" }) |side| {
+            if (@field(lengths.calculations.padding, side)) |calculation| {
+                @field(result, side) = @max(calculation.resolve(width, 0), 0) - @max(calculation.resolve(0, 0), 0);
+            }
+        }
+        return result;
     }
 
     /// `ratio`, the aspect ratio beside these lengths, as a rare layout
@@ -664,6 +734,7 @@ pub const Lengths = struct {
         const none: geometry.Edges = .{};
         if ((lengths.width != 0 or lengths.is_width_calc_size) and partial.width != null) return false;
         if ((lengths.height != 0 or lengths.is_height_calc_size) and partial.height != null) return false;
+        // A side with a calculation adds a length too, never 0.
         if (!std.meta.eql(lengths.margin, none) and partial.margin != null) return false;
         if (!std.meta.eql(lengths.inset, none) and partial.inset != null) return false;
         if (!std.meta.eql(lengths.padding, none) and partial.padding != null) return false;
@@ -2058,7 +2129,8 @@ pub const Box = struct {
     empty_cells: ?EmptyCells = null,
     /// How many columns a cell spans, as HTML's `colspan`, or how many a
     /// column or a group of columns with no column inside stands for, as
-    /// HTML's `span`. CSS has no property for either.
+    /// HTML's `span`, or how many bases a ruby annotation stands over. CSS
+    /// has no property for any.
     column_span: u16 = 1,
     /// How many rows a cell spans, as HTML's `rowspan`, within its group
     /// of rows.

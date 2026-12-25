@@ -28,7 +28,7 @@ pub const Element = struct {
     text_style: ?Color = null,
 };
 
-const Page = struct {
+pub const Page = struct {
     pub const Props = struct { root: *const Element };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
@@ -52,8 +52,9 @@ pub fn open(root: *const Element, sheet: []const u8) !TestWindow {
     return window;
 }
 
-/// The element named `id` in the window's root view.
-pub fn find(window: *const TestWindow, id: Tape.Id) u32 {
+/// The element named `id` in the root view of `window`, a `*const
+/// Core.Window` of any backend.
+pub fn find(window: anytype, id: Tape.Id) u32 {
     const core = &window.core;
     const nodes = core.views.items(.tape)[Core.root].nodes.slice();
     for (nodes.items(.key), nodes.items(.parent), 0..) |key, parent, n| {
@@ -64,7 +65,7 @@ pub fn find(window: *const TestWindow, id: Tape.Id) u32 {
 }
 
 /// What the cascade computed for the element named `id`.
-pub fn computed(window: *const TestWindow, id: Tape.Id) Style {
+pub fn computed(window: anytype, id: Tape.Id) Style {
     return window.core.styles.?.declaredOf(&window.core.views.items(.tape)[Core.root], find(window, id)) catch @panic("out of memory");
 }
 
@@ -603,6 +604,23 @@ test "border-width: inherit takes the parent's computed widths, and an unset wid
     try testing.expectEqual(Edges.all(4.2), computed(&window, .named("b")).border_widths);
     try testing.expectEqual(Edges.all(0), computed(&window, .named("c")).border_widths);
     try testing.expectEqual(style.Sizing.auto, computed(&window, .named("c")).width);
+}
+
+test "inherit takes nothing from a rule that does not apply to the parent now" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) } },
+        .{ .box = .{ .id = .named("after"), .classes = classes(&.{"after"}) } },
+    } };
+    // A rule of a state that the parent is not in, and one behind a gate
+    // that is shut.
+    for ([_][]const u8{ ".outer:hover { margin-bottom: 7px }", "@media (width > 4000px) { .outer { margin-bottom: 7px } }" }) |rule| {
+        var buffer: [256]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".outer {{ display: block }} .inner {{ height: 10px; margin-bottom: inherit }} .after {{ height: 10px }} {s}", .{rule});
+        var window = try open(&root, sheet);
+        defer window.deinit();
+        errdefer std.debug.print("{s}\n", .{rule});
+        try testing.expectEqual(10, rect(&window, .named("after")).y);
+    }
 }
 
 test "an inherited property takes the parent's computed value, not its specified one (css-cascade-4 §inheriting)" {

@@ -406,15 +406,15 @@ const Sharing = struct {
         /// The element's parent, in the view.
         parent: u32 = 0,
         /// Its open entries, its custom properties, what it declared, and
-        /// its user action states and whether a view is inside it, which
-        /// count only when one of its entries requires a state.
+        /// its user action states and whether a look falls short of what is
+        /// inside it, which count only when one of its entries requires a state.
         entries: std.ArrayList(u32) = .empty,
         customs: Customs.Map = .empty,
         layout: Tape.Layout = undefined,
         paint: Tape.Paint = undefined,
         attached: style.Inherited = .{},
         now: Input.States = .empty,
-        has_view_inside: bool = false,
+        is_look_short: bool = false,
         /// What it declared as a style, what the cascade gave it, and the
         /// entries that apply in its states now.
         declared: Style = .{},
@@ -440,10 +440,10 @@ const Sharing = struct {
             shared.applicable.deinit(gpa);
         }
 
-        fn isFor(shared: *const Shared, comptime extended: bool, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, has_view_inside: bool) bool {
+        fn isFor(shared: *const Shared, comptime extended: bool, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, is_look_short: bool) bool {
             // Which copy of the restyle calls it, as `restyleView` says.
             _ = extended;
-            return shared.parent == parent and shared.customs == customs and shared.has_view_inside == has_view_inside and
+            return shared.parent == parent and shared.customs == customs and shared.is_look_short == is_look_short and
                 std.mem.eql(u32, shared.entries.items, entries) and std.meta.eql(shared.now, now) and
                 std.meta.eql(shared.attached, attached) and std.meta.eql(shared.layout, declared.layout) and
                 std.meta.eql(shared.paint, declared.paint);
@@ -1138,7 +1138,7 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
-    styles.rules.evaluateTests(environment);
+    if (styles.rules.evaluateTests(environment)) styles.resolver.forgetSubstitutions();
     // A test that flipped in a value an app declared changes what every
     // element that reads it computes, which a restyle of every view finds.
     const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
@@ -1209,8 +1209,12 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
                 try styles.restyleElement(core, element);
                 break;
             }
-            // A change of the group it hands down restyled its view whole.
-            if (styles.views.items[row].pass == styles.pass) break;
+            // A change of what it hands down restyled its view whole. Those
+            // inside go next, before the loop comes to their elements.
+            if (styles.isRestyled(row)) {
+                try styles.restyleQueued(core);
+                break;
+            }
         }
     }
     styles.flipped = 0;
@@ -1280,7 +1284,10 @@ fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
             styles.stats.requeried += 1;
             has_restyled = true;
             try styles.restyleElement(core, element);
-            if (styles.views.items[row].pass == styles.pass) break;
+            if (styles.isRestyled(row)) {
+                try styles.restyleQueued(core);
+                break;
+            }
         }
     }
     try styles.restyleQueued(core);
@@ -1602,16 +1609,44 @@ fn orderQueried(node: u32, record: Queried) std.math.Order {
     return std.math.order(node, record.node);
 }
 
-/// What the declarations of `container-type`, `container-name` and
-/// `container` among `entries` make of an element, each longhand taken by
-/// rank, or null when it is no query container. Inline so that a sheet
-/// with no container pays one branch; the rest is `containerAmong`.
-inline fn containerOf(rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) ?query.Container {
-    if (rules.container_applications.len == 0) return null;
-    return containerAmong(rules, entries, subject);
+/// What the rules of an element make of it as a query container, or null
+/// when it is none, and what they contain of it.
+const Contained = struct {
+    container: ?query.Container = null,
+    contain: Tape.RareLayout.Contain = .none,
+};
+
+/// What those of `entries` that apply to `subject` in its user action states
+/// make of it. Out of line, and asked only for a sheet that has
+/// `Rules.container_applications`, since most contain nothing.
+noinline fn containedAmong(styles: *Styles, entries: []const u32, subject: *const Rules.Subject) Allocator.Error!Contained {
+    const rules = &styles.rules;
+    const applying = if (rules.has_stated_containment) try styles.statedAmong(entries, subject) else entries;
+    const container = containerAmong(rules, applying, subject);
+    return .{ .container = container, .contain = containmentAmong(rules, applying, container, subject) };
 }
 
-noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) ?query.Container {
+/// Those of `entries` that apply to `subject` in its user action states,
+/// which for a generated box are its element's (css-pseudo-4 §3). They hold
+/// until `scratch` is written again.
+fn statedAmong(styles: *Styles, entries: []const u32, subject: *const Rules.Subject) Allocator.Error![]const u32 {
+    const index = &styles.rules.index;
+    if (conditionalOf(index, entries).count() == 0) return entries;
+    const element = subject.element;
+    const nodes = subject.core.views.items(.tape)[element.view].nodes.slice();
+    const owner = if (Tape.generatedOf(nodes, element.node) != null) nodes.items(.parent)[element.node] else element.node;
+    const now = styles.matched.input.of(.{ .view = element.view, .node = owner });
+    styles.scratch.clearRetainingCapacity();
+    for (entries) |entry| {
+        if (index.entries[entry].requires.subsetOf(now)) try styles.scratch.append(subject.core.gpa, entry);
+    }
+    return styles.scratch.items;
+}
+
+/// What the declarations of `container-type`, `container-name` and
+/// `container` among `entries` make of an element, each longhand taken by
+/// rank, or null when it is no query container.
+fn containerAmong(rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) ?query.Container {
     var kind: ?struct { Rules.Rank, query.Container } = null;
     var names: ?struct { Rules.Rank, query.Container } = null;
     for (entries) |entry| {
@@ -1633,14 +1668,8 @@ noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *
 /// What `contain`, `content-visibility` and `margin-trim` among `entries` do to
 /// an element, each declaration taken by its rank, with what the kind of
 /// `container` implies (css-contain-3 §contain-property, css-conditional-5
-/// §container-type). Inline, as `containerOf` is; the rest is
-/// `containmentAmong`.
-inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
-    if (rules.container_applications.len == 0) return .none;
-    return containmentAmong(rules, entries, container, subject);
-}
-
-noinline fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
+/// §container-type).
+fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
     const kind: query.Container.Kind = if (container) |found| found.kind else .normal;
     const Won = struct { rank: Rules.Rank, contain: Tape.RareLayout.Contain };
     var contain: ?Won = null;
@@ -1710,15 +1739,20 @@ fn followBodies(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
 }
 
-/// Restyles each view on the window's queue that this pass has not, and
-/// empties the queue.
+/// Queues view `child`, which its slot handed something new. A restyle of it
+/// earlier in this pass read what the slot handed before, and counts no more.
+noinline fn queueHanded(styles: *Styles, core: *Core, child: u32) Allocator.Error!void {
+    try inherit.queue(core, child);
+    if (child < styles.views.items.len) styles.views.items[child].pass = styles.pass -% 1;
+}
+
+/// Restyles each view on the window's queue that this pass has not since its
+/// slot last handed it something new, and empties the queue.
 fn restyleQueued(styles: *Styles, core: *Core) Allocator.Error!void {
     var i: usize = 0;
     while (i < core.restyles.queue.items.len) : (i += 1) {
         const queued = core.restyles.queue.items[i];
         if (!inherit.isLive(core, queued)) continue;
-        // A view whose body ran was restyled after its slot handed it its
-        // group, since a view comes after its parent.
         if (queued.row < styles.views.items.len and styles.views.items[queued.row].pass == styles.pass) continue;
         try styles.restyleView(core, queued.row);
     }
@@ -1934,11 +1968,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
         view.customs.items[node] = own_customs;
         const subject: Rules.Subject = .{ .core = core, .element = element };
-        const container = containerOf(&styles.rules, entries, &subject);
-        if (container) |found| {
+        const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
+        if (contained.container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
         }
-        const contain = containmentOf(&styles.rules, entries, container, &subject);
+        const contain = contained.contain;
         var looks: ?state_looks.Looks = null;
         var pointer: ?Pointer = null;
         // What the cascade aligned the element to, when a rule names it.
@@ -2049,7 +2083,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // put back.
             const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_direction != .left_to_right;
             const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
-            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try inherit.queue(core, child);
+            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
         }
     }
     if (has_new_direction or (extended and (view.handed_direction != was_direction or view.handed_direction != .left_to_right))) {
@@ -2176,7 +2210,7 @@ fn shareOrCascade(
     styles.stats.elements += 1;
     const conditional = conditionalOf(&styles.rules.index, entries);
     const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
-    const has_view_inside = conditional.count() != 0 and hasViewInside(core, element);
+    const is_look_short = conditional.count() != 0 and styles.outreachesLook(core, element);
     // The first element of a view has its parent in another view, and a decor
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
@@ -2185,7 +2219,7 @@ fn shareOrCascade(
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
-    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, has_view_inside)) {
+    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, is_look_short)) {
         styles.stats.shared += 1;
         return slot;
     }
@@ -2211,7 +2245,7 @@ fn shareOrCascade(
         own.direction = styles.outer_direction;
         up.own = &own;
     }
-    const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
+    const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     if (picture) |shown| try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
@@ -2226,7 +2260,7 @@ fn shareOrCascade(
         slot.paint = declared.paint;
         slot.attached = attached;
         slot.now = now;
-        slot.has_view_inside = has_view_inside;
+        slot.is_look_short = is_look_short;
         slot.parent = parent;
         slot.hash = hash;
         slot.generation = sharing.generation;
@@ -2396,7 +2430,7 @@ fn styleOne(
     entries: []const u32,
     conditional: Input.States,
     now: Input.States,
-    has_view_inside: bool,
+    is_look_short: bool,
     declared: *const Style,
     up: *Parent,
     styled: *state_looks.Styled,
@@ -2413,18 +2447,35 @@ fn styleOne(
     for (entries) |entry| {
         if (index.entries[entry].requires.subsetOf(now)) try styles.applicable.append(gpa, entry);
     }
-    try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, has_view_inside, &styles.scratch, styled);
+    try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, is_look_short, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
-    // rewrites, the `var()` of the element and of what is inside it, so the
-    // element follows that state and a change of it restyles it.
-    if (styles.rules.custom_applications.len != 0) for (entries) |entry| {
-        const requires = index.entries[entry].requires;
-        if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
-    };
+    // rewrites, the `var()` of the element and of what is inside it, and so
+    // does a containment, so the element follows that state and a change of it
+    // restyles it.
+    if (styles.rules.may_state_unlooked) {
+        for (entries) |entry| {
+            const requires = index.entries[entry].requires;
+            if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
+        }
+        if (styles.rules.has_stated_containment) styled.follows = styled.follows.unionWith(styles.rules.containmentStatesOf(entries));
+    }
     // So does a counter or a list style that a state's rule sets, which
     // changes the numbers and the markers that no look rewrites.
     if (styles.counters.is_active) styled.follows = styled.follows.unionWith(styles.counters.statesOf(&styles.rules, entries));
     return styles.applicable.items;
+}
+
+/// Whether something inside `element` takes its color from it and not from
+/// its looks: a view, or a box in a sheet whose boxes may draw in it.
+fn outreachesLook(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    if (!styles.rules.states_ink) return hasViewInside(core, element);
+    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    const kinds = nodes.items(.kind)[element.node..nodes.items(.end)[element.node]];
+    if (kinds[0] == .slot) return true;
+    return for (kinds[1..]) |kind| switch (kind) {
+        .box, .slot => break true,
+        .text, .icon => {},
+    } else false;
 }
 
 /// Whether a view is mounted inside `element`.
@@ -2743,9 +2794,9 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     if (styles.rules.hands_down) try styles.handDown(core, element);
 }
 
-/// Restyles alone each child of `element` that `isBehind` it, which hands
-/// down in turn. Out of line, as few sheets name `inherit` in a property
-/// that CSS does not inherit.
+/// Restyles alone each child of `element` that takes another value from it
+/// than it holds, which hands down in turn. Out of line, as few sheets name
+/// `inherit` in a property that CSS does not inherit.
 noinline fn handDown(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
     const nodes = core.views.items(.tape)[element.view].nodes.slice();
     if (element.node >= nodes.len) return;
@@ -2761,24 +2812,34 @@ noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!
 }
 
 fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
-    if (try styles.isBehind(core, element)) try styles.restyleElement(core, element);
+    switch (try styles.takenBy(core, element)) {
+        .nothing => {},
+        // A value that reads `currentcolor` may look the same here and
+        // another in an element inside.
+        .same => if (styles.rules.hands_own_color) try styles.handDown(core, element),
+        .other => try styles.restyleElement(core, element),
+    }
 }
 
-/// Whether a rule gives `element` the value that the element around it has
-/// of a property that CSS does not inherit, and `element` may hold another
-/// (css-cascade-5 §inherit). A view whose body ran since its restyle is
-/// behind nothing, since it is restyled whole next.
-fn isBehind(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!bool {
+/// What the rules of an element take from the element around it of the
+/// properties that CSS does not inherit: no value, the values it holds, or
+/// one that may be another.
+const Taken = enum { nothing, same, other };
+
+/// What the rules of `element` take from the element around it
+/// (css-cascade-5 §inherit). It is nothing in a view whose body ran since
+/// its restyle, since that is restyled whole next.
+fn takenBy(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!Taken {
     const row = element.view;
     const node = element.node;
-    if (row >= styles.views.items.len) return false;
+    if (row >= styles.views.items.len) return .nothing;
     const view = &styles.views.items[row];
     const views = core.views.slice();
-    if (view.renders != views.items(.renders)[row]) return false;
+    if (view.renders != views.items(.renders)[row]) return .nothing;
     const tape = &views.items(.tape)[row];
-    if (node >= tape.nodes.len or view.groups.items.len != tape.nodes.len or view.customs.items.len != tape.nodes.len) return false;
+    if (node >= tape.nodes.len or view.groups.items.len != tape.nodes.len or view.customs.items.len != tape.nodes.len) return .nothing;
     switch (tape.nodes.items(.kind)[node]) {
-        .text, .icon => return false,
+        .text, .icon => return .nothing,
         .box, .slot => {},
     }
     _ = styles.rare.reset(.retain_capacity);
@@ -2786,17 +2847,18 @@ fn isBehind(styles: *Styles, core: *const Core, element: tree.Element) Allocator
     const parent = tape.nodes.items(.parent)[node];
     const around = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
     var up: Parent = .init(styles, core, element, core.groups.get(around), view.customs.items[node]);
+    up.own_color = core.groups.get(view.groups.items[node]).color;
     var held: ?Style = null;
     for (styles.matched.rulesOf(element)) |entry| for (rules.applicationsOf(entry)) |application| {
         if (!rules.takesFromParent(application)) continue;
         // What these take is known only once the element is restyled.
-        if (rules.has_zoom or application.flow != .none or !rules.isInherit(application.value)) return true;
+        if (rules.has_zoom or application.flow != .none or !rules.isInherit(application.value)) return .other;
         if (held == null) held = try .declared(up.arena, tape, node);
         const handed = inheritedByName(rules, application.property, &up);
         if (up.failure) |err| return err;
-        if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return true;
+        if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return .other;
     };
-    return false;
+    return if (held == null) .nothing else .same;
 }
 
 /// Restyles `element` alone with the rules `matched` keeps, after a change
@@ -2859,10 +2921,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // every element inside it.
     if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
     const subject: Rules.Subject = .{ .core = core, .element = element };
-    const container = containerOf(&styles.rules, entries, &subject);
-    const has_new_container = try setContainer(gpa, core, row, view, node, container);
+    const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
+    const has_new_container = try setContainer(gpa, core, row, view, node, contained.container);
     if (has_new_container) styles.has_container_change = true;
-    const contain = containmentOf(&styles.rules, entries, container, &subject);
+    const contain = contained.contain;
     var styled: state_looks.Styled = undefined;
     var own = attached;
     var applicable: []const u32 = &.{};
@@ -2890,7 +2952,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
             up.own = &asked;
         }
-        applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
+        applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
@@ -3329,7 +3391,7 @@ pub fn controlColorsOf(styles: *const Styles, core: *const Core, row: u32, node:
     if (!styles.rules.has_control_colors or row >= styles.views.items.len) return .{};
     const maps = styles.views.items[row].customs.items;
     if (node >= maps.len) return .{};
-    const properties = styles.customs.get(maps[node]);
+    const properties = styles.customs.carried(maps[node]);
     const source = styles.customs.sourceOf(styles.rules.sheet.source);
     const preferred: css_color.Scheme = switch (core.preferences.color_scheme) {
         .light => .light,
@@ -3580,7 +3642,7 @@ pub const Parent = struct {
             .dark => .dark,
         };
         const source = styles.customs.sourceOf(styles.rules.sheet.source);
-        const scheme: css_color.Scheme = for (styles.customs.get(parent.customs)) |property| {
+        const scheme: css_color.Scheme = for (styles.customs.carried(parent.customs)) |property| {
             if (tokenizer.eqlKeyword(property.name, "color-scheme")) break color_scheme.used(property.value orelse &.{}, source, preferred);
         } else .light;
         parent.scheme = scheme;
@@ -4190,7 +4252,8 @@ fn restore(tape: *Tape, view: *View) bool {
 /// `element`, applies to it now: the element is in every user action state
 /// its subject requires, and the conditions of the `@media` and
 /// `@container` rules around it hold, as a restyle decides. An inspector
-/// asks this of one element; no frame does.
+/// asks this, and an element that inherits by name asks it of the rules of
+/// those around it.
 pub fn isApplying(styles: *const Styles, core: *const Core, element: tree.Element, entry: u32) bool {
     const rules = &styles.rules;
     if (!rules.index.entries[entry].requires.subsetOf(styles.matched.input.of(element))) return false;
@@ -4311,23 +4374,28 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         }
         parent.note(property, computed);
     }
-    var properties = order.iterator();
-    while (properties.next()) |property| {
-        // A part goes over its field only where it ranks above the
-        // declaration that set the field whole, which came before it.
-        if (property.whole()) |whole| {
-            if (winners.set.contains(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
+    // Word by word, since std's iterator keeps a slice of the words left, at a
+    // cost to each element that grows with each word.
+    for (order.bits.masks, 0..) |mask, word| {
+        var left = mask;
+        while (left != 0) : (left &= left - 1) {
+            const property: Style.Property = @fromBackingInt(@intCast(word * @bitSizeOf(@TypeOf(mask)) + @ctz(left)));
+            // A part goes over its field only where it ranks above the
+            // declaration that set the field whole, which came before it.
+            if (property.whole()) |whole| {
+                if (winners.has(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
+            }
+            const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
+            try computed.set(parent.arena, property, value);
+            if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
         }
-        const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
-        try computed.set(parent.arena, property, value);
-        if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
     }
     if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
     if (is_rare and rules.has_widthless_borders) widenBorders(rules, &winners, declared, parent, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and
     // not the element colors takes the initial `currentcolor`, where zui's
     // default is transparent.
-    if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
+    if (!winners.has(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
@@ -4345,7 +4413,7 @@ noinline fn inheritCurrent(rules: *const Rules, winners: *const Winners, parent:
     const own = computed.color orelse parent.color;
     inline for (.{ "border_color", "border_top_color", "border_right_color", "border_bottom_color", "border_left_color" }) |name| {
         const property = @field(Style.Property, name);
-        if (winners.set.contains(property) and rules.isInherit(winners.values[@backingInt(property)]) and isCurrentAbove(rules, property, parent)) @field(computed, name) = own;
+        if (winners.has(property) and rules.isInherit(winners.values[@backingInt(property)]) and isCurrentAbove(rules, property, parent)) @field(computed, name) = own;
     }
 }
 
@@ -4364,9 +4432,7 @@ fn isCurrentAbove(rules: *const Rules, property: Style.Property, parent: *Parent
     var above = parent.*;
     while (tree.parent(parent.core, above.element)) |up| {
         above.element = up;
-        const entries = styles.matched.rulesOf(up);
-        const found = winnerBelow(rules, entries, property, .highest, null, &above) orelse
-            winnerBelow(rules, entries, .border_color, .highest, null, &above) orelse return true;
+        const found = winnerNow(styles, property, &above) orelse winnerNow(styles, .border_color, &above) orelse return true;
         if (!rules.isInherit(found.value)) return rules.isCurrent(found.rank, found.value);
     }
     return true;
@@ -4381,7 +4447,7 @@ noinline fn widenBorders(rules: *const Rules, winners: *const Winners, declared:
         const named: Style.Property = @field(Style.Property, "border_" ++ side ++ "_style");
         const part = comptime Style.borderWidthOf(named).?;
         const width = &@field(computed.border_widths, side);
-        if (width.* == 0 and winners.set.contains(named) and !@field(computed, @tagName(named)).isNone()) {
+        if (width.* == 0 and winners.has(named) and !@field(computed, @tagName(named)).isNone()) {
             const value = winners.largestOf(part);
             const is_initial = if (value) |at| rules.isInitial(at) else isLeftWith(declared, parent, .border_widths);
             if (is_initial) width.* = 3;
@@ -4481,7 +4547,7 @@ noinline fn offerScoped(rules: *const Rules, entries: []const u32, parent: *cons
 /// elements ask anything.
 noinline fn finishOwn(winners: *const Winners, declared: *const Style, parent: *const Parent, own: *const Own, computed: *Style) void {
     if (own.keeps_gap or own.keeps_line_gap) keepGaps(winners, declared, own, computed);
-    if (own.text_align != .start and computed.text_align != own.text_align and !winners.set.contains(.text_align) and isLeftWith(declared, parent, .text_align)) computed.text_align = own.text_align;
+    if (own.text_align != .start and computed.text_align != own.text_align and !winners.has(.text_align) and isLeftWith(declared, parent, .text_align)) computed.text_align = own.text_align;
 }
 
 /// Puts back the gaps the element put over its box where no important rule
@@ -4494,7 +4560,7 @@ fn keepGaps(winners: *const Winners, declared: *const Style, own: *const Own, co
     for ([_]struct { bool, Style.Property, style.Distance }{ .{ own.keeps_gap, along, gap }, .{ own.keeps_line_gap, across, line_gap } }) |kept| {
         const keeps, const property, const value = kept;
         if (!keeps) continue;
-        if (winners.set.contains(property) and !winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) continue;
+        if (winners.has(property) and !winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) continue;
         if (property == .row_gap) computed.row_gap = value else computed.column_gap = value;
     }
 }
@@ -4533,8 +4599,52 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
 noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
     const held = parent.get().inheritedOf(property);
     if (property == .border_widths or property.whole() == .border_widths) return held;
+    if (rules.hands_own_color) if (recoloredFrom(rules, property, parent)) |value| return value;
     if (!parent.get().eqlProperty(&Style.initial, property)) return held;
     return inheritedFrom(rules, property, parent) orelse held;
+}
+
+/// What the rules of the elements around the one of `parent` hand down to it
+/// of `property` where the value reads `currentcolor`, which computes to
+/// itself: the value in the color of the element that inherits it
+/// (css-color-4 §resolving-other-colors). Null where it reads none, or where
+/// it holds an `em` of an element further out than the parent.
+noinline fn recoloredFrom(rules: *const Rules, property: Style.Property, parent: *Parent) ?Style.Value {
+    const styles = parent.styles orelse return null;
+    var above = parent.*;
+    // What the element inherits is what its parent's font measures.
+    above.font_size = null;
+    above.line_height = null;
+    above.font = null;
+    var is_parent = true;
+    while (tree.parent(parent.core, above.element)) |up| : (is_parent = false) {
+        above.element = up;
+        const found = winnerNow(styles, property, &above) orelse return null;
+        if (rules.isInherit(found.value)) continue;
+        const own_color = parent.own_color orelse parent.color;
+        if (found.value & Rules.scaled_value != 0) return null;
+        if (found.value & Rules.contextual_value == 0) {
+            // A value that names no color holds none.
+            if (!Rules.takesOwnColor(property)) return null;
+            const value = rules.values[found.value];
+            return if (value == .initial) initialOf(property, own_color) else if (value.isKeyword()) null else value;
+        }
+        const needs = rules.contextualOf(found.value).needs;
+        if (!needs.contains(.color) and !needs.contains(.customs)) return null;
+        if (!is_parent and needs.contains(.font)) return null;
+        above.customs = styles.views.items[up.view].customs.items[up.node];
+        // The parent follows the custom properties that move, and hands what
+        // they give to the element.
+        const is_noting = styles.live_readers.is_noting;
+        styles.live_readers.is_noting = false;
+        defer styles.live_readers.is_noting = is_noting;
+        const value = valueAt(rules, found.value, &above);
+        parent.failure = above.failure;
+        // A shorthand that names no color gives the initial one.
+        if (value != null and value.? == .initial) return initialOf(property, own_color);
+        return if (value == null or value.?.isKeyword()) null else value;
+    }
+    return null;
 }
 
 /// The value of `property` that the rules of the elements around the one of
@@ -4550,7 +4660,7 @@ pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, par
     above.font = null;
     while (tree.parent(parent.core, above.element)) |up| {
         above.element = up;
-        const found = winnerBelow(rules, styles.matched.rulesOf(up), property, .highest, null, &above) orelse if (passes) continue else return null;
+        const found = winnerNow(styles, property, &above) orelse if (passes) continue else return null;
         if (rules.isInherit(found.value)) continue;
         const value = valueAt(rules, found.value, &above) orelse return null;
         if (passes and value == .unset) continue;
@@ -4565,7 +4675,7 @@ pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, par
 noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
     if (computed.display != .table and computed.display != .inline_table) return;
     for ([_]Style.Property{ .border_spacing, .border_collapse }) |property| {
-        if (winners.set.contains(property)) continue;
+        if (winners.has(property)) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }
 }
@@ -4698,24 +4808,41 @@ noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.V
 /// no declaration of the program's sheet is.
 const lowest_author: Rules.Rank = .{ .band = .author };
 
+/// An application of a property that won, and its rank.
+const Winner = struct { rank: Rules.Rank, value: u32 };
+
 /// The application of `property` of the largest rank below `ceiling`
-/// among `entries`, leaving out those of the style rule `outside`, and
-/// that rank.
-fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32, parent: *const Parent) ?struct { rank: Rules.Rank, value: u32 } {
+/// among `entries`, leaving out those of the style rule `outside`.
+fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32, parent: *const Parent) ?Winner {
     var below: Winners = .{};
     for (entries) |entry| {
         if (outside) |rule| if (rules.index.entries[entry].rule == rule) continue;
-        const ranks = rules.ranksAt(entry, &.{ .core = parent.core, .element = parent.element });
-        for (rules.applicationsOf(entry)) |application| {
-            const named, const value = flowingOf(application, parent);
-            if (named != property) continue;
-            const candidate = ranks.of(application);
-            if (candidate.isBelow(ceiling)) below.offer(property, candidate, value);
-        }
+        offerBelow(rules, entry, property, ceiling, parent, &below);
     }
-    if (!below.set.contains(property)) return null;
-    const index = @backingInt(property);
-    return .{ .rank = below.ranks[index], .value = below.values[index] };
+    return below.winnerOf(property);
+}
+
+/// The application of `property` of the largest rank among the rules that
+/// apply now to the element of `parent`, which the cascade of an element
+/// inside it asks for: in its user action states, and behind open gates.
+fn winnerNow(styles: *const Styles, property: Style.Property, parent: *const Parent) ?Winner {
+    var found: Winners = .{};
+    for (styles.matched.rulesOf(parent.element)) |entry| {
+        if (styles.isApplying(parent.core, parent.element, entry)) offerBelow(&styles.rules, entry, property, .highest, parent, &found);
+    }
+    return found.winnerOf(property);
+}
+
+/// Offers to `winners` the applications of `property` in entry `entry` whose
+/// rank is below `ceiling`.
+fn offerBelow(rules: *const Rules, entry: u32, property: Style.Property, ceiling: Rules.Rank, parent: *const Parent, winners: *Winners) void {
+    const ranks = rules.ranksAt(entry, &.{ .core = parent.core, .element = parent.element });
+    for (rules.applicationsOf(entry)) |application| {
+        const named, const value = flowingOf(application, parent);
+        if (named != property) continue;
+        const candidate = ranks.of(application);
+        if (candidate.isBelow(ceiling)) winners.offer(property, candidate, value);
+    }
 }
 
 /// The style rule of the application of `property` of rank `rank` among
@@ -4757,7 +4884,7 @@ const Winners = struct {
     noinline fn dropBelowAttached(winners: *Winners, own: *const attached_fields.Properties) void {
         var attached = own.iterator();
         while (attached.next()) |property| {
-            if (winners.set.contains(property) and winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) winners.set.remove(property);
+            if (winners.has(property) and winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) winners.set.remove(property);
         }
     }
 
@@ -4767,14 +4894,30 @@ const Winners = struct {
         const whole = part.whole().?;
         const own = @backingInt(part);
         const all = @backingInt(whole);
-        if (!winners.set.contains(whole)) return if (winners.set.contains(part)) winners.values[own] else null;
-        if (!winners.set.contains(part) or !winners.ranks[all].isBelow(winners.ranks[own])) return winners.values[all];
+        if (!winners.has(whole)) return if (winners.has(part)) winners.values[own] else null;
+        if (!winners.has(part) or !winners.ranks[all].isBelow(winners.ranks[own])) return winners.values[all];
         return winners.values[own];
+    }
+
+    /// What wins for `property` alone, or null where nothing was offered.
+    fn winnerOf(winners: *const Winners, property: Style.Property) ?Winner {
+        if (!winners.has(property)) return null;
+        const index = @backingInt(property);
+        return .{ .rank = winners.ranks[index], .value = winners.values[index] };
+    }
+
+    /// Whether `property` has a winner. Reads one word of the set through the
+    /// pointer, where `std.EnumSet.contains` takes a copy of every word.
+    fn has(winners: *const Winners, property: Style.Property) bool {
+        const Bits = @TypeOf(winners.set.bits);
+        const index: usize = @backingInt(property);
+        const mask = winners.set.bits.masks[index / @bitSizeOf(Bits.MaskInt)];
+        return mask & (@as(Bits.MaskInt, 1) << @intCast(index % @bitSizeOf(Bits.MaskInt))) != 0;
     }
 
     fn offer(winners: *Winners, property: Style.Property, rank: Rules.Rank, value: u32) void {
         const index = @backingInt(property);
-        if (winners.set.contains(property) and !winners.ranks[index].isBelow(rank)) return;
+        if (winners.has(property) and !winners.ranks[index].isBelow(rank)) return;
         winners.set.insert(property);
         winners.ranks[index] = rank;
         winners.values[index] = value;

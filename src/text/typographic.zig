@@ -11,6 +11,7 @@ const geometry = @import("../geometry.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
 const inline_layout = @import("../layout/inline.zig");
+const ruby = @import("../layout/ruby.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
@@ -153,6 +154,9 @@ fn lineSpacing(look: inline_layout.FirstLook, anchor: style.TextSpacing, run: st
     }
     if (look.variant) |variant| {
         if (std.meta.eql(run.variant, anchor.variant)) made.variant = variant;
+    }
+    if (look.ruby_position) |position| {
+        if (run.ruby.position == anchor.ruby.position) made.ruby.position = position;
     }
     return made;
 }
@@ -693,13 +697,13 @@ fn cover(into: *geometry.Rect, rect: geometry.Rect) void {
 /// first line and first letter, as `text/element.zig`'s `visitInputs` hands
 /// it the rest: of each, the values that move a glyph, and where a first
 /// line whose look moves glyphs ends. Colors and backgrounds are left out.
-pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anytype) void {
+pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anytype) @TypeOf(sink.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return sinkValue(sink, @as(u8, 0));
     const no_size = std.math.nan(f32);
     const no_weight = std.math.maxInt(u8);
     const line: inline_layout.FirstLine = firsts.line orelse .{};
-    sinkValue(sink, [6]u32{
+    try sinkValue(sink, [6]u32{
         @intFromBool(firsts.line != null),
         @bitCast(line.look.size orelse no_size),
         if (line.look.weight) |weight| @backingInt(weight) else no_weight,
@@ -707,28 +711,28 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
         lineEnd(kept, firsts),
         @intFromBool(firsts.letter != null),
     });
-    visitSpacing(line.look, sink);
+    try visitSpacing(line.look, sink);
     const letter = firsts.letter orelse return;
-    sinkValue(sink, [4]u32{
+    try sinkValue(sink, [4]u32{
         @bitCast(letter.look.size orelse no_size),
         if (letter.look.weight) |weight| @backingInt(weight) else no_weight,
         @bitCast(letter.look.line_height orelse no_size),
         @backingInt(letter.float),
     });
-    visitSpacing(letter.look, sink);
+    try visitSpacing(letter.look, sink);
     const frame = [3]geometry.Edges{ letter.margin, letter.border_widths, letter.padding };
-    for (frame) |edges| sinkValue(sink, [4]f32{ edges.top, edges.right, edges.bottom, edges.left });
+    for (frame) |edges| try sinkValue(sink, [4]f32{ edges.top, edges.right, edges.bottom, edges.left });
 }
 
 /// Hands `sink` the family, the spacing and the case of `look`, which move
 /// glyphs too.
-fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
+fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) @TypeOf(sink.*).Error!void {
     const no_size = std.math.nan(f32);
     const none: style.Distance = .{ .px = no_size, .percent = no_size };
     const letter = look.letter_spacing orelse none;
     const word = look.word_spacing orelse none;
     const transform_of: style.text_spacing.Transform = look.text_transform orelse .{};
-    sinkValue(sink, [8]u32{
+    try sinkValue(sink, [8]u32{
         if (look.family) |family| @backingInt(family) else std.math.maxInt(u32),
         @bitCast(letter.px),
         @bitCast(letter.percent),
@@ -739,12 +743,16 @@ fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
             (@as(u32, @intFromBool(transform_of.full_size_kana)) << 9) | (@as(u32, @intFromBool(transform_of.math_auto)) << 10),
         @backingInt(transform_of.language),
     });
-    sinkValue(sink, look.variant orelse text.Variant.none);
-    sinkValue(sink, [2]u8{ @intFromBool(look.variant != null), if (look.italic) |italic| @intFromBool(italic) else 2 });
+    try sinkValue(sink, look.variant orelse text.Variant.none);
+    try sinkValue(sink, [3]u8{
+        @intFromBool(look.variant != null),
+        if (look.italic) |italic| @intFromBool(italic) else 2,
+        if (look.ruby_position) |position| @backingInt(position) else 2,
+    });
 }
 
-fn sinkValue(sink: anytype, value: anytype) void {
-    sink.update(std.mem.asBytes(&value));
+fn sinkValue(sink: anytype, value: anytype) @TypeOf(sink.*).Error!void {
+    return sink.update(std.mem.asBytes(&value));
 }
 
 /// Appends the records of a floating first letter to `made`, the records
@@ -807,7 +815,11 @@ pub noinline fn paintRun(
     const lines = kept.lines.lines.items;
     // The records before this one are those of the first line.
     const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
-    const line_color = if (firsts.line) |line| lineRun(line.look, tape.texts.items[declared.anchor], declared.node, run.*).color else run.color;
+    // An annotation on the first line of its paragraph inherits from it, on
+    // every line of its own.
+    const outer = ruby.firstLineAround(tape, paragraphs, declared.node);
+    const own_color = if (outer) |o| lineColor(tape, paragraphs, o, run.*) else run.color;
+    const line_color = if (outer == null) lineColor(tape, paragraphs, p, run.*) else own_color;
     const letter_color = if (firsts.letter) |letter| faded(letter.look.color orelse line_color, letter.opacity) else line_color;
     const letter_unit = typographic.letter_unit;
     const is_floating = typographic.isLetterFloating();
@@ -859,9 +871,17 @@ pub noinline fn paintRun(
         const range = kept.unit_records.items[u];
         const middle = std.math.clamp(line_records, range[0], range[1]);
         place(out, kept.records.items[range[0]..middle], origin, line_color);
-        place(out, kept.records.items[middle..range[1]], origin, run.color);
+        place(out, kept.records.items[middle..range[1]], origin, own_color);
     }
     run.end_record = @intCast(out.items.len);
+}
+
+/// The color of `run` as it stands on the first line of paragraph `p`.
+fn lineColor(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, run: Tape.Text) geometry.Color {
+    const declared = paragraphs.declared.items[p];
+    const firsts = paragraphs.firstsOf(declared.node) orelse return run.color;
+    const line = firsts.line orelse return run.color;
+    return lineRun(line.look, tape.texts.items[declared.anchor], declared.node, run).color;
 }
 
 /// The color of the block's own text on the first line of paragraph `p` and on

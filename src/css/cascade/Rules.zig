@@ -13,6 +13,7 @@ const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
 const Index = @import("../match/Index.zig");
+const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
@@ -164,12 +165,28 @@ inherits_inset: bool = false,
 /// property that CSS does not inherit, as `takesFromParent` says, so that a
 /// restyle of one element alone goes on to those inside that take from it.
 hands_down: bool = false,
+/// The properties that hold a color which a rule may inherit so.
+handed_colors: std.EnumSet(Style.Property) = .empty,
+/// Whether `hands_down` holds in a sheet with a value that reads the
+/// element's color, or a custom property that may.
+hands_own_color: bool = false,
 /// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
 /// which `Tape.LayoutScratch.may_overlap` tells paint of.
 may_overlap: bool = false,
 /// Whether a declaration sets a `margin-trim`, which
 /// `Tape.LayoutScratch.trims_margins` tells layout of.
 trims_margins: bool = false,
+/// Whether a rule whose subject requires a user action state sets a property
+/// of `container_applications`, so that the elements it matches are contained
+/// only in that state.
+has_stated_containment: bool = false,
+/// Whether a rule may set in a user action state what no look stands for: a
+/// custom property, or a property of `container_applications`.
+may_state_unlooked: bool = false,
+/// Whether a rule may change `color` in a user action state in a sheet
+/// where a box may draw in the color of an element around it, which no look
+/// of that element reaches.
+states_ink: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -213,9 +230,10 @@ moving: MovingLayers = .{},
 /// The `@media` and `@container` rules, and the innermost of them around
 /// each rule.
 gates: query.Gates = .{},
-/// What the declarations of `container-type`, `container-name` and
-/// `container` in rules that apply say, and for each rule of the sheet,
-/// its own, as `runs` holds its applications.
+/// What the declarations of `container-type`, `container-name`,
+/// `container`, `contain`, `content-visibility` and `margin-trim` in rules
+/// that apply say, and for each rule of the sheet, its own, as `runs` holds
+/// its applications.
 container_applications: []const ContainerApplication = &.{},
 container_runs: []const Sheet.Range = &.{},
 /// The custom properties the rules that apply declare, which a `style()`
@@ -867,9 +885,26 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;
     } else false;
+    if (rules.container_applications.len != 0) rules.has_stated_containment = for (rules.index.entries, 0..) |entry, i| {
+        if (entry.requires.count() != 0 and rules.containersOf(@intCast(i)).len != 0) break true;
+    } else false;
+    rules.states_ink = statesColor(rules) and drawsInColor(rules);
+    rules.may_state_unlooked = rules.custom_applications.len != 0 or rules.has_stated_containment;
     rules.inherits_inset = inheritsInset(rules);
-    rules.hands_down = for (rules.applications) |application| {
-        if (rules.takesFromParent(application)) break true;
+    for (rules.applications) |application| {
+        if (!rules.takesFromParent(application)) continue;
+        rules.hands_down = true;
+        switch (application.property) {
+            .background, .backgrounds, .gradient, .shadow, .more_shadows, .outline_color, .border_color => |property| rules.handed_colors.insert(property),
+            // A look sets the color of the four sides at once.
+            .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => |property| rules.handed_colors.setUnion(.initMany(&.{ property, .border_color })),
+            else => {},
+        }
+    }
+    if (rules.hands_down) rules.hands_own_color = for (rules.contextual) |contextual| {
+        if (contextual.needs.contains(.color) or contextual.needs.contains(.customs)) break true;
+    } else for (rules.applications) |application| {
+        if (takesOwnColor(application.property)) break true;
     } else false;
     rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
     rules.features = featuresOf(rules);
@@ -1263,11 +1298,17 @@ fn parseMedia(gpa: Allocator, comptime format: []const u8, text: []const u8, nod
     return root;
 }
 
-/// Evaluates each `media()` test of `if()` for `environment`.
-pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
+/// Evaluates each `media()` test of `if()` for `environment`, and returns
+/// whether one of them flipped.
+pub fn evaluateTests(rules: *Rules, environment: query.Environment) bool {
+    var is_flipped = false;
     for (rules.tests, rules.test_queries) |*one, root| {
-        if (root != query.Node.none) one.is_true = query.evaluate.media(rules.test_nodes, root, environment);
+        if (root == query.Node.none) continue;
+        const now = query.evaluate.media(rules.test_nodes, root, environment);
+        if (now != one.is_true) is_flipped = true;
+        one.is_true = now;
     }
+    return is_flipped;
 }
 
 /// What a unit measures of a font past its size: the advance of "水", or
@@ -1318,7 +1359,7 @@ fn mayOverlap(rules: *const Rules) bool {
         if (application.property != .margin_top and application.property != .margin_bottom) continue;
         if (application.value & (contextual_value | scaled_value) != 0) return true;
         switch (rules.values[application.value]) {
-            .mixed => |mixed| if (mixed.length.isNegative() or mixed.offset < 0) return true,
+            .mixed => |mixed| if (mixed.length.isNegative() or mixed.offset < 0 or mixed.calculation != null) return true,
             else => {},
         }
     }
@@ -1388,11 +1429,23 @@ pub fn takesFromParent(rules: *const Rules, application: Application) bool {
 }
 
 /// Whether the application of a border's color of rank `rank` and value
-/// `value` says `currentcolor`, or its initial value, which is. A rule that
-/// sets `color` too holds the color itself, so its declaration tells.
+/// `value` says `currentcolor`, or its initial value, which is.
 pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    // A shorthand that names no color gives the initial one.
+    return rules.isInitial(value) or (rules.namesCurrent(rank, value) orelse true);
+}
+
+/// Whether the application of a background's color of rank `rank` and value
+/// `value` says `currentcolor`.
+pub fn isCurrentBackground(rules: *const Rules, rank: Rank, value: u32) bool {
+    return !rules.isInitial(value) and (rules.namesCurrent(rank, value) orelse false);
+}
+
+/// Whether the color that the application of rank `rank` and value `value`
+/// names is `currentcolor`, or null where it names none. A rule that sets
+/// `color` too holds the color itself, so its declaration tells.
+fn namesCurrent(rules: *const Rules, rank: Rank, value: u32) ?bool {
     if (value & contextual_value != 0) return rules.contextual[value & ~contextual_value].needs.eql(.initOne(.color));
-    if (rules.isInitial(value)) return true;
     const sheet = &rules.sheet;
     if (rank.band == .agent or rank.order >= sheet.declarations.len) return false;
     const range = sheet.declarations[rank.order].value;
@@ -1402,8 +1455,7 @@ pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
         if (css_color.parse(&reader, .{})) |color| return color == .current;
         reader.index = start + 1;
     }
-    // A shorthand that names no color gives the initial one.
-    return true;
+    return null;
 }
 
 /// Whether a rule of `rules` gives a border's side a style that may draw
@@ -1433,6 +1485,66 @@ fn leavesBorderWidth(rules: *const Rules) bool {
         if (!styled.subsetOf(sized)) return true;
     }
     return false;
+}
+
+/// Whether a rule of `rules` sets `color` in a user action state.
+fn statesColor(rules: *const Rules) bool {
+    if (!rules.sets.contains(.color)) return false;
+    for (rules.index.entries, 0..) |entry, i| {
+        if (entry.requires.count() == 0) continue;
+        for (rules.applicationsOf(@intCast(i))) |application| if (application.property == .color) return true;
+    }
+    return false;
+}
+
+/// Whether a rule of `rules` may draw an element in its `color`: one that
+/// names `currentcolor` in another property or in a custom one, or that
+/// gives a shadow, an outline, a column rule or a border no color.
+pub fn drawsInColor(rules: *const Rules) bool {
+    const sheet = &rules.sheet;
+    for (rules.contextual) |contextual| {
+        if (contextual.property != .color and contextual.needs.contains(.color)) return true;
+    }
+    for (rules.custom_applications) |custom| {
+        if (needsOf(sheet.tokens[custom.value.start..custom.value.end], sheet.source, .background).contains(.color)) return true;
+    }
+    for (rules.runs) |run| {
+        var is_drawn = false;
+        var has_width = false;
+        var has_none = false;
+        var is_colored = false;
+        var is_uncolored = false;
+        var has_outline = true;
+        var is_bare = false;
+        for (rules.applications[run.start..run.end]) |application| {
+            switch (application.property) {
+                // `border: none` sets the width too, which is `medium`.
+                .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => if (rules.isNoLine(application.value)) {
+                    has_none = true;
+                } else {
+                    is_drawn = true;
+                },
+                .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => has_width = true,
+                .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => if (rules.isInitial(application.value)) {
+                    is_uncolored = true;
+                } else {
+                    is_colored = true;
+                },
+                .outline_style => has_outline = !rules.isNoLine(application.value),
+                .outline_color => is_bare = application.value & (contextual_value | scaled_value) == 0 and rules.values[application.value] == .side_color and rules.values[application.value].side_color == null,
+                else => {},
+            }
+        }
+        if (is_bare and has_outline) return true;
+        if (is_drawn or (has_width and !has_none)) if (is_uncolored or !is_colored) return true;
+    }
+    return false;
+}
+
+/// Whether `value` of a border's or an outline's style draws no line.
+fn isNoLine(rules: *const Rules, value: u32) bool {
+    if (value & (contextual_value | scaled_value) != 0) return false;
+    return rules.values[value] == .border_style and rules.values[value].border_style.isNone();
 }
 
 /// Whether `value` of an application is `initial`, or `unset` of a
@@ -1745,6 +1857,16 @@ pub fn customsOf(rules: *const Rules, entry: u32) []const CustomApplication {
 pub fn containersOf(rules: *const Rules, entry: u32) []const ContainerApplication {
     const run = rules.container_runs[rules.index.entries[entry].rule];
     return rules.container_applications[run.start..run.end];
+}
+
+/// The user action states that those of `entries` require whose rules set a
+/// property of `container_applications`, which no look stands for.
+pub fn containmentStatesOf(rules: *const Rules, entries: []const u32) Input.States {
+    var states: Input.States = .empty;
+    for (entries) |entry| {
+        if (rules.containersOf(entry).len != 0) states = states.unionWith(rules.index.entries[entry].requires);
+    }
+    return states;
 }
 
 /// Places the layers again for the media gates that `media_open` says are
@@ -3127,7 +3249,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .line_height => .{ .length = text.line_height orelse return null },
         .width => .ofSize(.{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width, .calculation = classes.lengthsOf(box).calculations.width }, classes.lengthsOf(box).is_width_calc_size),
         .height => .ofSize(.{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height, .calculation = classes.lengthsOf(box).calculations.height }, classes.lengthsOf(box).is_height_calc_size),
-        .padding => .{ .padding = .{ .px = box.padding orelse return null, .share = classes.lengthsOf(box).padding } },
+        .padding => .{ .padding = .init(box.padding orelse return null, box.lengths orelse null) },
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
@@ -3138,10 +3260,10 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .caption_side => if (box.caption_side orelse return null) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (box.empty_cells orelse return null) |cells| .{ .empty_cells = cells } else .inherit,
         .unicode_bidi => .{ .unicode_bidi = named.class.line.unicode_bidi orelse return null },
-        .padding_top => .{ .gap = .{ .px = (box.padding orelse return null).top, .percent = classes.lengthsOf(box).padding.top } },
-        .padding_right => .{ .gap = .{ .px = (box.padding orelse return null).right, .percent = classes.lengthsOf(box).padding.right } },
-        .padding_bottom => .{ .gap = .{ .px = (box.padding orelse return null).bottom, .percent = classes.lengthsOf(box).padding.bottom } },
-        .padding_left => .{ .gap = .{ .px = (box.padding orelse return null).left, .percent = classes.lengthsOf(box).padding.left } },
+        .padding_top => .ofPadding(.top, box.padding orelse return null, box.lengths orelse null),
+        .padding_right => .ofPadding(.right, box.padding orelse return null, box.lengths orelse null),
+        .padding_bottom => .ofPadding(.bottom, box.padding orelse return null, box.lengths orelse null),
+        .padding_left => .ofPadding(.left, box.padding orelse return null, box.lengths orelse null),
         .border_top_width => .{ .length = (named.border_widths orelse return null).top },
         .border_right_width => .{ .length = (named.border_widths orelse return null).right },
         .border_bottom_width => .{ .length = (named.border_widths orelse return null).bottom },

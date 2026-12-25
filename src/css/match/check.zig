@@ -274,7 +274,8 @@ pub const Context = struct {
     }
 
     fn parentOf(context: *const Context, element: tree.Element) ?tree.Element {
-        const up = context.views.items(.tape)[element.view].nodes.items(.parent)[element.node];
+        const tape = &context.views.items(.tape)[element.view];
+        const up = tree.parentNode(tape, tape.nodes.items(.parent), element.node);
         if (up != element.node) return .{ .view = element.view, .node = up };
         if (element.view == Core.root) return null;
         return .{ .view = context.views.items(.parent)[element.view], .node = context.views.items(.slot)[element.view] };
@@ -665,23 +666,23 @@ pub const Context = struct {
     /// The place of `element` among those of its siblings that `among`
     /// names, itself among them, from the first or from the last.
     fn placeAmong(context: *Context, element: tree.Element, from_end: bool, among: Among) u32 {
-        const nodes = context.views.items(.tape)[element.view].nodes.slice();
-        const parents = nodes.items(.parent);
+        const tape = &context.views.items(.tape)[element.view];
+        const nodes = tape.nodes.slice();
         const ends = nodes.items(.end);
         const kinds = nodes.items(.kind);
-        const up = parents[element.node];
+        const up = tree.parentNode(tape, nodes.items(.parent), element.node);
         // The first element of a view is the only child of its slot.
         if (up == element.node) return 1;
         const declared: Tape.Declared = if (among == .type) context.declaredOf(element) else .{};
         var place: u32 = 1;
         var at = up + 1;
-        while (at < ends[up]) : (at = ends[at]) {
+        while (at < ends[up]) : (at = tree.nodeAfter(tape, ends, at)) {
             if (at == element.node) {
                 if (!from_end) return place;
                 place = 1;
                 continue;
             }
-            if (kinds[at] == .text) continue;
+            if (kinds[at] == .text or tree.isAnonymous(tape, at)) continue;
             if ((at <= up + 4 or ends[at] == ends[up]) and context.isGenerated(nodes, at)) continue;
             if (from_end and at < element.node) continue;
             const sibling: tree.Element = .{ .view = element.view, .node = at };
@@ -752,14 +753,15 @@ pub const Context = struct {
     }
 
     fn anyChildMatches(context: *Context, part: u32, element: tree.Element, scope: Scope) bool {
-        const nodes = context.views.items(.tape)[element.view].nodes.slice();
+        const tape = &context.views.items(.tape)[element.view];
+        const nodes = tape.nodes.slice();
         if (nodes.items(.kind)[element.node] == .slot) {
             return context.matchesComplex(part, .{ .view = nodes.items(.payload)[element.node], .node = 0 }, scope);
         }
         const ends = nodes.items(.end);
         var at = element.node + 1;
-        while (at < ends[element.node]) : (at = ends[at]) {
-            if (nodes.items(.kind)[at] == .text or context.isGenerated(nodes, at)) continue;
+        while (at < ends[element.node]) : (at = tree.nodeAfter(tape, ends, at)) {
+            if (nodes.items(.kind)[at] == .text or tree.isAnonymous(tape, at) or context.isGenerated(nodes, at)) continue;
             if (context.matchesComplex(part, .{ .view = element.view, .node = at }, scope)) return true;
         }
         return false;
