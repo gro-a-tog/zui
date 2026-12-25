@@ -201,6 +201,8 @@ pub const Plan = struct {
             if (page.has_namespaces) try namespaces.declare(arena, document, node, box);
             display.* = guess(document, node);
         }
+        // What an element holds shows only where its picture does not.
+        for (page.pictures.keys()) |node| @memset(displays[node + 1 .. document.end(node)], .{ .outer = .none });
         if (page.language) |language| if (document.attribute(0, "lang") == null) {
             boxes[0].attributes = try std.mem.concat(arena, style.Attribute, &.{ boxes[0].attributes, &.{.{ .name = .fromName("lang"), .value = language }} });
         };

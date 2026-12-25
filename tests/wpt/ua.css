@@ -39,6 +39,7 @@ noframes, param, rp, script, style, template, title {
 slot { display: contents; }
 [hidden] { display: none; }
 embed[hidden] { display: inline; height: 0; width: 0; }
+audio { display: none !important; }
 
 /* 15.3.2 The page */
 html, body { display: block; }
@@ -202,6 +203,9 @@ details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 
 /* 15.3.3: center aligns its content */
 center { text-align: center; }
+
+/* 15.4.1 Embedded content */
+video { object-fit: contain; }
 
 /* The parts of an inline box that a block breaks (CSS 2.2 section 9.2.1.1) */
 [zui-wpt-part=later] { text-indent: 0; }

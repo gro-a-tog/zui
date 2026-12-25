@@ -31,6 +31,7 @@ const Hint = struct {
 
 const cells = &[_][]const u8{ "td", "th" };
 const parts = &[_][]const u8{ "thead", "tbody", "tfoot", "tr" };
+const pictures = &[_][]const u8{ "img", "object", "embed" };
 
 const hints = [_]Hint{
     .{ .elements = &.{"table"}, .attribute = "width", .kind = .nonzero_dimension, .property = "width" },
@@ -38,10 +39,10 @@ const hints = [_]Hint{
     .{ .elements = cells, .attribute = "width", .kind = .nonzero_dimension, .property = "width" },
     .{ .elements = cells, .attribute = "height", .kind = .nonzero_dimension, .property = "height" },
     .{ .elements = &.{"col"}, .attribute = "width", .kind = .dimension, .property = "width" },
-    .{ .elements = &.{"img"}, .attribute = "width", .kind = .dimension, .property = "width" },
-    .{ .elements = &.{"img"}, .attribute = "height", .kind = .dimension, .property = "height" },
-    .{ .elements = &.{"img"}, .attribute = "hspace", .kind = .dimension, .property = "margin-inline" },
-    .{ .elements = &.{"img"}, .attribute = "vspace", .kind = .dimension, .property = "margin-block" },
+    .{ .elements = pictures ++ &[_][]const u8{"video"}, .attribute = "width", .kind = .dimension, .property = "width" },
+    .{ .elements = pictures ++ &[_][]const u8{"video"}, .attribute = "height", .kind = .dimension, .property = "height" },
+    .{ .elements = pictures, .attribute = "hspace", .kind = .dimension, .property = "margin-inline" },
+    .{ .elements = pictures, .attribute = "vspace", .kind = .dimension, .property = "margin-block" },
     .{ .elements = parts, .attribute = "height", .kind = .dimension, .property = "height" },
     .{ .elements = &.{"table"}, .attribute = "cellspacing", .kind = .pixels, .property = "border-spacing" },
     .{ .elements = &.{"table"}, .attribute = "cellpadding", .kind = .pixels, .property = "padding", .is_of_cells = true },
