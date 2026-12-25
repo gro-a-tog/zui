@@ -428,6 +428,32 @@ pub const Language = extern struct {
         return .simplified_chinese;
     }
 
+    /// A writing system whose lines CSS breaks by rules of its own.
+    pub const Writing = enum { chinese, japanese, korean };
+
+    /// The writing system of a text in the language: that of its script
+    /// subtag, or else the one the language is mostly written in (css-text-3
+    /// appendix E). Null for any but those of `Writing`.
+    pub fn writing(language: Language) ?Writing {
+        // No language, as most texts have, answers at its first byte.
+        if (language.code[0] == 0) return null;
+        if (language.script[0] != 0) {
+            const scripts = [_]struct { [4]u8, Writing }{
+                .{ "Hans".*, .chinese },  .{ "Hant".*, .chinese },  .{ "Hani".*, .chinese },  .{ "Hanb".*, .chinese },  .{ "Bopo".*, .chinese },
+                .{ "Jpan".*, .japanese }, .{ "Hrkt".*, .japanese }, .{ "Hira".*, .japanese }, .{ "Kana".*, .japanese }, .{ "Kore".*, .korean },
+                .{ "Hang".*, .korean },   .{ "Jamo".*, .korean },
+            };
+            return for (scripts) |script| {
+                if (std.mem.eql(u8, &script[0], &language.script)) break script[1];
+            } else null;
+        }
+        return switch (language.han() orelse return null) {
+            .japanese => .japanese,
+            .korean => .korean,
+            .simplified_chinese, .traditional_chinese, .hong_kong_chinese => .chinese,
+        };
+    }
+
     /// Fills `out` with the languages the environment `environ` says its
     /// user reads, in the order gettext reads them, and returns what it
     /// filled: each of `LANGUAGE`, a list split by colons, then the first
@@ -1169,6 +1195,21 @@ test "Language.han follows HarfBuzz's language systems of Han" {
         };
     }
     for (std.enums.values(Han)) |han| try std.testing.expectEqual(han, han.language().han().?);
+}
+
+test "Language.writing follows the script subtag before the language" {
+    const cases = [_]struct { []const u8, ?Language.Writing }{
+        .{ "ja", .japanese },      .{ "ja-Hang", .korean },    .{ "ja-Latn", null },
+        .{ "en-Hrkt", .japanese }, .{ "ain-Kana", .japanese }, .{ "zh-TW", .chinese },
+        .{ "und-Bopo", .chinese }, .{ "ko-Kore", .korean },    .{ "en", null },
+        .{ "", null },
+    };
+    for (cases) |case| {
+        std.testing.expectEqual(case[1], Language.of(case[0]).writing()) catch |err| {
+            std.log.err("Language.of(\"{s}\").writing()", .{case[0]});
+            return err;
+        };
+    }
 }
 
 test "Language.listOf reads the user's languages as gettext does" {

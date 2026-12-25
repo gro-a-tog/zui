@@ -318,8 +318,8 @@ pub const Wrapping = bitpack struct(u64) {
     pub fn rulesIn(wrapping: Wrapping, language: text.Language) line_break.Rules {
         var result = wrapping.rules();
         if (result.strictness == .normal or result.strictness == .loose) {
-            const han = language.han();
-            result.is_cj = han != null and han != .korean;
+            const writing = language.writing();
+            result.is_cj = writing != null and writing != .korean;
         }
         return result;
     }
