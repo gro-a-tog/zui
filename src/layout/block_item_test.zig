@@ -218,15 +218,80 @@ fn declareIndented(ui: *Ui) void {
     ui.write("aa", .{});
 }
 
-test "an indent moves no block, and a block beside a float goes below it" {
+test "an indent moves no block, and a block starts at the top of the float before it" {
     try expectRects(declareIndented, &.{
-        .{ .w = 100, .h = 20 + 10 + 20 + 16 },
+        .{ .w = 100, .h = 20 + 20 + 16 },
         null,
         .{ .w = 100, .h = 20 },
         .{ .y = 20, .w = 30, .h = 10 },
-        .{ .y = 30, .w = 100, .h = 20 },
-        .{ .y = 50, .w = 16, .h = 16 },
+        .{ .y = 20, .w = 100, .h = 20 },
+        .{ .y = 40, .w = 16, .h = 16 },
     });
+}
+
+/// Three blocks beside a float: a paragraph, whose lines go around it, a
+/// formatting context of its own, which goes beside it, and one too wide to.
+fn declareBesideFloat(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 60 } }));
+    {
+        const inner = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("aa bb cc dd", .{});
+    }
+    ui.close(ui.open(.{ .display = .flow_root, .height = .{ .fixed = 20 } }));
+    ui.close(ui.open(.{ .display = .flow_root, .width = .{ .fixed = 80 }, .height = .{ .fixed = 10 } }));
+    ui.write("ee", .{});
+}
+
+test "the lines of a block go around the float beside it, and a formatting context stands beside the float or below it (CSS 2.2 9.5)" {
+    try expectRects(declareBesideFloat, &.{
+        .{ .w = 100, .h = 60 + 10 + 16 },
+        null,
+        .{ .w = 30, .h = 60 },
+        .{ .w = 100, .h = 32 },
+        null,
+        .{ .x = 30, .w = 72, .h = 32 },
+        .{ .x = 30, .y = 32, .w = 70, .h = 20 },
+        .{ .y = 60, .w = 80, .h = 10 },
+        .{ .y = 70, .w = 16, .h = 16 },
+    });
+}
+
+fn declareClearing(ui: *Ui) void {
+    ui.close(ui.open(.{ .display = .block, .float = .right, .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 } }));
+    const p = ui.openParagraph(.{ .display = .block }, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa", .{});
+    {
+        const inner = ui.open(.{ .display = .block });
+        defer ui.close(inner);
+        ui.write("bb cc dd", .{});
+    }
+    ui.close(ui.open(block(10, .{ .clear = .right })));
+}
+
+test "the text of a block goes around a float outside its paragraph, and a block that clears goes below it (CSS 2.2 9.5.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page(declareClearing), .{}, .{});
+    defer window.deinit();
+    for (0..2) |_| {
+        window.invalidate();
+        try window.frame();
+        const rects = window.core.tapeOf(Core.root).nodes.items(.rect);
+        try testing.expectEqual(Rect{ .w = 100, .h = 58 }, rects[2]);
+        // Only "bb cc" fits beside the float, on the first of its two lines.
+        try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rects[5]);
+        try testing.expectEqual(Rect{ .y = 48, .w = 100, .h = 10 }, rects[7]);
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var glyphs: std.ArrayList([2]f32) = .empty;
+        defer glyphs.deinit(testing.allocator);
+        for (records) |record| {
+            if (record.kind == .glyph) try glyphs.append(testing.allocator, .{ record.rect.x, record.rect.y });
+        }
+        try testing.expectEqualSlices([2]f32, &.{ .{ 0, 0 }, .{ 8, 0 }, .{ 0, 16 }, .{ 8, 16 }, .{ 24, 16 }, .{ 32, 16 }, .{ 0, 32 }, .{ 8, 32 } }, glyphs.items);
+    }
 }
 
 fn declareLayers(ui: *Ui) void {

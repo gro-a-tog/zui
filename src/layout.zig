@@ -3095,6 +3095,8 @@ fn Pass(
             // other after its own.
             const outer = floats.first;
             floats.first = floats.areas.items.len;
+            const given = if (root == 0) pass.scratch.given_floats else &.{};
+            try floats.areas.appendSlice(pass.scratch.gpa, given);
             var frame: css_flow.Frame = undefined;
             var walk: css_flow.Walk = .init(&frame, &floats.waiting);
             defer {
@@ -3105,7 +3107,7 @@ fn Pass(
             try pass.walkBlocks(root, &walk, floats);
             const flow = @max(walk.edge + walk.margins.collapsed(), 0);
             if (pass.columns.rareLayoutOf(root).marks.is_clamped) return flow;
-            return @max(flow, css_float.lowest(floats.current()));
+            return @max(flow, css_float.lowest(floats.current()[given.len..]));
         }
 
         /// Walks the children of block container `n`, the innermost box of
@@ -6475,6 +6477,12 @@ fn runParagraphs(
     if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) {
         size = try runCopy(Error, copy, space, leaf, Leaf.size);
     }
+    // A block that other floats stand beside is another height, which moves
+    // the blocks after it. A few turns settle them, and the last stands.
+    if (paragraphs.has_blocks) for (0..16) |_| {
+        if (!try settleBlocks(Error, paragraphs, tape, space.scale, context, leafSize)) break;
+        size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    };
     // Paint reads which elements are hidden by their place in the tape.
     if (copy.rare_layouts.items.len != 0) {
         for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
@@ -6693,6 +6701,34 @@ fn boundParts(
     return is_sized;
 }
 
+/// Sizes again each block-level box of each paragraph that the copy's layout
+/// put beside other floats than it was laid out around, and returns whether it
+/// sized any. The copy lays out again after any, as after `boundParts`.
+fn settleBlocks(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!bool {
+    var is_sized = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (!try block_item.gatherBeside(kept, paragraphs.gpa, scale)) continue;
+        kept.is_shaped = false;
+        is_sized = true;
+        for (kept.atomics.items) |offset| {
+            if (!kept.beside.isChanged(offset)) continue;
+            const n = found.node + offset;
+            if (tape.layout_scratch.?.floats) |floats| floats.forgetTextsIn(n, tape.nodes.items(.end)[n]);
+            try sizeFloat(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
+            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
+        }
+    }
+    return is_sized;
+}
+
 /// The height of the content box of element `n` of `tape`, which the copy's
 /// layout placed, where a percent height inside it is of one (CSS 2.2 §10.5):
 /// a fixed height, or a percent of one. Null where its content sets it.
@@ -6760,7 +6796,7 @@ fn sizeFloat(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
-    kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, kept, kept.part_limit, scale, context, leafSize);
+    kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, kept, kept.beside.of(n - paragraph), kept.part_limit, scale, context, leafSize);
     const is_block = paragraphs.has_blocks and block_item.isInPart(tape, n);
     for (paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..], n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
     // The root of its part stands at the corner of its margin box.
@@ -6791,13 +6827,13 @@ noinline fn extremesOf(
             const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return null;
             const record = &tape.rare_layouts.items[found];
             if (record.margin.left != .percent and record.margin.right != .percent and !record.has_padding_share) return null;
-            return .initFill((try sizePartIn(Error, paragraphs, tape, n, kept, unbounded, scale, context, leafSize)).w);
+            return .initFill((try sizePartIn(Error, paragraphs, tape, n, kept, &.{}, unbounded, scale, context, leafSize)).w);
         },
         else => return null,
     };
     var extremes: inline_layout.Extremes = .initUndefined();
     for (std.enums.values(Extreme)) |extreme| {
-        const size = try sizePartIn(Error, paragraphs, tape, n, kept, extreme.room() orelse unbounded, scale, context, leafSize);
+        const size = try sizePartIn(Error, paragraphs, tape, n, kept, &.{}, extreme.room() orelse unbounded, scale, context, leafSize);
         extremes.set(extreme, size.w);
     }
     return extremes;
@@ -6839,12 +6875,14 @@ fn findExtremes(
 /// `limit`, and a width that fits its content shrinks to fit it, as CSS 2.2
 /// sections 10.3.5 and 10.3.9 have it, never below the part's least width. A
 /// percent height is of `kept.part_height`, or `auto` where that is infinite.
+/// A block-level box is laid out around `floats`, from its corner.
 fn sizePartIn(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
     tape: *Tape,
     n: u32,
     kept: *const inline_layout.Kept,
+    floats: []const css_float.Area,
     limit: f32,
     scale: f32,
     context: anytype,
@@ -6907,6 +6945,9 @@ fn sizePartIn(
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
     const leaf: Leaf = floatLeaf(Error, context, leafSize, base);
     if (std.math.isFinite(kept.part_height)) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
+    const around = tape.layout_scratch.?.given_floats;
+    tape.layout_scratch.?.given_floats = floats;
+    defer tape.layout_scratch.?.given_floats = around;
     const space: Space = .{ .width = limit, .height = std.math.inf(f32), .scale = scale };
     const size = if (holds_paragraph)
         try sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
@@ -7703,7 +7744,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
     }
     const is_reversed = tape.hasRightToLeft();
     const is_justified = tape.grids.items.len != 0 and markJustified(entries, tape.grids.items);
-    if (scratch.paragraphs) |paragraphs| has_float = has_float or paragraphs.has_floats;
+    if (scratch.paragraphs) |paragraphs| has_float = has_float or paragraphs.has_floats or scratch.given_floats.len != 0;
     if (has_float or is_reversed or is_justified or (scratch.columns != null and scratch.columns.?.is_running)) {
         try prepareFloats(scratch, rare_layouts, columns, parents, tape.nodes.items(.key));
         scratch.floats.?.scale = scale;
@@ -7760,6 +7801,10 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
             root = parents[root];
         }
         floats.roots.items[root] = true;
+    }
+    if (scratch.given_floats.len != 0) {
+        floats.roots.items[0] = true;
+        floats.is_active = true;
     }
     const cut = scratch.columns orelse return;
     if (!cut.is_running) return;

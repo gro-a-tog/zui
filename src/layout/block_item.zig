@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const block = @import("block.zig");
+const float = @import("float.zig");
 const inline_layout = @import("inline.zig");
 const ruby = @import("ruby.zig");
 const style = @import("../style.zig");
@@ -30,6 +31,8 @@ pub const Item = struct {
     /// Its margins above and below in device pixels, with those of its children
     /// that collapse with them.
     margins: [2]f32,
+    /// How many of the paragraph's floats stood before its line was cut.
+    float_count: u32 = 0,
 
     fn of(unit: u32, kept: *const Kept, offset: u32, scale: f32) Item {
         if (offset - 1 >= kept.float_rects.items.len) return .{ .unit = unit, .margins = @splat(0) };
@@ -42,6 +45,72 @@ pub const Item = struct {
         return units[item.unit].first < glyph;
     }
 };
+
+/// The floats beside the block-level boxes of a paragraph, which each is laid
+/// out around, from the corner of its margin box in logical pixels.
+pub const Beside = struct {
+    now: Floats = .empty,
+    /// What `now` held before the last `gatherBeside`.
+    before: Floats = .empty,
+
+    /// A float beside the box at `offset` from the paragraph's element. The
+    /// boxes come in order.
+    const Floats = std.MultiArrayList(struct { offset: u32, area: float.Area });
+
+    pub fn deinit(beside: *Beside, gpa: Allocator) void {
+        beside.now.deinit(gpa);
+        beside.before.deinit(gpa);
+        beside.* = undefined;
+    }
+
+    /// The floats beside the box at `offset`.
+    pub fn of(beside: *const Beside, offset: u32) []const float.Area {
+        return areasOf(&beside.now, offset);
+    }
+
+    /// Whether the last `gatherBeside` found others beside the box at `offset`
+    /// than the one before it.
+    pub fn isChanged(beside: *const Beside, offset: u32) bool {
+        return !isSame(beside.of(offset), areasOf(&beside.before, offset));
+    }
+
+    fn areasOf(floats: *const Floats, offset: u32) []const float.Area {
+        const slice = floats.slice();
+        const first, const end = std.sort.equalRange(u32, slice.items(.offset), offset, orderOffset);
+        return slice.items(.area)[first..end];
+    }
+
+    fn orderOffset(offset: u32, item: u32) std.math.Order {
+        return std.math.order(offset, item);
+    }
+
+    fn isSame(a: []const float.Area, b: []const float.Area) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |one, other| if (!std.meta.eql(one, other)) return false;
+        return true;
+    }
+};
+
+/// Finds the floats beside each block-level box of the paragraph at `kept`,
+/// where its lines are now, and returns whether any changed.
+pub noinline fn gatherBeside(kept: *Kept, gpa: Allocator, scale: f32) Allocator.Error!bool {
+    const lines = &kept.lines;
+    const beside = &kept.beside;
+    std.mem.swap(Beside.Floats, &beside.now, &beside.before);
+    beside.now.clearRetainingCapacity();
+    const areas = if (lines.float_sizes.items.len != 0) lines.areas.items else lines.around.items;
+    for (lines.blocks.items) |item| {
+        const rect = lines.unit_rects.items[item.unit];
+        if (rect.w < 0) continue;
+        for (areas[0..@min(item.float_count, areas.len)]) |area| {
+            if (!area.isBeside(rect.y, std.math.inf(f32))) continue;
+            try beside.now.append(gpa, .{ .offset = kept.shaped.units.items[item.unit].element, .area = area.seenFrom(0, rect.y, 1 / scale) });
+        }
+    }
+    const now = beside.now.slice();
+    const before = beside.before.slice();
+    return !std.mem.eql(u32, now.items(.offset), before.items(.offset)) or !Beside.isSame(now.items(.area), before.items(.area));
+}
 
 /// Whether `display` makes a block-level box of an element inside a paragraph.
 /// zui's own `flex` is the default of every element, and so an inline box.
@@ -195,6 +264,7 @@ pub noinline fn stack(lines: *Lines, content: Content, line: *Line, above: []con
     const items = lines.blocks.items;
     const index = find(items, content.units, line.first, line.end) orelse return false;
     const unit = content.units[items[index].unit];
+    items[index].float_count = @intCast(if (lines.float_sizes.items.len != 0) lines.areas.items.len else lines.around.items.len);
     var overlap: f32 = 0;
     if (above.len != 0 and find(items, content.units, above[above.len - 1].first, above[above.len - 1].end) != null) {
         const last = above[above.len - 1];

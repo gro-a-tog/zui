@@ -1539,7 +1539,8 @@ pub const Lines = struct {
             const on_before = on;
             const is_block = lines.isBlockAt(content, cutter.first);
             const indent: LineIndent = if (is_block) .{ .by = 0, .is_right_to_left = false } else lines.nextIndent(limit, content.isRightToLeft(cutter.first));
-            var band = indent.of(float.room(around, top, top + height, 0, limit));
+            // A block stands under the floats, and what is in it beside them.
+            var band: float.Room = if (is_block) .{ .left = 0, .right = limit, .has_beside = false } else indent.of(float.room(around, top, top + height, 0, limit));
             var made = wraps.next(&cutter, band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside and wraps.moves) {
                 top = float.below(around, top, top + height) orelse break;
@@ -1559,7 +1560,7 @@ pub const Lines = struct {
             lines.stack(content, line, above, is_last, on, true);
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
             const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
-            if (isNarrowerBelow(around, band, top, height, tall, limit)) {
+            if (!is_block and isNarrowerBelow(around, band, top, height, tall, limit)) {
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
@@ -1614,7 +1615,7 @@ pub const Lines = struct {
             const on_before = on;
             const is_block = lines.isBlockAt(content, cutter.first);
             const indent: LineIndent = if (is_block) .{ .by = 0, .is_right_to_left = false } else lines.nextIndent(limit, content.isRightToLeft(cutter.first));
-            var band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
+            var band: float.Room = if (is_block) .{ .left = 0, .right = limit, .has_beside = false } else indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
             var made = wraps.next(&cutter, band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside and wraps.moves) {
                 top = float.below(lines.areas.items, top, top + height) orelse break;
@@ -1653,7 +1654,7 @@ pub const Lines = struct {
             @call(.always_inline, stack, .{ lines, content, line, above, is_last, on, true });
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
             const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
-            if (isNarrowerBelow(lines.areas.items, band, top, height, tall, limit)) {
+            if (!is_block and isNarrowerBelow(lines.areas.items, band, top, height, tall, limit)) {
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
@@ -3877,6 +3878,8 @@ pub const Kept = struct {
     /// box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
+    /// The floats that each block-level box among the runs was laid out around.
+    beside: block_item.Beside = .{},
     /// For each element inside the paragraph, by its offset less one: how far
     /// the lines put a float or an atomic inline from the device pixel it
     /// stands on. Zero elsewhere.
@@ -4096,6 +4099,7 @@ pub const Kept = struct {
         kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
+        kept.beside.deinit(gpa);
         kept.shifts.deinit(gpa);
         kept.records.deinit(gpa);
         kept.unit_records.deinit(gpa);

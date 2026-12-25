@@ -2099,6 +2099,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: each element's parent. Past the layout that wrote
     /// it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
+    /// Written by layout: the floats outside the part being laid out that stand
+    /// beside its root, from the corner of the root's content box.
+    given_floats: []const float.Area = &.{},
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
