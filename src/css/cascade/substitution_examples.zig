@@ -171,7 +171,7 @@ test "the substitutions kept have a bound" {
     resolver.limit = 8;
     var buffer: [8]u8 = undefined;
     for (1..40) |width| {
-        state.own = try std.fmt.bufPrint(&buffer, "{d}px", .{width});
+        state.own = try std.mem.print(&buffer, "{d}px", .{width});
         try change(&window);
         try testing.expectEqual(fixed(@floatFromInt(width)), widthOf(&window, 0));
         try testing.expect(resolver.substitutions.count() <= resolver.limit + 2);
