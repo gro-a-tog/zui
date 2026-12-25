@@ -5,7 +5,6 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.safety.assert;
 const geometry = @import("../../geometry.zig");
 const Radius = @import("../../style.zig").paint.Contour.Radius;
 const Radii = @This();
