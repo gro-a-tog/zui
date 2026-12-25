@@ -11,6 +11,7 @@ const geometry = @import("../geometry.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
 const inline_layout = @import("../layout/inline.zig");
+const ruby = @import("../layout/ruby.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
@@ -153,6 +154,9 @@ fn lineSpacing(look: inline_layout.FirstLook, anchor: style.TextSpacing, run: st
     }
     if (look.variant) |variant| {
         if (std.meta.eql(run.variant, anchor.variant)) made.variant = variant;
+    }
+    if (look.ruby_position) |position| {
+        if (run.ruby.position == anchor.ruby.position) made.ruby.position = position;
     }
     return made;
 }
@@ -740,7 +744,11 @@ fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
         @backingInt(transform_of.language),
     });
     sinkValue(sink, look.variant orelse text.Variant.none);
-    sinkValue(sink, [2]u8{ @intFromBool(look.variant != null), if (look.italic) |italic| @intFromBool(italic) else 2 });
+    sinkValue(sink, [3]u8{
+        @intFromBool(look.variant != null),
+        if (look.italic) |italic| @intFromBool(italic) else 2,
+        if (look.ruby_position) |position| @backingInt(position) else 2,
+    });
 }
 
 fn sinkValue(sink: anytype, value: anytype) void {
@@ -807,7 +815,11 @@ pub noinline fn paintRun(
     const lines = kept.lines.lines.items;
     // The records before this one are those of the first line.
     const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
-    const line_color = if (firsts.line) |line| lineRun(line.look, tape.texts.items[declared.anchor], declared.node, run.*).color else run.color;
+    // An annotation on the first line of its paragraph inherits from it, on
+    // every line of its own.
+    const outer = ruby.firstLineAround(tape, paragraphs, declared.node);
+    const own_color = if (outer) |o| lineColor(tape, paragraphs, o, run.*) else run.color;
+    const line_color = if (outer == null) lineColor(tape, paragraphs, p, run.*) else own_color;
     const letter_color = if (firsts.letter) |letter| faded(letter.look.color orelse line_color, letter.opacity) else line_color;
     const letter_unit = typographic.letter_unit;
     const is_floating = typographic.isLetterFloating();
@@ -859,9 +871,17 @@ pub noinline fn paintRun(
         const range = kept.unit_records.items[u];
         const middle = std.math.clamp(line_records, range[0], range[1]);
         place(out, kept.records.items[range[0]..middle], origin, line_color);
-        place(out, kept.records.items[middle..range[1]], origin, run.color);
+        place(out, kept.records.items[middle..range[1]], origin, own_color);
     }
     run.end_record = @intCast(out.items.len);
+}
+
+/// The color of `run` as it stands on the first line of paragraph `p`.
+fn lineColor(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, run: Tape.Text) geometry.Color {
+    const declared = paragraphs.declared.items[p];
+    const firsts = paragraphs.firstsOf(declared.node) orelse return run.color;
+    const line = firsts.line orelse return run.color;
+    return lineRun(line.look, tape.texts.items[declared.anchor], declared.node, run).color;
 }
 
 /// The color of the block's own text on the first line of paragraph `p` and on

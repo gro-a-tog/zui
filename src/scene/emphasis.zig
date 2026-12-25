@@ -11,6 +11,7 @@ const Rect = geometry.Rect;
 const Color = geometry.Color;
 const decoration_inset = @import("decoration_inset.zig");
 const inline_layout = @import("../layout/inline.zig");
+const ruby = @import("../layout/ruby.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const style = @import("../style.zig");
@@ -132,7 +133,17 @@ const Painter = struct {
                     rows.glyphs.appendAssumeCapacity(placed);
                     if (levels.len != 0) rows.levels.appendAssumeCapacity(levels[g]);
                 }
-                const baseline = top + @floor(positions[first].y + at.y + 0.5);
+                var baseline = top + @floor(positions[first].y + at.y + 0.5);
+                if (kept.lines.rubies.items.len != 0) {
+                    // Past the annotations at the same side (§3.4), and not past
+                    // the text alone.
+                    const side = painter.marks.position.side;
+                    if (ruby.edgeOf(kept, element, side.ofRuby())) |edge| baseline = top + @floor(edge + at.y + 0.5) - painter.rise + switch (side) {
+                        .over => -painter.shaped.descent,
+                        .under => painter.shaped.ascent,
+                        .auto => unreachable,
+                    };
+                }
                 try painter.paintRow(system, bytes, glyphs[unit.first..unit.end], unit.text_end, rows.levels.items, .{ .x = left, .y = baseline });
             }
         }

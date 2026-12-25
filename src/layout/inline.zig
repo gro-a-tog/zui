@@ -13,6 +13,7 @@ const geometry = @import("../geometry.zig");
 const bidi = @import("../text/bidi.zig");
 const justify = @import("../text/justify.zig");
 const line_break = @import("../text/line_break.zig");
+const ruby = @import("ruby.zig");
 const run_spacing = @import("../text/spacing.zig");
 const utf8 = @import("../edit/utf8.zig");
 const LineCache = @import("../text/LineCache.zig");
@@ -179,6 +180,7 @@ pub const FirstLook = struct {
     letter_spacing: ?style.Distance = null,
     word_spacing: ?style.Distance = null,
     text_transform: ?style.text_spacing.Transform = null,
+    ruby_position: ?ruby.Ruby.Position = null,
 
     /// Whether it changes where a glyph goes, and not only its color.
     pub fn isSized(look: FirstLook) bool {
@@ -221,6 +223,7 @@ pub const FirstLook = struct {
         if (look.word_spacing) |word| made.word_spacing = word;
         if (look.text_transform) |transform| made.text_transform = transform;
         if (look.variant) |variant| made.variant = variant;
+        if (look.ruby_position) |position| made.ruby.position = position;
         return made;
     }
 };
@@ -451,7 +454,7 @@ pub const Box = struct {
     /// with y growing downward. Half the leading goes above and half below,
     /// unrounded, as WebKit's inline layout keeps them, so that an odd
     /// leading puts the baseline on a half pixel, which paint rounds.
-    fn bounds(box: Box) [2]f32 {
+    pub fn bounds(box: Box) [2]f32 {
         const half = (box.line_height - box.ascent - box.descent) / 2;
         return .{ -(box.ascent + half), box.descent + half };
     }
@@ -463,7 +466,7 @@ pub const Box = struct {
 };
 
 /// Whether box `outer` is box `b` or around it.
-fn isAround(boxes: []const Box, outer: u32, b: u32) bool {
+pub fn isAround(boxes: []const Box, outer: u32, b: u32) bool {
     var at = b;
     while (at > outer) at = boxes[at].parent;
     return at == outer;
@@ -865,6 +868,10 @@ pub const Lines = struct {
     /// Whether the last line holds floats alone, as `Shaped.ends_in_floats`
     /// says.
     ends_in_floats: bool = false,
+    /// The bases of the paragraph with their annotations, and what the last two
+    /// lines that `ruby.makeRoom` grew have below them.
+    rubies: std.ArrayList(ruby.Column) = .empty,
+    ruby_below: [2]ruby.Below = @splat(.{}),
     /// How many lines the paragraph had before a clamp cut them, which the
     /// texts after it inside a clamped block count against the clamp.
     natural_count: u32 = 0,
@@ -908,6 +915,7 @@ pub const Lines = struct {
         lines.hangs.deinit(gpa);
         lines.avoids.deinit(gpa);
         lines.clones.deinit(gpa);
+        lines.rubies.deinit(gpa);
         lines.first_boxes.deinit(gpa);
         lines.float_sizes.deinit(gpa);
         lines.float_drops.deinit(gpa);
@@ -970,6 +978,7 @@ pub const Lines = struct {
         } else {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
+        if (lines.rubies.items.len != 0) ruby.growLast(lines, content.boxes);
         // A line clamp can leave a paragraph no line.
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
@@ -1485,11 +1494,12 @@ pub const Lines = struct {
             on.advance(content.units, line.*);
             lines.stack(content, line, above, is_last, on, true);
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
-            if (isNarrowerBelow(around, band, top, height, line.height, limit)) {
+            const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
+            if (isNarrowerBelow(around, band, top, height, tall, limit)) {
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
-                height = line.height;
+                height = tall;
                 continue;
             }
             height = strut;
@@ -1577,11 +1587,12 @@ pub const Lines = struct {
             @call(.always_inline, OnLine.advance, .{ &on, content.units, line.* });
             @call(.always_inline, stack, .{ lines, content, line, above, is_last, on, true });
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
-            if (isNarrowerBelow(lines.areas.items, band, top, height, line.height, limit)) {
+            const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
+            if (isNarrowerBelow(lines.areas.items, band, top, height, tall, limit)) {
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
-                height = line.height;
+                height = tall;
                 continue;
             }
             height = strut;
@@ -1622,7 +1633,7 @@ pub const Lines = struct {
     /// Sets the height of a paragraph that places floats of its own. It grows
     /// to hold them where it starts a formatting context (CSS 2.2 §10.6.7),
     /// but for a line-clamp container (css-overflow-4 §5.3.1).
-    noinline fn settleHeight(lines: *Lines) void {
+    pub noinline fn settleHeight(lines: *Lines) void {
         const is_flow = lines.is_asked or lines.wrapping.clamp.is_container;
         lines.size.h = if (is_flow) lines.flow_height else @max(lines.flow_height, float.lowest(lines.own.items));
     }
@@ -1752,6 +1763,7 @@ pub const Lines = struct {
             const offset = if (alignOf(content, r).kind == .top) high - extents[r][0] else low - extents[r][1];
             extents[r] = .{ offset, offset };
         }
+        if (is_rare and lines.rubies.items.len != 0) ruby.makeRoom(lines, content, line, above.len);
         // A box whose first glyph comes after its break has its edges there.
         if (is_rare) for (content.fallbacks) |fallback| {
             if (!isEndedBy(above, line.*, fallback)) continue;
@@ -1805,7 +1817,7 @@ pub const Lines = struct {
     /// Where place `p` of the scratch stands from the root's baseline, once
     /// `stack` has placed the subtrees aligned with the line's edges and
     /// left each one's offset in its extent.
-    fn shiftOf(lines: *const Lines, p: usize) f32 {
+    pub fn shiftOf(lines: *const Lines, p: usize) f32 {
         const root = lines.roots.items[p];
         const offset = if (root == 0) 0 else lines.extents.items[root][0];
         return lines.shifts.items[p] + offset;
@@ -1959,9 +1971,9 @@ pub const Lines = struct {
         // The room on the left and on the right of each glyph for the edges
         // of the boxes that end beside it.
         @memset(gaps, .{ 0, 0 });
-        for (content.boxes[1..], 1..) |box, b| {
+        for (1..boxes) |b| {
             if (!lines.is_present.items[b]) continue;
-            const part = lines.partOf(b, box, line, shown, is_last);
+            const part = lines.partOf(content.boxes, b, line, shown, is_last);
             if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
             if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
         }
@@ -2004,27 +2016,65 @@ pub const Lines = struct {
         // boxes inside one stand between its edges and its glyphs.
         @memset(gaps, .{ 0, 0 });
         const first_fragment = lines.fragments.items.len;
+        var has_ended = false;
         var b = boxes;
         while (b > 1) {
             b -= 1;
             if (!lines.is_present.items[b]) continue;
+            if (has_ended) lines.placeEnded(content, line, shown, is_last, b, first_fragment);
             const box = content.boxes[b];
-            const part = lines.partOf(b, box, line, shown, is_last);
-            const left, const right = lines.extentWithin(part, line);
-            if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
-            if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
-            const y = baseline + lines.shiftOf(b);
-            const rect: geometry.Rect = .{
-                .x = left,
-                .y = y - box.ascent - box.padding.top,
-                .w = @max(right - left, 0),
-                .h = box.ascent + box.descent + box.padding.top + box.padding.bottom,
-            };
-            const whole: Fragment = .{ .box = @intCast(b), .rect = rect, .has_left = part.has_left, .has_right = part.has_right };
+            const part = lines.partOf(content.boxes, b, line, shown, is_last);
+            if (part.is_ended) {
+                has_ended = true;
+                try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = .{} });
+                continue;
+            }
+            const whole = lines.fragmentOf(content, line, b, part);
             if (part.gaps != 0) try lines.split(gpa, whole, part, box, line) else try lines.fragments.append(gpa, whole);
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = lines.fragments.getLast().rect;
         }
+        if (has_ended) lines.placeEnded(content, line, shown, is_last, 0, first_fragment);
         std.mem.reverse(Fragment, lines.fragments.items[first_fragment..]);
+    }
+
+    /// Returns the fragment of box `b`, which is `part` of `line`, and gives
+    /// its edges their room in `row_gaps`.
+    inline fn fragmentOf(lines: *Lines, content: Content, line: Line, b: usize, part: Part) Fragment {
+        const box = content.boxes[b];
+        const gaps = lines.row_gaps.items;
+        const left, const right = lines.extentWithin(part, line);
+        if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
+        if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
+        return .{
+            .box = @intCast(b),
+            .rect = .{
+                .x = left,
+                .y = line.top + line.baseline + lines.shiftOf(b) - box.ascent - box.padding.top,
+                .w = @max(right - left, 0),
+                .h = box.ascent + box.descent + box.padding.top + box.padding.bottom,
+            },
+            .has_left = part.has_left,
+            .has_right = part.has_right,
+        };
+    }
+
+    /// Fills in the fragments of `line`, those from `first_fragment` on, of the
+    /// boxes right inside box `parent` that hold no glyph and stand after one.
+    /// It goes in the boxes' order, since each is past those before it.
+    noinline fn placeEnded(lines: *Lines, content: Content, line: Line, shown: u32, is_last: bool, parent: usize, first_fragment: usize) void {
+        var fragments = std.mem.reverseIterator(lines.fragments.items[first_fragment..]);
+        while (fragments.nextPtr()) |fragment| {
+            const b = fragment.box;
+            var around = content.boxes[b].parent;
+            // A box that starts after a forced break in it has no part before it.
+            while (around != 0 and !lines.is_present.items[around]) around = content.boxes[around].parent;
+            if (around != parent) continue;
+            const part = lines.partOf(content.boxes, b, line, shown, is_last);
+            if (!part.is_ended) continue;
+            lines.placeEnded(content, line, shown, is_last, b, first_fragment);
+            fragment.* = lines.fragmentOf(content, line, b, part);
+            if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = fragment.rect;
+        }
     }
 
     /// Appends the parts of `whole`, a fragment of `box` that glyphs from
@@ -2113,6 +2163,8 @@ pub const Lines = struct {
         /// the margins alone, 0 for an edge on another line.
         edges: [2]f32,
         margins: [2]f32,
+        /// Whether the box holds no glyph and stands after one.
+        is_ended: bool = false,
         /// Whether its left and its right edge are on the line.
         has_left: bool,
         has_right: bool,
@@ -2129,7 +2181,8 @@ pub const Lines = struct {
     /// The part of `box`, the paragraph's box `b`, on `line`, whose glyphs
     /// stand as `row_ranks` has them, but for those from `shown` on, which take
     /// no room.
-    fn partOf(lines: *const Lines, b: usize, box: Box, line: Line, shown: u32, is_last: bool) Part {
+    fn partOf(lines: *const Lines, boxes: []const Box, b: usize, line: Line, shown: u32, is_last: bool) Part {
+        const box = boxes[b];
         const starts = box.first >= line.first and (box.first < line.end or (box.first == line.end and (is_last or box.first == box.end)));
         const ends = box.end <= line.end and (box.end > line.first or box.first == box.end);
         const is_cloned = lines.isCloned(b);
@@ -2157,14 +2210,23 @@ pub const Lines = struct {
             return part;
         }
         // A box with no glyph stands before the glyph after it, or after the
-        // last one, as that glyph reads.
-        const is_after = box.first >= line.end;
-        const glyph = if (is_after) line.end - 1 - line.first else @max(box.first, line.first) - line.first;
+        // last one on the line or in the box around it, as that glyph reads.
+        const is_after = box.first >= line.end or (box.first > line.first and endsAround(boxes, b));
+        const glyph = if (is_after) @min(box.first, line.end) - 1 - line.first else @max(box.first, line.first) - line.first;
         const reads_left = lines.row_levels.items[glyph] & 1 == 1;
         const beside: Part.Beside = .{ .glyph = glyph, .side = @intFromBool(is_after != reads_left) };
         part.left = beside;
         part.right = beside;
+        part.is_ended = is_after;
         return part;
+    }
+
+    /// Whether box `b`, which holds no glyph, stands after the last glyph of
+    /// the innermost box around it that holds one.
+    fn endsAround(boxes: []const Box, b: usize) bool {
+        var at = boxes[b].parent;
+        while (at != 0 and boxes[at].first == boxes[at].end) at = boxes[at].parent;
+        return at != 0 and boxes[at].end == boxes[b].first;
     }
 
     /// The left and the right side of the border box of `part`, with the
@@ -3143,7 +3205,7 @@ pub const Shaped = struct {
 
     /// Gives glyph `g` the advance `advance`, and moves the glyphs, the
     /// breaks and the edges after it.
-    fn advanceGlyph(shaped: *Shaped, g: u32, advance: f32) void {
+    pub fn advanceGlyph(shaped: *Shaped, g: u32, advance: f32) void {
         const glyph = &shaped.glyphs.items[g];
         const by = advance - glyph.advance;
         if (by == 0) return;
@@ -3927,6 +3989,11 @@ pub const Scratch = struct {
     has_avoids: bool = false,
     /// Whether one repeats its edges on every line.
     has_clones: bool = false,
+    /// Whether a paragraph ever had an annotation of `ruby.zig`, whose white
+    /// space `cuts` holds too, so that `is_trimming` then holds.
+    has_rubies: bool = false,
+    /// The elements of the paragraph being built whose forced breaks are spaces.
+    unbroken: std.ArrayList(ruby.Unbroken) = .empty,
     /// Whether a paragraph ever had one of `firsts`, or a mark for what its
     /// block cuts off, either of which its anchor paints.
     paints_anchors: bool = false,
@@ -4039,6 +4106,7 @@ pub const Scratch = struct {
         scratch.declared.deinit(gpa);
         scratch.alignments.deinit(gpa);
         scratch.cuts.deinit(gpa);
+        scratch.unbroken.deinit(gpa);
         scratch.firsts.deinit(gpa);
         for (scratch.kept.items) |*kept| kept.deinit(gpa);
         scratch.kept.deinit(gpa);
@@ -4124,11 +4192,15 @@ pub const Scratch = struct {
                 for (floats[@min(lines.shown_floats, floats.len)..]) |offset| try hide(hidden, gpa, ends, declared.node + offset);
             }
             if (kept.atomics.items.len == 0) continue;
-            if (!kept.is_shaped or (lines.natural_count <= lines.lines.items.len and kept.marks.overflow == null)) continue;
+            const is_cut = lines.natural_count > lines.lines.items.len or kept.marks.overflow != null;
+            if (!kept.is_shaped or (!is_cut and lines.rubies.items.len == 0)) continue;
             const units = kept.shaped.units.items;
             for (kept.atomics.items) |offset| {
-                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
-                if (u >= lines.unit_rects.items.len) continue;
+                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse {
+                    if (!ruby.isShown(kept, offset)) try hide(hidden, gpa, ends, declared.node + offset);
+                    continue;
+                };
+                if (!is_cut or u >= lines.unit_rects.items.len) continue;
                 if (lines.unit_rects.items[u].w < 0 or lines.isHidden(units[u].first)) try hide(hidden, gpa, ends, declared.node + offset);
             }
         }
@@ -4238,6 +4310,12 @@ pub const Scratch = struct {
         if (record.white_space_trim != text.white_space_trim.Trim.none) scratch.is_trimming = true;
         if (record.wrap_inside == .avoid) scratch.has_avoids = true;
         if (record.decoration_break == .clone) scratch.has_clones = true;
+    }
+
+    /// Notes that a paragraph has a ruby, whose white space trims.
+    pub fn noteRuby(scratch: *Scratch) void {
+        scratch.has_rubies = true;
+        scratch.is_trimming = true;
     }
 
     /// Keeps in the lines of paragraph `p` the glyphs of each of its inline
@@ -4463,6 +4541,8 @@ pub fn isAtomicInPart(part: *const Tape, n: u32) bool {
 pub fn levelOf(tape: *const Tape, n: u32) enum {
     /// An inline box.
     box,
+    /// An inline box of a ruby.
+    ruby,
     atomic,
     /// Nothing, and what is inside it belongs to the box around it:
     /// `display: contents`.
@@ -4475,7 +4555,8 @@ pub fn levelOf(tape: *const Tape, n: u32) enum {
     const record = rare_layouts[found];
     if (record.display == .contents) return .none;
     if (record.display == .none) return .hidden;
-    return if (record.display.isAtomicInline() and record.float == .none and !isOutOfFlow(tape, n)) .atomic else .box;
+    if (record.display.isAtomicInline()) return if (record.float == .none and !isOutOfFlow(tape, n)) .atomic else .box;
+    return if (record.display != .@"inline" and record.display.isInlineBox()) .ruby else .box;
 }
 
 /// Whether atomic inline `n` of `tape` is a block container.
