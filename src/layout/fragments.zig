@@ -3723,8 +3723,8 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         noteBaselines(&walk, n);
         putDown(tape, n, end, 0);
     } else {
-        // It breaks where it stands with nothing around it moved.
-        const moved = movedBy(tape, if (out.is_static[1]) staticHolder(tape, n) else out.around.?);
+        // It breaks where it stands with its containing block not moved.
+        const moved = movedBy(tape, out.around.?);
         for (tape.nodes.items(.rect)[n..end]) |*rect| rect.y -= moved;
         walk.state.flow = flow;
         const shown = walk.shownCount();
@@ -3746,15 +3746,6 @@ fn isAligned(tape: *const Tape, n: u32) bool {
     const i = tape.columnScratch().?.records.items[parent];
     if (i == none) return true;
     return !tape.rare_layouts.items[i].display.isBlockContainer() or std.sort.binarySearch(Tape.Grid, tape.grids.items, parent, orderGrid) != null;
-}
-
-/// The element that the static position of `n` is measured from: the
-/// paragraph whose lines it is among, or its parent.
-fn staticHolder(tape: *const Tape, n: u32) u32 {
-    const parent = tape.nodes.items(.parent)[n];
-    const paragraphs = tape.paragraphScratch() orelse return parent;
-    const standing = paragraphs.standingOf(tape, n) orelse return parent;
-    return paragraphs.declared.items[standing.paragraph].node;
 }
 
 /// The container whose flow element `n` is in, or `none`.
@@ -5897,6 +5888,37 @@ test "a box whose will-change names position contains an absolute box in the col
         .sheet = ".columns { display: block; width: 200px; height: 50px; columns: 2; column-gap: 0; column-fill: auto } .will { display: block; margin-left: 10px; height: 80px; will-change: position } .out { display: block; position: absolute; left: 0; bottom: 0; width: 10px; height: 10px }",
     });
     try testing.expectEqual(Rect{ .x = 110, .y = 20, .w = 10, .h = 10 }, (try driver.find(.{ .id = .named("out") })).rect);
+}
+
+/// A fixed box in a relative one in the box that contains it, which is relative
+/// too, in columns 50 tall.
+const OffsetInside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OffsetInside, ui: *Ui, _: Props) !void {
+        const columns = ui.open(.{ .classes = &.{.named("columns")} });
+        defer ui.close(columns);
+        const around = ui.open(.{ .classes = &.{.named("around")} });
+        defer ui.close(around);
+        const holder = ui.open(.{ .classes = &.{.named("holder")} });
+        defer ui.close(holder);
+        ui.close(ui.open(.{ .classes = &.{.named("out")} }));
+    }
+};
+
+test "a relative offset inside the containing block of a box out of flow moves the box before the break, css-break-3 §5.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(OffsetInside, .{}, .{
+        .size = .{ .w = 400, .h = 200 },
+        .sheet = ".columns { display: block; width: 200px; height: 50px; columns: 2; column-gap: 0; column-fill: auto } .around { display: block; position: relative; top: 5px; will-change: transform } .holder { display: block; position: relative; top: 40px; left: 10px } .out { display: block; position: fixed; width: 50px; height: 60px }",
+    });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const fragments = tape.columnScratch().?.cut.fragmentsOf(tape.positionScratch().?.outs.items[0]);
+    try testing.expectEqual(2, fragments.len);
+    // The offset of the box that contains it moves both parts.
+    try testing.expectEqual(Rect{ .x = 10, .y = 45, .w = 50, .h = 10 }, fragments[0].rect);
+    try testing.expectEqual(Rect{ .x = 110, .y = 5, .w = 50, .h = 50 }, fragments[1].rect);
 }
 
 const LetterColumns = struct {
