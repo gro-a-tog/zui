@@ -2395,14 +2395,14 @@ fn Pass(
         /// `stretchesDown` says that it stretches, in a content box `inner`
         /// high: `height` where its height is no percent, between its limits.
         /// A margin that could collapse with that of its containing block,
-        /// were that `auto` high, counts as zero (css-sizing-4 §6.1), and the
-        /// root of a formatting context has none.
+        /// were that `auto` high, counts as zero (css-sizing-4 §6.1). The root
+        /// of a formatting context has none, and neither has a float.
         noinline fn stretchedDown(pass: *const Self, c: usize, inner: f32, height: f32) f32 {
             const columns = pass.columns;
             const layout = &columns.layout[c];
             const n = pass.scratch.parents[c];
             var flexbox = columns.rareLayoutOf(c).*;
-            if (pass.continuesContext(n)) {
+            if (pass.scratch.block.entries.items[c].is_in_flow and pass.continuesContext(n)) {
                 if (columns.layout[n].padding.top == 0) flexbox.margin.top = .auto;
                 if (columns.layout[n].padding.bottom == 0) flexbox.margin.bottom = .auto;
             }

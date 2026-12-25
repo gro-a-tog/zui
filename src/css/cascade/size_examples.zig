@@ -155,6 +155,7 @@ test "a height that stretches counts no margin that could collapse with its cont
         .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("both", &.{"tall"})} },
         .{ .box = .{ .classes = classes(&.{ "high", "padded" }) }, .children = &.{leaf("below", &.{"tall"})} },
         .{ .box = .{ .classes = classes(&.{ "high", "root" }) }, .children = &.{leaf("neither", &.{"tall"})} },
+        .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("floated", &.{ "tall", "floated" })} },
         .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("least", &.{"least"})} },
         .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("most", &.{"most"})} },
         leaf("after", &.{"after"}),
@@ -166,6 +167,7 @@ test "a height that stretches counts no margin that could collapse with its cont
         \\.padded { box-sizing: content-box; padding-top: 1px }
         \\.root { display: flow-root }
         \\.tall { height: stretch }
+        \\.floated { float: left; width: 10px }
         \\.least { min-height: stretch }
         \\.most { height: 500px; max-height: stretch }
         \\.after { height: 10px }
@@ -175,11 +177,12 @@ test "a height that stretches counts no margin that could collapse with its cont
     try expectSize(&window, "both", 400, 100);
     try expectSize(&window, "below", 400, 80);
     try expectSize(&window, "neither", 400, 50);
+    try expectSize(&window, "floated", 10, 50);
     try expectSize(&window, "least", 400, 100);
     try expectSize(&window, "most", 400, 100);
     // No margin collapses through a box with a least height, though it is
     // empty: 20 stand above it and not 30.
-    try testing.expectEqual(20, examples.rect(&window, .named("least")).y - examples.rect(&window, .named("neither")).y - 50 - 30);
+    try testing.expectEqual(20, examples.rect(&window, .named("least")).y - examples.rect(&window, .named("floated")).y - 50 - 30);
 }
 
 test "a box that stretches beside a float takes the room that the float leaves" {
