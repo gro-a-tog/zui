@@ -3490,8 +3490,9 @@ pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermos
     const clips = tape.clips.items;
     // What every mover around the element adds, then each clip's rectangle
     // checked in the coordinates of the movers around it alone.
-    var total: Point = .{};
     var walk: Movers = .init(scratch, tape, n, scale, outermost);
+    // Nothing moves or cuts most elements.
+    var total: Point = (walk.next() orelse return point).by;
     while (walk.next()) |moved| total = .{ .x = total.x + moved.by.x, .y = total.y + moved.by.y };
     var within: Point = .{};
     walk = .init(scratch, tape, n, scale, outermost);
