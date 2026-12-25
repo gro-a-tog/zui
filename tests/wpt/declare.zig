@@ -255,7 +255,7 @@ pub const Plan = struct {
             const kind: Ruby = .of(computed.display);
             if (kind != plan.rubies[i]) is_changed = true;
             plan.rubies[i] = kind;
-            if (now.outer == .block and !now.is_out_of_flow and plan.isInRuby(@intCast(i))) {
+            if (now.outer == .block and !now.is_part and !now.is_out_of_flow and plan.isInRuby(@intCast(i))) {
                 plan.boxes[i] = plan.boxes[i].with(.{ .display = @as(style.Display, switch (now.inner) {
                     .flow => .inline_block,
                     .direct => .inline_flex,
@@ -831,8 +831,7 @@ const Walk = struct {
         if (has_inline and !has_block) {
             const opened = walk.openParagraph(node);
             defer walk.ui.closeParagraph(opened);
-            var all = walk.document.children(node);
-            while (all.next()) |child| walk.inlineItem(child);
+            walk.inlineItems(node + 1, walk.document.end(node));
             return;
         }
         const opened = walk.open(node);
@@ -908,7 +907,7 @@ const Walk = struct {
     /// breaks around a block holds between its two ends.
     fn stepsOf(walk: *Walk, node: Document.Index) Allocator.Error![]const Step {
         var steps: std.ArrayList(Step) = .empty;
-        try walk.gatherSteps(node, 0, walk.plan.isInlineBox(node), &steps);
+        try walk.gatherSteps(node, 0, walk.plan.isInlineBox(node) or walk.plan.isAnnotation(node), &steps);
         return steps.items;
     }
 
@@ -1136,10 +1135,17 @@ const Walk = struct {
         }
         // An empty text carries the font of a box that starts with none of
         // its own.
-        var child = node + 1;
+        const child = node + 1;
         const stop = document.end(node);
         if (child == stop or document.kind(child) != .text) walk.ui.write("", .{});
         if (walk.plan.rubies[node] == .annotations) return walk.annotations(node);
+        walk.inlineItems(child, stop);
+    }
+
+    /// Declares the siblings from `start` up to `stop` inside a paragraph, with
+    /// an inline table around each run of parts of one.
+    fn inlineItems(walk: *Walk, start: Document.Index, stop: Document.Index) void {
+        var child = start;
         while (child < stop) {
             if (walk.isPart(child)) {
                 const end = walk.partsEnd(child, stop);
@@ -1147,7 +1153,7 @@ const Walk = struct {
                 child = end;
             } else {
                 walk.inlineItem(child);
-                child = document.end(child);
+                child = walk.document.end(child);
             }
         }
     }
@@ -1186,21 +1192,21 @@ const Walk = struct {
     /// white space (css-ruby-1 §2.2).
     fn annotations(walk: *Walk, node: Document.Index) void {
         const document = walk.document;
-        var children = document.children(node);
-        var next = children.next();
-        while (next) |child| {
+        const stop = document.end(node);
+        var child = node + 1;
+        while (child < stop) {
             const is_text = document.kind(child) == .text;
             if (if (is_text) isSpace(document.text(child)) else walk.plan.isAnnotation(child) or walk.plan.displays[child].is_out_of_flow or walk.plan.displays[child].outer == .none) {
                 walk.inlineItem(child);
-                next = children.next();
+                child = document.end(child);
                 continue;
             }
+            var end = child;
+            while (end < stop and !(document.kind(end) == .element and walk.plan.isAnnotation(end))) end = document.end(end);
             const opened = walk.ui.openParagraph(anonymous.with(.{ .display = .ruby_text, .column_span = std.math.maxInt(u16) }), .{});
             defer walk.ui.closeParagraph(opened);
-            while (next) |part| : (next = children.next()) {
-                if (document.kind(part) == .element and walk.plan.isAnnotation(part)) break;
-                walk.inlineItem(part);
-            }
+            walk.inlineItems(child, end);
+            child = end;
         }
     }
 
@@ -1221,7 +1227,7 @@ const Walk = struct {
         if (display.outer == .none or display.is_out_of_flow) return .neutral;
         return switch (display.outer) {
             .none => .neutral,
-            .block => .block_level,
+            .block => if (display.is_part and walk.plan.isAnnotation(document.parent(node).?)) .inline_level else .block_level,
             .atomic => .inline_level,
             .inline_box, .contents => if (walk.plan.hasBlockInside(node)) .block_level else .inline_level,
         };
