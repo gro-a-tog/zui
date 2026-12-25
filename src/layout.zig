@@ -7964,6 +7964,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
 /// element that a column drops when `mended` is true, and none otherwise.
 fn gatherBoxesOf(comptime mended: bool, scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const gpa = scratch.gpa;
+    scratch.lacks_boxes = true;
     const kept = &scratch.block;
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);

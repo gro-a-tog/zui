@@ -601,9 +601,10 @@ pub fn copy(comptime caller: Caller, allocator: Allocator, value: anytype) Alloc
     return filler.copy(value);
 }
 
-/// What copies a value: the cascade, for each frame of a motion, or
-/// `zoom`, which few sheets set.
-pub const Caller = enum { cascade, zoom };
+/// What copies a value: the cascade, for each frame of a motion, `zoom`,
+/// which few sheets set, or the copy of an image made of others, which few
+/// layers name.
+pub const Caller = enum { cascade, zoom, composed };
 
 /// Reads the leaves of a value, and hashes the rest of it, its shape.
 const Scan = struct {
@@ -664,6 +665,18 @@ fn Fill(comptime caller: Caller) type {
         leaf: u32 = 0,
         cursor: usize = 0,
 
+        /// `copy` of an image made of others. Out of line, as `copyPlain` is,
+        /// and with functions of its own, since LLVM takes the copy of an
+        /// image into its caller only while one place calls it.
+        noinline fn copyComposed(filler: *@This(), value: *const style.paint.ComposedImage) Allocator.Error!*const style.paint.ComposedImage {
+            var inner: Fill(.composed) = .{ .arena = filler.arena, .compiled = filler.compiled, .values = filler.values, .leaf = filler.leaf, .cursor = filler.cursor };
+            const out = try filler.arena.create(style.paint.ComposedImage);
+            out.* = try inner.copy(value.*);
+            filler.leaf = inner.leaf;
+            filler.cursor = inner.cursor;
+            return out;
+        }
+
         /// `copy` of a value that is no list of images. Out of line, so that
         /// a gradient, whose every frame fills its images, pays for no other
         /// kind.
@@ -678,6 +691,7 @@ fn Fill(comptime caller: Caller) type {
 
         fn copy(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
             const T = @TypeOf(value);
+            if (T == *const style.paint.ComposedImage) return filler.copyComposed(value);
             if (T == Color or T == f32 or T == i32) {
                 const l = filler.leaf;
                 filler.leaf += 1;

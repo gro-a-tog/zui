@@ -1025,6 +1025,11 @@ pub const Effect = struct {
         return (effect.clip_path != null and !effect.clip_path.?.isClip()) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
     }
 
+    /// Whether it filters the element or what is behind it.
+    pub fn isFilter(effect: *const Effect) bool {
+        return effect.filter.len != 0 or effect.backdrop_filter.len != 0;
+    }
+
     /// Whether it makes the element a stacking context, as an effect that
     /// is a group does and `isolation` too (compositing-1 §isolation).
     pub fn isContext(effect: Effect) bool {
@@ -2120,6 +2125,10 @@ pub const LayoutScratch = struct {
     /// Whether an element of the tape ever had a negative margin above or below,
     /// for which `position.isLayered` looks only on a tape that has had one.
     may_overlap: bool = false,
+    /// Written by layout: whether an element of the tape ever made no box, as
+    /// one whose `display` is `contents` or `none`, for which paint looks only
+    /// on a tape that has had one.
+    lacks_boxes: bool = false,
     /// Written by paint: the longest margin that an element of the tape has to
     /// its right or below it, as `scene/scrollable_overflow.zig` finds it when
     /// a scroll container first asks. Null since the last layout.
@@ -2138,6 +2147,10 @@ pub const LayoutScratch = struct {
     /// Whether paint takes the tape through the steps of `position.plan`
     /// whatever it positions, as `markStepped` says.
     is_stepped: bool = false,
+    /// Whether an element of the tape ever had a filter or a backdrop filter,
+    /// for which `position.containerAround` looks only on a tape that has had
+    /// one.
+    has_filter: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -2407,11 +2420,27 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `markRoundClip` for a tape that paints an element in the steps of
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
-/// to something else, which takes runs of its own, or with one that blends
-/// or isolates, whose stacking context draws into a texture.
+/// to something else or a filter that spreads, which takes runs of its own,
+/// or with one that blends or isolates, whose stacking context draws into a
+/// texture.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;
+}
+
+/// Notes that an element of `tape` has the filters of `effect`, which make
+/// it the containing block of what is positioned inside it, and marks a tape
+/// with one that spreads. Out of line, as few elements have any.
+pub noinline fn markFilter(tape: *Tape, gpa: Allocator, effect: Effect) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.has_filter = true;
+    if (style.Filter.spreads(effect.filter)) try tape.markStepped(gpa);
+}
+
+/// Whether `markFilter` marked the tape.
+pub fn hasFilter(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_filter;
 }
 
 /// Whether `markStepped` marked the tape.

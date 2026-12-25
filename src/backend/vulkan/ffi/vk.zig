@@ -390,6 +390,13 @@ fn timestampPeriod(physical: PhysicalDevice) ?f32 {
     return properties.limits.timestampPeriod;
 }
 
+/// The most pixels along a side of an image that `device` makes.
+pub fn largestSide(device: Device) u32 {
+    var properties: c.VkPhysicalDeviceProperties = undefined;
+    c.vkGetPhysicalDeviceProperties(device.physical, &properties);
+    return properties.limits.maxImageDimension2D;
+}
+
 pub const Device = struct {
     handle: c.VkDevice,
     physical: c.VkPhysicalDevice,
