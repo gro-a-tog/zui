@@ -1108,6 +1108,110 @@ test "a picture whose sides a state changes stays in proportion (CSS 2.2 §10.3.
     }
 }
 
+test "a picture that a sheet sizes keeps its natural size while what is around it comes and goes (css-sizing-3 §5.1)" {
+    const Listed = struct {
+        const Self = @This();
+        /// What the view declares: a picture for `p` and `q`, which are the
+        /// classes too, and a box for `b`.
+        pub const Props = struct { source: *const ?image.Source, kinds: *const []const u8 };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill, .align_cross = .start, .classes = &.{.named("r")} });
+            defer ui.close(root);
+            const source = props.source.* orelse return;
+            for (props.kinds.*) |kind| switch (kind) {
+                'p' => _ = ui.image(source, .{ .classes = &.{.named("p")} }, .{}),
+                'q' => _ = ui.image(source, .{ .classes = &.{.named("q")} }, .{}),
+                else => {
+                    const box = ui.open(.{ .classes = &.{.named("b")} });
+                    defer ui.close(box);
+                    ui.close(ui.open(.{ .classes = &.{.named("i")} }));
+                },
+            };
+        }
+    };
+    const gpa = testing.allocator;
+    const natural: [2]f32 = .{ 120, 60 };
+    const half: [2]f32 = .{ 60, 30 };
+    const steps = [_]struct { kinds: []const u8, sizes: []const [2]f32 }{
+        .{ .kinds = "p", .sizes = &.{natural} },
+        .{ .kinds = "bbpbqb", .sizes = &.{ natural, half } },
+        .{ .kinds = "bbpbqb", .sizes = &.{ natural, half } },
+        .{ .kinds = "qbbbbp", .sizes = &.{ half, natural } },
+        .{ .kinds = "bbb", .sizes = &.{} },
+        .{ .kinds = "ppp", .sizes = &.{ natural, natural, natural } },
+        .{ .kinds = "pbq", .sizes = &.{ natural, half } },
+    };
+    // Each lays the pictures out by other passes: as a view's own tape, and
+    // as a copy of it for what is positioned, stands in a line or has no box.
+    const sheets = [_][:0]const u8{
+        ".r { display: flex; flex-direction: column } .b { margin: 1px } .i { margin: 1px } .p { margin: 1px } .q { max-width: 60px }",
+        ".r { display: block } .b { margin: 1px } .i { margin: 1px } .p { display: block } .q { display: block; max-width: 60px }",
+        ".r { display: grid; justify-items: start } .b { margin: 1px } .i { margin: 1px } .p { margin: 1px } .q { max-width: 60px }",
+        ".r { position: relative } .b { position: relative } .i { margin: 1px } .p { position: relative; left: 1px } .q { position: relative; max-width: 60px }",
+        ".r { position: relative } .b { margin: 1px } .i { position: absolute } .p { position: absolute } .q { position: absolute; max-width: 60px }",
+        ".r { display: block } .b { display: none } .i { margin: 1px } .p { margin: 1px } .q { max-width: 60px }",
+        ".r { display: block } .b { margin: 1px } .p { margin: 1px } .q { max-height: 5% }",
+        ".r { display: flex; flex-direction: column } .b { display: contents } .i { margin: 1px } .p { display: grid } .q { display: table; max-width: 60px }",
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var source: ?image.Source = null;
+        var kinds: []const u8 = "";
+        var window: TestWindow = try .init(gpa, testing.io, Listed, .{ .source = &source, .kinds = &kinds }, .{ .size = .{ .w = 300, .h = 600 } });
+        defer window.deinit();
+        try window.setSheet(sheet, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        for (steps) |step| {
+            errdefer std.debug.print("{s}\n", .{step.kinds});
+            kinds = step.kinds;
+            window.invalidate();
+            try window.frame();
+            // The second is of a layout alone, which runs no body.
+            for ([_]f32{ 310, 300 }) |width| {
+                const records = try imageRecords(gpa, &window);
+                defer gpa.free(records);
+                try testing.expectEqual(step.sizes.len, records.len);
+                for (records, step.sizes) |record, size| try testing.expectEqual(size, [2]f32{ record.rect.w, record.rect.h });
+                try window.dispatch(.{ .resize = .{ .size = .{ .w = width, .h = 600 }, .scale = 1 } });
+                try window.frame();
+            }
+        }
+    }
+}
+
+test "a slot whose box is its view's is as large as a picture that is the view's first element (css-display-3 §2.5)" {
+    const Alone = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            if (props.source.*) |source| _ = ui.image(source, .{ .classes = &.{.named("c")} }, .{});
+        }
+    };
+    const Around = struct {
+        const Self = @This();
+        pub const Props = Alone.Props;
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .direction = .row, .width = .fill });
+            defer ui.close(root);
+            _ = ui.mount(Alone, .{ .source = props.source }, .{ .display = .contents });
+        }
+    };
+    const gpa = testing.allocator;
+    var source: ?image.Source = null;
+    var window: TestWindow = try .init(gpa, testing.io, Around, .{ .source = &source }, .{ .size = .{ .w = 300, .h = 200 } });
+    defer window.deinit();
+    try window.setSheet(".c { opacity: 0.5 }", null);
+    source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+    try window.frame();
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual([2]f32{ 120, 60 }, [2]f32{ records[0].rect.w, records[0].rect.h });
+}
+
 test "a sheet holds a picture to a share of its containing block's height in proportion" {
     const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
         .{ .text = ".o { width: 100px; height: 40px } .c { max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },

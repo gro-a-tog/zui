@@ -526,6 +526,11 @@ pub const LayerSize = union(enum) {
     size: struct { width: LayerLength = .auto, height: LayerLength = .auto },
 
     pub const auto: LayerSize = .{ .size = .{} };
+
+    /// Whether it gives neither side a length, as most layers' does.
+    pub inline fn isAuto(size: LayerSize) bool {
+        return size == .size and size.size.width == .auto and size.size.height == .auto;
+    }
 };
 
 /// Whether a background layer's image tiles along one axis, as

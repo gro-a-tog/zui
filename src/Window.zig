@@ -1565,7 +1565,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size);
+    // In line, so that the passes keep the columns of `leaf` in registers, and
+    // not as LLVM weighs the two, which any change to either tips over.
+    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size });
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1697,7 +1699,11 @@ noinline fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
             const scratch = tape.layout_scratch.?;
             scratch.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
             if (scratch.lengths.items[record.lengths].calculations.isAny()) scratch.has_calculation = true;
-        } else stand.has_padding_share = false;
+        } else {
+            stand.has_padding_share = false;
+            // The slot asks its view for what a picture's lengths hold.
+            stand.contain.is_replaced = false;
+        }
         const direction = nodes.items(.layout)[nodes.items(.parent)[slot]].direction;
         if (first.width == .grow) growStandIn(direction, layouts, &stand);
         // The slot has a record where the element has none, and a row shrinks
@@ -1753,7 +1759,7 @@ const Filling = struct {
         const kept: Filling = .{ .layout = first.*, .flexbox = if (record) |found| found.* else null };
         first.width = .fill;
         first.height = .fill;
-        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain };
+        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain, .lengths = if (found.isReplaced()) found.lengths else Tape.RareLayout.none };
         return kept;
     }
 
