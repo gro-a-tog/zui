@@ -794,3 +794,155 @@ test "the last of the @keyframes rules of a name whose @media holds applies, and
         try testing.expectEqual([2]f32{ shown, 7 }, .{ rect.w, rect.h });
     }
 }
+
+/// An element that hands its own color down, then one drawn in what a
+/// custom property holds.
+const Sent = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Sent, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{});
+        defer ui.close(box);
+        const sender = ui.open(.{ .classes = &.{.named("sender")} });
+        ui.close(ui.open(.{}));
+        ui.close(sender);
+        ui.close(ui.open(.{ .classes = &.{.named("body")} }));
+    }
+};
+
+/// Views one inside another, `Sent` in the innermost. The outermost has the
+/// class that `is_dark` picks.
+const Around = struct {
+    pub const Props = struct { depth: u32, is_dark: ?*const bool = null };
+
+    pub fn render(_: *Around, ui: *Ui, props: Props) !void {
+        const is_dark = if (props.is_dark) |read| read.* else false;
+        const box = ui.open(.{ .width = .fill, .clickable = true, .classes = if (is_dark) &.{.named("dark")} else &.{} });
+        defer ui.close(box);
+        const slot: style.Box = .{ .classes = &.{.named("slot")} };
+        _ = if (props.depth == 0) ui.mount(Sent, .{}, slot) else ui.mount(Around, .{ .depth = props.depth - 1 }, slot);
+    }
+};
+
+/// Expects that the body of the `Sent` inside `depth` views has the custom
+/// property and its sender the color of a condition that holds or not.
+fn expectSent(window: *const TestWindow, depth: u32, holds: bool) !void {
+    const paints = window.core.views.items(.tape)[depth + 1].nodes.items(.paint);
+    try testing.expectEqual(Color.rgb(if (holds) 0x101010 else 0xffffff), paints[paints.len - 1].background);
+}
+
+// The sender's color restyles its view before the one between has what the
+// custom property of the outermost changed to.
+test "a view takes the custom properties that a flipped media query changed two views around it" {
+    for (0..3) |depth| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{ .depth = @intCast(depth) }, .{
+            .sheet =
+            \\:root { --ink: #ffffff }
+            \\.body { width: 10px; height: 10px; background-color: var(--ink) }
+            \\.sender { color: #ffffff }
+            \\@media (prefers-color-scheme: dark) { :root { --ink: #101010 } .sender { color: #101010 } }
+            ,
+        });
+        defer window.deinit();
+        try window.frame();
+        for ([_]query.Preferences.ColorScheme{ .dark, .light, .dark }) |scheme| {
+            const views = window.core.styles.?.stats.views;
+            window.setPreferences(.{ .color_scheme = scheme });
+            try window.frame();
+            try expectSent(&window, @intCast(depth), scheme == .dark);
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+            // Each view is restyled once, however many the change reaches.
+            try testing.expectEqual(depth + 2, window.core.styles.?.stats.views - views);
+        }
+    }
+}
+
+test "a view takes the custom properties that a container query changed two views around it" {
+    for (0..3) |depth| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{ .depth = @intCast(depth) }, .{
+            .size = .{ .w = 300, .h = 300 },
+            .sheet =
+            \\:root { container-type: inline-size; --ink: #ffffff }
+            \\.body { width: 10px; height: 10px; background-color: var(--ink) }
+            \\.sender { color: #ffffff }
+            \\@container (width > 500px) { :root > .slot { --ink: #101010 } .sender { color: #101010 } }
+            ,
+        });
+        defer window.deinit();
+        try window.frame();
+        for ([_]f32{ 600, 300, 600 }) |width| {
+            try resize(&window, width, 300, 1);
+            try expectSent(&window, @intCast(depth), width > 500);
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+        }
+    }
+}
+
+test "a view takes the custom properties that a scroll changed two views around it" {
+    for (0..3) |depth| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{ .depth = @intCast(depth) }, .{
+            .size = .{ .w = 300, .h = 50 },
+            .sheet =
+            \\:root { container-type: scroll-state; height: 50px; overflow: auto; --ink: #ffffff }
+            \\.body { width: 10px; height: 100px; background-color: var(--ink) }
+            \\.sender { color: #ffffff }
+            \\@container scroll-state(scrollable: top) { :root > .slot { --ink: #101010 } .sender { color: #101010 } }
+            ,
+        });
+        defer window.deinit();
+        try window.frame();
+        for ([_]f32{ 10, 0, 10 }) |y| {
+            try testing.expect(window.core.scrollTo(0, 0, .{ .y = y }));
+            try window.frame();
+            try expectSent(&window, @intCast(depth), y > 0);
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+        }
+    }
+}
+
+test "a view takes the custom properties that a hover changed two views around it" {
+    for (0..3) |depth| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{ .depth = @intCast(depth) }, .{
+            .size = .{ .w = 300, .h = 50 },
+            .sheet =
+            \\:root { height: 20px; --ink: #ffffff }
+            \\.body { width: 10px; height: 10px; background-color: var(--ink) }
+            \\.sender { color: #ffffff }
+            \\:root:hover { --ink: #101010 }
+            \\:root:hover .sender { color: #101010 }
+            ,
+        });
+        defer window.deinit();
+        try window.frame();
+        for ([_]f32{ 5, 40, 5 }) |y| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = y } });
+            try window.frame();
+            try expectSent(&window, @intCast(depth), y < 20);
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+        }
+    }
+}
+
+test "a view takes the custom properties that a body two views around it changed" {
+    for (0..3) |depth| {
+        var is_dark = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{ .depth = @intCast(depth), .is_dark = &is_dark }, .{
+            .sheet =
+            \\:root { --ink: #ffffff }
+            \\.body { width: 10px; height: 10px; background-color: var(--ink) }
+            \\.sender { color: #ffffff }
+            \\:root.dark { --ink: #101010 }
+            \\:root.dark .sender { color: #101010 }
+            ,
+        });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false, true }) |now| {
+            is_dark = now;
+            window.core.invalidate(0);
+            try window.frame();
+            try expectSent(&window, @intCast(depth), now);
+            try testing.expectEqual(1, window.core.stats.views_rendered);
+        }
+    }
+}

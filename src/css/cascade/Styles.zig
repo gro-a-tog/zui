@@ -1209,8 +1209,12 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
                 try styles.restyleElement(core, element);
                 break;
             }
-            // A change of the group it hands down restyled its view whole.
-            if (styles.views.items[row].pass == styles.pass) break;
+            // A change of what it hands down restyled its view whole. Those
+            // inside go next, before the loop comes to their elements.
+            if (styles.isRestyled(row)) {
+                try styles.restyleQueued(core);
+                break;
+            }
         }
     }
     styles.flipped = 0;
@@ -1280,7 +1284,10 @@ fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
             styles.stats.requeried += 1;
             has_restyled = true;
             try styles.restyleElement(core, element);
-            if (styles.views.items[row].pass == styles.pass) break;
+            if (styles.isRestyled(row)) {
+                try styles.restyleQueued(core);
+                break;
+            }
         }
     }
     try styles.restyleQueued(core);
@@ -1732,15 +1739,20 @@ fn followBodies(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
 }
 
-/// Restyles each view on the window's queue that this pass has not, and
-/// empties the queue.
+/// Queues view `child`, which its slot handed something new. A restyle of it
+/// earlier in this pass read what the slot handed before, and counts no more.
+noinline fn queueHanded(styles: *Styles, core: *Core, child: u32) Allocator.Error!void {
+    try inherit.queue(core, child);
+    if (child < styles.views.items.len) styles.views.items[child].pass = styles.pass -% 1;
+}
+
+/// Restyles each view on the window's queue that this pass has not since its
+/// slot last handed it something new, and empties the queue.
 fn restyleQueued(styles: *Styles, core: *Core) Allocator.Error!void {
     var i: usize = 0;
     while (i < core.restyles.queue.items.len) : (i += 1) {
         const queued = core.restyles.queue.items[i];
         if (!inherit.isLive(core, queued)) continue;
-        // A view whose body ran was restyled after its slot handed it its
-        // group, since a view comes after its parent.
         if (queued.row < styles.views.items.len and styles.views.items[queued.row].pass == styles.pass) continue;
         try styles.restyleView(core, queued.row);
     }
@@ -2071,7 +2083,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // put back.
             const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_direction != .left_to_right;
             const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
-            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try inherit.queue(core, child);
+            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
         }
     }
     if (has_new_direction or (extended and (view.handed_direction != was_direction or view.handed_direction != .left_to_right))) {
