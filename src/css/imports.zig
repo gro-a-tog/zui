@@ -44,7 +44,8 @@ pub const Item = union(enum) {
 
 /// What an `@import` rule says.
 pub const Import = struct {
-    /// The text of its URL string, or what `url()` holds.
+    /// The text of its URL string, or what `url()` holds, its escapes as they
+    /// are written.
     url: []const u8,
     layer: Layer = .none,
     /// The condition of `supports()`, or empty for none.
@@ -60,6 +61,20 @@ pub const Import = struct {
         anonymous,
         named: []const u8,
     };
+
+    /// The URL with its escapes decoded (css-syntax-3 §4.3.7), which the
+    /// caller owns.
+    pub fn urlAlloc(import: Import, gpa: Allocator) Allocator.Error![]u8 {
+        var url: std.ArrayList(u8) = .empty;
+        defer url.deinit(gpa);
+        var points: tokenizer.CodePoints = .{ .raw = import.url };
+        while (points.next()) |point| {
+            var bytes: [4]u8 = undefined;
+            const len = std.unicode.utf8Encode(point, &bytes) catch unreachable;
+            try url.appendSlice(gpa, bytes[0..len]);
+        }
+        return url.toOwnedSlice(gpa);
+    }
 
     /// The text that opens the rules the import puts its sheet inside, in
     /// parts, the unused ones empty.
@@ -558,7 +573,9 @@ const Loader = struct {
 
     fn writeImported(loader: *Loader, importer: []const u8, import: Import) Allocator.Error!void {
         const gpa = loader.gpa;
-        const path = try pathIn(gpa, importer, import.url);
+        const url = try import.urlAlloc(gpa);
+        defer gpa.free(url);
+        const path = try pathIn(gpa, importer, url);
         defer gpa.free(path);
         const is_cycle = for (loader.stack[0..loader.depth]) |outer| {
             if (std.mem.eql(u8, outer, path)) break true;
@@ -727,6 +744,23 @@ test "load puts each imported sheet in the place of its import, read relative to
     try testing.expectEqual(1, diagnostics.failures.items.len);
     try testing.expectEqualStrings("missing.css", diagnostics.failures.items[0].path);
     try testing.expectEqual(error.FileNotFound, diagnostics.failures.items[0].err);
+}
+
+test "load decodes the escapes of an import's URL" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{
+        .{ "app.css", "@import url(a\\(b.css);\n@import \"\\63 .css\";\n" },
+        .{ "a(b.css", ".a { margin: 2px }\n" },
+        .{ "c.css", ".c { margin: 3px }\n" },
+    });
+    var diagnostics: Diagnostics = .{};
+    defer diagnostics.deinit(testing.allocator);
+    const text = try load(testing.allocator, testing.io, tmp.dir, "app.css", &diagnostics);
+    defer testing.allocator.free(text);
+    try testing.expectEqual(0, diagnostics.failures.items.len);
+    try testing.expect(std.mem.find(u8, text, ".a { margin: 2px }") != null);
+    try testing.expect(std.mem.find(u8, text, ".c { margin: 3px }") != null);
 }
 
 test "an import of a sheet that imports it loads nothing the second time" {

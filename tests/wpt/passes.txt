@@ -420,6 +420,7 @@ css/CSS2/borders/border-right-width-091.xht
 css/CSS2/borders/border-right-width-095.xht
 css/CSS2/borders/border-shorthands-001.xht
 css/CSS2/borders/border-shorthands-002.xht
+css/CSS2/borders/border-shorthands-003.xht
 css/CSS2/borders/border-style-applies-to-016.xht
 css/CSS2/borders/border-style-applies-to-017.xht
 css/CSS2/borders/border-style-applies-to-018.xht
@@ -601,6 +602,7 @@ css/CSS2/box/rtl-ib.xht
 css/CSS2/box/rtl-linebreak.xht
 css/CSS2/box/rtl-span-only-ib.xht
 css/CSS2/box/rtl-span-only.xht
+css/CSS2/cascade-import/cascade-import-001.xht
 css/CSS2/cascade/at-import-002.xht
 css/CSS2/cascade/at-import-003.xht
 css/CSS2/cascade/at-import-004.xht
@@ -646,7 +648,9 @@ css/CSS2/css1/c12-grouping-000.xht
 css/CSS2/css1/c13-inheritance-000.xht
 css/CSS2/css1/c14-classes-000.xht
 css/CSS2/css1/c15-ids-000.xht
+css/CSS2/css1/c15-ids-001.xht
 css/CSS2/css1/c16-descendant-000.xht
+css/CSS2/css1/c16-descendant-001.xht
 css/CSS2/css1/c16-descendant-002.xht
 css/CSS2/css1/c17-comments-000.xht
 css/CSS2/css1/c17-comments-001.xht
@@ -747,6 +751,7 @@ css/CSS2/css1/c62-percent-000.xht
 css/CSS2/css1/c64-uri-000.xht
 css/CSS2/css1/c71-fwd-parsing-000.xht
 css/CSS2/css1/c71-fwd-parsing-001.xht
+css/CSS2/css1/c71-fwd-parsing-002.xht
 css/CSS2/css1/c71-fwd-parsing-003.xht
 css/CSS2/css1/c71-fwd-parsing-004.xht
 css/CSS2/css21-errata/s-11-1-1b-001.html
@@ -6054,6 +6059,7 @@ css/css-cascade/revert-layer-006.html
 css/css-cascade/revert-layer-007.html
 css/css-cascade/revert-layer-009.html
 css/css-cascade/revert-layer-010.html
+css/css-cascade/revert-layer-011.html
 css/css-cascade/revert-layer-012.html
 css/css-cascade/revert-val-002.html
 css/css-cascade/scope-featureless.html
@@ -6066,6 +6072,7 @@ css/css-color/a98rgb-001.html
 css/css-color/a98rgb-002.html
 css/css-color/a98rgb-003.html
 css/css-color/a98rgb-004.html
+css/css-color/animation/contrast-color-interpolation.html
 css/css-color/background-color-hsl-001.html
 css/css-color/background-color-hsl-002.html
 css/css-color/background-color-hsl-003.html
@@ -6089,6 +6096,7 @@ css/css-color/color-mix-percents-01.html
 css/css-color/color-mix-percents-02.html
 css/css-color/composited-filters-under-opacity.html
 css/css-color/contrast-color-001.html
+css/css-color/contrast-color-style-query.html
 css/css-color/currentcolor-001.html
 css/css-color/currentcolor-002.html
 css/css-color/currentcolor-visited-fallback.html
@@ -6194,6 +6202,7 @@ css/css-color/oklab-007.html
 css/css-color/oklab-008.html
 css/css-color/oklab-009.html
 css/css-color/oklab-l-almost-0.html
+css/css-color/oklab-l-almost-1.html
 css/css-color/oklab-l-over-1-1.html
 css/css-color/oklab-l-over-1-2.html
 css/css-color/oklch-001.html
@@ -6208,6 +6217,7 @@ css/css-color/oklch-009.html
 css/css-color/oklch-010.html
 css/css-color/oklch-011.html
 css/css-color/oklch-l-almost-0.html
+css/css-color/oklch-l-almost-1.html
 css/css-color/oklch-l-over-1-1.html
 css/css-color/oklch-l-over-1-2.html
 css/css-color/out-of-gamut-legacy-rgb.html
@@ -6988,15 +6998,19 @@ css/css-display/display-contents-first-letter-002.html
 css/css-display/display-contents-first-line-001.html
 css/css-display/display-contents-first-line-002.html
 css/css-display/display-contents-flex-001.html
+css/css-display/display-contents-flex-002.html
+css/css-display/display-contents-flex-003.html
 css/css-display/display-contents-float-001.html
 css/css-display/display-contents-inline-001.html
 css/css-display/display-contents-inline-002.html
+css/css-display/display-contents-inline-flex-001.html
 css/css-display/display-contents-line-height.html
 css/css-display/display-contents-list-001.html
 css/css-display/display-contents-multicol-001.html
 css/css-display/display-contents-oof-001.html
 css/css-display/display-contents-oof-002.html
 css/css-display/display-contents-replaced-content.html
+css/css-display/display-contents-sharing-001.html
 css/css-display/display-contents-table-001.html
 css/css-display/display-contents-table-002.html
 css/css-display/display-contents-td-001.html
@@ -9017,6 +9031,8 @@ css/css-lists/li-value-reversed-029.html
 css/css-lists/li-value-reversed-030.html
 css/css-lists/list-and-block-in-inline.html
 css/css-lists/list-and-flex-001.html
+css/css-lists/list-and-grid-001.html
+css/css-lists/list-marker-alignment.html
 css/css-lists/list-marker-counter-style-fallback-rtl.html
 css/css-lists/list-marker-rtl-string-width.html
 css/css-lists/list-marker-with-lineheight-and-overflow-hidden-001.html
@@ -9961,6 +9977,8 @@ css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
 css/css-properties-values-api/registered-property-computation-color-004.html
+css/css-properties-values-api/registered-property-computation-color-005.html
+css/css-properties-values-api/registered-property-computation-color-006.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/first-letter-002.html
 css/css-pseudo/first-letter-003.html
@@ -10036,7 +10054,9 @@ css/css-pseudo/marker-text-shadow.html
 css/css-pseudo/marker-text-transform-default.html
 css/css-pseudo/marker-text-transform-uppercase.html
 css/css-pseudo/marker-unicode-bidi-default-ref.html
+css/css-pseudo/marker-unicode-bidi-default.html
 css/css-pseudo/marker-unicode-bidi-normal-ref.html
+css/css-pseudo/marker-unicode-bidi-normal.html
 css/css-pseudo/marker-variable.html
 css/css-pseudo/marker-word-spacing.html
 css/css-pseudo/outside-marker-paint-order.html
@@ -12489,9 +12509,11 @@ css/css-values/attr-length-invalid-cast.html
 css/css-values/attr-length-valid-zero-nofallback.html
 css/css-values/attr-length-valid-zero.html
 css/css-values/attr-length-valid.html
+css/css-values/attr-namespace-case-sensitivity.xhtml
 css/css-values/attr-namespace-non-existing.html
 css/css-values/attr-namespace-valid.xhtml
 css/css-values/attr-namespace-wildcard.html
+css/css-values/attr-notype-fallback.html
 css/css-values/attr-style-sharing-1.html
 css/css-values/attr-style-sharing-2.html
 css/css-values/attr-style-sharing-3.html
@@ -12506,6 +12528,7 @@ css/css-values/calc-ch-ex-lang.html
 css/css-values/calc-height-block-1.html
 css/css-values/calc-height-table-1.html
 css/css-values/calc-in-calc.html
+css/css-values/calc-in-counter-001.xhtml
 css/css-values/calc-in-max.html
 css/css-values/calc-in-media-queries-001.html
 css/css-values/calc-in-media-queries-002.html
@@ -12583,6 +12606,7 @@ css/css-values/max-20-arguments.html
 css/css-values/max-length-percent-001.html
 css/css-values/max-unitless-zero-invalid.html
 css/css-values/min-length-percent-001.html
+css/css-values/negative-calc-to-non-negative-integer.html
 css/css-values/percentage-rem-low.html
 css/css-values/q-unit-case-insensitivity-001.html
 css/css-values/q-unit-case-insensitivity-002.html
@@ -12684,6 +12708,7 @@ css/css-variables/variable-reference-08.html
 css/css-variables/variable-reference-09.html
 css/css-variables/variable-reference-10.html
 css/css-variables/variable-reference-11.html
+css/css-variables/variable-reference-12.html
 css/css-variables/variable-reference-13.html
 css/css-variables/variable-reference-14.html
 css/css-variables/variable-reference-15.html

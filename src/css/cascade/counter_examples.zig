@@ -596,3 +596,124 @@ test "a paragraph's inline block of text lays out beside an element out of flow"
     try window.frame();
     try testing.expect(examples.rect(&window, .named("chip")).w > 0);
 }
+
+test "the integer of a counter is a number or a math function, which rounds (css-values-4 §calc-type-checking)" {
+    const root: Element = .{ .children = &.{ item("a", &.{"a"}), item("b", &.{"b"}), item("c", &.{"c"}) } };
+    var window = try examples.open(&root,
+        \\.a { counter-reset: a calc(3 + 5) }
+        \\.a::before { content: counter(a) }
+        \\.b { counter-reset: b 0; counter-increment: b calc(4 + 6) c max(1, 2) }
+        \\.b::before { content: counter(b) "," counter(c) }
+        \\.c { counter-set: b calc(7 / 2) }
+        \\.c::before { content: counter(b) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("8", shown(&window, .named("a"), .before));
+    try testing.expectEqualStrings("10,2", shown(&window, .named("b"), .before));
+    try testing.expectEqualStrings("4", shown(&window, .named("c"), .before));
+}
+
+test "a var() gives a counter its name and integer, a list its style and a box its quotes (css-variables-1 §using-variables)" {
+    const root: Element = .{ .box = .{ .classes = examples.classes(&.{"root"}) }, .children = &.{
+        item("one", &.{"step"}),
+        item("two", &.{ "step", "big" }),
+        .{ .box = .{ .classes = examples.classes(&.{"roman"}) }, .children = &.{ item("r1", &.{"li"}), item("r2", &.{ "li", "dash" }) } },
+        .{ .box = .{ .classes = examples.classes(&.{"short"}) }, .children = &.{item("s1", &.{"li"})} },
+        item("quoted", &.{"quoted"}),
+        item("unset", &.{"unset"}),
+    } };
+    var window = try examples.open(&root,
+        \\.root { --by: 2; --style: upper-roman; --quotes: "<" ">"; counter-reset: n }
+        \\.step { counter-increment: n var(--by) }
+        \\.big { --by: calc(2 * 5) }
+        \\.step::before { content: counter(n) }
+        \\.li { display: list-item }
+        \\.roman { counter-reset: list-item; list-style-type: var(--style) }
+        \\.dash { --mark: "- "; list-style-type: var(--mark) }
+        \\.short { counter-reset: list-item 4; list-style: inside var(--style) }
+        \\.quoted { quotes: var(--quotes) }
+        \\.quoted::before { content: open-quote "q" close-quote }
+        \\.unset { counter-increment: n 100; list-style-type: square }
+        \\.unset { counter-increment: n var(--missing) }
+        \\.unset::before { content: counter(n) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("2", shown(&window, .named("one"), .before));
+    try testing.expectEqualStrings("12", shown(&window, .named("two"), .before));
+    try testing.expectEqualStrings("I. ", shown(&window, .named("r1"), .marker));
+    try testing.expectEqualStrings("- ", shown(&window, .named("r2"), .marker));
+    try testing.expectEqualStrings("V. ", shown(&window, .named("s1"), .marker));
+    try testing.expectEqualStrings("<q>", shown(&window, .named("quoted"), .before));
+    // Invalid at computed-value time, it takes no declaration below it.
+    try testing.expectEqualStrings("12", shown(&window, .named("unset"), .before));
+}
+
+/// An element whose class the props turn on.
+const Dial = struct {
+    pub const Props = struct { is_on: *const bool };
+
+    pub fn render(_: *Dial, ui: *Ui, props: Props) !void {
+        const dial = ui.open(.{ .id = .named("dial"), .classes = if (props.is_on.*) examples.classes(&.{ "dial", "on" }) else examples.classes(&.{"dial"}) });
+        defer ui.close(dial);
+        ui.write("dial", .{});
+    }
+};
+
+test "a counter runs from one number to another with a transition of a registered integer" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Dial, .{ .is_on = &is_on }, .{ .sheet =
+        \\@property --n { syntax: "<integer>"; inherits: false; initial-value: 0 }
+        \\.dial { --n: 0; counter-reset: n var(--n); transition: --n 10s linear }
+        \\.on { --n: 100 }
+        \\.dial::before { content: counter(n) "%" }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqualStrings("0%", shown(&window, .named("dial"), .before));
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    for ([_]struct { u32, []const u8 }{ .{ 1, "10%" }, .{ 2, "20%" }, .{ 5, "50%" }, .{ 11, "100%" } }) |step| {
+        try window.runTimers(.fromNanoseconds(@as(i96, step[0]) * std.time.ns_per_s));
+        try window.runFrameTimers();
+        try window.frame();
+        try testing.expectEqualStrings(step[1], shown(&window, .named("dial"), .before));
+    }
+}
+
+test "a counter behind a media query counts from when the window opens it, with no body run" {
+    const root: Element = .{ .children = &.{ item("a", &.{"a"}), item("b", &.{"a"}) } };
+    var window = try examples.open(&root,
+        \\@media (width > 600px) { .a { counter-increment: n } }
+        \\.a::before { content: counter(n) }
+    );
+    defer window.deinit();
+    try window.resize(.{ .w = 400, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqualStrings("0", shown(&window, .named("b"), .before));
+    try window.resize(.{ .w = 800, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqualStrings("2", shown(&window, .named("b"), .before));
+}
+
+test "a marker takes the counter style of the sheet that replaced the one before it, after the frame that took it too" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var renders: u32 = 0;
+    const driver = try harness.openWindow(Hovered, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = ".li { display: list-item }" });
+    const core = &driver.window.core;
+    try driver.window.setSheet(
+        \\@counter-style stars { system: cyclic; symbols: "*"; suffix: " " }
+        \\@counter-style pluses { system: cyclic; symbols: "+"; suffix: " " }
+        \\.li { display: list-item; width: 200px; height: 40px; list-style-type: stars }
+        \\.li:hover { list-style-type: pluses }
+    , null);
+    try harness.advance(.zero);
+    const tape = &core.views.items(.tape)[Core.root];
+    const li: u32 = @intCast(std.mem.findScalar(Tape.Key, tape.nodes.items(.key), (try driver.find(.{ .id = .named("li") })).key).?);
+    try testing.expectEqualStrings("* ", textAt(core, Core.root, boxOf(core, Core.root, li, .marker).?));
+    try driver.moveTo(.{ .x = 60, .y = 10 });
+    try harness.advance(.zero);
+    try testing.expectEqualStrings("+ ", textAt(core, Core.root, boxOf(core, Core.root, li, .marker).?));
+}
