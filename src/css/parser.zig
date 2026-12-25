@@ -748,7 +748,7 @@ const Parser = struct {
                 if (first.tag != .ident and !(at == .keyframes and first.tag == .string)) return p.fail(.invalid_prelude, first.loc);
                 const custom = p.text(first).len > 2 and std.mem.startsWith(u8, p.text(first), "--");
                 const needs_custom = at == .font_palette_values or at == .position_try or at == .property;
-                if (needs_custom != custom and first.tag == .ident) return p.fail(.invalid_prelude, first.loc);
+                if (needs_custom and !custom) return p.fail(.invalid_prelude, first.loc);
                 const after = nextSolid(&t);
                 if (after.tag != .eof) return p.fail(.invalid_prelude, after.loc);
             },

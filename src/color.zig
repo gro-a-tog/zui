@@ -148,7 +148,10 @@ pub const Oklab = struct {
         @setEvalBranchQuota(compile_time_branches);
         if (!(self.l > 0)) return withAlpha(black, self.alpha);
         if (self.l >= 1) return withAlpha(white, self.alpha);
-        if (self.clipDistance() <= clip_tolerance) return self.toLinear().toColor();
+        // White is the one color at full lightness, so near it a cut may move
+        // the color no further than white is.
+        const tolerance = @min(clip_tolerance, 1 - self.l);
+        if (self.clipDistance() <= tolerance) return self.toLinear().toColor();
 
         // The gray at this lightness always fits, so the largest share of
         // the chroma that fits lies between none and all of it.
@@ -156,7 +159,7 @@ pub const Oklab = struct {
         var overshoots: f32 = 1;
         for (0..gamut_search_steps) |_| {
             const share = (fits + overshoots) / 2;
-            if (self.scaleChroma(share).clipDistance() <= clip_tolerance) fits = share else overshoots = share;
+            if (self.scaleChroma(share).clipDistance() <= tolerance) fits = share else overshoots = share;
         }
         return self.scaleChroma(fits).toLinear().toColor();
     }
@@ -477,6 +480,13 @@ test "a color sRGB cannot show keeps its hue and lightness and loses chroma" {
     try std.testing.expectEqual(black, Oklch.init(-0.5, 0.3, 30).toColor());
     try std.testing.expectEqual(black, Oklch.init(std.math.nan(f32), 0.3, 30).toColor());
     try std.testing.expectEqual(Color.rgba(0xffffff80), (Oklab{ .l = 2, .a = 0.1, .b = 0.1, .alpha = 0.5 }).toColor());
+}
+
+test "a color just short of full lightness is as white as one at it" {
+    for ([_]Oklab{ .init(0.999999, 0.15, 0.15), .init(0.999999, -0.2, 0.1), .init(0.999999, 0.05, -0.3) }) |almost| {
+        try std.testing.expectEqual(white, almost.toColor());
+    }
+    try std.testing.expectEqual(white, Oklch.init(0.999999, 0.2, 135).toColor());
 }
 
 test mix {

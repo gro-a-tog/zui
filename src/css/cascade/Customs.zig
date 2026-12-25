@@ -796,7 +796,9 @@ fn computeRegistered(customs: *Customs, gpa: Allocator, sheet_source: []const u8
                 break :kept run;
             },
             .kept => continue,
-            .invalid => null,
+            // What counts siblings waits for the element that reads the value,
+            // as a length in `em` does.
+            .invalid => if (countsSiblings(tokens, customs.sourceOf(sheet_source))) continue else null,
         };
         try customs.computed.append(gpa, .{ .at = @intCast(at), .run = run });
     }
@@ -818,6 +820,14 @@ fn computeRegistered(customs: *Customs, gpa: Allocator, sheet_source: []const u8
         }
         _ = customs.found.swapRemove(one.at);
     }
+}
+
+/// Whether `tokens` hold `sibling-index()` or `sibling-count()`.
+fn countsSiblings(tokens: []const Token, source: []const u8) bool {
+    for (tokens) |token| {
+        if (token.tag == .function and Rules.siblingCounter(token.loc.slice(source)) != null) return true;
+    }
+    return false;
 }
 
 /// What `registered.compute` makes of `tokens`, which point into
@@ -882,6 +892,31 @@ pub fn valueOf(customs: *const Customs, map: Map, name: []const u8) ?[]const Tok
     return customs.tokensOf(registration.initial orelse return null);
 }
 
+/// Whether a feature of a `style()` test that names the property `name` holds
+/// where the property computes to `held`, null for its initial value: that
+/// is the value `wanted`, or with no `wanted`, any but the initial one
+/// (css-conditional-5 §style-container). `source` is the text the tokens
+/// point into.
+pub fn answersStyle(customs: *const Customs, source: []const u8, name: []const u8, held: ?[]const Token, wanted: ?[]const Token) bool {
+    const registration = customs.registrationOf(name);
+    const syntax: registered.Syntax = if (registration) |found| found.syntax else .universal;
+    const initial = if (registration) |found| if (found.initial) |run| customs.tokensOf(run) else null else null;
+    const names_initial = if (wanted) |tokens| if (keywordOf(tokens, source)) |keyword| keyword == .initial else false else true;
+    const value = held orelse initial;
+    const asked = if (names_initial) initial else wanted;
+    const is_same = if (value != null and asked != null) eqlAs(syntax, source, value.?, asked.?) else value == null and asked == null;
+    return is_same == (wanted != null);
+}
+
+/// Whether `a` and `b` compute to the same value of `syntax`, or are the same
+/// tokens where only an element can compute them.
+fn eqlAs(syntax: registered.Syntax, source: []const u8, a: []const Token, b: []const Token) bool {
+    const first = registered.compute(syntax, a, source);
+    const second = registered.compute(syntax, b, source);
+    if (first == .typed and second == .typed) return std.meta.eql(first.typed, second.typed);
+    return eqlTokens(source, trimTokens(a), trimTokens(b));
+}
+
 /// The value of the property `name` among `properties`, or null.
 fn valueIn(properties: []const values.Custom, name: []const u8) ?[]const Token {
     for (properties) |property| {
@@ -905,7 +940,7 @@ fn substitutionOver(customs: *Customs, gpa: Allocator, sheet_source: []const u8,
     const all = try customs.withInitials(gpa, properties);
     try customs.memo.resize(gpa, all.len);
     @memset(customs.memo.items, .{});
-    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .has_unique_names = true, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests, .declared_tests = customs.declared_tests.items };
+    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .has_unique_names = true, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests, .declared_tests = customs.declared_tests.items, .customs = customs };
 }
 
 fn ensureRoom(customs: *Customs, gpa: Allocator) Allocator.Error!void {
