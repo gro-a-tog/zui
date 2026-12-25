@@ -1079,9 +1079,13 @@ pub const Found = struct {
 /// palette of an `@font-palette-values` rule or a `palette-mix()`. A list of
 /// one generic family needs no telling, and neither does an empty list of
 /// features. A list of families that a `var()` gives is found as
-/// `findSubstituted` says.
-pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
+/// `findSubstituted` says. The rules that name values and palettes are found
+/// in the order of `layers`, the place of each rule's layer, or empty for a
+/// sheet of none, so that a later layer's goes over an earlier's
+/// (css-cascade-5 §6.4.3).
+pub fn find(sheet: *const Sheet, layers: []const u32, found: *Found) Allocator.Error!void {
     const arena = found.arena.allocator();
+    var named: std.ArrayList(u32) = .empty;
     var has_substituted = false;
     for (sheet.rules, 0..) |rule, index| {
         if (rule.kind == .at) switch (rule.at) {
@@ -1092,13 +1096,8 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
                 }
                 continue;
             },
-            .font_feature_values => {
-                try findFeatureValues(arena, sheet, index, &found.feature_values);
-                continue;
-            },
-            .font_palette_values => {
-                try findPalette(arena, sheet, rule, &found.palettes);
-                try found.palette_places.appendNTimes(arena, @intCast(index), found.palettes.items.len - found.palette_places.items.len);
+            .font_feature_values, .font_palette_values => {
+                try named.append(arena, @intCast(index));
                 continue;
             },
             .stylistic, .historical_forms, .styleset, .character_variant, .swash, .ornaments, .annotation => continue,
@@ -1129,6 +1128,20 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
         }
     }
     if (has_substituted) try findSubstituted(sheet, found);
+    if (layers.len != 0) std.mem.sort(u32, named.items, layers, isInEarlierLayer);
+    for (named.items) |index| {
+        const rule = sheet.rules[index];
+        if (rule.at == .font_feature_values) {
+            try findFeatureValues(arena, sheet, index, &found.feature_values);
+            continue;
+        }
+        try findPalette(arena, sheet, rule, &found.palettes);
+        try found.palette_places.appendNTimes(arena, index, found.palettes.items.len - found.palette_places.items.len);
+    }
+}
+
+fn isInEarlierLayer(layers: []const u32, a: u32, b: u32) bool {
+    return layers[a] < layers[b];
 }
 
 /// Adds to `lists` the list of families that `value` reads as, unless they
@@ -1780,7 +1793,7 @@ test "find tells each palette of @font-palette-values and each palette-mix()" {
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     const overrides: []const text.PaletteValues.Override = &.{ .{ .index = 0, .color = .rgb(0xff0000) }, .{ .index = 3, .color = .{ .r = 0, .g = 0, .b = 255, .a = 128 } } };
     for ([_]text.PaletteValues{
         .{ .palette = .named("--One"), .family = "A", .base = .{ .index = 2 }, .overrides = overrides },
@@ -1796,6 +1809,31 @@ test "find tells each palette of @font-palette-values and each palette-mix()" {
     try testing.expectEqual(found.mixes.items[0].palette(), found.mixes.items[1].parts[1].palette);
 }
 
+test "the rules that name values and palettes go in the order of their layers" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@layer late {
+        \\  @font-feature-values A { @styleset { alt: 1 } }
+        \\  @font-palette-values --One { font-family: A; base-palette: 1 }
+        \\}
+        \\@layer early {
+        \\  @font-feature-values A { @styleset { alt: 2; other: 2 } }
+        \\  @font-palette-values --One { font-family: A; base-palette: 2 }
+        \\}
+    , null);
+    defer sheet.deinit(testing.allocator);
+    const layers = try testing.allocator.alloc(u32, sheet.rules.len);
+    defer testing.allocator.free(layers);
+    @memset(layers, 1);
+    @memset(layers[0..sheet.rules[0].end], 2);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, layers, &found);
+    try testing.expectEqual(2, found.feature_values.items.len);
+    try testing.expectEqualSlices(u32, &.{1}, found.feature_values.items[0].values);
+    try testing.expectEqualSlices(u32, &.{2}, found.feature_values.items[1].values);
+    try testing.expectEqual(text.PaletteValues.Base{ .index = 1 }, found.palettes.items[found.palettes.items.len - 1].base);
+}
+
 test "find tells each list of features and each name of @font-feature-values" {
     var sheet: Sheet = try .parse(testing.allocator,
         \\@font-feature-values Roboto, "Face Test" { @styleset { alt-g: 1; both: 1 2; bad: x } @swash { flourish: 2; many: 1 2 } }
@@ -1808,7 +1846,7 @@ test "find tells each list of features and each name of @font-feature-values" {
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     try testing.expectEqual(2, found.feature_lists.items.len);
     try testing.expectEqual(2, found.feature_lists.items[0].entries.len);
     try testing.expectEqualStrings("alt-g", found.feature_lists.items[1].entries[0].alternate.name);
@@ -1834,7 +1872,7 @@ test find {
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     try testing.expectEqual(1, found.lists.items.len);
     try testing.expectEqual(3, found.lists.items[0].entries.len);
     try testing.expectEqual(1, found.rules.items.len);
@@ -1859,7 +1897,7 @@ test "find reads the font-feature-settings of a face, and tells where the face s
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     try testing.expectEqual(3, found.rules.items.len);
     try testing.expectEqual(text.FeatureList.none, found.rules.items[0].features);
     const set = found.rules.items[1].features;
@@ -1890,7 +1928,7 @@ test "a face says its size and its metrics as shares of the font size" {
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     const rules = found.rules.items;
     try testing.expectEqual(1.5, rules[0].size_adjust);
     try testing.expectEqual(text.FaceRule.Overrides{ .ascent = 0.8, .descent = 0.2, .line_gap = 0 }, rules[0].overrides);
@@ -1912,7 +1950,7 @@ test "a face says which of its weight, style and width it leaves to the font, an
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     const rules = found.rules.items;
     try testing.expectEqual(4, rules.len);
     for ([_]usize{ 0, 1, 3 }) |at| {
@@ -1939,7 +1977,7 @@ test "an escape in the name of an alternate stands for its character, in a decla
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     try testing.expectEqual(1, found.feature_lists.items.len);
     try testing.expectEqualStrings("AlTw", found.feature_lists.items[0].entries[0].alternate.name);
     // The names differ by their case, so each keeps its own values.
@@ -1969,7 +2007,7 @@ test "find reads each form of unicode-range, and a value that does not read leav
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     const rules = found.rules.items;
     try testing.expectEqual(12, rules.len);
     try testing.expectEqualSlices(Range, &.{.{ .first = 0x26, .last = 0x26 }}, rules[0].ranges);
@@ -1992,7 +2030,7 @@ test "find keeps the metadata of a url's integrity(), and drops a source whose m
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     const sources = found.rules.items[0].sources;
     try testing.expectEqual(2, sources.len);
     try testing.expectEqualStrings("a.ttf", sources[0].url.name);
@@ -2012,7 +2050,7 @@ test "find tells the families of font as it does those of font-family" {
     defer sheet.deinit(testing.allocator);
     var found: Found = .init(testing.allocator);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     // `.b` names the list of `.a` again, a system font names no family of
     // the sheet's, and `.e` has no size, so its families name nothing.
     try testing.expectEqual(2, found.lists.items.len);
@@ -2105,7 +2143,7 @@ test "find tells the families that a var() gives, with each value that the sheet
     defer sheet.deinit(gpa);
     var found: Found = .init(gpa);
     defer found.deinit();
-    try find(&sheet, &found);
+    try find(&sheet, &.{}, &found);
     const expected = [_][]const u8{ "Inter|Noto Sans", "Inter|Lato", "Hack|mono", "Arial|serif" };
     try std.testing.expectEqual(expected.len, found.lists.items.len);
     for (expected, found.lists.items) |names, list| {

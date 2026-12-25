@@ -465,7 +465,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.
     if (has_substituted) switch (contextual.property) {
         .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
             if (resolver.named == null) resolver.named = .init(gpa);
-            try fonts.find(&parsed, &resolver.named.?);
+            try fonts.find(&parsed, &.{}, &resolver.named.?);
             resolver.has_new_names = true;
         },
         else => {},

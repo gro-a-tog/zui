@@ -2125,7 +2125,7 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     const gates = &styles.rules.gates;
     var found: fonts.Found = .init(gpa);
     defer found.deinit();
-    try fonts.find(sheet, &found);
+    try fonts.find(sheet, styles.rules.layers, &found);
     var has_learned = false;
     var has_gated = false;
     for (found.lists.items) |list| {
