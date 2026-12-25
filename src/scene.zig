@@ -8403,14 +8403,18 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     const gpa = spatial.gpa.?;
     const planes = spatial.planes.items;
     const s = scene.scale;
-    const base: space.Mat4 = .scaling(.{ .x = s, .y = s, .z = s });
     spatial.pieces.clearRetainingCapacity();
     spatial.half_planes.clearRetainingCapacity();
     for (planes) |*plane| {
         const outer: ?*const Plane = if (plane.outer == Plane.none) null else &planes[plane.outer];
         // A perspective has an inverse, so the transform alone decides.
         plane.is_collapsed = (outer != null and outer.?.is_collapsed) or plane.transform.isSingular();
-        plane.placed = if (plane.is_collapsed) .scaling(.{ .x = 0, .y = 0, .z = 0 }) else (if (outer) |around| around.placed else base).times(plane.step());
+        plane.placed = if (plane.is_collapsed)
+            .scaling(.{ .x = 0, .y = 0, .z = 0 })
+        else if (outer) |around|
+            around.placed.times(plane.step())
+        else
+            plane.step().scaled(s);
     }
     const view = &scene.segments.items[index];
     var bounds = spatial.flat_bounds;
