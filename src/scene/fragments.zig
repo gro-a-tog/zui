@@ -277,7 +277,7 @@ fn cutOf(tape: *const Tape, clip: *const Tape.Clip, container: *const css_column
     const top = shape.rect.y + shape.widths.top - box.y;
     const right = box.x + box.w - (shape.rect.x + shape.rect.w - shape.widths.right);
     const bottom = box.y + box.h - (shape.rect.y + shape.rect.h - shape.widths.bottom);
-    const is_clone = isCloned(tape, clip.node);
+    const is_clone = css_fragments.isCloned(tape, clip.node);
     var result: Rect = for (fragments) |fragment| {
         if (fragment.column != k) continue;
         const above = if (fragment.is_first or is_clone) top else 0;
@@ -329,7 +329,7 @@ fn paintBroken(
         own.rect = background;
     };
     const look = nodes.items(.paint)[n];
-    const is_clone = isCloned(tape, n);
+    const is_clone = css_fragments.isCloned(tape, n);
     const is_plain = tape.decorOf(n) == null and substitute == null;
     const pointed: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
     const has_look = if (pointed) |found| found.flags.hasAny(.looks) else false;
@@ -378,7 +378,7 @@ pub fn areaAround(tape: *const Tape, substitute: *const css_table.Substitute, pi
     const n = substitute.node;
     for (columns.cut.fragmentsOf(n)) |fragment| {
         const shown = scene.intersect(fragment.rect, piece);
-        if (shown.w > 0 and shown.h > 0) return paintedRect(fragment, isCloned(tape, n));
+        if (shown.w > 0 and shown.h > 0) return paintedRect(fragment, css_fragments.isCloned(tape, n));
     }
     if (substitute.part != .column) return substitute.rect;
     const parents = tape.nodes.items(.parent);
@@ -411,7 +411,7 @@ pub noinline fn repaint(
     const fragments = columns.cut.fragmentsOf(n);
     if (columns.cut.repeats.items.len != 0) if (repaintCopies(tape, segment, n, look, shadow, gradient, alpha)) |is_changed| return is_changed;
     if (fragments.len == 0 or scene.tablePieces(tape, n) != null) return null;
-    const is_clone = isCloned(tape, n);
+    const is_clone = css_fragments.isCloned(tape, n);
     const substitute = substituteOf(tape, n);
     var is_changed = false;
     for (fragments) |fragment| {
@@ -609,18 +609,6 @@ fn rectIn(tape: *const Tape, n: u32, spot: css_fragments.Spot) Rect {
     const first = if (fragments.len != 0) fragments[0].rect else whole;
     const by = columns[place.first].by;
     return .{ .x = first.x + column.by.x - by.x, .y = first.y - place.top + top + column.by.y - by.y, .w = first.w, .h = 0 };
-}
-
-/// Whether each fragment of element `n` has the edges of a box of its own
-/// (css-break-3 §5.4).
-pub fn isCloned(tape: *const Tape, n: u32) bool {
-    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
-    const lengths = tape.lengthsOf(&tape.rare_layouts.items[found]) orelse return false;
-    return lengths.columns.box_decoration_break == .clone;
-}
-
-fn orderRareLayout(n: u32, record: Tape.RareLayout) std.math.Order {
-    return std.math.order(n, record.node);
 }
 
 /// Whether the round corners of a box lie inside `fragment` where it has

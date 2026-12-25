@@ -1522,7 +1522,8 @@ const Walk = struct {
             }
         }
         end.bottom += padding.bottom;
-        end = try walk.slide(end);
+        // Each column kept the room for the edge of a clone.
+        if (!is_clone) end = try walk.slide(end);
         if (walk.hasOwnHeight(n)) {
             const best = walk.state.best;
             if (best == null or best.?.y >= end.bottom - tolerance) {
@@ -1618,8 +1619,8 @@ const Walk = struct {
         var column = k;
         while (column < max_columns) : (column += 1) {
             const own = if (column < all.len) all[column].room else container_of.rows.items[container_of.rows.items.len - 1].height;
-            const room = if (column == k) all[k].start + own - walk.state.under - at else own - walk.state.over - walk.state.under;
-            if (rest <= room + tolerance or room <= 0) break;
+            const room = @max(if (column == k) all[k].start + own - walk.state.under - at else own - walk.state.over - walk.state.under, least_height);
+            if (rest <= room + tolerance) break;
             rest -= room;
             if (is_border_box) {
                 // The edges of the next fragment are part of the height.
@@ -3974,6 +3975,7 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
             rect.* = snappedDown(rect.*, by.y, scale);
         } else {
             const moved = rect.y - place.top;
+            const least = if (isCloned(tape, n)) layouts[n].padding.top + layouts[n].padding.bottom + least_height else 0;
             const natural = rect.*;
             const whole = place.bottom - place.top;
             var hull: ?Rect = null;
@@ -3981,7 +3983,7 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
                 const over = if (k <= place.until) place.over else 0;
                 const start = if (k == place.first) place.top else if (lowOf(tape, n, @intCast(k))) |low| low.top + @max(over - low.over, 0) else column.start + over;
                 const limit = column.start + column.heightFor(n, ends) - if (k < place.until) place.under else 0;
-                const end = if (k == place.last) place.bottom else @max(@min(limit, place.stop), start);
+                const end = if (k == place.last) place.bottom else @max(@min(@max(limit, start + least), place.stop), start);
                 var part: Rect = .{ .x = natural.x, .y = start + moved + column.by.y, .w = natural.w, .h = @max(end - start, 0) };
                 moveAcross(&part, &scratch.all()[place.flow], column.by.x, scale);
                 part = snappedDown(part, 0, scale);
@@ -4056,6 +4058,18 @@ fn isRepeated(tape: *const Tape, n: u32, height: f32, room: f32) bool {
     if (i == none) return false;
     const declared = tape.lengthsOf(&tape.rare_layouts.items[i]) orelse return false;
     return declared.columns.break_inside == .avoid and height > 0 and height <= room / 4;
+}
+
+/// Whether each fragment of element `n` has the edges of a box of its own
+/// (css-break-3 §5.4).
+pub fn isCloned(tape: *const Tape, n: u32) bool {
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
+    const lengths = tape.lengthsOf(&tape.rare_layouts.items[found]) orelse return false;
+    return lengths.columns.box_decoration_break == .clone;
+}
+
+fn orderRareLayout(n: u32, record: Tape.RareLayout) std.math.Order {
+    return std.math.order(n, record.node);
 }
 
 /// Notes where the headers and the footers of tables stand again.
@@ -4894,6 +4908,9 @@ test "each fragment of box-decoration-break: clone keeps its padding, css-break-
     const lengths: style.Lengths = .{ .columns = .{ .box_decoration_break = .clone } };
     const cloned: Tree = .block(.{ .padding = .{ .top = 10, .bottom = 10 } }, &lengths, &.{.high(60)});
     try expectCut(&.{ &.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 50 } }, &.{ .{ 0, 10, 100, 30 }, .{ 100, 10, 100, 30 } } }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{cloned}));
+    // One of its own height takes a pixel of it in each column of no height.
+    const short: Tree = .block(.{ .padding = .{ .top = 5, .bottom = 5 }, .height = .{ .fixed = 2 }, .box_sizing = .content_box }, &lengths, &.{});
+    try expectCut(&.{&.{ .{ 0, 0, 100, 11 }, .{ 100, 0, 100, 11 } }}, .block(.{ .height = .{ .fixed = 0 } }, &two_filled, &.{short}));
 }
 
 test "a box out of flow breaks across the columns that its containing block is in, css-break-3 §4.4" {
