@@ -4263,7 +4263,7 @@ fn appendEffect(
     decor: Tape.Decor,
     always: bool,
 ) @TypeOf(system.*).Error!?Rect {
-    const effect = decor.effect;
+    const effect = &decor.effect;
     const records = &segment.records;
     const more = effect.moreShadows();
     try records.ensureTotalCapacity(gpa, records.items.len + 4 + more.len);
@@ -4285,13 +4285,14 @@ fn appendEffect(
         }
     }
     const has_layers = effect.backgrounds.len != 0;
-    var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    var quad: EffectQuad = .of(effect.*, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
     quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
     if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .images = effect.images };
-    const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
-    if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
+    if (effect.images) |images| if (images.border) |*border| {
+        quad.is_imaged = border_image.isReady(pictures, border.*);
+    };
     const has_border = quad.showsBorder(look);
     const border_apart = quad.isBorderApart(decor.gradient);
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
@@ -4307,7 +4308,7 @@ fn appendEffect(
     }
     if (has_border and !border_apart and effect.border_colors != null) {
         try records.ensureTotalCapacity(gpa, records.items.len + 4);
-        appendSides(records, rect, look, effect, false);
+        appendSides(records, rect, look, effect.*, false);
     }
     if (has_layers) {
         const painted = switch (layer_paint) {
@@ -4332,13 +4333,13 @@ fn appendEffect(
     }
     if (has_border and border_apart) {
         if (looked) |*found| found.sides = @intCast(records.items.len);
-        appendSides(records, rect, look, effect, true);
+        appendSides(records, rect, look, effect.*, true);
         if (looked) |*found| found.sides_len = @intCast(records.items.len - found.sides);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (quad.is_imaged) {
         const unshrunk: layers.Boxes = .of(rect, look.radius, borderWidthsOf(look.border_widths, effect.border_styles), insets);
-        if (try border_image.append(gpa, records, pictures, unshrunk, imaged.?)) |image_rect| {
+        if (try border_image.append(gpa, records, pictures, unshrunk, effect.images.?.border.?)) |image_rect| {
             drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
         }
         try records.ensureTotalCapacity(gpa, records.items.len + 2);
