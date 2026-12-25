@@ -25,7 +25,7 @@ pub fn declare(ui: *zui.Ui) void {
     const table = ui.open(.{ .classes = classes(&.{"table"}) });
     defer ui.close(table);
     {
-        const row = ui.open(.{ .classes = classes(&.{"row"}) });
+        const row = ui.open(.{ .classes = classes(&.{ "row", "first" }) });
         defer ui.close(row);
         cell(ui, 1, 2, &.{ "box", "tall", "w30" });
         cell(ui, 2, 1, &.{ "box", "w120" });

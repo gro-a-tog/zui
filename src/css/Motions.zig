@@ -1976,7 +1976,10 @@ const Builder = struct {
                     frame.outline_color = color orelse b.current orelse frame.outline_color;
                 },
                 .outline_width => frame.outline_width = longhands.outline_width orelse frame.outline_width,
-                .outline_offset => frame.outline_offset = longhands.outline_offset orelse frame.outline_offset,
+                // `inset` takes the width that the keyframe names before it.
+                .outline_offset => if (longhands.outline_offset) |offset| {
+                    frame.outline_offset = offset orelse -(frame.outline_width orelse (style.Outline{}).width);
+                },
                 .outline_style => frame.outline_style = longhands.outline_style orelse frame.outline_style,
             };
         }

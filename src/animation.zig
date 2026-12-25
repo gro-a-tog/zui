@@ -1225,8 +1225,21 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             table.follow(at);
         }
     }
+    if (wanted.contains(.outline_style)) if (tape.decorOf(node)) |at| {
+        const shows = if (tape.decors.items[at].effect.outline) |outline| !outline.style.isNone() else false;
+        if (shows or setsOutline(animated)) try tape.markOutline(gpa);
+    };
     // The views inside took what the sheet declares.
     if (wanted.contains(.text_shadow) and tape.text_shadows != null and movesTexts(table, key, animated)) try handShadows(core, row, node);
+}
+
+/// Whether a keyframe of `animated` gives an outline a style, which paint
+/// finds only on a tape that `Tape.markOutline` marked.
+fn setsOutline(animated: ?*const style.Animation) bool {
+    var at = animated;
+    return while (at) |item| : (at = item.next) {
+        if (item.keyframes.properties().contains(.outline_style)) break true;
+    } else false;
 }
 
 /// Whether element `key` shows other text shadows than it declares: a
@@ -3063,6 +3076,10 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const target = tape.targets.items[found];
     const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
     const segment = &core.scene.segments.items[held];
+    if (scene_fragments.repaint(tape, segment, target.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |is_changed| {
+        if (is_changed) scene.damageHeld(&core.scene, index, held, null);
+        return if (shown.decor.shadow == null) is_changed else null;
+    }
     const before = scene.drawnRect(segment.records.items[record]);
     const is_changed = scene.repaint(segment, record, tape.nodes.items(.rect)[target.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     if (is_changed) scene.damageHeld(&core.scene, index, held, record);

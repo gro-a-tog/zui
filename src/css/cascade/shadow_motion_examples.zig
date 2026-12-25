@@ -714,6 +714,55 @@ test "the records of a button follow its outline and each of its shadows in ever
     try testing.expectEqual(geometry.Rect{ .x = 14, .y = 14, .w = 52, .h = 32 }, scene.drawnRect(records.items[0]));
 }
 
+/// Two boxes, one below the other in the flow of a block.
+const Neighbors = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Neighbors, ui: *Ui, _: Props) !void {
+        const block = ui.open(.{ .classes = examples.classes(&.{"block"}) });
+        defer ui.close(block);
+        ui.close(ui.open(.{ .id = .named("first"), .classes = examples.classes(&.{"first"}) }));
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"second"}) }));
+    }
+};
+
+test "an outline that only a motion shows draws over the elements after its own, and one with no style asks for no step of its own" {
+    for ([_]struct { []const u8, bool }{
+        .{ "outline-offset: 2px; outline-width: 4px", false },
+        .{ "animation: line 1s linear infinite", true },
+        .{ "animation: line 1s linear infinite; outline-style: none", true },
+    }) |case| {
+        const declared, const shows = case;
+        var buffer: [512]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Neighbors, .{}, .{ .sheet = try std.mem.print(&buffer,
+            \\@keyframes line {{ to {{ outline: 4px solid #ff0000 }} }}
+            \\.block {{ display: block; color: #ff0000 }}
+            \\.first {{ width: 20px; height: 20px; background-color: #ffffff; {s} }}
+            \\.second {{ width: 20px; height: 20px; background-color: #0000ff }}
+        , .{declared}) });
+        defer window.deinit();
+        try window.frame();
+        try stepTo(&window, 750);
+        errdefer std.debug.print("{s}\n", .{declared});
+        try testing.expectEqual(shows, window.core.views.items(.tape)[0].hasOutline());
+        const records = window.core.scene.segments.items[window.core.views.items(.segment)[0]].records.items;
+        const last = records[records.len - 1];
+        try testing.expectEqual(if (shows) Color.rgb(0xff0000) else Color.transparent, last.border_color);
+        try testing.expectEqual(if (shows) Color.transparent else Color.rgb(0x0000ff), last.color);
+    }
+}
+
+test "outline-offset: inset in a keyframe takes the outline inside by its width (css-ui-4 §outline-offset)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes line { to { outline: 4px solid #ff0000; outline-offset: inset } }
+        \\.inner { outline: 4px solid #ff0000; animation: line 1s linear }
+    );
+    defer dial.window.deinit();
+    try dial.step(500);
+    try expectOutline(&dial.window, .named("inner"), 4, -2, .solid, .rgb(0xff0000));
+}
+
 /// Boxes that move their shadows and their outlines each in another way, over
 /// a view of a text.
 const Gallery = struct {
