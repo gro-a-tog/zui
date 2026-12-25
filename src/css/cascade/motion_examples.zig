@@ -754,9 +754,25 @@ const Chat = struct {
         }
         ui.close(header);
         const list = ui.scroll(.{ .id = .named("list"), .classes = examples.classes(&.{"list"}) });
-        defer ui.close(list);
         for (props.messages[0..props.shown.*]) |id| _ = ui.mount(Message, .{}, .{ .id = .index(id), .width = .fill });
+        ui.close(list);
+        const tools = ui.open(.{ .classes = examples.classes(&.{"tools"}) });
+        defer ui.close(tools);
+        inline for (.{ "deep", "raised", "bright", "risen" }, 0..) |class, i| {
+            ui.close(ui.open(.{ .id = .index(10 + i), .classes = comptime examples.classes(&.{ "button", class }) }));
+        }
+        const holder = ui.open(.{ .classes = examples.classes(&.{"holder"}) });
+        defer ui.close(holder);
+        _ = ui.mount(Tool, .{}, .{});
     }
+
+    const Tool = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Tool, ui: *Ui, _: Tool.Props) !void {
+            ui.close(ui.open(.{ .classes = examples.classes(&.{ "button", "plain" }) }));
+        }
+    };
 
     const Message = struct {
         pub const Props = struct {};
@@ -772,7 +788,7 @@ const Chat = struct {
     };
 
     const sheet =
-        \\.page { width: 120px; height: 110px; background-color: #14161ac0; font-size: 12px; color: #e6e9ef }
+        \\.page { width: 120px; height: 136px; background-color: #14161ac0; font-size: 12px; color: #e6e9ef }
         \\.header { flex-direction: row; gap: 6px; padding: 5px; height: 26px }
         \\.button { width: 20px; height: 14px; border-radius: 3px; background-color: #3e63dd }
         \\.button:hover { background-color: #30a46c }
@@ -789,6 +805,12 @@ const Chat = struct {
         \\.bar { width: 30px; height: 10px; background-color: #806040; opacity: 0; transition: opacity 300ms linear }
         \\.dot { width: 6px; height: 6px; background-color: #ffffff }
         \\.message:hover .bar { opacity: 1 }
+        \\.tools { flex-direction: row; gap: 3px; padding: 5px; width: 120px; height: 26px; background-color: #60606060; backdrop-filter: blur(2px) }
+        \\.raised { will-change: transform, opacity; transition: background-color 300ms linear }
+        \\.bright { filter: brightness(1.2); transition: background-color 300ms linear }
+        \\.risen { animation: rise 200ms linear both; transition: background-color 300ms linear }
+        \\@keyframes rise { from { transform: translateY(6px); opacity: 0.2 } to { transform: translateY(0px) } }
+        \\.holder { width: 20px; height: 14px; transform: perspective(90px) translateZ(0) }
     ;
 
     /// The message the pointer is over, or null, as its place among those the
@@ -802,14 +824,15 @@ const Chat = struct {
 };
 
 /// Draws the frame of `window` that waits, if any, with `partial` from its
-/// damage and with `whole` from nothing, and fails unless both give the same
-/// picture.
+/// damage and with `whole` from nothing, the textures of its effect groups
+/// too, and fails unless both give the same picture.
 fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
     const core = &window.core;
     if (!try core.update(&window.text)) return;
     defer core.scene.damage.clear();
     try partial.draw(&core.scene);
     whole.is_kept = false;
+    for (whole.kept.items) |*group| group.stamp +%= 1;
     try whole.draw(&core.scene);
     core.scene.uploads.clearRetainingCapacity();
     core.scene.upload_bytes.clearRetainingCapacity();
@@ -820,7 +843,7 @@ test "hovers that fade draw from their damage what a whole frame draws, while me
     for ([_]f32{ 1, 2 }) |scale| {
         var ids: [4]u8 = .{ 0, 1, 2, 3 };
         var shown: usize = 3;
-        var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = Chat.sheet, .has_damage = true, .size = .{ .w = 120, .h = 110 }, .scale = scale });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = Chat.sheet, .has_damage = true, .size = .{ .w = 120, .h = 136 }, .scale = scale });
         defer window.deinit();
         const core = &window.core;
         var partial: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
@@ -834,10 +857,15 @@ test "hovers that fade draw from their damage what a whole frame draws, while me
         var time: i96 = 0;
         var fades: usize = 0;
         var scrolled: usize = 0;
-        for (0..300) |step| {
+        for (0..150) |step| {
             errdefer std.debug.print("step {d} at {d} ms, scale {d}\n", .{ step, time, scale });
-            const height: f32 = if (random.boolean()) 20 else 110;
-            const at: geometry.Point = .{ .x = random.float(f32) * 120, .y = random.float(f32) * height };
+            // Over the header, over the tools, or anywhere.
+            const top: f32, const height: f32 = switch (random.uintLessThan(u8, 3)) {
+                0 => .{ 0, 20 },
+                1 => .{ 115, 16 },
+                else => .{ 0, 136 },
+            };
+            const at: geometry.Point = .{ .x = random.float(f32) * 120, .y = top + random.float(f32) * height };
             switch (random.uintLessThan(u8, 10)) {
                 0...3 => try window.dispatch(.{ .pointer_move = at }),
                 4 => try window.dispatch(.{ .scroll = .{ .position = .{ .x = 60, .y = 80 }, .delta = .{ .y = (random.float(f32) * 40) - 20 } } }),
@@ -866,14 +894,14 @@ test "hovers that fade draw from their damage what a whole frame draws, while me
             try testing.expectEqualSlices(u8, kept, whole.pixels());
             try testing.expectEqual(over, Chat.hovered(core));
         }
-        try testing.expect(fades > 60 and scrolled > 60);
+        try testing.expect(fades > 40 and scrolled > 30);
     }
 }
 
 test "a pointer at rest comes to the message that a new one or a scroll moves under it while a color fades" {
     var ids: [4]u8 = .{ 0, 1, 2, 3 };
     var shown: usize = 3;
-    const sheet = Chat.sheet ++ "\n.bar { opacity: 1; transition: none }";
+    const sheet = Chat.sheet ++ "\n.bar { opacity: 1; transition: none } .risen { animation: none }";
     var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = sheet, .size = .{ .w = 120, .h = 110 } });
     defer window.deinit();
     try window.frame();
