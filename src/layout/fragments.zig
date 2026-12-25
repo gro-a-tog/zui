@@ -2239,7 +2239,7 @@ const Walk = struct {
         for (floats.items) |float| {
             if (@abs(float.natural - (rect.y - margin[0])) < tolerance) top = @max(top, float.bottom + margin[0]);
         }
-        if (walk.isMonolithic(c)) walk.noteWhole(rect.h + margin[0] + margin[1]);
+        if (walk.isMonolithic(c)) walk.noteWhole(top + rect.h + margin[1] - @max(top - margin[0], walk.startOf(cursor.column)));
         const best = walk.state.best;
         const kept = walk.state.kept;
         const run = walk.state.run;
@@ -4970,6 +4970,10 @@ test "balanced columns hold the edges of a box with what touches them, css-break
     try expectBalanced(50, 2, .block(.{}, &.{ .columns = .{ .column_count = 1 } }, &.{ Of.whole(50), Of.whole(50) }));
     const float: Tree = .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 20 } }, .of = &.{ Of.whole(20), Of.whole(20) } };
     try expectBalanced(50, 2, .{ .box = .{ .display = .block }, .of = &.{ Of.whole(50), float } });
+    // The margin of a float above the top of the columns takes none of them.
+    const above: Tree = .{ .box = .{ .display = .block, .margin = .{ .bottom = .{ .fixed = -30 } } } };
+    const low: Tree = .{ .box = .{ .display = .block, .float = .left, .scroll = .vertical, .width = .{ .fixed = 10 }, .height = .{ .fixed = 20 }, .margin = .{ .top = .{ .fixed = 40 }, .bottom = .{ .fixed = 70 } } } };
+    try expectBalanced(100, 2, .{ .box = .{ .display = .block }, .of = &.{ above, low } });
     const item: Tree = .{ .box = .{ .display = .block, .scroll = .vertical, .height = .{ .fixed = 40 }, .margin = .{ .top = .{ .fixed = 20 } } } };
     try expectBalanced(50, 2, .{ .box = .{ .display = .flex }, .of = &.{ Of.whole(40), item } });
 }
