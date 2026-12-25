@@ -217,17 +217,19 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     return appendTiles(false, gpa, records, pictures, layer, area, painted, radii);
 }
 
-/// `appendPlaced`, for an image made of others with `is_composed`. A copy of
-/// its own hands `composed_image.zig` what it places, since that would cost
-/// every other layer registers.
-fn appendTiles(comptime is_composed: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+/// `appendPlaced`, with `is_rare` for an image made of others and for tiles
+/// that `round` fits. A copy of its own for those, since the calls they take
+/// would cost every other layer registers.
+fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
-    const image, const found = find(pictures, layer.image);
-    if (found == .missing) return null;
-    if (!is_composed and found == .composed) return @call(.never_inline, appendTiles, .{ true, gpa, records, pictures, layer, area, painted, radii });
+    const image, const found = if (is_rare) composed_image.find(pictures, layer.image) orelse return null else find(pictures, layer.image);
+    if (!is_rare) {
+        if (found == .missing and image != .composed) return null;
+        if (found == .missing or layer.repeat_x == .round or layer.repeat_y == .round) return @call(.never_inline, appendTiles, .{ true, gpa, records, pictures, layer, area, painted, radii });
+    }
     var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
-    if (layer.repeat_x == .round or layer.repeat_y == .round) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
+    if (is_rare) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
     if (!(tile.w > 0 and tile.h > 0)) return null;
 
     const position: geometry.Point = .{
@@ -236,9 +238,9 @@ fn appendTiles(comptime is_composed: bool, gpa: Allocator, records: *std.ArrayLi
     };
     var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
     var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
-    if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, found, area, painted, position, &tile, &across, &down);
+    if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, if (is_rare) found.plain() else found, area, painted, position, &tile, &across, &down);
 
-    if (is_composed) {
+    if (is_rare) {
         const placement: composed_image.Placement = .{
             .first = .{ .x = across.first, .y = down.first, .w = tile.w, .h = tile.h },
             .step = .{ .w = across.step, .h = down.step },
@@ -251,7 +253,7 @@ fn appendTiles(comptime is_composed: bool, gpa: Allocator, records: *std.ArrayLi
         return placement.append(gpa, records, pictures, image, found);
     }
     var prepared: Prepared = undefined;
-    if (!try prepared.init(gpa, records, pictures, image, found.slot(), tile, tile, @as(usize, across.count) * down.count)) return null;
+    if (!try prepared.init(gpa, records, pictures, image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
     for (0..down.count) |row| {
         for (0..across.count) |column| {
@@ -306,27 +308,19 @@ pub const Found = union(enum) {
     missing,
     /// The picture's slot, and its own size in logical pixels.
     picture: struct { index: u32, width: f32, height: f32 },
-    /// An image made of others that `composed_image.zig` draws, and its own
-    /// size, if it has one.
-    composed: ?geometry.Size,
 
-    /// The image's own size, or null for one that has none, as a gradient.
+    /// The picture's own size, or null for a gradient, which has none.
     pub fn size(found: Found) ?geometry.Size {
         return switch (found) {
             .picture => |p| .{ .w = p.width, .h = p.height },
-            .composed => |own| own,
             .gradient, .missing => null,
         };
-    }
-
-    /// The picture's slot, or null for anything else.
-    pub fn slot(found: Found) ?u32 {
-        return if (found == .picture) found.picture.index else null;
     }
 };
 
 /// The image that `named` stands for in the window of `pictures`, never a set,
-/// and what it draws. Inlined for a gradient, which stands for itself.
+/// and what it draws. Inlined for a gradient, which stands for itself. An
+/// image made of others is missing here, and `composed_image.find` finds it.
 pub inline fn find(pictures: Pictures, named: style.paint.Image) struct { style.paint.Image, Found } {
     return switch (named) {
         .none, .linear, .radial, .conic => .{ named, .gradient },
@@ -346,21 +340,7 @@ noinline fn findPicture(pictures: Pictures, named: style.paint.Image) struct { s
             return .{ chosen.image, .missing };
         },
         .none => return .{ chosen.image, if (named == .set) .missing else .gradient },
-        .composed => |composed| {
-            if (!(chosen.resolution > 0)) return .{ chosen.image, .missing };
-            const image, var found = composed_image.find(pictures, composed);
-            switch (found) {
-                .picture => |*picture| {
-                    picture.width /= chosen.resolution;
-                    picture.height /= chosen.resolution;
-                },
-                .composed => |*own| if (own.*) |*size| {
-                    size.* = .{ .w = size.w / chosen.resolution, .h = size.h / chosen.resolution };
-                },
-                .gradient, .missing => {},
-            }
-            return .{ image, found };
-        },
+        .composed => return .{ chosen.image, .missing },
         .linear, .radial, .conic, .set => return .{ chosen.image, if (chosen.resolution > 0) .gradient else .missing },
     } orelse return .{ chosen.image, .missing };
     const picture = store.at(index);
@@ -384,29 +364,33 @@ pub const Prepared = struct {
     /// The size a gradient is drawn at before it is stretched to its tile.
     own: geometry.Size,
 
-    /// Makes `image`, the picture in `slot` or a gradient with none, ready
-    /// for `count` tiles `tile` large, with room in `records` for them. A
-    /// gradient is drawn `own` large and stretched to the tile, as a border
-    /// image stretches its slices (css-images-3 §sizing). False when the
-    /// picture has no level that fits the atlas.
-    pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, slot: ?u32, tile: geometry.Size, own: geometry.Size, count: usize) Allocator.Error!bool {
+    /// Makes `image`, found as `found`, ready for `count` tiles `tile`
+    /// large, with room in `records` for them. A gradient is drawn `own`
+    /// large and stretched to the tile, as a border image stretches its
+    /// slices (css-images-3 §sizing). False when the picture has no level
+    /// that fits the atlas.
+    pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, found: Found, tile: geometry.Size, own: geometry.Size, count: usize) Allocator.Error!bool {
         prepared.image = image;
         prepared.is_expanded = false;
         prepared.own = own;
-        if (slot) |index| {
-            prepared.is_nearest = pictures.isNearest();
-            const scale = pictures.target.scale;
-            prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, index, tile.w * scale, tile.h * scale, pictures.target, records) orelse return false;
-            const columns, const rows = prepared.level.tileCounts();
-            try records.ensureTotalCapacity(gpa, records.items.len + count * columns * rows);
-            return true;
+        switch (found) {
+            .missing => return false,
+            .picture => |picture| {
+                prepared.is_nearest = pictures.isNearest();
+                const scale = pictures.target.scale;
+                prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target, records) orelse return false;
+                const columns, const rows = prepared.level.tileCounts();
+                try records.ensureTotalCapacity(gpa, records.items.len + count * columns * rows);
+            },
+            .gradient => {
+                if (Expanded.isNeeded(image)) {
+                    prepared.expanded.fill(image, .{ .x = 0, .y = 0, .w = own.w, .h = own.h });
+                    prepared.is_expanded = true;
+                }
+                const stops = if (prepared.is_expanded) prepared.expanded.len else stopsOf(image).len;
+                try records.ensureTotalCapacity(gpa, records.items.len + count * @max(stops, 2));
+            },
         }
-        if (Expanded.isNeeded(image)) {
-            prepared.expanded.fill(image, .{ .x = 0, .y = 0, .w = own.w, .h = own.h });
-            prepared.is_expanded = true;
-        }
-        const stops = if (prepared.is_expanded) prepared.expanded.len else stopsOf(image).len;
-        try records.ensureTotalCapacity(gpa, records.items.len + count * @max(stops, 2));
         return true;
     }
 
@@ -477,8 +461,8 @@ fn coarsened(length: f32, pixel: f32) f32 {
 
 /// The tile of `layer` with each side that `round` repeats scaled to fit
 /// `area`. An `auto` side beside one keeps the tile's ratio
-/// (css-backgrounds-3 §2.9). Out of line, as few layers round.
-noinline fn roundedTile(layer: Background, tile: geometry.Size, area: geometry.Size) geometry.Size {
+/// (css-backgrounds-3 §2.9).
+fn roundedTile(layer: Background, tile: geometry.Size, area: geometry.Size) geometry.Size {
     var fitted = tile;
     if (layer.repeat_x == .round) fitted.w = rounded(area.w, tile.w);
     if (layer.repeat_y == .round) fitted.h = rounded(area.h, tile.h);

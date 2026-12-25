@@ -29,11 +29,7 @@ pub fn areaOf(border: BorderImage, rect: Rect, widths: geometry.Edges) Rect {
 /// styles: a gradient always, and a picture once it is ready, as
 /// css-backgrounds-3 §border-image-source falls back to the styles.
 pub fn isReady(pictures: layers.Pictures, border: BorderImage) bool {
-    return switch (layers.find(pictures, border.source)[1]) {
-        .missing => false,
-        .gradient => border.source != .none,
-        .picture, .composed => true,
-    };
+    return border.source != .none and composed_image.find(pictures, border.source) != null;
 }
 
 /// Appends the records of `border` for an element of `boxes`, whose border
@@ -41,8 +37,7 @@ pub fn isReady(pictures: layers.Pictures, border: BorderImage) bool {
 /// when they draw nothing.
 pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.Pictures, boxes: layers.Boxes, border: BorderImage) Allocator.Error!?Rect {
     if (border.source == .none) return null;
-    const source, const found = layers.find(pictures, border.source);
-    if (found == .missing) return null;
+    const source, const found = composed_image.find(pictures, border.source) orelse return null;
     const area = areaOf(border, boxes.border, boxes.widths);
     if (!(area.w > 0 and area.h > 0)) return null;
     const image = found.size() orelse geometry.Size{ .w = area.w, .h = area.h };

@@ -41,11 +41,11 @@ pub const Placement = struct {
     /// returns a rectangle that holds what they draw, or null when they draw
     /// nothing. The records are those of a segment of the target, where the
     /// image is made of others.
-    pub fn append(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: layers.Found) Allocator.Error!?Rect {
+    pub fn append(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: Found) Allocator.Error!?Rect {
         if (found == .composed) return placement.appendComposed(gpa, records, pictures, image.composed);
         var prepared: layers.Prepared = undefined;
         const tile: geometry.Size = .{ .w = placement.first.w, .h = placement.first.h };
-        if (!try prepared.init(gpa, records, pictures, image, found.slot(), tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
+        if (!try prepared.init(gpa, records, pictures, image, found.alone, tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
         var drawn: ?Rect = null;
         for (0..placement.rows) |row| {
             for (0..placement.columns) |column| {
@@ -59,8 +59,7 @@ pub const Placement = struct {
     fn appendComposed(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, composed: *const ComposedImage) Allocator.Error!?Rect {
         switch (composed.*) {
             .filter => |filtered| {
-                const inner, const found = layers.find(pictures, filtered.image);
-                if (found == .missing) return null;
+                const inner, const found = find(pictures, filtered.image) orelse return null;
                 const elements = pictures.target.filters;
                 if (!style.Filter.resolves(filtered.filter, elements)) return placement.append(gpa, records, pictures, inner, found);
                 const reach = style.Filter.reachOf(filtered.filter, elements);
@@ -74,8 +73,8 @@ pub const Placement = struct {
                 const all: Group = try .open(gpa, records, pictures, .{ .box = placement.painted, .radii = .{} });
                 var drawn: ?Rect = null;
                 for (images) |*faded| {
-                    const inner, const found = layers.find(pictures, faded.image);
-                    if (found == .missing or !(faded.share() > 0)) continue;
+                    if (!(faded.share() > 0)) continue;
+                    const inner, const found = find(pictures, faded.image) orelse continue;
                     const one: Group = try .open(gpa, records, pictures, .{ .box = placement.painted, .radii = .{}, .filter = if (faded.share() < 1) &faded.fade else &.{}, .blend = .plus_lighter });
                     const shown = try placement.append(gpa, records, pictures, inner, found);
                     try one.close(gpa, records, shown);
@@ -91,7 +90,7 @@ pub const Placement = struct {
     /// Appends each tile in a group of its own, filtered whole and then cut
     /// to what shows of it, since a filter that reaches past what it reads
     /// draws nothing past the image it is part of.
-    fn appendSpread(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: layers.Found, filter: []const style.Filter, reach: f32) Allocator.Error!?Rect {
+    fn appendSpread(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: Found, filter: []const style.Filter, reach: f32) Allocator.Error!?Rect {
         const index = indexOf(pictures.target, records);
         const segment = &pictures.target.segments.items[index];
         // A tape whose image has a filter that reaches is one that
@@ -136,37 +135,85 @@ pub const Placement = struct {
     }
 };
 
-/// `layers.find` for an image made of others. Of a `cross-fade()`, the size
-/// is the mean of those its images have, each weighted by its share
-/// (css-images-4 §cross-fade-function).
-pub fn find(pictures: Pictures, composed: *const ComposedImage) struct { Image, layers.Found } {
+/// What an image is found to be.
+pub const Found = union(enum) {
+    /// A picture or a gradient, never `missing`.
+    alone: layers.Found,
+    /// An image made of others, and its own size, if it has one.
+    composed: ?geometry.Size,
+
+    /// The image's own size, or null for one that has none, as a gradient.
+    pub fn size(found: Found) ?geometry.Size {
+        return switch (found) {
+            .alone => |alone| alone.size(),
+            .composed => |own| own,
+        };
+    }
+
+    /// What it draws from, where an image made of others has no texels and
+    /// counts as a gradient.
+    pub fn plain(found: Found) layers.Found {
+        return switch (found) {
+            .alone => |alone| alone,
+            .composed => .gradient,
+        };
+    }
+
+    /// `found` in an image with `resolution` pixels to a logical one.
+    fn scaled(found: Found, resolution: f32) Found {
+        var smaller = found;
+        switch (smaller) {
+            .alone => |*alone| if (alone.* == .picture) {
+                alone.picture.width /= resolution;
+                alone.picture.height /= resolution;
+            },
+            .composed => |*own| if (own.*) |*length| {
+                length.* = .{ .w = length.w / resolution, .h = length.h / resolution };
+            },
+        }
+        return smaller;
+    }
+};
+
+/// `layers.find` for an image that may be made of others, or null when it
+/// is missing.
+pub fn find(pictures: Pictures, named: Image) ?struct { Image, Found } {
+    const image, const alone = layers.find(pictures, named);
+    if (alone != .missing) return .{ image, .{ .alone = alone } };
+    if (image != .composed) return null;
+    const resolution = named.resolved(pictures.target.scale).resolution;
+    if (!(resolution > 0)) return null;
+    const inner, const found = findComposed(pictures, image.composed) orelse return null;
+    return .{ inner, found.scaled(resolution) };
+}
+
+/// `find` for an image made of others. Of a `cross-fade()`, the size is the
+/// mean of those its images have, each weighted by its share (css-images-4
+/// §cross-fade-function).
+fn findComposed(pictures: Pictures, composed: *const ComposedImage) ?struct { Image, Found } {
     const image: Image = .{ .composed = composed };
     switch (composed.*) {
         .filter => |filtered| {
-            const found = layers.find(pictures, filtered.image)[1];
-            return .{ image, if (found == .missing) .missing else .{ .composed = found.size() } };
+            _, const found = find(pictures, filtered.image) orelse return null;
+            return .{ image, .{ .composed = found.size() } };
         },
         .cross_fade => |images| {
             var size: geometry.Size = .{};
             var total: f32 = 0;
             var has_any = false;
             for (images) |*faded| {
-                const found = layers.find(pictures, faded.image)[1];
-                if (found == .missing) continue;
+                _, const found = find(pictures, faded.image) orelse continue;
                 has_any = true;
                 const own = found.size() orelse continue;
                 size.w += own.w * faded.share();
                 size.h += own.h * faded.share();
                 total += faded.share();
             }
-            if (!has_any) return .{ image, .missing };
+            if (!has_any) return null;
             return .{ image, .{ .composed = if (total > 0) .{ .w = size.w / total, .h = size.h / total } else null } };
         },
-        .fallback => |*backed| {
-            const inner, const found = layers.find(pictures, backed.image);
-            if (found != .missing) return .{ inner, found };
-            return .{ .{ .linear = .{ .stops = &backed.color } }, .gradient };
-        },
+        .fallback => |*backed| return find(pictures, backed.image) orelse
+            .{ .{ .linear = .{ .stops = &backed.color } }, .{ .alone = .gradient } },
     }
 }
 
