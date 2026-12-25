@@ -83,6 +83,20 @@ test "a first line takes the font, color and background its rules give, and a fi
     try testing.expectEqual(null, letter.look.color);
 }
 
+test "the text of a first line takes the fill its rules or its paragraph gives over the color of its rules" {
+    const red = ".lead::first-line { color: #ff0000 }\n";
+    inline for (.{
+        .{ "", Color.rgb(0xff0000) },
+        .{ ".lead { -webkit-text-fill-color: #00ff00 }", null },
+        .{ ".lead::first-line { -webkit-text-fill-color: #0000ff }", Color.rgb(0x0000ff) },
+        .{ ".lead { -webkit-text-fill-color: #00ff00 } .lead::first-line { -webkit-text-fill-color: currentcolor }", Color.rgb(0xff0000) },
+    }) |case| {
+        var window = try open(red ++ case[0]);
+        defer window.deinit();
+        try testing.expectEqual(@as(?Color, case[1]), firstsOf(&window)[0].line.?.look.color);
+    }
+}
+
 test "a first line takes the slope and the variant of its font, and a first letter those of the line" {
     var window = try open(
         \\.lead { font-variant-numeric: tabular-nums }

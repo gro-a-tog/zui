@@ -736,6 +736,7 @@ pub const Longhands = struct {
     text_emphasis_color: ?EmphasisTint = null,
     text_emphasis_position: ?text.emphasis.Position = null,
     text_emphasis_skip: ?text.emphasis.Skip = null,
+    text_fill_color: ?EmphasisTint = null,
     box_orient: ?BoxOrient = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
@@ -838,8 +839,9 @@ pub const Longhands = struct {
         .word_break,            .line_break,            .hyphens,                   .text_align_last,         .text_justify,
         .text_overflow,         .line_clamp,            .text_box_trim,             .text_box_edge,           .font_language_override,
         .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
-        .text_emphasis_skip,    .text_autospace,        .text_autospace_size,       .box_orient,              .block_ellipsis,
-        .continues,             .hanging_punctuation,   .ruby_position,             .ruby_align,              .wrap_inside,
+        .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .box_orient,
+        .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
+        .wrap_inside,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2638,9 +2640,9 @@ const Builder = struct {
     }
 
     /// Reads `text-emphasis` and its longhands, `text-emphasis-position` and
-    /// `text-emphasis-skip` (css-text-decor-4 §3) into the longhands. Returns
-    /// null when `property` is none of them, and false when zui cannot read the
-    /// value.
+    /// `text-emphasis-skip` (css-text-decor-4 §3) and `-webkit-text-fill-color`
+    /// into the longhands. Returns null when `property` is none of them, and
+    /// false when zui cannot read the value.
     fn applyEmphasis(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
         const at = values.declaration;
@@ -2668,6 +2670,10 @@ const Builder = struct {
             const tint = values.emphasisTint() orelse return false;
             if (!values.isEnd()) return false;
             setLonghand(entry, .text_emphasis_color, tint, at);
+        } else if (eql(u8, property, "-webkit-text-fill-color")) {
+            const tint = values.emphasisTint() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_fill_color, tint, at);
         } else if (eql(u8, property, "text-emphasis-position")) {
             const position = values.emphasisPosition() orelse return false;
             if (!values.isEnd()) return false;
@@ -4358,6 +4364,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-emphasis-color", &[_]Longhands.Name{.text_emphasis_color} },
     .{ "text-emphasis-position", &[_]Longhands.Name{.text_emphasis_position} },
     .{ "text-emphasis-skip", &[_]Longhands.Name{.text_emphasis_skip} },
+    .{ "-webkit-text-fill-color", &[_]Longhands.Name{.text_fill_color} },
     .{ "line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
     .{ "-webkit-line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
     .{ "block-ellipsis", &[_]Longhands.Name{.block_ellipsis} },

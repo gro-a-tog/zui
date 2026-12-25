@@ -1908,6 +1908,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The shadows the elements give the texts.
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
+    const fills_texts = features.contains(.text_fill);
     const writes_scrollbars = features.contains(.scrollbar_colors);
     const writes_scrolling = features.contains(.scrolling);
     // `text-overflow` acts on the lines of the element that sets it, and
@@ -1939,7 +1940,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         view.customs.items[node] = outer_customs;
         switch (kinds[node]) {
             .text => {
-                change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], outer, outer_source));
+                const filled: inherit.Group, const color_source = if (fills_texts) try filledFrom(core, outer, outer_source) else .{ outer, outer_source };
+                change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], filled, color_source));
                 continue;
             },
             .icon => {
@@ -3345,6 +3347,15 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     }
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
+}
+
+/// The group that a text in `group` takes and the element its color comes from,
+/// which is `source` unless `-webkit-text-fill-color` sets the color. That color
+/// is the text's own, since no `color` moves it.
+noinline fn filledFrom(core: *Core, group: inherit.Group, source: u32) Allocator.Error!struct { inherit.Group, u32 } {
+    const emphasis = core.groups.spacingOf(core.groups.get(group).spacing).emphasis orelse return .{ group, source };
+    const fill = emphasis.fill orelse return .{ group, source };
+    return .{ try core.groups.step(core.gpa, group, .{ .color = fill }), Tape.own_color };
 }
 
 /// The proportions of each font other than the window's own that an

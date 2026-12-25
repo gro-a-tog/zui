@@ -10,6 +10,7 @@ const geometry = @import("../../geometry.zig");
 const classes_compiled = @import("../classes.zig");
 const examples = @import("examples.zig");
 const Core = @import("../../Window.zig");
+const Tape = @import("../../Tape.zig");
 const Color = geometry.Color;
 const Element = examples.Element;
 const classes = examples.classes;
@@ -174,4 +175,28 @@ test "a text's color is the element's computed color, and color: currentcolor is
     defer window.deinit();
     try testing.expectEqual(Color.rgb(0x0a141e), textColor(&window, .named("same")));
     try testing.expectEqual(Color.rgb(0x0a141e), computed(&window, .named("same")).background);
+}
+
+test "-webkit-text-fill-color colors a text in place of color, which currentcolor still reads (compat §3.6)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inherits"), .classes = classes(&.{"blue"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("resets"), .classes = classes(&.{ "blue", "resets" }) }, .text = "b" },
+    } };
+    const sheet = ".outer { color: #ff0000; -webkit-text-fill-color: #00ff00 } .blue { color: #0000ff; background-color: currentcolor }\n";
+    var window = try open(&root, sheet ++ ".resets { -webkit-text-fill-color: currentcolor }");
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x00ff00), textColor(&window, .named("inherits")));
+    try testing.expectEqual(Color.rgb(0x0000ff), computed(&window, .named("inherits")).background);
+    try testing.expectEqual(Color.rgb(0x0000ff), textColor(&window, .named("resets")));
+    // A transition of `color` leaves alone a text whose color is its own.
+    const texts = window.core.views.items(.tape)[Core.root].texts.items;
+    try testing.expectEqual(Tape.own_color, texts[0].color_source);
+    try testing.expect(texts[1].color_source != Tape.own_color);
+
+    try window.setSheet(sheet ++ ".blue { -webkit-text-fill-color: transparent }", null);
+    try window.frame();
+    try testing.expectEqual(Color.transparent, textColor(&window, .named("inherits")));
+    try window.setSheet(".blue { color: #0000ff }", null);
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0x0000ff), textColor(&window, .named("inherits")));
 }

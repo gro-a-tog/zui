@@ -264,7 +264,7 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     var variant = core.groups.spacingOf(around.spacing).variant;
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, around, customs, &styled.follows);
-        const line: inline_layout.FirstLine = .{ .look = lookOf(core, element, &computed, variant), .background = computed.background };
+        const line: inline_layout.FirstLine = .{ .look = lookOf(core, element, &computed, variant, around), .background = computed.background };
         styled.line = line;
         line_around = withLook(around, line.look);
         variant = line.look.variant orelse variant;
@@ -275,7 +275,7 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, line_around, customs, &styled.follows);
         styled.letter = .{
-            .look = lookOf(core, element, &computed, variant),
+            .look = lookOf(core, element, &computed, variant, line_around),
             .background = computed.background,
             .border_color = computed.border_color,
             .border_widths = computed.border_widths,
@@ -332,10 +332,10 @@ fn cascadeOf(
 }
 
 /// The font, the color, and the spacing and the case of text that
-/// `computed`, a pseudo-element of `element`, sets where it inherits the font
-/// variant `variant`. A transform follows the
-/// case rules of the element's language.
-fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, variant: text.Variant) inline_layout.FirstLook {
+/// `computed`, a pseudo-element of `element`, sets where it inherits `around`
+/// with the font variant `variant`. A transform follows the case rules of the
+/// element's language.
+fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, variant: text.Variant, around: style.Inherited.Resolved) inline_layout.FirstLook {
     const text_group = computed.rare(.text_spacing);
     var transform = text_group.text_transform;
     if (transform) |*found| {
@@ -346,7 +346,7 @@ fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, vari
         .size = computed.font_size,
         .weight = computed.font_weight,
         .line_height = computed.line_height,
-        .color = computed.color,
+        .color = colorOf(core, computed, around),
         .family = text_group.font_family,
         .italic = if (text_group.font_style) |slant| slant.italic else null,
         .variant = if (std.meta.eql(own_variant, variant)) null else own_variant,
@@ -355,6 +355,16 @@ fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, vari
         .text_transform = transform,
         .ruby_position = text_group.ruby_position,
     };
+}
+
+/// The color of the text of the pseudo-element `computed`, which inherits
+/// `around`, or null for the one its text has: that of
+/// `-webkit-text-fill-color` ranks over that of `color`.
+fn colorOf(core: *const Core, computed: *const Style, around: style.Inherited.Resolved) ?geometry.Color {
+    const color = computed.color;
+    if (computed.rare(.emphasis).text_fill_color) |tint| return tint.color orelse color orelse around.color;
+    const inherited = core.groups.spacingOf(around.spacing).emphasis orelse return color;
+    return if (inherited.fill == null) color else null;
 }
 
 /// What `around` hands down with the font and the color of `look` put over
