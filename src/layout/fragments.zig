@@ -5425,6 +5425,37 @@ test "a clamp has no effect on a container of columns, css-overflow-4 §line-cla
     try testing.expectEqual(4, pieces[1].end);
 }
 
+/// Four paragraphs of a line in two columns of the class `clamped`, over a
+/// float 100 high.
+const ClampedColumns = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ClampedColumns, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .classes = comptime &.{.fromName("clamped")}, .display = .block, .width = .{ .fixed = 200 }, .lengths = &.{ .columns = .{ .column_count = 2 } } });
+        defer ui.close(page);
+        for (0..4) |_| {
+            const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("aaaa", .{ .size = 16, .line_height = 20 });
+        }
+        ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = 10 }, .height = .{ .fixed = 100 } }));
+    }
+};
+
+test "a clamp hides no block and no float of a container of columns, css-overflow-4 §line-clamp" {
+    var rects: [2]std.ArrayList(Rect) = @splat(.empty);
+    defer for (&rects) |*list| list.deinit(testing.allocator);
+    for (&rects, [_][]const u8{ ".clamped { line-clamp: none }", ".clamped { line-clamp: 2 }" }) |*list, sheet| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(ClampedColumns, .{}, .{ .size = .{ .w = 300, .h = 200 }, .sheet = sheet });
+        try list.appendSlice(testing.allocator, driver.window.core.views.items(.tape)[0].nodes.items(.rect));
+    }
+    // The four lines and the float are 180 high.
+    try testing.expectEqual(90, rects[0].items[0].h);
+    try testing.expectEqualSlices(Rect, rects[0].items, rects[1].items);
+}
+
 test "a box beside a float that goes over to the next column takes the room that it leaves, CSS 2.2 §9.5" {
     const avoiding: style.Lengths = .{ .columns = .{ .break_inside = .avoid } };
     const float: Tree = .{ .box = .{ .display = .block, .float = .left, .margin = .{ .top = .{ .fixed = 10 } }, .width = .{ .fixed = 40 }, .height = .{ .fixed = 50 }, .lengths = &avoiding } };
