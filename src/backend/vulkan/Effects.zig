@@ -1009,7 +1009,7 @@ pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_pla
             .context, .mask_context => hash: {
                 const record = segment.records.items[run.record];
                 const version = scene.context_stamp.versionOf(drawn, item.segment, record);
-                if (!is_changed and version != null and std.meta.eql(version, run.version)) continue;
+                if (!is_first and version != null and std.meta.eql(version, run.version)) continue;
                 run.version = version;
                 const Hashed = extern struct { stamp: u64, segment: u32, record: u32, is_mask: u32, placement: scene.Placement };
                 break :hash std.hash.Wyhash.hash(run.item, std.mem.asBytes(&Hashed{
