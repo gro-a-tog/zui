@@ -7412,7 +7412,9 @@ noinline fn shiftTexts(paragraphs: *const inline_layout.Scratch, tape: *const Ta
     for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
         for (offsets) |offset| {
             const shift = kept.shifts.items[offset - 1];
-            if (shift.eql(.{})) continue;
+            // `placeOut` of position.zig leaves a marker on its device pixel
+            // too, so markers stand alike before every item.
+            if (shift.eql(.{}) or Tape.generatedOf(nodes, n + offset) == .marker) continue;
             const end = ends[n + offset];
             var c = n + offset;
             while (c < end) {
