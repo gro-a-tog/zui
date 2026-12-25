@@ -119,7 +119,7 @@ fn overlaps(tape: *const Tape, n: u32) bool {
             .slot => unreachable,
             .box => if (decor) |own| own.image != null or own.path != Tape.Decor.none else false,
             .text => is_text: {
-                if (!is_text_plain) return true;
+                if (!is_text_plain or isTight(tape, &tape.texts.items[nodes.items(.payload)[m]])) return true;
                 break :is_text true;
             },
             .icon => true,
@@ -130,6 +130,14 @@ fn overlaps(tape: *const Tape, n: u32) bool {
         if (parts.add(.{ .rect = content, .text = if (kind == .text) m else Part.none })) return true;
     }
     return false;
+}
+
+/// Whether the letters of `run`, a text of `tape`, stand so close that they may
+/// lie over each other: closer by more than the space that a font leaves beside
+/// a letter, which is about a twentieth of its size.
+fn isTight(tape: *const Tape, run: *const Tape.Text) bool {
+    if (run.spacing == .none) return false;
+    return tape.spacings.?.get(run.spacing).letterSpacing().resolve(run.size) < -run.size / 20;
 }
 
 /// Whether what an element from `n` up to `end` holds stands elsewhere than

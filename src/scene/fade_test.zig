@@ -77,6 +77,8 @@ test "an element with a part over another fades as one picture (css-color-4 §3.
     // A border lies over the background, and so does an outline drawn in.
     try expectFade(".box { background: red; border: 4px solid blue; opacity: 0.5 }", 1, &.{ .{ 1, 20, faded_blue }, .{ 20, 35, faded_red } });
     try expectFade(".box { background: red; outline: 4px solid blue; outline-offset: -4px; opacity: 0.5 }", 1, &.{ .{ 1, 20, faded_blue }, .{ 20, 35, faded_red } });
+    // Letters that stand closer than the font has them lie over each other.
+    try expectFade(".box { opacity: 0.5; font-size: 10px; letter-spacing: -6px }", 1, &.{});
     // A child that a margin moves lies over the one before it.
     try expectFade(".box { opacity: 0.5 } .first { background: red } .second { background: blue; margin-left: -10px }", 1, &.{ .{ 5, 5, faded_red }, .{ 15, 35, faded_blue } });
 }
@@ -86,6 +88,8 @@ test "an element whose parts lie beside each other fades each of them, with no t
     const faded_blue: Color = .rgb(0x8080ff);
     try expectFade(".box { opacity: 0.5 } .first { background: red } .second { font-size: 0 }", 0, &.{ .{ 5, 5, faded_red }, .{ 35, 35, white } });
     try expectFade(".box { opacity: 0.5 } .first { background: red } .second { background: blue; font-size: 0 }", 0, &.{ .{ 5, 5, faded_red }, .{ 35, 35, faded_blue } });
+    // Nor do letters that stand a little closer.
+    try expectFade(".box { opacity: 0.5; font-size: 10px; letter-spacing: -0.02em }", 0, &.{});
     // A border around what it holds lies over none of it.
     try expectFade(".box { border: 4px solid red; opacity: 0.5 } .first { background: blue } .second { font-size: 0 }", 0, &.{ .{ 1, 20, faded_red }, .{ 8, 20, faded_blue } });
 }
