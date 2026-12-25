@@ -994,6 +994,7 @@ css/CSS2/floats/floats-wrap-top-below-inline-003l.xht
 css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
 css/CSS2/floats/floats-zero-height-wrap-001.xht
 css/CSS2/floats/floats-zero-height-wrap-002.xht
+css/CSS2/floats/intrinsic-size-float-and-line.html
 css/CSS2/floats/negative-block-margin-pushing-float-out-of-block-formatting-context.html
 css/CSS2/floats/negative-margin-float-positioning.html
 css/CSS2/floats/new-fc-beside-adjoining-float-2.html
@@ -2794,6 +2795,7 @@ css/CSS2/positioning/bottom-applies-to-012.xht
 css/CSS2/positioning/bottom-applies-to-013.xht
 css/CSS2/positioning/bottom-applies-to-014.xht
 css/CSS2/positioning/bottom-applies-to-015.xht
+css/CSS2/positioning/inline-static-position-001.html # positions
 css/CSS2/positioning/left-007.xht
 css/CSS2/positioning/left-008.xht
 css/CSS2/positioning/left-019.xht
@@ -5893,11 +5895,15 @@ css/css-break/out-of-flow-in-multicolumn-043.html
 css/css-break/out-of-flow-in-multicolumn-045.html
 css/css-break/out-of-flow-in-multicolumn-046.html
 css/css-break/out-of-flow-in-multicolumn-047.html
+css/css-break/out-of-flow-in-multicolumn-048.html
+css/css-break/out-of-flow-in-multicolumn-049.html
 css/css-break/out-of-flow-in-multicolumn-050.html
 css/css-break/out-of-flow-in-multicolumn-051.html
 css/css-break/out-of-flow-in-multicolumn-052.html
 css/css-break/out-of-flow-in-multicolumn-053.html
+css/css-break/out-of-flow-in-multicolumn-055.html
 css/css-break/out-of-flow-in-multicolumn-056.html
+css/css-break/out-of-flow-in-multicolumn-057.html
 css/css-break/out-of-flow-in-multicolumn-058.html
 css/css-break/out-of-flow-in-multicolumn-059.html
 css/css-break/out-of-flow-in-multicolumn-060.html
@@ -5906,6 +5912,8 @@ css/css-break/out-of-flow-in-multicolumn-062.html
 css/css-break/out-of-flow-in-multicolumn-064.html
 css/css-break/out-of-flow-in-multicolumn-065.html
 css/css-break/out-of-flow-in-multicolumn-066.html
+css/css-break/out-of-flow-in-multicolumn-067.html
+css/css-break/out-of-flow-in-multicolumn-068.html
 css/css-break/out-of-flow-in-multicolumn-069.html
 css/css-break/out-of-flow-in-multicolumn-070.html
 css/css-break/out-of-flow-in-multicolumn-071.html
@@ -7150,6 +7158,10 @@ css/css-display/run-in/run-in-text-between-001.xht
 css/css-display/run-in/text-decoration-applies-to-004.xht
 css/css-display/run-in/text-transform-applies-to-004.xht
 css/css-display/run-in/width-applies-to-011.xht
+css/css-easing/step-jump-both.html # positions
+css/css-easing/step-jump-end.html # positions
+css/css-easing/step-jump-none.html # positions
+css/css-easing/step-jump-start.html # positions
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html
 css/css-flexbox/abspos/abspos-autopos-vlr-ltr.html
@@ -7898,6 +7910,7 @@ css/css-flexbox/percentage-heights-021.html
 css/css-flexbox/percentage-margins-001.html # positions
 css/css-flexbox/percentage-max-height-005.html
 css/css-flexbox/percentage-max-width-cross-axis.html # positions
+css/css-flexbox/percentage-padding-001.html # positions
 css/css-flexbox/percentage-padding-002.html
 css/css-flexbox/percentage-padding-005.html
 css/css-flexbox/percentage-size-quirks-003.html
@@ -8226,6 +8239,7 @@ css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-001.htm
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-002.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-003.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-004.html
+css/css-grid/abspos/grid-container-min-max-height-abspos-descendant-001.html # positions
 css/css-grid/abspos/grid-fixedpos-static-position-not-containing-block.html
 css/css-grid/abspos/grid-paint-positioned-children-001.html
 css/css-grid/abspos/grid-positioned-descendant-auto-fill-tracks-001.html
@@ -10308,6 +10322,10 @@ css/css-position/multicol/static-position/vlr-ltr-ltr-in-multicol.html
 css/css-position/multicol/static-position/vlr-ltr-rtl-in-multicol.tentative.html
 css/css-position/multicol/static-position/vrl-ltr-ltr-in-multicol.html
 css/css-position/multicol/static-position/vrl-ltr-rtl-in-multicol.tentative.html
+css/css-position/multicol/vlr-ltr-ltr-in-multicols.html
+css/css-position/multicol/vlr-rtl-rtl-in-multicols.html
+css/css-position/multicol/vrl-ltr-ltr-in-multicols.html
+css/css-position/multicol/vrl-rtl-rtl-in-multicols.html
 css/css-position/nested-inline-abspos-child-with-siblings.html
 css/css-position/nested-inline-abspos-child.html
 css/css-position/overlay/backdrop-outside-top-layer.html
@@ -10316,6 +10334,16 @@ css/css-position/position-absolute-center-004.html
 css/css-position/position-absolute-center-006.html
 css/css-position/position-absolute-center-007.html
 css/css-position/position-absolute-fit-content.html
+css/css-position/position-absolute-in-inline-003.html
+css/css-position/position-absolute-in-inline-004.html
+css/css-position/position-absolute-in-inline-005.html
+css/css-position/position-absolute-in-inline-006.html
+css/css-position/position-absolute-in-inline-007a.html
+css/css-position/position-absolute-in-inline-008a.html
+css/css-position/position-absolute-in-inline-009.html
+css/css-position/position-absolute-in-inline-010.html
+css/css-position/position-absolute-in-inline-011.html
+css/css-position/position-absolute-in-inline-012.html
 css/css-position/position-absolute-in-inline-margin-top.html
 css/css-position/position-absolute-multicol-001.html
 css/css-position/position-absolute-root-element-flex.html
@@ -10514,6 +10542,7 @@ css/css-ruby/ruby-inlinize-blocks-001.html
 css/css-ruby/ruby-inlinize-blocks-002.html
 css/css-ruby/ruby-inlinize-blocks-003.html
 css/css-ruby/ruby-inlinize-blocks-004.html
+css/css-ruby/ruby-inlinize-blocks-005.html
 css/css-ruby/ruby-intra-level-whitespace-001.html
 css/css-ruby/ruby-intra-level-whitespace-003.html
 css/css-ruby/ruby-intrinsic-isize-001.html
@@ -13193,6 +13222,7 @@ css/css-values/viewport-units-scrollbars-scroll-vw-003.html
 css/css-variables/css-vars-custom-property-case-sensitive-001.html
 css/css-variables/css-vars-custom-property-inheritance.html
 css/css-variables/registered-property-light-dark.html
+css/css-variables/variable-animation-guaranteed-invalid.html # positions
 css/css-variables/variable-declaration-01.html
 css/css-variables/variable-declaration-02.html
 css/css-variables/variable-declaration-03.html
