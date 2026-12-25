@@ -37,7 +37,7 @@ pub fn keepsLineGap(fields: style.Box.Attached) bool {
 const extras = [_]struct { path: []const u8, properties: []const Style.Property }{
     .{ .path = "padding", .properties = &.{ .padding_top, .padding_right, .padding_bottom, .padding_left } },
     .{ .path = "border.widths", .properties = &.{ .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width } },
-    .{ .path = "border.color", .properties = &.{.border_color} },
+    .{ .path = "border.color", .properties = &.{ .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
     .{ .path = "border.styles", .properties = &.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style } },
     .{ .path = "border.colors", .properties = &.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
     .{ .path = "flex", .properties = &.{ .flex_grow, .flex_shrink, .flex_basis } },

@@ -186,6 +186,15 @@ test "a broken inline box that reads right to left starts at the right of its fi
     }
 }
 
+test "the fragments of a broken inline box go where its relative offset takes it (CSS 2.2 §9.4.3)" {
+    var window = try openSheet("aa\nbb", ".b { position: relative; left: 30px; top: 5px; background-color: #0000ff; box-shadow: 0 0 0 2px #ff0000 }");
+    defer window.deinit();
+    for ([_]struct { usize, usize, Color }{ .{ 15, 20, white }, .{ 45, 20, blue }, .{ 39, 20, red }, .{ 61, 20, white }, .{ 45, 45, blue }, .{ 61, 45, red } }) |case| {
+        const x, const y, const color = case;
+        try testing.expectEqual(color, at(&window, x, y));
+    }
+}
+
 test "each part of an inline box that bidi reordering cuts on one line has its shadow (css-writing-modes-4 §2.4.5)" {
     const items: []const clamp_test.Item = &.{ .{ .paragraph = "c" }, .{ .inside = "b" }, .{ .text = "a\u{5d0}" }, .close, .{ .text = "\u{5d1}b" }, .close };
     var window = try openItems(items, ".b { box-shadow: 0 0 0 4px #ff0000 }");

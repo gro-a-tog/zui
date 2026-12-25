@@ -558,9 +558,10 @@ const Loader = struct {
             .import => |import| {
                 if (has_namespace or depth == zui.css.imports.max_depth) continue;
                 for (import.openingParts()) |part| try loader.css.appendSlice(loader.arena, part);
-                switch (try loader.resolve(dir, import.url)) {
+                const url = try import.urlAlloc(loader.arena);
+                switch (try loader.resolve(dir, url)) {
                     .path => |path| try loader.appendFile(path, null, depth + 1),
-                    .kept => try loader.appendData(import.url, depth + 1),
+                    .kept => try loader.appendData(url, depth + 1),
                     .missing, .remote => |what| loader.block(.resource, what),
                 }
                 try loader.css.appendSlice(loader.arena, import.closing());

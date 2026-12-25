@@ -1889,9 +1889,9 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
     if (value.wrapping.changesText()) {
         // A collapsible space after the paragraph's start or after another
         // goes, the one before it in another run among them (css-text-3
-        // §4.1.1). A float is out of flow and stands between neither, so
-        // the bytes before are those before the floats just ahead of the
-        // run, as Blink collapses spaces around a float.
+        // §4.1.1). A float and an outside marker are out of flow and stand
+        // between neither, so the bytes before are those before the ones
+        // just ahead of the run, as Blink collapses spaces around a float.
         const before = shaped.text.items[0..flowingEnd(shaped)];
         // One that starts a line leaves no place for that line to end.
         const follows_space = std.mem.endsWith(u8, before, " ");
@@ -1930,14 +1930,14 @@ noinline fn trimLastSpace(tape: *const Tape, shaped: *inline_layout.Shaped, edge
     for (edges) |*edge| edge.offset = @min(edge.offset, last.text_end);
 }
 
-/// Where the text of `shaped` ends before the floats that stand just ahead of
-/// its last unit, and before the runs among them whose spaces all went: the
-/// text's end where neither stands there.
+/// Where the text of `shaped` ends before the floats and the outside marker
+/// that stand just ahead of its last unit, and before the runs among them
+/// whose spaces all went: the text's end where none stands there.
 fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
     const units = shaped.units.items;
     var end = shaped.text.items.len;
     var u = units.len - 1;
-    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end)) : (u -= 1) end = units[u - 1].text_start;
+    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end or units[u - 1].hang != 0)) : (u -= 1) end = units[u - 1].text_start;
     return end;
 }
 

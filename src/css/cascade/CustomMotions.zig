@@ -285,8 +285,8 @@ pub fn sweep(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
 }
 
 /// Follows the custom properties of the element at `place` from what it
-/// showed to `target`, the map its declarations make, at `now`: starts,
-/// changes and ends the transitions of `list`, steps the animations of
+/// showed to `target`, the map its declarations make over its parent's
+/// `outer`, at `now`: starts, changes and ends the transitions of `list`, steps the animations of
 /// `animations`, and returns the value each moving property shows, valid
 /// until the next call. The animations' values come first, so that a
 /// transition of the same property wins. `sheet_source` is the sheet's text.
@@ -298,11 +298,12 @@ pub fn follow(
     place: Place,
     list: []const CustomTransition,
     animations: []const Motions.CustomAnimation,
+    outer: Customs.Map,
     target: Customs.Map,
     now: Io.Timestamp,
 ) Allocator.Error![]const Shown {
     motions.shown.clearRetainingCapacity();
-    try motions.animate(gpa, customs, sheet_source, place, animations, target, now);
+    try motions.animate(gpa, customs, sheet_source, place, animations, outer, target, now);
     var span = motions.spanOf(place.element);
     // `start` and `show` find the element's transitions here again.
     motions.cursor = span.start;
@@ -488,6 +489,7 @@ fn animate(
     sheet_source: []const u8,
     place: Place,
     animations: []const Motions.CustomAnimation,
+    outer: Customs.Map,
     target: Customs.Map,
     now: Io.Timestamp,
 ) Allocator.Error!void {
@@ -545,7 +547,7 @@ fn animate(
                 if (Customs.eqlName(earlier.name, frame.name)) break false;
             } else true;
             if (!is_first) continue;
-            const run = try motions.animatedValue(gpa, customs, sheet_source, item, frame.name, target, at);
+            const run = try motions.animatedValue(gpa, customs, sheet_source, item, frame.name, outer, target, at);
             try motions.shown.append(gpa, .{ .name = frame.name, .run = run, .is_animated = true });
         }
     }
@@ -585,6 +587,7 @@ fn animatedValue(
     sheet_source: []const u8,
     item: *const Motions.CustomAnimation,
     name: []const u8,
+    outer: Customs.Map,
     target: Customs.Map,
     at: f32,
 ) Allocator.Error!?Sheet.Range {
@@ -594,6 +597,7 @@ fn animatedValue(
     const base = valueOf(customs, target, name);
     for (item.frames) |frame| {
         if (!Customs.eqlName(frame.name, name)) continue;
+        const value = keyframeValue(customs, customs.sourceOf(sheet_source), outer, base, name, frame.value);
         if (len == 0 and frame.offset > 0) {
             stops[0] = .{ .offset = 0, .easing = item.easing };
             tokens[0] = base;
@@ -602,12 +606,12 @@ fn animatedValue(
         // A later declaration at the same offset wins.
         if (len != 0 and stops[len - 1].offset == frame.offset) {
             stops[len - 1].easing = frame.easing orelse item.easing;
-            tokens[len - 1] = frame.value;
+            tokens[len - 1] = value;
             continue;
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse item.easing };
-        tokens[len] = frame.value;
+        tokens[len] = value;
         len += 1;
     }
     if (len == 0) return null;
@@ -634,6 +638,22 @@ fn animatedValue(
     // read from a copy.
     try motions.text.appendSlice(gpa, textOf(shown, customs.sourceOf(sheet_source)));
     return customs.declare(gpa, sheet_source, motions.text.items);
+}
+
+/// The value that a keyframe's `tokens` give the property `name`, or null for
+/// the guaranteed-invalid value. `outer` holds the properties of the
+/// element's parent, and `base` is the element's own value, to which
+/// `revert-layer` rolls back from a keyframe (css-cascade-5 §revert-layer).
+fn keyframeValue(customs: *const Customs, source: []const u8, outer: Customs.Map, base: ?[]const Token, name: []const u8, tokens: []const Token) ?[]const Token {
+    const is_inherited = if (customs.registrationOf(name)) |registration| registration.inherits else true;
+    const from: Customs.Map = switch (Customs.keywordOf(tokens, source) orelse return tokens) {
+        .initial => .empty,
+        .inherit => outer,
+        .unset, .revert => if (is_inherited) outer else .empty,
+        .revert_layer, .revert_rule => return base,
+        else => return tokens,
+    };
+    return valueOf(customs, from, name);
 }
 
 /// The computed value of `tokens`, which point into `Customs.sourceOf`,

@@ -33,7 +33,7 @@ pub fn lerp(a: Vector, b: Vector, fraction: f32) Vector {
 /// passed: its easing's output, or how far a spring that starts at rest has
 /// come. It is 0 before the start and 1 after the end.
 pub fn progress(timing: Timing, fraction: f32) f32 {
-    if (fraction <= 0) return 0;
+    if (fraction < 0) return 0;
     if (fraction >= 1) return 1;
     switch (timing) {
         .eased => |eased| return eased.easing.at(fraction),
@@ -83,7 +83,7 @@ pub const Run = struct {
     /// 1 once it ends.
     pub fn output(run: Run, now: Timestamp) f32 {
         const elapsed = run.start.durationTo(now);
-        if (elapsed.nanoseconds <= 0) return 0;
+        if (elapsed.nanoseconds < 0) return 0;
         if (elapsed.nanoseconds >= run.duration.nanoseconds) return 1;
         return progress(run.timing, time.fraction(elapsed, run.duration));
     }
@@ -335,6 +335,15 @@ test "a transition holds its start value through its delay and eases to its end"
     try testing.expect(t.isDone(ms(2500)));
 }
 
+test "a transition along steps that jump at the start shows the first step once its delay ends (css-easing-2 §step-easing-algo)" {
+    const timing: Timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .{ .steps = .{ .count = 2, .jump = .start } } } };
+    const t = Transition.init(one(0), one(10), ms(0), timing, .fromSeconds(1)).?;
+    try testing.expectEqual(one(0), t.at(ms(999)));
+    try testing.expectEqual(one(5), t.at(ms(1000)));
+    try testing.expectEqual(one(10), t.at(ms(1500)));
+    try testing.expectEqual(one(10), t.at(ms(2000)));
+}
+
 test "a transition with no combined duration starts nothing" {
     try testing.expectEqual(null, Transition.init(one(0), one(1), ms(0), .{ .eased = .{ .duration = .zero } }, .zero));
     try testing.expectEqual(null, Transition.init(one(0), one(1), ms(0), linear_second, .fromSeconds(-1)));
@@ -466,6 +475,8 @@ test "a keyframe interval eases along its first keyframe's easing" {
     try testing.expectEqual(Interval{ .first = 1, .second = 2, .fraction = 0 }, between(&stops, 0.6));
     try testing.expectEqual(Interval{ .first = 1, .second = 2, .fraction = 0.5 }, between(&stops, 0.8));
     try testing.expectEqual(Interval{ .first = 1, .second = 2, .fraction = 1 }, between(&stops, 1));
+    const stepped = [_]Stop{ .{ .offset = 0, .easing = .{ .steps = .{ .count = 2, .jump = .start } } }, .{ .offset = 1, .easing = .linear } };
+    try testing.expectEqual(Interval{ .first = 0, .second = 1, .fraction = 0.5 }, between(&stepped, 0));
     const doubled = [_]Stop{
         .{ .offset = 0, .easing = .linear },
         .{ .offset = 0.5, .easing = .linear },

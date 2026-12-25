@@ -8,8 +8,9 @@ const Spring = @import("Spring.zig");
 const Steps = @import("Steps.zig");
 
 /// The timing functions of CSS. Each is 0 at 0 and 1 at 1, and holds those
-/// values outside, but a `linear()` function, which goes where its points
-/// say. A spring between swings past 1 and back, as an overshooting
+/// values outside, but steps that jump at the start, whose first step comes
+/// at 0, and a `linear()` function, which goes where its points say. A
+/// spring between swings past 1 and back, as an overshooting
 /// `cubic-bezier()` does.
 pub const Easing = union(enum) {
     /// The change keeps pace with the time.
@@ -56,17 +57,15 @@ pub const Easing = union(enum) {
     }
 };
 
-test "every easing starts at 0 and ends at 1" {
+test "every easing starts at 0 and ends at 1, but steps that jump at the start" {
     const easings = [_]Easing{
         .linear,
         .ease,
         .ease_in,
         .ease_out,
         .ease_in_out,
-        .step_start,
         .step_end,
         .{ .steps = .{ .count = 5, .jump = .none } },
-        .{ .steps = .{ .count = 5, .jump = .both } },
         .{ .bezier = .{ .x1 = 0.3, .y1 = -0.6, .x2 = 0.7, .y2 = 1.6 } },
         .{ .spring = .{ .spring = .{ .stiffness = 199.25, .damping = 11 }, .velocity = 5.5 } },
     };
