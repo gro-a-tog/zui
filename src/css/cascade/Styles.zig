@@ -2251,12 +2251,12 @@ fn shareOrCascade(
         own.direction = styles.outer_direction;
         up.own = &own;
     }
+    // Before `styleOne`, whose result may be in the scratch that this writes.
+    const contained: Contained = if (picture == null or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     if (picture) |shown| {
-        const subject: Rules.Subject = .{ .core = core, .element = element };
-        const contain = containmentOf(&styles.rules, entries, containerOf(&styles.rules, entries, &subject), &subject);
-        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
+        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
