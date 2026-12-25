@@ -1354,7 +1354,7 @@ const Walk = struct {
         const avoids = declared.break_inside == .avoid and !walk.isOut(n);
         if (avoids and !walk.state.is_whole) {
             const height = walk.rects[n].h;
-            if (walk.isMeasuring()) walk.noteWhole(height);
+            walk.noteWhole(height);
             const over = top + height - walk.endOf(k);
             if (over > tolerance) {
                 walk.noteShortage(over);
@@ -3829,7 +3829,10 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
     // end in one of them.
     const is_last = r + 1 == marks[0][1];
     if (is_last and c.declared.column_fill != .balance) return growFilled(walk, flow, if (depth > 1) marks[1][1] - 1 else 0, end.bottom);
-    if (is_last and c.columns.items.len - row.first <= c.count) return;
+    if (is_last and c.columns.items.len - row.first <= c.count) {
+        if (walk.state.tallest > row.height + tolerance and row.height + tolerance < row.limit) growTo(walk, c, r, walk.state.tallest);
+        return;
+    }
     const count: f32 = @floatFromInt(c.count);
     const first = c.columns.items[row.first];
     const past = end.bottom - first.start - count * @max(row.height, least_height);
@@ -4984,6 +4987,17 @@ test "balanced columns grow until what is out of flow ends in one of them" {
         &.{.{ 0, 200, 100, 0 }},
         &.{.{ 100, 0, 50, 100 }},
     }, .block(.{}, &one, &.{inner}));
+}
+
+test "balanced columns are as high as a box that a break should not go through in one out of flow" {
+    const out: Tree = .{ .box = .{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 } }, .width = .{ .fixed = 50 } }, .of = &.{.kept(100)} };
+    const around: Tree = .{ .box = .{ .display = .block, .position = .relative, .height = .{ .fixed = 100 } }, .of = &.{out} };
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 50 }},
+        &.{ .{ 0, 50, 100, 50 }, .{ 100, 0, 100, 50 } },
+        &.{ .{ 0, 50, 50, 50 }, .{ 100, 0, 50, 50 } },
+        &.{ .{ 0, 50, 50, 50 }, .{ 100, 0, 50, 50 } },
+    }, .block(.{}, &two, &.{ .high(50), around }));
 }
 
 test "columns that fill in columns that are balanced hold what is out of flow in them" {
