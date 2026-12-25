@@ -1161,11 +1161,12 @@ const NameContext = struct {
     }
 };
 
-/// Finds the `media()` and `supports()` tests of `if()` in the contextual
-/// values and the custom properties, deciding each `supports()` test once
-/// and reading each `media()` test for `evaluateTests`. A rule that
-/// declares a custom property with a `media()` test joins
-/// `environment_rules`, so that a change of the window recomputes it.
+/// Finds the `media()` and `supports()` tests of `if()` in every value that
+/// waits for the element and in the custom properties, deciding each
+/// `supports()` test once and reading each `media()` test for
+/// `evaluateTests`. A rule that declares a custom property with a `media()`
+/// test joins `environment_rules`, so that a change of the window recomputes
+/// it.
 fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
     const sheet = &rules.sheet;
     var found: std.ArrayList(FoundTest) = .empty;
@@ -1183,6 +1184,11 @@ fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
             for ([_]*std.bit_set.Dynamic{ &rules.viewport_rules, &rules.scheme_rules, &rules.environment_rules }) |set| set.set(r);
             rules.has_environment = true;
         }
+    }
+    // What maps to no field, such as `content`, is read for each element.
+    for (sheet.declarations) |d| {
+        if (d.property == .custom or properties.mapping(d.property) != null) continue;
+        _ = try findTestsIn(gpa, sheet, d.value, &decider, &found, &nodes);
     }
     if (found.items.len == 0) return;
     std.mem.sort(FoundTest, found.items, {}, FoundTest.isBefore);
@@ -2556,6 +2562,11 @@ const Builder = struct {
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                     if (needs.contains(.container)) b.scaled_rules.set(r);
                 }
+                if (!b.index.generated.isEmpty()) {
+                    const needs = b.needsOfUnmapped(@intCast(r));
+                    if (needs.contains(.viewport)) b.viewport_rules.set(r);
+                    if (needs.contains(.scheme)) b.scheme_rules.set(r);
+                }
                 if (b.keyframe_needs.count() != 0 and b.runsKeyframes(@intCast(r))) {
                     if (b.keyframe_needs.contains(.viewport)) b.viewport_rules.set(r);
                     if (b.keyframe_needs.contains(.scheme)) b.scheme_rules.set(r);
@@ -2937,6 +2948,31 @@ const Builder = struct {
         if (b.has_container_customs) all.insert(.container);
         if (b.has_sibling_customs) all.insert(.siblings);
         return all;
+    }
+
+    /// What the values with a `var()`, an `if()` or an `attr()` of the
+    /// declarations of rule `r` that map to no field need, such as `content`
+    /// and the counters, which are read for each element.
+    fn needsOfUnmapped(b: *const Builder, r: u32) Needs {
+        const sheet = b.sheet;
+        var needs = unmappedIn(sheet, sheet.rules[r]);
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations) needs.setUnion(unmappedIn(sheet, sheet.rules[child]));
+        }
+        if (needs.contains(.customs) and b.has_viewport_customs) needs.insert(.viewport);
+        if (needs.contains(.customs) and b.has_scheme_customs) needs.insert(.scheme);
+        return needs;
+    }
+
+    fn unmappedIn(sheet: *const Sheet, rule: Sheet.Rule) Needs {
+        var needs: Needs = .empty;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+            if (d.property == .custom or properties.mapping(d.property) != null) continue;
+            const value = sheet.tokens[d.value.start..d.value.end];
+            if (css_values.hasVar(value, sheet.source)) needs.setUnion(needsOf(value, sheet.source, .color));
+        }
+        return needs;
     }
 
     /// Whether rule `r` declares which keyframes an element runs, itself or

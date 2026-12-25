@@ -987,7 +987,7 @@ fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
-    const is_forgetting = styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull();
+    const is_forgetting = styles.isFull();
     if (is_forgetting) try styles.forgetCustoms(core);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
     if (is_forgetting) {
@@ -1008,6 +1008,12 @@ fn walkCounters(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.counters.is_active) try styles.counters.walk(styles, core);
 }
 
+/// Whether the values kept of custom properties, or of the substitutions they
+/// went into, are more than one of their holders allows.
+fn isFull(styles: *const Styles) bool {
+    return styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull() or styles.generated.isFull() or styles.counters.isFull();
+}
+
 /// Forgets the custom properties of every element and the contextual
 /// values computed from them, once values that changed from frame to frame
 /// have filled the customs or the resolver, as `Window.render` forgets the
@@ -1017,6 +1023,8 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
     try styles.resolver.forget(core.gpa);
     styles.own_keyframes.forget(core.gpa);
+    styles.generated.forget();
+    styles.counters.forgetSubstituted();
     styles.custom_motions.forgetMaps();
     styles.live_readers.clear();
     for (styles.views.items) |*view| {
@@ -1048,11 +1056,12 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     styles.pass +%= 1;
     styles.resolver.trim();
-    if (styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull()) {
+    if (styles.isFull()) {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(gpa);
-        return styles.takeInMotions(core);
+        try styles.takeInMotions(core);
+        return styles.walkCounters(core);
     }
     var i: usize = 0;
     var followed: ?Tape.Key = null;
@@ -1100,6 +1109,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
     try styles.settle(core);
     try styles.takeInMotions(core);
+    try styles.walkCounters(core);
 }
 
 /// Follows the custom properties of `element`, of key `key`, that its
@@ -1198,6 +1208,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     // that the preferred scheme or the accent picks.
     if (styles.rules.has_container_units or styles.rules.has_environment) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
+    styles.walkCounters(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element with an entry behind a gate of `flipped`,
@@ -2023,13 +2034,14 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             const is_styled = entries.len != 0 or generated != null;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
-            if (counts) try styles.counters.noteElement(gpa, &styles.rules, row, if (is_styled) shared.applicable.items else &.{}, .{
+            if (counts) try styles.counters.noteElement(gpa, styles, row, if (is_styled) shared.applicable.items else &.{}, .{
                 .node = node,
                 .end = nodes.items(.end)[node],
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
                 .is_scope = contain.style and computed.display != .contents,
                 .use = use,
+                .customs = own_customs,
             }, &subject);
             pointer = shared.pointer;
             if (is_styled) {
@@ -2326,8 +2338,13 @@ fn styleGenerated(
     slot.styled.looks = null;
     slot.styled.follows = conditional;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
-    var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner) };
-    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot, &owner);
+    var made: GeneratedStyle = .{ .shared = slot, .content = .none };
+    if (which == .marker) {
+        made = try styles.styleMarker(core, element, parent, slot, customs, &owner);
+    } else {
+        made.content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner);
+        if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
+    }
     switch (made.content) {
         .none, .normal => if (made.use == .none) {
             slot.styled.computed.display = .none;
@@ -2336,6 +2353,7 @@ fn styleGenerated(
         .parts => |range| if (styles.generated.hasCounters(range)) {
             made.use = .{ .parts = range };
         },
+        .substituted => unreachable,
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
@@ -2347,13 +2365,14 @@ fn styleGenerated(
 /// `normal`, what `list-style-type` gives (css-lists-3 §3.3). An element
 /// that is no list item, or whose type is `none`, has no marker. Out of
 /// line, as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
+noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
     slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared);
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
+    if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
-    const marker = styles.counters.markerOf(styles, core, item);
+    const marker = try styles.counters.markerOf(styles, core, item);
     if (made.content == .normal) {
         if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
         made.use = .{ .marker = marker.marker };
@@ -2374,6 +2393,34 @@ noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Elemen
         try computed.setRare(styles.rare.allocator(), .placement, placement);
     }
     return made;
+}
+
+/// What `value`, the tokens of a `content` in the sheet, computes to for the
+/// generated box `element`, whose custom properties are `customs`. Out of
+/// line, as few sheets have a `content` that waits for them.
+noinline fn computeContent(styles: *Styles, core: *const Core, element: tree.Element, customs: Customs.Map, value: Sheet.Range) Allocator.Error!Generated.Content {
+    const sheet = &styles.rules.sheet;
+    const tokens = try styles.substituteFor(core, element, customs, sheet.tokens[value.start..value.end]);
+    return styles.generated.compute(core.gpa, sheet, styles.customs.sourceOf(sheet.source), tokens);
+}
+
+/// The value `tokens` of a declaration that applies to `element`, with what
+/// its custom properties `customs` hold in the place of each `var()` and what
+/// its attributes give each `attr()`, or null when that makes it invalid at
+/// computed-value time. It holds until the next substitution.
+pub fn substituteFor(styles: *Styles, core: *const Core, element: tree.Element, customs: Customs.Map, tokens: []const Token) Allocator.Error!?[]const Token {
+    const sheet = &styles.rules.sheet;
+    var needs: Rules.Needs = .initOne(.customs);
+    if (attributes.holdsAttr(tokens, sheet.source)) {
+        needs.insert(.attributes);
+        styles.resolver.declared = tree.declaredBy(core, tree.originating(core, element));
+    }
+    return styles.resolver.substitute(core.gpa, sheet, &styles.customs, customs, needs, tokens);
+}
+
+/// The custom properties of `element`, as its last restyle found them.
+pub fn customsOf(styles: *const Styles, element: tree.Element) Customs.Map {
+    return styles.views.items[element.view].customs.items[element.node];
 }
 
 /// Writes the text `content` gives into the text child of the box at
@@ -2403,6 +2450,7 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
             styles.generated.writeParts(range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, &w) catch {};
             break :text w.buffered();
         },
+        .substituted => unreachable,
     };
     return Generated.writeText(tape, node, text, room);
 }
@@ -2974,13 +3022,14 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     } else {
         styled = .{ .computed = declared_style };
     }
-    if (styles.counters.is_active) try styles.counters.noteAlone(gpa, &styles.rules, row, applicable, .{
+    if (styles.counters.is_active) try styles.counters.noteAlone(gpa, styles, row, applicable, .{
         .node = node,
         .end = nodes.items(.end)[node],
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
         .is_scope = contain.style and styled.computed.display != .contents,
         .use = use,
+        .customs = own_customs,
     }, &subject);
     // The transitions the element's new values call for start as a body's
     // change starts them.
@@ -3059,6 +3108,10 @@ fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) bool {
 /// `LiveReaders.record` finds that what reads its live values lands where
 /// a frame can write it alone.
 fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: Customs.Map, applicable: []const u32, subject: *const Rules.Subject) Allocator.Error!void {
+    if (styles.counters.is_active and styles.counters.readsCustoms(&styles.rules, applicable)) {
+        styles.live_readers.is_noting = false;
+        return;
+    }
     // The motions the restyle gave the element, which `Motions` keeps.
     const moves = try styles.motions.resolve(core.gpa, &styles.rules, applicable, subject);
     const views = core.views.slice();
