@@ -1092,7 +1092,7 @@ fn fillFrame(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !voi
     const has_videos = Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle());
     // A video takes a place among the contexts anew each frame.
     const arranged: Frame.Arranged = .{ .arrangement = drawn.arrangement, .size = renderer.target.size(), .largest = renderer.effects.largest };
-    const is_kept = drawn.arrangement != 0 and !has_videos and std.meta.eql(frame.arranged, arranged);
+    const is_kept = drawn.arrangement != 0 and !has_videos and !frame.plan.has_faded_run and std.meta.eql(frame.arranged, arranged);
     frame.arranged = .{};
     if (!is_kept and (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0)) try renderer.placeContexts(frame, drawn);
     if (has_videos) try renderer.placeVideos(frame, drawn);
@@ -1518,6 +1518,11 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, is_
     const plan = &frame.plan;
     if (is_kept) {
         try Effects.stamp(gpa, plan, drawn, &renderer.half_planes);
+        if (plan.has_new_pass) {
+            const passes = std.mem.sliceAsBytes(plan.passes.items);
+            @memcpy(frame.passes.bytes[0..passes.len], passes);
+            plan.has_new_pass = false;
+        }
     } else {
         if (drawn.spatial.items.len == 0) renderer.plane_vectors.clearRetainingCapacity();
         const shapes_base: u32 = @intCast(renderer.plane_vectors.items.len);
@@ -2676,7 +2681,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
         };
         if (run.part == .context or run.part == .mask_context) {
-            renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
+            renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity * run.opacity);
             continue;
         }
         if (run.part == .video) {
@@ -2689,7 +2694,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                     .y = placement.offset.y + shift[1] / drawn.scale,
                 },
                 .scale = drawn.scale,
-                .opacity = placement.opacity,
+                .opacity = placement.opacity * run.opacity,
                 .records = &renderer.pipeline,
                 .set = frame.set,
                 .first_curve = cuts.first,
@@ -2707,7 +2712,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                 .y = placement.offset.y + shift[1] / drawn.scale,
             },
             .scale = drawn.scale,
-            .opacity = placement.opacity,
+            .opacity = placement.opacity * run.opacity,
             .plane = cuts.first,
             .half_planes = cuts.len,
         };

@@ -20,6 +20,7 @@ const contoured = @import("scene/contoured.zig");
 const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
+pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
@@ -1174,7 +1175,8 @@ pub const Segment = struct {
         /// Where the child's origin is, in the parent's coordinates.
         origin: Point,
         /// Multiplies the alpha of everything the child draws: the opacity
-        /// of the elements around its slot in the parent's view.
+        /// of the elements around its slot in the parent's view, up to the
+        /// innermost group.
         opacity: f32 = 1,
     };
 
@@ -1540,6 +1542,9 @@ pub const Effects = struct {
 /// §the-clip-path and §the-mask-image, and compositing-1
 /// §mix-blend-mode give the order.
 pub const Group = struct {
+    /// The element that opened it, as an index into the nodes of the tape
+    /// that its segment draws, or null for a group that no element's own.
+    node: ?u32 = null,
     /// The element's border box and its corners, in the segment's
     /// coordinates: what a backdrop filter reads and is cut to, and what a
     /// clip path's shape is measured in.
@@ -1557,8 +1562,11 @@ pub const Group = struct {
     /// records drew it. Whoever made the group keeps what it points at, and
     /// moves the picture by writing to it, which changes no record.
     picture: ?*const Picture = null,
-    /// What multiplies the picture of its backdrop filter: the opacity of
-    /// its element and of each one around it.
+    /// What multiplies all that it composites: the opacity of its element,
+    /// and of those around it up to the next group.
+    alpha: f32 = 1,
+    /// What multiplies the picture of its backdrop filter besides: the
+    /// opacity of the plane that a part of the group lies in.
     backdrop_alpha: f32 = 1,
     /// Whether the records of a mask follow those of its element.
     has_mask: bool = false,
@@ -1949,9 +1957,10 @@ pub const Scene = struct {
 /// element that has a background, a border or a look, in declaration order,
 /// the glyphs of each text, and one child for each slot. An element with a
 /// shadow paints it first, an element with a gradient paints a gradient for
-/// its quad, and an element's opacity fades every record it and its
-/// descendants paint and every child they hold. Every element
-/// paints as it does at rest, and each target learns where its record is.
+/// its quad. An element's opacity fades the group that holds all it and its
+/// descendants paint, or each record where none lies over another. Every
+/// element paints as it does at rest, and each target learns where its
+/// record is.
 /// `segments` gives the segment of each view, by the index a slot holds.
 /// `system` is a pointer to the `text.System` that laid the texts out, and
 /// what it rasterizes on the way goes to `scene.uploads`. `frame` is the
@@ -2852,7 +2861,7 @@ fn paintStacked(
             high = @max(high, run.high);
             continue;
         }
-        const step = steps[at];
+        var step = steps[at];
         at += 1;
         const first_run = if (curves) out.clips.items.len else {};
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
@@ -2868,21 +2877,26 @@ fn paintStacked(
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
         const is_held = planes and inner_plane != Tape.Transform.none;
-        if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
+        // A group fades what it holds as one picture, so its steps start from
+        // 1 again.
+        const around: f32 = if (open_groups != 0) groups[open_groups - 1].alpha else 1;
+        if (open_groups != 0) step.alpha = if (around > 0) step.alpha / around else 0;
+        if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (isWholeStep(tape, found)) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
-            groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
+            groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held, .alpha = steps[at - 1].alpha };
             if (curves and !is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, out, out_index, found);
             open_groups += 1;
+            step.alpha = 1;
         };
         if (curves and isolating.len != 0 and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             const group = try openIsolated(scene, gpa, into, into_index, nodes.items(.rect)[step.index]);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
-            groups[open_groups] = .{ .node = step.index, .group = group, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
+            groups[open_groups] = .{ .node = step.index, .group = group, .depth = @intCast(scratch.pending.items.len), .is_held = is_held, .alpha = around };
             open_groups += 1;
         }
         if (is_held) {
@@ -3275,6 +3289,15 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
     return null;
 }
 
+/// Whether the element of decor `found` of `tape` opens a group for an effect
+/// or to fade as one picture.
+inline fn isWholeStep(tape: *const Tape, found: u32) bool {
+    const decor = &tape.decors.items[found];
+    if (decor.opacity == 1 and !decor.isGroup()) return false;
+    decor.opened = Tape.Decor.apart;
+    return fade.isWhole(tape, decor);
+}
+
 /// How deep effect groups nest in a tape that positions an element. One
 /// deeper paints its records with no effect of its own.
 const max_stacked_groups = 16;
@@ -3287,6 +3310,8 @@ const StackedGroup = struct {
     /// of its segment.
     decor: u32 = Tape.Decor.none,
     group: u32 = Tape.Decor.none,
+    /// The product of its alpha and that of each group around it.
+    alpha: f32,
     /// How many runs were open when it opened, which a step that closes a
     /// run opened before it ends it at.
     depth: u32,
@@ -3356,7 +3381,7 @@ fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index:
         const context = scratch.stacked.items[member].context;
         if (context == position.none) continue;
         if (context == 0 and index != root_segment and !position.rootMakesContext(scratch, tape)) continue;
-        if (tape.decorOf(context)) |found| if (tape.decors.items[found].isGroup()) continue;
+        if (tape.decorOf(context)) |found| if (isWholeStep(tape, found)) continue;
         if (std.mem.findScalar(u32, out[0..len], context) != null or isOnOpaque(tape, decor.node, context)) continue;
         if (len == out.len) break;
         out[len] = context;
@@ -3804,6 +3829,7 @@ fn paintTape(
     const looks = nodes.items(.paint);
     const rects = nodes.items(.rect);
     var runs: Runs = .{
+        .tape = if (decorated) tape else undefined,
         .targets = tape.targets.items,
         .decors = tape.decors.items,
         .clips = tape.clips.items,
@@ -3890,10 +3916,10 @@ fn paintTape(
             } else unreachable,
             .decor => if (decorated) {
                 const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
-                const drawn = if (substitute) |found|
-                    try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, index, run.start, found, tape.decors.items[run.decor], run.has_look, nodes.len - run.start + tape.decors.items.len)
-                else
-                    try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
+                const drawn = if (substitute) |found| drawn: {
+                    if (run.group_alpha) |faded| try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], faded);
+                    break :drawn try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, index, run.start, found, tape.decors.items[run.decor], run.has_look, nodes.len - run.start + tape.decors.items.len);
+                } else try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
                 if (drawn) |rect| {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
@@ -4008,7 +4034,7 @@ noinline fn paintDecorated(
     const decor = &tape.decors.items[run.decor];
     const rect = nodes.items(.rect)[n];
     var drawn: ?Rect = undefined;
-    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, decor, alpha);
+    if (groups) if (run.group_alpha) |faded| try openGroup(scene, gpa, tape, segment, index, decor, faded);
     if (hasOwnEffect(decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
@@ -5074,7 +5100,7 @@ fn allNone(styles: style.BorderStyles) bool {
 
 /// Whether the background of an element, `gradient` or else the color of
 /// `look`, hides what is under its border box.
-inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
+pub inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
     if (look.background.a == 255) return true;
     const linear = gradient orelse return false;
     return linear.from.a == 255 and linear.to.a == 255;
@@ -5154,8 +5180,9 @@ pub noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator
 }
 
 /// Opens the effect group of `decor`, an element of `tape` painted into
-/// segment `index`: adds the group to the segment's `Effects` and appends
-/// the record that opens it, whose rectangle `closeGroup` sets.
+/// segment `index`: adds the group to the segment's `Effects`, faded by
+/// `alpha`, and appends the record that opens it, whose rectangle
+/// `closeGroup` sets.
 noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32, decor: *Tape.Decor, alpha: f32) Allocator.Error!void {
     if (scene.effects.items.len <= index) try growEffects(scene, gpa, index);
     const groups = &scene.effects.items[index].groups;
@@ -5175,18 +5202,45 @@ noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segm
         }
     };
     try groups.append(gpa, .{
+        .node = decor.node,
         .box = nodes.items(.rect)[decor.node],
         .radii = radii,
         .filter = effect.filter,
         .backdrop_filter = backdrop_filter,
         .clip_path = effect.clip_path,
         .blend = if (effect.blend.mixes()) effect.blend else .normal,
-        .backdrop_alpha = alpha,
+        .alpha = alphaStep(alpha),
         .has_mask = if (effect.images) |images| images.hasMask() else false,
     });
     decor.group = @intCast(groups.items.len - 1);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len - decor.node + tape.decors.items.len);
+    decor.opened = @intCast(segment.records.items.len);
     segment.records.appendAssumeCapacity(.group(decor.group, nodes.items(.rect)[decor.node], .open));
+}
+
+/// The alpha of a color nearest to `alpha`, so that a group fades as far as a
+/// record faded alone does.
+fn alphaStep(alpha: f32) f32 {
+    return @round(std.math.clamp(alpha, 0, 1) * 255) / 255;
+}
+
+/// Fades the group that the element of `decor` opened in segment `index` by
+/// `opacity`, which changes no record, and adds where it shows to the damage.
+/// Returns false, and changes nothing, where no group stands for the element
+/// there or a part of it is drawn from a copy.
+pub fn fadeGroup(scene: *Scene, index: u32, decor: *const Tape.Decor, opacity: f32) bool {
+    const alpha = alphaStep(opacity);
+    if (index >= scene.effects.items.len or scene.extras.plane_groups) return false;
+    const records = scene.segments.items[index].records.items;
+    if (decor.opened >= records.len) return false;
+    const mark = records[decor.opened].groupOf() orelse return false;
+    const group = &scene.effects.items[index].groups.items[mark.index];
+    if (group.node != decor.node) return false;
+    if (group.alpha == alpha) return true;
+    group.alpha = alpha;
+    // `compose` damages all of a segment that it has not drawn yet.
+    if (scene.has_damage and index < scene.drawn.items.len and !scene.drawn.items[index].is_painted) scene.damageRect(shownRecord(scene, index, decor.opened));
+    return true;
 }
 
 /// Closes the effect group of `decor` after its element's last descendant
@@ -6461,6 +6515,8 @@ pub fn hasBorder(widths: geometry.Edges) bool {
 /// the descendants of an element with an opacity under one end, a run says
 /// so.
 const Runs = struct {
+    /// The tape, which a walk with no decor leaves out.
+    tape: *const Tape,
     /// The targets no run has reached, in the order of their elements.
     targets: []Tape.Target,
     decors: []Tape.Decor,
@@ -6484,7 +6540,8 @@ const Runs = struct {
     /// into `decors`, or `Tape.Decor.none`.
     group: u32 = Tape.Decor.none,
     /// What multiplies the alpha of what the next run paints: the opacity
-    /// of `group` and of every such element around it.
+    /// of `group` and of every such element around it, up to the innermost
+    /// that opened a group, which fades what it holds as one picture.
     alpha: f32 = 1,
     /// How many elements that decorate text the walk is inside: those of
     /// the groups it has reached whose decor has a `text_decoration`, which
@@ -6506,6 +6563,9 @@ const Runs = struct {
         decor: u32 = 0,
         /// For a decor, whether its element has a look too.
         has_look: bool = false,
+        /// For a decor whose element opens a group, what fades the group, and
+        /// null for any other.
+        group_alpha: ?f32 = null,
     };
 
     const Kind = enum {
@@ -6632,17 +6692,15 @@ const Runs = struct {
                 // where its descendants end, as an opacity does, and so
                 // does an element that decorates the texts inside it, for
                 // `lines`.
-                const is_group = decor.isGroup();
-                if (decor.opacity != 1 or is_group or decor.effect.text_decoration != 0) {
+                run = .{ .kind = .decor, .start = start, .end = start + 1, .decor = index, .has_look = looked != null };
+                if (decor.opacity != 1 or decor.isGroup() or decor.effect.text_decoration != 0) {
                     decor.parent = runs.group;
                     runs.group = index;
-                    runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
-                    decor.alpha = runs.alpha;
+                    run.group_alpha = fadeDecor(runs.tape, decor, &runs.alpha);
+                    // The record that opens a group comes before the element's.
+                    opens = run.group_alpha != null;
                     if (decor.effect.text_decoration != 0) runs.lines += 1;
                 }
-                // The record that opens a group comes before the element's.
-                opens = is_group;
-                run = .{ .kind = .decor, .start = start, .end = start + 1, .decor = index, .has_look = looked != null };
             } else if (looked == null) continue;
             if (looked) |target| {
                 target.record = @intCast(record + @intFromBool(opens));
@@ -6651,6 +6709,18 @@ const Runs = struct {
             runs.start = start + 1;
             return run;
         }
+    }
+
+    /// Multiplies `alpha`, that of the walk, by the opacity of `decor`, and
+    /// writes it to `decor`. An element that fades as one picture opens a group,
+    /// whose alpha this returns, and what it holds starts from 1 again.
+    fn fadeDecor(tape: *const Tape, decor: *Tape.Decor, alpha: *f32) ?f32 {
+        const faded = alpha.* * std.math.clamp(decor.opacity, 0, 1);
+        const is_whole = fade.isWhole(tape, decor);
+        decor.opened = Tape.Decor.apart;
+        alpha.* = if (is_whole) 1 else faded;
+        decor.alpha = alpha.*;
+        return if (is_whole) faded else null;
     }
 
     /// The run of elements from `start` up to `end`, inside an element that
@@ -7986,6 +8056,7 @@ fn paintPlanes(
     var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
     const tables = if (tabled) substitutesOf(tape).? else {};
     var runs: PlaneRuns = .{
+        .tape = tape,
         .targets = tape.targets.items,
         .decors = tape.decors.items,
         .clips = tape.clips.items,
@@ -8035,15 +8106,15 @@ fn paintPlanes(
                 try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .decor => {
-                const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
+                const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look, .group_alpha = run.group_alpha };
                 const holder = if (is_held) spatial.segment else index;
                 const substitute = if (!tabled or tape.decors.items[run.decor].isGroup()) null else tables.substituteOf(@intCast(run.start));
                 const pieces = if (has_paragraphs and substitute == null) inline_fragments.iterate(tape, @intCast(run.start), scene.scale) else null;
-                const drawn = if (substitute) |found|
-                    try paintSubstituteDecor(scene, gpa, system, frame, tape, out, holder, run.start, found, tape.decors.items[run.decor], run.has_look, nodes.len - run.start + tape.decors.items.len)
-                else if (pieces) |cut| broken: {
-                    const decor = &tape.decors.items[run.decor];
-                    if (decor.isGroup()) try openGroup(scene, gpa, tape, out, holder, decor, runs.alpha);
+                const drawn = if (substitute) |found| drawn: {
+                    if (run.group_alpha) |faded| try openGroup(scene, gpa, tape, out, holder, &tape.decors.items[run.decor], faded);
+                    break :drawn try paintSubstituteDecor(scene, gpa, system, frame, tape, out, holder, run.start, found, tape.decors.items[run.decor], run.has_look, nodes.len - run.start + tape.decors.items.len);
+                } else if (pieces) |cut| broken: {
+                    if (run.group_alpha) |faded| try openGroup(scene, gpa, tape, out, holder, &tape.decors.items[run.decor], faded);
                     break :broken try paintPieces(scene, gpa, system, frame, tape, out, holder, false, segments, decorated, runs.alpha, cut);
                 } else try paintDecorated(true, scene, gpa, system, frame, tape, out, holder, segments, decorated, runs.alpha);
                 if (drawn) |rect| if (!is_held) {
@@ -8554,6 +8625,7 @@ fn damageContexts(scene: *Scene, index: u32) void {
 /// the innermost first. A plane opens last, since its element comes next
 /// and lies inside nothing that ends there.
 const PlaneRuns = struct {
+    tape: *const Tape,
     targets: []Tape.Target,
     decors: []Tape.Decor,
     clips: []const Tape.Clip,
@@ -8583,6 +8655,8 @@ const PlaneRuns = struct {
         end: usize,
         decor: u32 = 0,
         has_look: bool = false,
+        /// As `Runs.Run.group_alpha`.
+        group_alpha: ?f32 = null,
     };
 
     const Kind = enum { elements, look, decor, open, close, ungroup, open_plane, close_plane, hidden };
@@ -8685,18 +8759,16 @@ const PlaneRuns = struct {
                 const decor_index = runs.next_decor;
                 runs.next_decor += 1;
                 const decor = &runs.decors[decor_index];
+                run = .{ .kind = .decor, .start = start, .end = start + 1, .decor = decor_index, .has_look = looked != null };
                 // A group ends where its descendants end, as an opacity
                 // does, and its record that opens it comes before the
                 // element's.
-                const is_group = decor.isGroup();
-                if (decor.opacity != 1 or is_group) {
+                if (decor.opacity != 1 or decor.isGroup()) {
                     decor.parent = runs.group;
                     runs.group = decor_index;
-                    runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
-                    decor.alpha = runs.alpha;
+                    run.group_alpha = Runs.fadeDecor(runs.tape, decor, &runs.alpha);
+                    opens = run.group_alpha != null;
                 }
-                opens = is_group;
-                run = .{ .kind = .decor, .start = start, .end = start + 1, .decor = decor_index, .has_look = looked != null };
             } else if (looked == null) continue;
             if (looked) |target| {
                 target.record = @intCast(record + @intFromBool(opens));
@@ -9096,6 +9168,7 @@ test {
     _ = layers;
     _ = scene_fragments;
     _ = @import("scene/shadows_test.zig");
+    _ = @import("scene/fade_test.zig");
     _ = @import("scene/gradients_test.zig");
     _ = @import("scene/text_clip_test.zig");
     _ = @import("scene/border_area_test.zig");
@@ -9533,34 +9606,28 @@ test "an element's opacity fades what it and its children paint, and the views t
     try window.frame();
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
-    try testing.expectEqual(5, records.len);
-    // Half of 255 is 127.5, and a quarter 63.75.
-    try testing.expectEqual(Color.rgba(0x80808080), records[0].color);
-    try testing.expectEqual(Color.rgba(0xff000080), records[1].color);
-    try testing.expectEqual(Color.rgba(0x0000ff40), records[2].color);
-    // The tile's own record stays as it painted it, and its placement fades
-    // it.
-    try testing.expectEqual(gray, records[3].color);
-    try testing.expectEqual(green, records[4].color);
+    try testing.expectEqual(7, records.len);
+    // The panel fades as one picture, and the box in the inner one alone in
+    // that. Half of 255 is 127.5.
+    try testing.expectEqual(.open, records[0].groupOf().?.part);
+    try testing.expectEqual(gray, records[1].color);
+    try testing.expectEqual(red, records[2].color);
+    try testing.expectEqual(Color.rgba(0x0000ff80), records[3].color);
+    try testing.expectEqual(gray, records[4].color);
+    try testing.expectEqual(.close, records[5].groupOf().?.part);
+    try testing.expectEqual(green, records[6].color);
 
-    const drawn = &window.core.scene;
-    var tile_opacity: ?f32 = null;
-    for (drawn.items.items) |item| {
-        const opacity = drawn.placements.items[item.placement].opacity;
-        if (item.segment == 0) {
-            try testing.expectEqual(1, opacity);
-        } else {
-            tile_opacity = opacity;
-        }
-    }
-    try testing.expectEqual(0.5, tile_opacity);
+    const placed = try window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    for (placed[1..5]) |drawn| try testing.expectEqual(128.0 / 255.0, drawn.opacity);
+    try testing.expectEqual(1, placed[6].opacity);
 
     // A look inside the faded panels keeps their fade.
     try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = 25 } });
     try window.frame();
     const hovered = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(hovered);
-    try testing.expectEqual(Color.rgba(0xff000040), hovered[2].color);
+    try testing.expectEqual(Color.rgba(0xff000080), hovered[3].color);
 }
 
 test "a warm frame with shadows, gradients and opacity allocates nothing" {

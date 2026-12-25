@@ -432,9 +432,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                             areas.add(reads);
                         }
                     }
-                    // A picture moves with no record changed, so a group
-                    // around it draws again when it does.
+                    // A picture moves and a group fades with no record
+                    // changed, so a group around either draws again.
                     if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| effects.hashPicture(hasher, shown);
+                    if (group.alpha != 1) for (hashers[0 .. depth - 1]) |*hasher| hasher.update(std.mem.asBytes(&group.alpha));
                 },
                 .mask => {},
                 .close => {
@@ -557,7 +558,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     // cuts its next record by that record's own.
     try renderer.cutBy(scene, open.curve);
     if (group.picture) |shown| return renderer.compositePicture(&kept.layer, shown, open.placement.clip, scene.scale);
-    renderer.compositeLayer(&kept.layer, kept.shown, group.blend, open.placement.clip, scene.scale);
+    renderer.compositeLayer(&kept.layer, kept.shown, group.blend, group.alpha, open.placement.clip, scene.scale);
 }
 
 /// Composites what `layer` holds of a picture's `from` over what the open
@@ -624,9 +625,9 @@ fn effectBox(box: Rect, placement: Placement, scale: f32) effects.Box {
 }
 
 /// Composites `shown`, a part of `layer`, over what the open groups or the
-/// image hold under it, with `mode`, inside `clip`, a rectangle in logical
-/// pixels that cuts as a scissor does.
-fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filter_reach.Extent, mode: style.Blend, clip: Rect, scale: f32) void {
+/// image hold under it, with `mode` and faded by `alpha`, inside `clip`, a
+/// rectangle in logical pixels that cuts as a scissor does.
+fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filter_reach.Extent, mode: style.Blend, alpha: f32, clip: Rect, scale: f32) void {
     const cut: Box = .init(clip, .{}, scale);
     const box: Box = .{
         .min = .{ @floatFromInt(shown.x), @floatFromInt(shown.y) },
@@ -634,7 +635,7 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filte
     };
     var it = renderer.pixelsInside(box, cut);
     while (it.next()) |pixel| {
-        const source = layer.sample(pixel.x, pixel.y);
+        const source = layer.sample(pixel.x, pixel.y) * splat4(alpha);
         if (source[3] <= 0) continue;
         const below = renderer.pixelAtCanvas(pixel);
         renderer.storeAtCanvas(pixel, renderer.cutAt(pixel, below, effects.composite(mode, source, below)));
@@ -647,7 +648,8 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filte
 /// time keeps no plane of what is under the box, as `drawBackdropRows` says.
 /// Any other takes a plane of it.
 fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer) Allocator.Error!void {
-    const alpha = group.backdrop_alpha * placement.opacity;
+    // A texture that holds the backdrop fades with the group.
+    const alpha = group.backdrop_alpha * placement.opacity * (if (target == null) group.alpha else 1);
     if (!(alpha > 0)) return;
     const box = effectBox(group.box, placement, scale);
     const area = filter_reach.Extent.of(.{ .x = box.min[0] / scale, .y = box.min[1] / scale, .w = (box.max[0] - box.min[0]) / scale, .h = (box.max[1] - box.min[1]) / scale }, scale).intersect(renderer.canvasExtent());

@@ -823,7 +823,7 @@ pub const Target = struct {
     record: u32 = no_record,
     /// Written by paint, with `record`: what multiplies the alpha of the
     /// element's records, from its own opacity and the opacity of every
-    /// element around it.
+    /// element around it up to the innermost group.
     alpha: f32 = 1,
     /// Where the element stands in the order the keys move the focus
     /// through, as `Ui.tabIndex` gave it. It stands in the padding after
@@ -960,7 +960,8 @@ pub const Decor = struct {
     /// `paths`, which `Ui.path` gives it, or `none`.
     path: u32 = none,
     /// Written by paint, for a decor whose opacity is under one: the
-    /// product of its opacity and the opacity of every element around it.
+    /// product of its opacity and the opacity of every element around it up to
+    /// the innermost group, which is 1 for one that opens a group.
     alpha: f32 = 1,
     /// Written by paint, for a decor whose opacity is under one, that is a
     /// group or that decorates text: the innermost element around this one
@@ -969,11 +970,16 @@ pub const Decor = struct {
     /// Written by paint, for a decor that is a group: the group, as an
     /// index into its segment's `scene.Effects.groups`, or `none`.
     group: u32 = none,
+    /// Written by paint, for a decor whose opacity is under one: the record that
+    /// opens the group which fades as one picture, `apart` where each part
+    /// fades alone, or `none` where no paint decided since a fade started.
+    opened: u32 = none,
     /// What it paints of `style/paint.zig`, which `style.Box.hasEffect`
     /// says it has.
     effect: Effect = .{},
 
     pub const none = std.math.maxInt(u32);
+    pub const apart = none - 1;
 
     /// What `box` declares for the element at `node`.
     pub fn init(node: u32, box: style.Box) Decor {

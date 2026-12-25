@@ -336,6 +336,8 @@ const Moved = struct {
     own: bool = false,
     /// Its opacity moved, which fades what is inside it too.
     opacity: bool = false,
+    /// A property besides the opacity that its own records show moved.
+    look: bool = false,
     /// Its text color moved, which the glyph records of the texts and
     /// icons that take their color from it show.
     recolor: bool = false,
@@ -2538,8 +2540,10 @@ fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) All
     const reshaped = write(&core.scene.animations, &core.views.items(.tape)[view], node, property, shown);
     const element = try noteMoved(core, view, node);
     element.layout = element.layout or property.isLayout();
-    element.own = element.own or (!property.isLayout() and property != .color and property != .visibility and !property.isPlane());
+    const is_own = !property.isLayout() and property != .color and property != .visibility and !property.isPlane();
+    element.own = element.own or is_own;
     element.opacity = element.opacity or property == .opacity;
+    element.look = element.look or (is_own and property != .opacity);
     element.recolor = element.recolor or property == .color;
     element.reshaped = element.reshaped or reshaped;
     element.plane = element.plane or property.isPlane();
@@ -2629,17 +2633,31 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const was = segment.generation;
     if (element.recolor) _ = recolorTexts(core, element.view, element.node);
     if (!element.own) return true;
+    var is_whole = false;
+    if (element.opacity) {
+        const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
+        // A background that moves too may have come to lie under a part.
+        if (decor.opened == Tape.Decor.none or (decor.opened == Tape.Decor.apart and element.look)) {
+            if (scene.fade.isWhole(tape, decor)) return false;
+            decor.opened = Tape.Decor.apart;
+        } else if (decor.opened != Tape.Decor.apart) {
+            // An opaque element needs no group, which a paint takes away.
+            if (decor.opacity == 1) return false;
+            if (!scene.fadeGroup(&core.scene, index, decor, alphaAround(tape, element.node) * decor.opacity)) return false;
+            if (!element.look) return true;
+            is_whole = true;
+        }
+    }
     const found = tape.targetOf(element.node) orelse return false;
     const target = &tape.targets.items[found];
     if (target.record == Tape.Target.no_record) return !element.recolor and !element.opacity and repaintHeld(core, element.view, @intCast(found)) != null;
     // A part of a table paints its background in a record for each cell.
     if (scene.tablePieces(tape, element.node) != null) return false;
     const nodes = tape.nodes.slice();
-    if (element.opacity) {
+    if (element.opacity and !is_whole) {
         if (nodes.items(.kind)[element.node] != .box) return false;
         const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
-        const around = if (nodes.items(.parent)[element.node] == element.node) 1 else looks.alphaOf(tape, element.node);
-        decor.alpha = around * decor.opacity;
+        decor.alpha = alphaAround(tape, element.node) * decor.opacity;
         target.alpha = decor.alpha;
         // What is inside fades with it, as a group of its own would, where
         // paint left a note of where each record is.
@@ -2656,6 +2674,12 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     }
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
+}
+
+/// What the elements around element `n` of `tape` fade it by, up to the
+/// innermost that fades as one picture.
+fn alphaAround(tape: *const Tape, n: u32) f32 {
+    return if (tape.nodes.items(.parent)[n] == n) 1 else looks.alphaOf(tape, n);
 }
 
 /// Repaints target `found` of the view at row `view`, whose record a plane
@@ -3934,8 +3958,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             return reshaped;
         },
         .opacity => {
-            const index = tape.decorOf(node) orelse return false;
-            tape.decors.items[index].opacity = std.math.clamp(v[0], 0, 1);
+            const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
+            // What the element holds may have moved since the last fade.
+            if (decor.opacity == 0 or decor.opacity == 1) decor.opened = Tape.Decor.none;
+            decor.opacity = std.math.clamp(v[0], 0, 1);
         },
         inline .width, .height => |size| {
             if (shown.class == .discrete and shown.eql(calculated)) return false;
@@ -5274,9 +5300,8 @@ const fade_second: style.Transition = .{ .properties = .initOne(.opacity), .timi
 /// A panel that fades from opaque to a fifth when `on` goes, with a text,
 /// a box that draws nothing and a button with a hover look inside.
 const Panel = struct {
-    pub const Props = struct { on: *const bool, renders: *u32 };
+    pub const Props = struct { on: *const bool, renders: *u32, fill: Color = .rgb(0x202020), border: Color = .transparent };
 
-    const fill: Color = .rgb(0x202020);
     const button_fill: Color = .rgb(0x2563eb);
     const button_hover: Color = .rgb(0xff0000);
 
@@ -5290,7 +5315,8 @@ const Panel = struct {
             .height = .{ .fixed = 100 },
             .padding = .all(8),
             .gap = 4,
-            .background = fill,
+            .background = props.fill,
+            .border = .{ .widths = .all(2), .color = props.border },
             .opacity = if (props.on.*) 1 else 0.2,
             .transition = &fade_second,
         });
@@ -5302,28 +5328,50 @@ const Panel = struct {
     }
 };
 
-/// The alpha of the quad of the element `target` names, and of every glyph
-/// record of `driver`'s window, which are all the same.
+/// How far the quad of the element `target` names shows, of 255, and every
+/// glyph of `driver`'s window, which are all the same.
 fn alphas(driver: *const Harness.Driver, target: Harness.Target) !struct { quad: u8, glyphs: u8 } {
     const rect = (try driver.find(target)).rect;
-    const records = try driver.records(testing.allocator);
-    defer testing.allocator.free(records);
+    const placed = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
     var quad: ?u8 = null;
     var glyphs: ?u8 = null;
-    for (records) |record| switch (record.kind) {
-        .quad => if (std.meta.eql(record.rect, rect)) {
-            quad = record.color.a;
-        },
-        .glyph => {
-            if (glyphs) |seen| try testing.expectEqual(seen, record.color.a);
-            glyphs = record.color.a;
-        },
-        else => {},
-    };
+    for (placed) |drawn| {
+        if (drawn.record.groupOf() != null) continue;
+        const alpha: u8 = @round(drawn.opacity * @as(f32, @floatFromInt(drawn.record.color.a)));
+        switch (drawn.record.kind) {
+            .quad => if (std.meta.eql(drawn.record.rect, rect)) {
+                quad = alpha;
+            },
+            .glyph => {
+                if (glyphs) |seen| try testing.expectEqual(seen, alpha);
+                glyphs = alpha;
+            },
+            else => {},
+        }
+    }
     return .{ .quad = quad.?, .glyphs = glyphs.? };
 }
 
-test "the frames of an opacity transition fade what is inside the element in its records, and paint nothing" {
+test "the frames of an opacity transition fade parts that lie beside each other in their records, and paint nothing" {
+    var on = true;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Panel, .{ .on = &on, .renders = &renders, .fill = .transparent, .border = .rgb(0x808080) }, .{ .size = .{ .w = 320, .h = 240 } });
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    for ([_]u8{ 204, 153, 102, 51 }) |alpha| {
+        try harness.advance(.fromMilliseconds(250));
+        try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+        try testing.expectEqual(alpha, (try alphas(driver, .{ .id = .named("button") })).glyphs);
+        try testing.expectEqual(alpha, (try recordOf(driver, .{ .id = .named("button") })).color.a);
+    }
+    try testing.expectEqual(2, renders);
+}
+
+test "the frames of an opacity transition of parts that lie over each other fade one picture, and paint only for the first" {
     var on = true;
     var renders: u32 = 0;
     var harness: Harness = .init(testing.allocator, testing.io, .{});
@@ -5334,12 +5382,14 @@ test "the frames of an opacity transition fade what is inside the element in its
     driver.window.invalidate();
     try harness.advance(.zero);
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
-    for ([_]u8{ 204, 153, 102 }) |alpha| {
+    for ([_]u8{ 204, 153, 102 }, 0..) |alpha, i| {
+        const before = driver.window.core.scene.segments.items[0].generation;
         try harness.advance(.fromMilliseconds(250));
         const frame = driver.lastFrame();
         try testing.expectEqual(0, frame.stats.views_rendered);
         try testing.expectEqual(0, frame.stats.layouts);
-        try testing.expectEqual(0, frame.stats.segments_painted);
+        try testing.expectEqual(@intFromBool(i == 0), frame.stats.segments_painted);
+        if (i != 0) try testing.expectEqual(before, driver.window.core.scene.segments.items[0].generation);
         const panel = try alphas(driver, .{ .id = .named("panel") });
         try testing.expectEqual(alpha, panel.quad);
         try testing.expectEqual(alpha, panel.glyphs);
@@ -5347,10 +5397,11 @@ test "the frames of an opacity transition fade what is inside the element in its
     }
     try driver.hover(.{ .id = .named("button") });
     const hovered = try recordOf(driver, .{ .id = .named("button") });
-    try testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 102 }, hovered.color);
+    try testing.expectEqual(Panel.button_hover, hovered.color);
     try harness.advance(.fromMilliseconds(250));
     try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
-    try testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 51 }, (try recordOf(driver, .{ .id = .named("button") })).color);
+    try testing.expectEqual(Panel.button_hover, (try recordOf(driver, .{ .id = .named("button") })).color);
+    try testing.expectEqual(51, (try alphas(driver, .{ .id = .named("button") })).quad);
     try testing.expectEqual(51, (try alphas(driver, .{ .id = .named("panel") })).glyphs);
     try testing.expect(!driver.window.hasFrameTimers());
     try testing.expectEqual(2, renders);

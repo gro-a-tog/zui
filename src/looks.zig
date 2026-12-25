@@ -805,6 +805,17 @@ fn glyphColors(driver: *const Harness.Driver, out: []Color) ![]const Color {
     return out[0..len];
 }
 
+/// Checks that every glyph `driver`'s window draws shows as far as
+/// `opacity` says.
+fn expectGlyphsShow(driver: *const Harness.Driver, opacity: f32) !void {
+    const placed = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    for (placed) |drawn| {
+        if (drawn.record.kind != .glyph) continue;
+        try testing.expectApproxEqAbs(opacity, drawn.opacity * @as(f32, @floatFromInt(drawn.record.color.a)) / 255, 0.002);
+    }
+}
+
 /// A button whose looks color its icon and its label, which take their
 /// color from around it, and leave alone a text of its own color and a
 /// badge inside it that sets a text color of its own.
@@ -981,14 +992,13 @@ test "a look's color fades with the opacity around the text" {
     defer harness.deinit();
     var runs: u32 = 0;
     const driver = try harness.openWindow(Labelled, .{ .runs = &runs, .opacity = 0.5 }, .{ .size = .{ .w = 200, .h = 60 } });
-    var buffer: [8]Color = undefined;
-    const half = @round(@as(f32, 255) * 0.5);
-    for (try glyphColors(driver, &buffer)) |color| try testing.expectEqual(half, @as(f32, @floatFromInt(color.a)));
+    try expectGlyphsShow(driver, 0.5);
 
     try driver.hover(.{ .id = .named("button") });
+    var buffer: [8]Color = undefined;
     const colors = try glyphColors(driver, &buffer);
     try testing.expectEqual(Labelled.lit.r, colors[0].r);
-    for (colors) |color| try testing.expectEqual(half, @as(f32, @floatFromInt(color.a)));
+    try expectGlyphsShow(driver, 0.5);
 }
 
 /// A card whose hover look colors what is inside it, around a button with a

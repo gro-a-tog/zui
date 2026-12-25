@@ -997,7 +997,7 @@ fn pass(kind: u32) Vec4 {
         return plusLighter(source, backdrop);
     }
     if (kind == kind_composite) {
-        const source = sourceAt(at);
+        const source = sourceAt(at) * vec4(1.0 - widths[1] / 65535.0);
         const mode: u32 = @intFromFloat(widths[0] + 0.5);
         if (mode == 0 or source[3] <= 0.0) return source;
         const backdrop = sample(layer_backdrop, here, 0.0);
