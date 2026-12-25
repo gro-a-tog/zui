@@ -338,7 +338,9 @@ fn holesOf(resolver: *const Resolver, contextual: u32, forms: u16) ?*const Holes
 /// it reads, built from its holes with the live values `customs` holds now.
 /// Returns what that changed, or null when a value leaves where its holes
 /// were fitted or its landing moved. The cascade then restyles the element.
-pub fn write(
+/// Inline, as a frame calls it from one place for each element whose live
+/// values move.
+pub inline fn write(
     readers: *LiveReaders,
     gpa: Allocator,
     at: usize,
