@@ -177,6 +177,45 @@ const handed: Element = .{ .children = &.{.{ .box = .{ .id = .named("outer"), .c
     } },
 } }} };
 
+test "an element that inherits a color of currentcolor takes its own color (css-color-4 §resolving-other-colors)" {
+    const cases = [_]struct { value: []const u8, outer: Color, inner: Color }{
+        .{ .value = "currentcolor", .outer = .rgb(0xff0000), .inner = .rgb(0x008000) },
+        .{ .value = "color-mix(in srgb, currentcolor 50%, #0000ff)", .outer = .rgb(0x800080), .inner = .rgb(0x004080) },
+        .{ .value = "rgb(from currentcolor g r b)", .outer = .rgb(0x00ff00), .inner = .rgb(0x800000) },
+        // A custom property is the one of the element that names it.
+        .{ .value = "var(--ink)", .outer = .rgb(0xff0000), .inner = .rgb(0x008000) },
+        .{ .value = "#0000ff", .outer = .rgb(0x0000ff), .inner = .rgb(0x0000ff) },
+    };
+    for (cases) |case| {
+        var buffer: [256]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".outer {{ --ink: currentcolor; color: #ff0000; background-color: {s} }} .middle {{ --ink: #ffffff; background-color: inherit }} .inner {{ color: #008000; background-color: inherit }}", .{case.value});
+        var window = try open(&handed, sheet);
+        defer window.deinit();
+        errdefer std.debug.print("{s}\n", .{case.value});
+        try expectColor(case.outer, computed(&window, .named("outer")).background);
+        try expectColor(case.outer, computed(&window, .named("middle")).background);
+        try expectColor(case.inner, computed(&window, .named("inner")).background);
+    }
+}
+
+test "a gradient, a shadow and an outline of currentcolor are handed down in it" {
+    var window = try open(&handed,
+        \\.outer { color: #ff0000; background-image: linear-gradient(currentcolor, currentcolor); box-shadow: 0 0 1em currentcolor; outline: 1px solid; font-size: 10px }
+        \\.middle { color: #0000ff; background-image: inherit; box-shadow: inherit; outline: inherit; font-size: 20px }
+        \\.inner { color: #008000; background-image: inherit; outline: inherit }
+    );
+    defer window.deinit();
+    for ([_]Tape.Id{ .named("outer"), .named("middle"), .named("inner") }, [_]Color{ .rgb(0xff0000), .rgb(0x0000ff), .rgb(0x008000) }) |id, expected| {
+        const found = computed(&window, id);
+        try testing.expectEqual(expected, found.gradient.?.from);
+        try testing.expectEqual(expected, found.layers.?.outline_color.?);
+    }
+    // The `em` is of the font of the element that names it.
+    const shadow = computed(&window, .named("middle")).shadow.?;
+    try testing.expectEqual(Color.rgb(0x0000ff), shadow.color);
+    try testing.expectEqual(10, shadow.blur);
+}
+
 /// A view of the page `handed`, whose outer box the pointer can hover.
 const Hovered = struct {
     pub const Props = struct { renders: *u32 };
@@ -258,6 +297,15 @@ test "an element that inherits currentcolor follows a state that changes the col
         \\.outer:hover { color: #0000ff }
         \\.middle, .inner { background-color: inherit }
     , .rgb(0xff0000), .rgb(0x0000ff));
+}
+
+test "an element follows a state from a color to currentcolor past one that looks the same in both" {
+    try expectFollowed(
+        \\.outer { width: 100px; height: 50px; color: #ff0000; background-color: #ff0000 }
+        \\.outer:hover { background-color: currentcolor }
+        \\.middle { background-color: inherit }
+        \\.inner { color: #008000; background-color: inherit }
+    , .rgb(0xff0000), .rgb(0x008000));
 }
 
 test "a box that draws in the color of one around it follows a state that changes the color" {

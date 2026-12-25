@@ -167,6 +167,9 @@ inherits_inset: bool = false,
 hands_down: bool = false,
 /// The properties that hold a color which a rule may inherit so.
 handed_colors: std.EnumSet(Style.Property) = .empty,
+/// Whether `hands_down` holds in a sheet with a value that reads the
+/// element's color, or a custom property that may.
+hands_own_color: bool = false,
 /// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
 /// which `Tape.LayoutScratch.may_overlap` tells paint of.
 may_overlap: bool = false,
@@ -898,6 +901,11 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
             else => {},
         }
     }
+    if (rules.hands_down) rules.hands_own_color = for (rules.contextual) |contextual| {
+        if (contextual.needs.contains(.color) or contextual.needs.contains(.customs)) break true;
+    } else for (rules.applications) |application| {
+        if (takesOwnColor(application.property)) break true;
+    } else false;
     rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);

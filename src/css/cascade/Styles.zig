@@ -2782,9 +2782,9 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     if (styles.rules.hands_down) try styles.handDown(core, element);
 }
 
-/// Restyles alone each child of `element` that `isBehind` it, which hands
-/// down in turn. Out of line, as few sheets name `inherit` in a property
-/// that CSS does not inherit.
+/// Restyles alone each child of `element` that takes another value from it
+/// than it holds, which hands down in turn. Out of line, as few sheets name
+/// `inherit` in a property that CSS does not inherit.
 noinline fn handDown(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
     const nodes = core.views.items(.tape)[element.view].nodes.slice();
     if (element.node >= nodes.len) return;
@@ -2800,24 +2800,34 @@ noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!
 }
 
 fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
-    if (try styles.isBehind(core, element)) try styles.restyleElement(core, element);
+    switch (try styles.takenBy(core, element)) {
+        .nothing => {},
+        // A value that reads `currentcolor` may look the same here and
+        // another in an element inside.
+        .same => if (styles.rules.hands_own_color) try styles.handDown(core, element),
+        .other => try styles.restyleElement(core, element),
+    }
 }
 
-/// Whether a rule gives `element` the value that the element around it has
-/// of a property that CSS does not inherit, and `element` may hold another
-/// (css-cascade-5 §inherit). A view whose body ran since its restyle is
-/// behind nothing, since it is restyled whole next.
-fn isBehind(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!bool {
+/// What the rules of an element take from the element around it of the
+/// properties that CSS does not inherit: no value, the values it holds, or
+/// one that may be another.
+const Taken = enum { nothing, same, other };
+
+/// What the rules of `element` take from the element around it
+/// (css-cascade-5 §inherit). It is nothing in a view whose body ran since
+/// its restyle, since that is restyled whole next.
+fn takenBy(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!Taken {
     const row = element.view;
     const node = element.node;
-    if (row >= styles.views.items.len) return false;
+    if (row >= styles.views.items.len) return .nothing;
     const view = &styles.views.items[row];
     const views = core.views.slice();
-    if (view.renders != views.items(.renders)[row]) return false;
+    if (view.renders != views.items(.renders)[row]) return .nothing;
     const tape = &views.items(.tape)[row];
-    if (node >= tape.nodes.len or view.groups.items.len != tape.nodes.len or view.customs.items.len != tape.nodes.len) return false;
+    if (node >= tape.nodes.len or view.groups.items.len != tape.nodes.len or view.customs.items.len != tape.nodes.len) return .nothing;
     switch (tape.nodes.items(.kind)[node]) {
-        .text, .icon => return false,
+        .text, .icon => return .nothing,
         .box, .slot => {},
     }
     _ = styles.rare.reset(.retain_capacity);
@@ -2825,17 +2835,18 @@ fn isBehind(styles: *Styles, core: *const Core, element: tree.Element) Allocator
     const parent = tape.nodes.items(.parent)[node];
     const around = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
     var up: Parent = .init(styles, core, element, core.groups.get(around), view.customs.items[node]);
+    up.own_color = core.groups.get(view.groups.items[node]).color;
     var held: ?Style = null;
     for (styles.matched.rulesOf(element)) |entry| for (rules.applicationsOf(entry)) |application| {
         if (!rules.takesFromParent(application)) continue;
         // What these take is known only once the element is restyled.
-        if (rules.has_zoom or application.flow != .none or !rules.isInherit(application.value)) return true;
+        if (rules.has_zoom or application.flow != .none or !rules.isInherit(application.value)) return .other;
         if (held == null) held = try .declared(up.arena, tape, node);
         const handed = inheritedByName(rules, application.property, &up);
         if (up.failure) |err| return err;
-        if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return true;
+        if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return .other;
     };
-    return false;
+    return if (held == null) .nothing else .same;
 }
 
 /// Restyles `element` alone with the rules `matched` keeps, after a change
@@ -4571,8 +4582,52 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
 noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
     const held = parent.get().inheritedOf(property);
     if (property == .border_widths or property.whole() == .border_widths) return held;
+    if (rules.hands_own_color) if (recoloredFrom(rules, property, parent)) |value| return value;
     if (!parent.get().eqlProperty(&Style.initial, property)) return held;
     return inheritedFrom(rules, property, parent) orelse held;
+}
+
+/// What the rules of the elements around the one of `parent` hand down to it
+/// of `property` where the value reads `currentcolor`, which computes to
+/// itself: the value in the color of the element that inherits it
+/// (css-color-4 §resolving-other-colors). Null where it reads none, or where
+/// it holds an `em` of an element further out than the parent.
+noinline fn recoloredFrom(rules: *const Rules, property: Style.Property, parent: *Parent) ?Style.Value {
+    const styles = parent.styles orelse return null;
+    var above = parent.*;
+    // What the element inherits is what its parent's font measures.
+    above.font_size = null;
+    above.line_height = null;
+    above.font = null;
+    var is_parent = true;
+    while (tree.parent(parent.core, above.element)) |up| : (is_parent = false) {
+        above.element = up;
+        const found = winnerNow(styles, property, &above) orelse return null;
+        if (rules.isInherit(found.value)) continue;
+        const own_color = parent.own_color orelse parent.color;
+        if (found.value & Rules.scaled_value != 0) return null;
+        if (found.value & Rules.contextual_value == 0) {
+            // A value that names no color holds none.
+            if (!Rules.takesOwnColor(property)) return null;
+            const value = rules.values[found.value];
+            return if (value == .initial) initialOf(property, own_color) else if (value.isKeyword()) null else value;
+        }
+        const needs = rules.contextualOf(found.value).needs;
+        if (!needs.contains(.color) and !needs.contains(.customs)) return null;
+        if (!is_parent and needs.contains(.font)) return null;
+        above.customs = styles.views.items[up.view].customs.items[up.node];
+        // The parent follows the custom properties that move, and hands what
+        // they give to the element.
+        const is_noting = styles.live_readers.is_noting;
+        styles.live_readers.is_noting = false;
+        defer styles.live_readers.is_noting = is_noting;
+        const value = valueAt(rules, found.value, &above);
+        parent.failure = above.failure;
+        // A shorthand that names no color gives the initial one.
+        if (value != null and value.? == .initial) return initialOf(property, own_color);
+        return if (value == null or value.?.isKeyword()) null else value;
+    }
+    return null;
 }
 
 /// The value of `property` that the rules of the elements around the one of
