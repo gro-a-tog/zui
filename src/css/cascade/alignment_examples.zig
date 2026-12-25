@@ -166,6 +166,43 @@ test "justify-items aligns the blocks a block container holds, and no text or ta
     }
 }
 
+test "a paragraph's justify-items aligns a block among its text, and none in an inline box, which the property does not apply to (css-align-3 §6.1)" {
+    const Page = struct {
+        pub const Props = void;
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .id = .named("p"), .classes = examples.classes(&.{"p"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("one", .{});
+            inline for (.{ "fitting", "own", "after", "normal" }) |name| {
+                const child = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{ "block", name }) });
+                defer ui.close(child);
+                ui.close(ui.open(.{ .classes = examples.classes(&.{"inside"}) }));
+            }
+            const span = ui.open(.{ .classes = examples.classes(&.{"span"}) });
+            defer ui.close(span);
+            const child = ui.open(.{ .id = .named("deeper"), .classes = examples.classes(&.{"block"}) });
+            defer ui.close(child);
+            ui.close(ui.open(.{ .classes = examples.classes(&.{"inside"}) }));
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, {}, .{ .sheet =
+        \\.p { display: block; width: 200px; justify-items: center; font-size: 16px }
+        \\.block, .inside { display: block; height: 10px }
+        \\.inside { width: 30px }
+        \\.own { justify-self: end; direction: rtl }
+        \\.after { justify-self: start }
+        \\.normal { justify-self: normal }
+        \\.span { justify-items: end }
+    });
+    defer window.deinit();
+    try window.frame();
+    inline for (.{ "fitting", "own", "after", "normal", "deeper" }, .{ .{ 85, 30 }, .{ 170, 30 }, .{ 0, 30 }, .{ 0, 200 }, .{ 0, 200 } }) |name, expected| {
+        const rect = examples.rect(&window, .named(name));
+        try testing.expectEqual(expected, .{ rect.x, rect.w });
+    }
+}
+
 test "a box out of flow is aligned at its static position, across its parent and under what comes before it (css-position-3 §3.5.3)" {
     const root = box("root", &.{
         box("parent", &.{

@@ -6973,6 +6973,7 @@ fn sizePartIn(
     const is_block = paragraphs.has_blocks and block_item.isInPart(tape, n);
     const base = n - @intFromBool(is_block);
     if (is_block) try block_item.open(gpa, part, if (limit > 0 and std.math.isFinite(limit)) limit else null, end - n);
+    if (is_block and tape.grids.items.len != 0) try block_item.takeJustifyItems(gpa, part, tape, n);
     try part.nodes.ensureTotalCapacity(gpa, end - base);
     var holds_paragraph = false;
     var is_annotation = false;
@@ -7015,7 +7016,7 @@ fn sizePartIn(
         record.node -= base;
         try part.grids.append(gpa, record);
     }
-    try part.copyDirections(gpa, tape, .{ .first = base });
+    try part.copyDirections(gpa, tape, if (is_block) .{ .under = .{ .root = block_item.containerOf(tape, n), .first = base } } else .{ .first = base });
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
     const leaf: Leaf = floatLeaf(Error, context, leafSize, base);
     if (std.math.isFinite(kept.part_height)) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
