@@ -1062,6 +1062,48 @@ test "a size of a picture's content is what its other side gives, as a size and 
     }
 }
 
+test "a picture whose size is contained has no size and no ratio of its own (css-contain-2 §3.1)" {
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px }", .size = .{ 30, 50 } },
+        .{ .text = ".o { display: block; width: 200px } .c { display: block; contain: size; contain-intrinsic-size: 30px 50px }", .size = .{ 30, 50 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px; width: 80px }", .size = .{ 80, 50 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px; max-height: 20px }", .size = .{ 30, 20 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px; padding: 5px; box-sizing: border-box; width: min-content }", .size = .{ 30, 50 } },
+        .{ .text = ".c { contain: size; width: 80px; aspect-ratio: 4 }", .size = .{ 80, 20 } },
+        .{ .text = ".c { contain: size; width: 80px; height: 10px }", .size = .{ 80, 10 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        try testing.expectEqual(case.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, case.text));
+    }
+}
+
+test "a picture whose sides a state changes stays in proportion (CSS 2.2 §10.3.2)" {
+    const gpa = testing.allocator;
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c:hover { width: 60px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 80px } .c:hover { width: 60px }", .size = .{ 60, 30 } },
+        .{ .text = ".c:hover { max-height: 20px }", .size = .{ 40, 20 } },
+        .{ .text = ".c:hover { opacity: 0.5 }", .size = .{ 120, 60 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 60px } .c:hover { contain-intrinsic-size: 30px 50px }", .size = .{ 30, 50 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Frame, .{ .source = &source, .parent = &.{}, .picture = &.{ .classes = &.{.named("c")} } }, .{ .size = .{ .w = 300, .h = 200 } });
+        defer window.deinit();
+        try window.setSheet(case.text, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(1, records.len);
+        try testing.expectEqual(case.size, [2]f32{ records[0].rect.w, records[0].rect.h });
+    }
+}
+
 test "a sheet holds a picture to a share of its containing block's height in proportion" {
     const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
         .{ .text = ".o { width: 100px; height: 40px } .c { max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },

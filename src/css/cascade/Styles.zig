@@ -2106,6 +2106,21 @@ noinline fn followFirsts(
     styles.has_followers = true;
 }
 
+/// The picture that the element that declared `saved` shows, or null.
+fn pictureOf(saved: *const Saved) ?*const Tape.Image {
+    const decor = if (saved.decor) |*found| found else return null;
+    return if (decor.image) |*shown| shown else null;
+}
+
+/// Takes from `declared` the size that the body gave its picture, a hint
+/// which any declaration of the sheet wins over, as css-cascade-5 §preshint
+/// ranks the presentational hints of HTML below the author's declarations.
+/// `sizePicture` gives it back.
+fn hintSize(declared: *Style) void {
+    declared.width = Style.agent.width;
+    declared.height = Style.agent.height;
+}
+
 /// Sizes the element of a picture whose style the cascade computed as
 /// `computed`: each side the sheet set, and for each it did not, the side
 /// the body gave, or the picture's size where the body left that side to
@@ -2113,14 +2128,22 @@ noinline fn followFirsts(
 /// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
 /// the picture within limits loses its limits, which the tape does not keep.
 /// A line holds a picture whole, so an inline one is an atomic inline
-/// (css-display-3 §inner-model).
-fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+/// (css-display-3 §inner-model). One whose size is `contained` has neither a
+/// size nor a ratio of its own, and layout gives it the size of content
+/// that it declares (css-contain-2 §3.1).
+noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
     if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
     // `isLeft` keeps it in line on the path every element takes.
     const is_width_set = !std.meta.eql(computed.width, Style.agent.width);
     const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
+    if (contained != .none) {
+        // Not `auto`, which a block container would stretch.
+        if (!is_width_set) computed.width = if (left.width) .max_content else layout.width;
+        if (!is_height_set) computed.height = if (left.height) .max_content else layout.height;
+        return;
+    }
     // A picture with no size gives no ratio. The store's state says nothing
     // here, since a video's slot has a size and never counts as ready.
     var size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
@@ -2207,15 +2230,9 @@ fn shareOrCascade(
     slot.declared = try declared.style(styles.rare.allocator());
     if (extended) slot.declared.cursor = cursor;
     try attach(&slot.declared, styles.rare.allocator(), attached);
-    // The size the body gave a picture is a hint, which any declaration
-    // of the sheet wins over, as css-cascade-5 §preshint ranks the
-    // presentational hints of HTML below the author's declarations.
     // Only the extended copy, which a view of a picture takes, asks.
-    const picture: ?*const Tape.Image = if (!extended) null else if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
-    if (picture != null) {
-        slot.declared.width = Style.agent.width;
-        slot.declared.height = Style.agent.height;
-    }
+    const picture = if (extended) pictureOf(declared) else null;
+    if (picture != null) hintSize(&slot.declared);
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     var own: Own = undefined;
     if (extended) {
@@ -2225,7 +2242,11 @@ fn shareOrCascade(
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
-    if (picture) |shown| try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
+    if (picture) |shown| {
+        const subject: Rules.Subject = .{ .core = core, .element = element };
+        const contain = containmentOf(&styles.rules, entries, containerOf(&styles.rules, entries, &subject), &subject);
+        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
+    }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
@@ -2902,8 +2923,11 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
             up.own = &asked;
         }
+        const picture = pictureOf(&declared);
+        if (picture != null) hintSize(&declared_style);
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
+        if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
         current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
