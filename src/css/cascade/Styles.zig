@@ -4219,7 +4219,8 @@ fn restore(tape: *Tape, view: *View) bool {
 /// `element`, applies to it now: the element is in every user action state
 /// its subject requires, and the conditions of the `@media` and
 /// `@container` rules around it hold, as a restyle decides. An inspector
-/// asks this of one element; no frame does.
+/// asks this, and an element that inherits by name asks it of the rules of
+/// those around it.
 pub fn isApplying(styles: *const Styles, core: *const Core, element: tree.Element, entry: u32) bool {
     const rules = &styles.rules;
     if (!rules.index.entries[entry].requires.subsetOf(styles.matched.input.of(element))) return false;
@@ -4393,9 +4394,7 @@ fn isCurrentAbove(rules: *const Rules, property: Style.Property, parent: *Parent
     var above = parent.*;
     while (tree.parent(parent.core, above.element)) |up| {
         above.element = up;
-        const entries = styles.matched.rulesOf(up);
-        const found = winnerBelow(rules, entries, property, .highest, null, &above) orelse
-            winnerBelow(rules, entries, .border_color, .highest, null, &above) orelse return true;
+        const found = winnerNow(styles, property, &above) orelse winnerNow(styles, .border_color, &above) orelse return true;
         if (!rules.isInherit(found.value)) return rules.isCurrent(found.rank, found.value);
     }
     return true;
@@ -4579,7 +4578,7 @@ pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, par
     above.font = null;
     while (tree.parent(parent.core, above.element)) |up| {
         above.element = up;
-        const found = winnerBelow(rules, styles.matched.rulesOf(up), property, .highest, null, &above) orelse if (passes) continue else return null;
+        const found = winnerNow(styles, property, &above) orelse if (passes) continue else return null;
         if (rules.isInherit(found.value)) continue;
         const value = valueAt(rules, found.value, &above) orelse return null;
         if (passes and value == .unset) continue;
@@ -4727,24 +4726,41 @@ noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.V
 /// no declaration of the program's sheet is.
 const lowest_author: Rules.Rank = .{ .band = .author };
 
+/// An application of a property that won, and its rank.
+const Winner = struct { rank: Rules.Rank, value: u32 };
+
 /// The application of `property` of the largest rank below `ceiling`
-/// among `entries`, leaving out those of the style rule `outside`, and
-/// that rank.
-fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32, parent: *const Parent) ?struct { rank: Rules.Rank, value: u32 } {
+/// among `entries`, leaving out those of the style rule `outside`.
+fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32, parent: *const Parent) ?Winner {
     var below: Winners = .{};
     for (entries) |entry| {
         if (outside) |rule| if (rules.index.entries[entry].rule == rule) continue;
-        const ranks = rules.ranksAt(entry, &.{ .core = parent.core, .element = parent.element });
-        for (rules.applicationsOf(entry)) |application| {
-            const named, const value = flowingOf(application, parent);
-            if (named != property) continue;
-            const candidate = ranks.of(application);
-            if (candidate.isBelow(ceiling)) below.offer(property, candidate, value);
-        }
+        offerBelow(rules, entry, property, ceiling, parent, &below);
     }
-    if (!below.set.contains(property)) return null;
-    const index = @backingInt(property);
-    return .{ .rank = below.ranks[index], .value = below.values[index] };
+    return below.winnerOf(property);
+}
+
+/// The application of `property` of the largest rank among the rules that
+/// apply now to the element of `parent`, which the cascade of an element
+/// inside it asks for: in its user action states, and behind open gates.
+fn winnerNow(styles: *const Styles, property: Style.Property, parent: *const Parent) ?Winner {
+    var found: Winners = .{};
+    for (styles.matched.rulesOf(parent.element)) |entry| {
+        if (styles.isApplying(parent.core, parent.element, entry)) offerBelow(&styles.rules, entry, property, .highest, parent, &found);
+    }
+    return found.winnerOf(property);
+}
+
+/// Offers to `winners` the applications of `property` in entry `entry` whose
+/// rank is below `ceiling`.
+fn offerBelow(rules: *const Rules, entry: u32, property: Style.Property, ceiling: Rules.Rank, parent: *const Parent, winners: *Winners) void {
+    const ranks = rules.ranksAt(entry, &.{ .core = parent.core, .element = parent.element });
+    for (rules.applicationsOf(entry)) |application| {
+        const named, const value = flowingOf(application, parent);
+        if (named != property) continue;
+        const candidate = ranks.of(application);
+        if (candidate.isBelow(ceiling)) winners.offer(property, candidate, value);
+    }
 }
 
 /// The style rule of the application of `property` of rank `rank` among
@@ -4799,6 +4815,13 @@ const Winners = struct {
         if (!winners.set.contains(whole)) return if (winners.set.contains(part)) winners.values[own] else null;
         if (!winners.set.contains(part) or !winners.ranks[all].isBelow(winners.ranks[own])) return winners.values[all];
         return winners.values[own];
+    }
+
+    /// What wins for `property` alone, or null where nothing was offered.
+    fn winnerOf(winners: *const Winners, property: Style.Property) ?Winner {
+        if (!winners.set.contains(property)) return null;
+        const index = @backingInt(property);
+        return .{ .rank = winners.ranks[index], .value = winners.values[index] };
     }
 
     fn offer(winners: *Winners, property: Style.Property, rank: Rules.Rank, value: u32) void {

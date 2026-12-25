@@ -605,6 +605,23 @@ test "border-width: inherit takes the parent's computed widths, and an unset wid
     try testing.expectEqual(style.Sizing.auto, computed(&window, .named("c")).width);
 }
 
+test "inherit takes nothing from a rule that does not apply to the parent now" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) } },
+        .{ .box = .{ .id = .named("after"), .classes = classes(&.{"after"}) } },
+    } };
+    // A rule of a state that the parent is not in, and one behind a gate
+    // that is shut.
+    for ([_][]const u8{ ".outer:hover { margin-bottom: 7px }", "@media (width > 4000px) { .outer { margin-bottom: 7px } }" }) |rule| {
+        var buffer: [256]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".outer {{ display: block }} .inner {{ height: 10px; margin-bottom: inherit }} .after {{ height: 10px }} {s}", .{rule});
+        var window = try open(&root, sheet);
+        defer window.deinit();
+        errdefer std.debug.print("{s}\n", .{rule});
+        try testing.expectEqual(10, rect(&window, .named("after")).y);
+    }
+}
+
 test "an inherited property takes the parent's computed value, not its specified one (css-cascade-4 §inheriting)" {
     const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
         .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
