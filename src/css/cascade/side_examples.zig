@@ -105,6 +105,46 @@ test "a padding of max() resolves against the width of the containing block and 
     try expectRect(&window, "turned", .{ 40, 154, 340, 10 });
 }
 
+test "a margin and a padding of an inline box resolve max() against the width of its paragraph (css-values-4 §10.9, CSS 2.2 §8.3 and §8.4)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+            inline for (.{ "part", "after" }) |name| {
+                const box = ui.open(.{ .id = .named(name), .classes = classes(&.{name}) });
+                defer ui.close(box);
+                ui.write("b", .{});
+            }
+        }
+    };
+    // A letter is 8px wide.
+    const plain =
+        \\.lines { display: block; font-size: 16px }
+        \\.part { margin: 0 max(1%, 3px) 0 max(10%, 5px); padding: 0 min(10%, 12px) 0 max(5%, 6px) }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, f32, f32, f32 }{
+        .{ ".lines { width: 200px }", 28, 30, 61 },
+        .{ ".lines { width: 400px }", 48, 40, 92 },
+        .{ ".lines { width: 40px }", 13, 18, 34 },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        const part = examples.rect(&window, .named("part"));
+        try testing.expectApproxEqAbs(case[1], part.x, 1e-3);
+        try testing.expectApproxEqAbs(case[2], part.w, 1e-3);
+        try testing.expectApproxEqAbs(case[3], examples.rect(&window, .named("after")).x, 1e-3);
+    }
+}
+
 test "an inset of max() resolves against its side of the containing block (css-values-4 §10.9, css-position-3 §3.1)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
         node("corner", &.{"corner"}, &.{}),

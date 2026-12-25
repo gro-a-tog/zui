@@ -285,11 +285,11 @@ pub noinline fn dropFloats(part: *Tape, tape: *const Tape, n: u32) void {
 
 /// Hands `sink` what each box of paragraph `declared` is to a ruby, which says
 /// what the paragraph's content is built of.
-pub noinline fn visitInputs(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) void {
+pub noinline fn visitInputs(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) @TypeOf(sink.*).Error!void {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     for (declared.node..nodes.items(.end)[declared.node]) |n| {
-        if (kinds[n] == .box) sink.update(&.{@backingInt(displayOf(tape, @intCast(n)))});
+        if (kinds[n] == .box) try sink.update(&.{@backingInt(displayOf(tape, @intCast(n)))});
     }
 }
 
@@ -1010,8 +1010,9 @@ fn placeText(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, q: u
     const outer = &paragraphs.kept.items[p];
     const inner = &paragraphs.kept.items[q];
     const offset = column.annotation;
-    const margins = element.horizontalMargins(tape, paragraph + offset);
-    const padding = tape.nodes.items(.layout)[paragraph + offset].padding;
+    const edges = element.inlineEdges(tape, paragraph + offset, tape.nodes.items(.layout)[paragraph + offset].padding, scale, outer.limit);
+    const margins = edges.margin;
+    const padding = edges.padding;
     const rect = &outer.placed.items[offset - 1];
     const from = @floor(left + margins[0] * scale + 0.5);
     const to = @floor(left + width - margins[1] * scale + 0.5);

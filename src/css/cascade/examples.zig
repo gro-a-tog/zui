@@ -52,8 +52,9 @@ pub fn open(root: *const Element, sheet: []const u8) !TestWindow {
     return window;
 }
 
-/// The element named `id` in the window's root view.
-pub fn find(window: *const TestWindow, id: Tape.Id) u32 {
+/// The element named `id` in the root view of `window`, a `*const
+/// Core.Window` of any backend.
+pub fn find(window: anytype, id: Tape.Id) u32 {
     const core = &window.core;
     const nodes = core.views.items(.tape)[Core.root].nodes.slice();
     for (nodes.items(.key), nodes.items(.parent), 0..) |key, parent, n| {
@@ -64,7 +65,7 @@ pub fn find(window: *const TestWindow, id: Tape.Id) u32 {
 }
 
 /// What the cascade computed for the element named `id`.
-pub fn computed(window: *const TestWindow, id: Tape.Id) Style {
+pub fn computed(window: anytype, id: Tape.Id) Style {
     return window.core.styles.?.declaredOf(&window.core.views.items(.tape)[Core.root], find(window, id)) catch @panic("out of memory");
 }
 

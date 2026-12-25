@@ -198,6 +198,33 @@ does not run it. `zig-out/bin/zui-bench sheet <apply|class|hover>
 <frames> <warmup>` runs it, and `zig build bench-check` counts each
 variant.
 
+## The variables scene
+
+A list of 24 messages whose sheet, `source` in `bench/zui/variables.zig`,
+declares a hundred custom properties on the root and writes most values
+with `var()`: 64 tones of a palette, and 36 properties named after what
+they are for, 16 of which read others, some through `color-mix()`, and one
+with `light-dark()`. Each message is a view.
+
+| Element | Count | What it is |
+|---|---|---|
+| Page | 1 | A column that fills the window. |
+| Message | 24 | A row, whose background a `:hover` rule sets. |
+| Avatar, sender, words, chip | 1 each in each message, the sender and the words in a column of their own | Boxes with a color, a size and corners from the sheet, the chip with a border. |
+| Tools | 1 in each message | A bar at its corner with a border and a shadow, which a rule shows where the message is hovered. |
+| Tool | 4 in each bar | A box with a gradient. |
+
+| Variant | What changes between frames | What it shows |
+|---|---|---|
+| `hover` | The pointer moves onto another message. A sample covers handing the move to the library as well as the frame. | What a restyle costs whose values were all computed before. |
+| `accent` | The root declares another accent color, one that no frame before had. | What a change of a custom property costs that others are mixed from: every element computes its values again. |
+
+A finished scene holds 121 rectangles, and 6 more where a message is
+hovered. gpui has no style sheets, so the scene has no gpui side, and
+`run.sh` does not run it. `zig-out/bin/zui-bench variables <hover|accent>
+<frames> <warmup>` runs it, and `zig build bench-check` counts both
+variants.
+
 ## The gradients scene
 
 A hundred dots whose backgrounds are gradients sized by a radius that moves

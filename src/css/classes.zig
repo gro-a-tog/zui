@@ -4484,7 +4484,7 @@ const FlexDirection = struct { direction: style.Direction, reverse: bool };
 
 /// The keywords of CSS Box Alignment, as the alignment properties take them
 /// (css-align-3 §typedef-self-position and its kin).
-const AlignKeyword = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
+const AlignKeyword = enum { auto, normal, stretch, start, end, center, anchor_center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
 
 /// A keyword of an alignment, and the overflow keyword before it. A
 /// position alone is `unsafe`, as browsers have it (css-align-3 §4.4), but
@@ -4526,7 +4526,7 @@ fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
         .stretch => .stretch,
         .start, .flex_start => .start,
         .end, .flex_end => alignment.pick(grid.SelfAlignment, .end_safe, .end),
-        .center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
+        .center, .anchor_center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
         .self_start => alignment.pick(grid.SelfAlignment, .self_start, .self_start_unsafe),
         .self_end => alignment.pick(grid.SelfAlignment, .self_end, .self_end_unsafe),
         .left => alignment.pick(grid.SelfAlignment, .left, .left_unsafe),
@@ -4547,7 +4547,9 @@ fn alignSelf(alignment: Alignment) ?style.AlignSelf {
         .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
         .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
         .flex_end => alignment.pick(style.AlignSelf, .end, .end_unsafe),
-        .center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
+        // zui has no anchor for CSS to name, and without one it is `center`
+        // (css-anchor-position-1 §anchor-center).
+        .center, .anchor_center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
         .self_start => alignment.pick(style.AlignSelf, .self_start, .self_start_unsafe),
         .self_end => alignment.pick(style.AlignSelf, .self_end, .self_end_unsafe),
         .baseline => .baseline,
@@ -4580,7 +4582,7 @@ fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: g
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        .auto, .self_start, .self_end, .baseline, .last_baseline => null,
+        .auto, .anchor_center, .self_start, .self_end, .baseline, .last_baseline => null,
     };
 }
 
@@ -4600,7 +4602,7 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        .auto, .self_start, .self_end, .left, .right => null,
+        .auto, .anchor_center, .self_start, .self_end, .left, .right => null,
     };
 }
 
@@ -7538,8 +7540,13 @@ const Values = struct {
         if (outer.tag != .ident) return null;
         const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse {
             if (!v.isEnd()) return null;
-            if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-box")) return .webkit_box;
-            return if (tokenizer.eqlKeyword(v.textOf(outer), "-webkit-inline-box")) .webkit_inline_box else null;
+            // The last two are those of the Compatibility Standard §3.4.5.
+            const legacy = [_]struct { []const u8, Display }{
+                .{ "-webkit-box", .webkit_box }, .{ "-webkit-inline-box", .webkit_inline_box },
+                .{ "-webkit-flex", .flex },      .{ "-webkit-inline-flex", .inline_flex },
+            };
+            for (legacy) |pair| if (tokenizer.eqlKeyword(v.textOf(outer), pair[0])) return pair[1];
+            return null;
         };
         if (v.isEnd()) return switch (first) {
             .list_item => unreachable,
@@ -7750,7 +7757,7 @@ const Values = struct {
         const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
         return switch (found) {
             .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
-            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+            .auto, .normal, .stretch, .anchor_center, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
         };
     }
 
@@ -9346,10 +9353,13 @@ test "display maps each box zui lays out, the inline kinds among them and a list
         \\.m { display: block; display: grid } .n { display: grid; display: block }
         \\.o { display: inline-flex } .p { display: inline flow-root } .q { display: flex inline } .r { display: inline table }
         \\.s { display: inline-grid } .t { display: inline flow } .u { display: flow list-item block } .v { display: inline list-item }
-        \\.w { display: math } .x { display: block math }
+        \\.w { display: -webkit-flex } .x { display: -WebKit-inline-flex } .y { display: -webkit-box } .z { display: -webkit-inline-box }
+        \\.aa { display: math } .ab { display: block math }
     );
-    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .@"inline", .block };
-    inline for (expected, "abcdefghijklopqrstuwx") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .flex, .inline_flex, .flex, .inline_flex };
+    inline for (expected, "abcdefghijklopqrstuwxyz") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    try expectSome(style.Display, .@"inline", app.class("aa").box.display);
+    try expectSome(style.Display, .block, app.class("ab").box.display);
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
@@ -9385,6 +9395,7 @@ test "order and the alignment of one item, of the lines and of the content" {
         \\.b { order: 1.5; align-self: normal; justify-self: left; align-content: normal; justify-content: normal; align-items: normal }
         \\.c { place-self: start end; place-items: center; place-content: end space-between }
         \\.d { align-self: space-between }
+        \\.e { place-self: anchor-center; justify-content: anchor-center }
     );
     const a = app.class("a").box;
     try expectSome(i32, -2, a.order);
@@ -9410,8 +9421,12 @@ test "order and the alignment of one item, of the lines and of the content" {
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
     try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
-    // An order that is not an integer, and a distribution of one item.
-    try expectReasons(app, &.{ .value, .value });
+    const e = app.class("e").box;
+    try expectSome(style.AlignSelf, .center_unsafe, e.align_self);
+    try expectSome(grid.SelfAlignment, .center, e.justify_self);
+    // An order that is not an integer, a distribution of one item, and
+    // content that has no anchor.
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "an overflow keyword before a position (css-align-3 4.4)" {

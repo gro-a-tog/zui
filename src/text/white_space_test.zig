@@ -800,6 +800,46 @@ test "a line that holds a float alone after a forced break has no height (CSS 2.
     var held = try open(items, sheet ++ ".p { overflow: hidden }");
     defer held.deinit();
     try testing.expectEqual(20, rectOf(&held, 1).h);
+    // A forced break in an inline box of its own, as `<br>` is, makes a line.
+    const broken: []const Item = &.{ .{ .text = "a\n" }, .{ .open = "f" }, .close, .{ .text = "b\n" }, .{ .open = "b" }, .{ .text = "\n" }, .close };
+    var three = try open(broken, sheet);
+    defer three.deinit();
+    try testing.expectEqual(48, rectOf(&three, 1).h);
+}
+
+test "an inline box makes a line that holds a float alone a line box only where its edges take room (CSS 2.2 §9.4.2)" {
+    inline for (.{ "", ".e { padding-right: 1px }" }, .{ 20, 32 }) |edge, height| {
+        var window = try open(&.{ .{ .text = "a" }, .{ .open = "e" }, .{ .text = "\n" }, .{ .open = "f" }, .close, .close }, ".p { white-space: pre } .f { float: left; width: 8px; height: 4px }" ++ edge);
+        defer window.deinit();
+        try testing.expectEqual(height, rectOf(&window, 1).h);
+    }
+}
+
+test "an inline block stands on its last line box, which a line of floats alone is not (CSS 2.2 §9.4.2, §10.8.1)" {
+    const Floated = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("p")}, .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("a", .{});
+            const block = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = 40 } }, .{});
+            defer ui.closeParagraph(block);
+            ui.write("b\n", .{});
+            ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } }));
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Floated, .{}, .{ .sheet = ".p { font-size: 16px; white-space: pre }" });
+    defer window.deinit();
+    try window.frame();
+    // The box holds the line of "b" and the float below it, and "a" stands
+    // on the baseline of "b".
+    const kept = window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items;
+    const outer = kept[0].lines.lines.items[0];
+    try testing.expectEqual(26, outer.height);
+    const inner = kept[1].lines.lines.items;
+    try testing.expectEqual(2, inner.len);
+    try testing.expectEqual(inner[0].top + inner[0].baseline, outer.top + outer.baseline);
 }
 
 test "the lines after a paragraph that loses its float take the room it had" {

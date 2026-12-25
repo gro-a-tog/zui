@@ -22,6 +22,7 @@ test {
     _ = @import("cascade/attached.zig");
     _ = @import("cascade/attribute_examples.zig");
     _ = @import("cascade/color_examples.zig");
+    _ = @import("cascade/alignment_examples.zig");
     _ = @import("cascade/contour_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");
@@ -45,5 +46,6 @@ test {
     _ = @import("cascade/side_examples.zig");
     _ = @import("cascade/size_examples.zig");
     _ = @import("cascade/values_examples.zig");
+    _ = @import("cascade/substitution_examples.zig");
     _ = @import("cascade/variables_examples.zig");
 }

@@ -35,26 +35,17 @@ pub const Name = enum(u16) {
 pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
     if (raw.len >= 2 and (raw[0] == '\\' or raw[1] == '\\') and isDashed(raw)) return .custom;
-    if (raw.len >= 2 and raw[0] == '-') {
-        // css-overflow-4 §webkit-line-clamp keeps the two for the pages that
-        // clamp with them.
-        inline for (.{ "-webkit-line-clamp", "-webkit-box-orient" }) |name| {
-            if (tokenizer.eqlKeyword(raw, name)) return @fromBackingInt(@as(u16, comptime indexOf(name)));
-        }
-        if (std.ascii.startsWithIgnoreCase(raw, webkit_prefix)) if (lookup(raw[webkit_prefix.len..])) |name| {
-            if (std.mem.findScalar(Name, &webkit_aliases, name) != null) return name;
-        };
-        return .vendor;
-    }
+    const is_prefixed = raw.len >= 2 and raw[0] == '-';
     var buffer: [64]u8 = undefined;
     var len: usize = 0;
     var it: tokenizer.CodePoints = .{ .raw = raw };
     while (it.next()) |c| {
-        if (len == buffer.len or c > 0x7f) return null;
+        if (len == buffer.len or c > 0x7f) return if (is_prefixed) .vendor else null;
         buffer[len] = std.ascii.toLower(@intCast(c));
         len += 1;
     }
     const key: []const u8 = buffer[0..len];
+    if (is_prefixed) return prefixed.get(key) orelse .vendor;
     const index = std.sort.binarySearch([]const u8, &names, key, orderName) orelse return null;
     inline for (aliases) |alias| {
         if (index == comptime indexOf(alias[0])) return @fromBackingInt(@as(u16, comptime indexOf(alias[1])));
@@ -85,32 +76,41 @@ const aliases = [_]struct { []const u8, []const u8 }{
     .{ "word-wrap", "overflow-wrap" },
 };
 
-const webkit_prefix = "-webkit-";
-
-/// The properties that a name of WebKit's prefix is an alias of: the legacy
-/// name aliases of the Compatibility Standard §css-simple-aliases, and
-/// `-webkit-user-select`, which css-ui-4 §6.2 keeps.
-const webkit_aliases = list: {
-    const all = [_][]const u8{
-        "align-content",             "align-items",          "align-self",                 "animation",
-        "animation-delay",           "animation-direction",  "animation-duration",         "animation-fill-mode",
-        "animation-iteration-count", "animation-name",       "animation-play-state",       "animation-timing-function",
-        "backface-visibility",       "background-clip",      "background-origin",          "background-size",
-        "border-bottom-left-radius", "border-radius",        "border-top-left-radius",     "border-bottom-right-radius",
-        "border-top-right-radius",   "box-decoration-break", "box-shadow",                 "box-sizing",
-        "filter",                    "flex",                 "flex-basis",                 "flex-direction",
-        "flex-flow",                 "flex-grow",            "flex-shrink",                "flex-wrap",
-        "justify-content",           "mask",                 "mask-clip",                  "mask-image",
-        "mask-origin",               "mask-position",        "mask-repeat",                "mask-size",
-        "order",                     "perspective",          "perspective-origin",         "transform",
-        "transform-origin",          "transform-style",      "transition",                 "transition-delay",
-        "transition-duration",       "transition-property",  "transition-timing-function", "user-select",
+/// The properties whose names keep a prefix, which `lookup` reads as
+/// themselves or as the property each is an alias of.
+const prefixed: std.StaticStringMap(Name) = .initComptime(prefixes: {
+    // The aliases of the Compatibility Standard §3.4.1.
+    const aliased = [_][]const u8{
+        "align-content",           "align-items",                "align-self",                 "animation",                 "animation-delay",
+        "animation-direction",     "animation-duration",         "animation-fill-mode",        "animation-iteration-count", "animation-name",
+        "animation-play-state",    "animation-timing-function",  "backface-visibility",        "background-clip",           "background-origin",
+        "background-size",         "border-bottom-left-radius",  "border-bottom-right-radius", "border-radius",             "border-top-left-radius",
+        "border-top-right-radius", "box-decoration-break",       "box-shadow",                 "box-sizing",                "filter",
+        "flex",                    "flex-basis",                 "flex-direction",             "flex-flow",                 "flex-grow",
+        "flex-shrink",             "flex-wrap",                  "justify-content",            "mask",                      "mask-clip",
+        "mask-composite",          "mask-image",                 "mask-origin",                "mask-position",             "mask-repeat",
+        "mask-size",               "order",                      "perspective",                "perspective-origin",        "transform",
+        "transform-origin",        "transform-style",            "transition",                 "transition-delay",          "transition-duration",
+        "transition-property",     "transition-timing-function",
+        // css-ui-4 §6.2.
+        "user-select",
     };
-    @setEvalBranchQuota(1000 * all.len);
-    var result: [all.len]Name = undefined;
-    for (&result, all) |*to, name| to.* = @fromBackingInt(@as(u16, indexOf(name)));
-    break :list result;
-};
+    const others = [_]struct { []const u8, []const u8 }{
+        // css-overflow-4 §webkit-line-clamp keeps the two for the pages that
+        // clamp with them.
+        .{ "-webkit-line-clamp", "-webkit-line-clamp" },
+        .{ "-webkit-box-orient", "-webkit-box-orient" },
+        // The mappings of the Compatibility Standard §3.4.4.
+        .{ "-webkit-box-align", "align-items" },
+        .{ "-webkit-box-flex", "flex-grow" },
+        .{ "-webkit-box-ordinal-group", "order" },
+        .{ "-webkit-box-pack", "justify-content" },
+    };
+    var list: [aliased.len + others.len]struct { []const u8, Name } = undefined;
+    for (aliased, list[0..aliased.len]) |name, *entry| entry.* = .{ "-webkit-" ++ name, @fromBackingInt(@as(u16, indexOf(name))) };
+    for (others, list[aliased.len..]) |other, *entry| entry.* = .{ other[0], @fromBackingInt(@as(u16, indexOf(other[1]))) };
+    break :prefixes list;
+});
 
 fn orderName(key: []const u8, name: []const u8) std.math.Order {
     return std.mem.order(u8, key, name);
@@ -780,6 +780,10 @@ test lookup {
     try std.testing.expectEqualStrings("flex-basis", lookup("-WebKit-flex-basis").?.text().?);
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-color"));
     try std.testing.expectEqual(null, lookup("colour"));
+    try std.testing.expectEqualStrings("flex-flow", lookup("-webkit-Flex-Flow").?.text().?);
+    try std.testing.expectEqualStrings("justify-content", lookup("-webkit-box-pack").?.text().?);
+    try std.testing.expectEqualStrings("-webkit-line-clamp", lookup("-webkit-line-clamp").?.text().?);
+    try std.testing.expectEqualStrings("user-select", lookup("-webkit-user-select").?.text().?);
     try std.testing.expectEqualStrings("gap", lookup("grid-gap").?.text().?);
     try std.testing.expectEqualStrings("row-gap", lookup("Grid-Row-Gap").?.text().?);
     try std.testing.expectEqualStrings("column-gap", lookup("grid-column-gap").?.text().?);

@@ -4303,6 +4303,7 @@ css/CSS2/visudet/height-percentage-003a.xht
 css/CSS2/visudet/height-percentage-004.xht
 css/CSS2/visudet/inline-block-baseline-001.xht
 css/CSS2/visudet/inline-block-baseline-002.xht
+css/CSS2/visudet/inline-block-baseline-015.html
 css/CSS2/visudet/inline-block-baseline-016.html
 css/CSS2/visudet/line-height-201.html
 css/CSS2/visudet/line-height-202.html
@@ -4745,10 +4746,18 @@ css/css-align/abspos/align-items-static-position-001.tentative.html
 css/css-align/abspos/align-items-static-position-002.tentative.html
 css/css-align/abspos/align-items-static-position.html
 css/css-align/abspos/align-out-of-flow-only-content.html
+css/css-align/abspos/align-self-static-position-001.html
+css/css-align/abspos/align-self-static-position-005.html
+css/css-align/abspos/align-self-static-position-006.html
+css/css-align/abspos/align-self-static-position-008.html
 css/css-align/abspos/align-self-stretch-auto-margins-aspect-ratio.html
 css/css-align/abspos/align-self-stretch-auto-margins.html
 css/css-align/abspos/align-self-stretch-auto-size.tentative.html
 css/css-align/abspos/align-self-with-flex-grid-parent.html
+css/css-align/abspos/justify-self-static-position-001.html
+css/css-align/abspos/justify-self-static-position-auto-width.html
+css/css-align/abspos/justify-self-static-position-parent-direction.html
+css/css-align/abspos/justify-self-static-position-parent-not-containing-block.html
 css/css-align/abspos/justify-self-stretch-auto-margins-aspect-ratio.html
 css/css-align/abspos/justify-self-stretch-auto-margins.html
 css/css-align/baseline-of-scrollable-1a.html
@@ -4769,6 +4778,7 @@ css/css-align/blocks/align-content-table-cell-003.html
 css/css-align/blocks/align-content-table-cell-005.html
 css/css-align/blocks/justify-items-anonymous.html
 css/css-align/blocks/justify-self-auto-margins-1.html
+css/css-align/blocks/justify-self-auto-margins-2.html
 css/css-align/blocks/justify-self-block-in-inline-002.html
 css/css-align/blocks/justify-self-normal-1.html
 css/css-align/blocks/justify-self-text-align.html
@@ -4785,8 +4795,11 @@ css/css-align/self-alignment/self-align-safe-unsafe-grid-001.html
 css/css-align/self-alignment/self-align-safe-unsafe-grid-002.html
 css/css-align/self-alignment/self-align-safe-unsafe-grid-003.html
 css/css-align/self-alignment/self-align-start-end-flex-001.html
+css/css-anchor-position/anchor-center-002.html
+css/css-anchor-position/anchor-center-no-default-static-position.html
 css/css-anchor-position/anchor-center-no-default.html
 css/css-anchor-position/anchor-fixed-pos-descendant.html
+css/css-anchor-position/no-anchor-anchor-center.html
 css/css-anchor-position/position-anchor-none-pseudo-element-implicit-001.html
 css/css-anchor-position/position-anchor-none-pseudo-element-implicit-002.html
 css/css-anchor-position/position-anchor-normal-pseudo-element-implicit-002.html
@@ -4985,6 +4998,7 @@ css/css-backgrounds/box-shadow-042.html
 css/css-backgrounds/box-shadow-body.html
 css/css-backgrounds/box-shadow-border-radius-001.html
 css/css-backgrounds/box-shadow-calc.html
+css/css-backgrounds/box-shadow-currentcolor.html
 css/css-backgrounds/box-shadow-inset-without-border-radius.html
 css/css-backgrounds/box-shadow-invalid-001.html
 css/css-backgrounds/box-shadow-outset-without-border-radius-001.html
@@ -6066,6 +6080,8 @@ css/css-color/border-top-color.xht
 css/css-color/color-001.html
 css/css-color/color-002.html
 css/css-color/color-003.html
+css/css-color/color-mix-currentcolor-001.html
+css/css-color/color-mix-currentcolor-002.html
 css/css-color/color-mix-currentcolor-003.html
 css/css-color/color-mix-currentcolor-nested-for-color-property.html
 css/css-color/color-mix-percents-01.html
@@ -6073,6 +6089,7 @@ css/css-color/color-mix-percents-02.html
 css/css-color/composited-filters-under-opacity.html
 css/css-color/contrast-color-001.html
 css/css-color/currentcolor-001.html
+css/css-color/currentcolor-002.html
 css/css-color/currentcolor-visited-fallback.html
 css/css-color/deprecated-sameas-001.html
 css/css-color/deprecated-sameas-002.html
@@ -6224,6 +6241,22 @@ css/css-color/rec2020-gamma-007.html
 css/css-color/rec2020-gamma-008.html
 css/css-color/rec2020-gamma-009.html
 css/css-color/rec2020-gamma-010.html
+css/css-color/relative-currentcolor-a98rgb-01.html
+css/css-color/relative-currentcolor-displayp3-01.html
+css/css-color/relative-currentcolor-hsl-01.html
+css/css-color/relative-currentcolor-hsl-02.html
+css/css-color/relative-currentcolor-hwb-01.html
+css/css-color/relative-currentcolor-lab-01.html
+css/css-color/relative-currentcolor-lch-01.html
+css/css-color/relative-currentcolor-oklab-01.html
+css/css-color/relative-currentcolor-oklch-01.html
+css/css-color/relative-currentcolor-prophoto-01.html
+css/css-color/relative-currentcolor-rec2020-01.html
+css/css-color/relative-currentcolor-rec2020-02.html
+css/css-color/relative-currentcolor-rgb-01.html
+css/css-color/relative-currentcolor-rgb-02.html
+css/css-color/relative-currentcolor-xyzd50-01.html
+css/css-color/relative-currentcolor-xyzd65-01.html
 css/css-color/rgb-001.html
 css/css-color/rgb-002.html
 css/css-color/rgb-003.html
@@ -6302,6 +6335,7 @@ css/css-color/t425-hsla-values-b.xht
 css/css-color/t43-svg-keywords-a.xht
 css/css-color/t44-currentcolor-background-b.xht
 css/css-color/t44-currentcolor-border-b.xht
+css/css-color/t44-currentcolor-inherited-c.xht
 css/css-color/xyz-001.html
 css/css-color/xyz-002.html
 css/css-color/xyz-003.html
@@ -7034,6 +7068,7 @@ css/css-flexbox/abspos/position-absolute-010.html
 css/css-flexbox/abspos/position-absolute-011.html
 css/css-flexbox/abspos/position-absolute-containing-block-001.html
 css/css-flexbox/abspos/position-absolute-containing-block-002.html
+css/css-flexbox/align-baseline.html
 css/css-flexbox/align-content-001.htm
 css/css-flexbox/align-content-002.htm
 css/css-flexbox/align-content-003.htm
@@ -7226,6 +7261,11 @@ css/css-flexbox/flexbox-align-self-vert-001.xhtml
 css/css-flexbox/flexbox-align-self-vert-002.xhtml
 css/css-flexbox/flexbox-align-self-vert-003.xhtml
 css/css-flexbox/flexbox-align-self-vert-004.xhtml
+css/css-flexbox/flexbox-align-self-vert-rtl-001.xhtml
+css/css-flexbox/flexbox-align-self-vert-rtl-002.xhtml
+css/css-flexbox/flexbox-align-self-vert-rtl-003.xhtml
+css/css-flexbox/flexbox-align-self-vert-rtl-004.xhtml
+css/css-flexbox/flexbox-align-self-vert-rtl-005.xhtml
 css/css-flexbox/flexbox-anonymous-items-001.html
 css/css-flexbox/flexbox-baseline-align-self-baseline-horiz-001.html
 css/css-flexbox/flexbox-baseline-align-self-baseline-vert-001.html
@@ -7239,6 +7279,8 @@ css/css-flexbox/flexbox-baseline-multi-line-horiz-001.html
 css/css-flexbox/flexbox-baseline-multi-line-horiz-002.html
 css/css-flexbox/flexbox-baseline-multi-line-horiz-003.html
 css/css-flexbox/flexbox-baseline-multi-line-horiz-004.html
+css/css-flexbox/flexbox-baseline-multi-line-vert-001.html
+css/css-flexbox/flexbox-baseline-multi-line-vert-002.html
 css/css-flexbox/flexbox-baseline-single-item-001a.html
 css/css-flexbox/flexbox-baseline-single-item-001b.html
 css/css-flexbox/flexbox-basic-block-horiz-001.xhtml
@@ -7281,6 +7323,9 @@ css/css-flexbox/flexbox-gap-position-absolute.html
 css/css-flexbox/flexbox-items-as-stacking-contexts-001.xhtml
 css/css-flexbox/flexbox-items-as-stacking-contexts-002.html
 css/css-flexbox/flexbox-items-as-stacking-contexts-003.html
+css/css-flexbox/flexbox-justify-content-horiz-001a.xhtml
+css/css-flexbox/flexbox-justify-content-horiz-001b.xhtml
+css/css-flexbox/flexbox-justify-content-horiz-002.xhtml
 css/css-flexbox/flexbox-justify-content-horiz-003.xhtml
 css/css-flexbox/flexbox-justify-content-horiz-004.xhtml
 css/css-flexbox/flexbox-justify-content-horiz-005.xhtml
@@ -7292,6 +7337,7 @@ css/css-flexbox/flexbox-justify-content-vert-003.xhtml
 css/css-flexbox/flexbox-justify-content-vert-004.xhtml
 css/css-flexbox/flexbox-justify-content-vert-005.xhtml
 css/css-flexbox/flexbox-justify-content-vert-006.xhtml
+css/css-flexbox/flexbox-margin-auto-horiz-001.xhtml
 css/css-flexbox/flexbox-margin-auto-horiz-002.xhtml
 css/css-flexbox/flexbox-mbp-horiz-001-reverse.xhtml
 css/css-flexbox/flexbox-mbp-horiz-001-rtl-reverse.xhtml
@@ -8327,12 +8373,9 @@ css/css-grid/grid-lanes/abspos/row-grid-lanes-intrinsic-sizing-oof.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
 css/css-grid/grid-lanes/alignment/column-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-content-001.tentative.html
-css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-002.tentative.html
 css/css-grid/grid-lanes/alignment/grid-lanes-content-distribution-001.html
-css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
 css/css-grid/grid-lanes/alignment/row-fill-reverse-justify-content-003.tentative.html
-css/css-grid/grid-lanes/alignment/row-justify-items-016.tentative.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-items-001.tentative.html
 css/css-grid/grid-lanes/column-empty-grid-lanes-container-001.html
 css/css-grid/grid-lanes/column-empty-grid-lanes-container-002.html
@@ -8549,6 +8592,7 @@ css/css-grid/subgrid/baseline-001.html
 css/css-grid/subgrid/contribution-size-flex-tracks-001.html
 css/css-grid/subgrid/grid-gap-001.html
 css/css-grid/subgrid/grid-gap-002.html
+css/css-grid/subgrid/grid-gap-003.html
 css/css-grid/subgrid/grid-gap-004.html
 css/css-grid/subgrid/grid-gap-005.html
 css/css-grid/subgrid/grid-gap-006.html
@@ -8561,6 +8605,7 @@ css/css-grid/subgrid/grid-gap-normal-001.html
 css/css-grid/subgrid/grid-gap-smaller-001.html
 css/css-grid/subgrid/independent-formatting-context.html
 css/css-grid/subgrid/independent-tracks-from-parent-grid.html
+css/css-grid/subgrid/item-percentage-height-001.html
 css/css-grid/subgrid/line-names-002.html
 css/css-grid/subgrid/line-names-003.html
 css/css-grid/subgrid/line-names-006.html
@@ -10407,6 +10452,7 @@ css/css-sizing/float-clearance-with-margin-collapse-and-stretch-and-padding-perc
 css/css-sizing/hori-block-size-small-or-larger-than-container-with-min-or-max-content-1.html
 css/css-sizing/hori-block-size-small-or-larger-than-container-with-min-or-max-content-2a.html
 css/css-sizing/hori-block-size-small-or-larger-than-container-with-min-or-max-content-2b.html
+css/css-sizing/inline-intrinsic-size-calc.html
 css/css-sizing/intrinsic-height-abspos-percentage-child-002.html
 css/css-sizing/intrinsic-height-abspos-percentage-child-003.html
 css/css-sizing/intrinsic-height-abspos-percentage-child-004.html
@@ -11459,6 +11505,7 @@ css/css-text/text-indent/text-indent-length-002.html
 css/css-text/text-indent/text-indent-list-001.html
 css/css-text/text-indent/text-indent-min-max-content-001.html
 css/css-text/text-indent/text-indent-overflow.html
+css/css-text/text-indent/text-indent-percentage-001.xht
 css/css-text/text-indent/text-indent-percentage-002.html
 css/css-text/text-indent/text-indent-percentage-003.html
 css/css-text/text-indent/text-indent-percentage-004.html

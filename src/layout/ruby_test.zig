@@ -346,6 +346,45 @@ test "an annotation comes and goes with its display, and a frame that changes no
     }
 }
 
+/// A base and its annotation before an inline block 40 high, whose text `drop`
+/// moves down.
+const Dropped = struct {
+    pub const Props = struct { drop: *const f32 };
+
+    pub fn render(_: *Dropped, ui: *Ui, props: Props) !void {
+        const words = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(words);
+        {
+            const ruby = ui.open(.{ .display = .ruby });
+            defer ui.close(ruby);
+            ui.write("a", .{ .size = 16 });
+            const reading = ui.openParagraph(.{ .display = .ruby_text }, .{});
+            defer ui.closeParagraph(reading);
+            ui.write("b", .{ .size = 8 });
+        }
+        const block = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 40 } });
+        defer ui.close(block);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = props.drop.* } }));
+        ui.write("c", .{ .size = 16 });
+    }
+};
+
+test "an inline block after an annotation moves its line when its baseline moves alone" {
+    var drop: f32 = 10;
+    var window: Window = try .init(testing.allocator, testing.io, Dropped, .{ .drop = &drop }, .{});
+    defer window.deinit();
+    try window.frame();
+    for ([_]f32{ 10, 20, 0 }) |step| {
+        drop = step;
+        window.invalidate();
+        try window.frame();
+        var buffer: [3]Record = undefined;
+        const glyphs = try clamp_test.glyphsOf(&window, &buffer);
+        // The base and the text of the block share a baseline.
+        try testing.expectEqual(glyphs[2].rect.y, glyphs[0].rect.y);
+    }
+}
+
 /// Four characters 10 wide on a line of 20 under readings of 20, two of 5 over
 /// the second and one over the third, and a text below.
 const Read = struct {

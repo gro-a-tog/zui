@@ -631,6 +631,12 @@ pub const Subgrid = struct {
             .vertical => subgrid.rows,
         };
     }
+
+    /// The size along `along` of its content box, where `placed` says how
+    /// large the subgrid is.
+    fn content(subgrid: *const Subgrid, along: Axis, placed: *const Placed) f32 {
+        return @max(placed.size[@backingInt(along)] - subgrid.insets.start(along) - subgrid.insets.end(along), 0);
+    }
 };
 
 /// Which of an item's content sizes a context is asked for.
@@ -1018,6 +1024,9 @@ pub const Layout = struct {
     has_turned_subgrids: bool = false,
     /// Whether a subgrid has no item at one of its edges.
     has_bare_edges: bool = false,
+    /// Whether a subgrid has a percent gap along an axis it takes from its
+    /// parent.
+    has_share_gap: bool = false,
     /// The width of the content box that `arrange` last placed columns in.
     width: f32 = 0,
 
@@ -1419,6 +1428,7 @@ pub const Layout = struct {
 
     /// Resolves the gaps of every subgrid, from the outermost in.
     fn gapSubgrids(layout: *Layout, items: []const Item) void {
+        layout.has_share_gap = false;
         for (items, layout.view) |*item, *placed| {
             const subgrid = item.subgrid orelse continue;
             const parent: *const Layout = if (placed.owner == Placed.none) layout else &layout.subgrids.items[layout.view[placed.owner].child];
@@ -1429,6 +1439,7 @@ pub const Layout = struct {
                 // A gap of normal is its parent's along an axis it takes
                 // (§subgrid-gaps).
                 child.gap[index] = if (subgrid.axis(axis) and gap == .auto) parent.gap[index] else resolveGap(gap, null);
+                if (subgrid.axis(axis) and gap.isShare()) layout.has_share_gap = true;
             }
         }
     }
@@ -1474,8 +1485,12 @@ pub const Layout = struct {
                 // padding there as margin, and one away from it half of what
                 // the gap differs from that between the tracks.
                 const half = (layout.subgrids.items[owner.child].gap[index] - layout.sizerGap(items, placed.owner, axis)) / 2;
-                if (before == 0) owner.has_edge[index][0] = true;
-                if (after == 0) owner.has_edge[index][1] = true;
+                // Where that half and the item's own margins come to less than
+                // nothing, the item may take less than the edge does alone.
+                const own = (item.margin.start(axis).resolve(null) orelse 0) + (item.margin.end(axis).resolve(null) orelse 0);
+                const holds_edge = own + (if (before == 0 and after == 0) 0 else half) >= 0;
+                if (before == 0 and holds_edge) owner.has_edge[index][0] = true;
+                if (after == 0 and holds_edge) owner.has_edge[index][1] = true;
                 const margin = items[placed.owner].margin;
                 placed.extra[index] = .{
                     if (before == 0) owner.extra[index][0] + (margin.start(axis).resolve(null) orelse 0) + subgrid.insets.start(axis) else half,
@@ -3040,6 +3055,25 @@ pub const Layout = struct {
     pub fn arrange(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, size: f32) Allocator.Error!void {
         layout.arrangeOwn(axis, template, items, size, 0);
         if (!layout.has_subgrids) return;
+        try layout.arrangeSubgrids(gpa, axis, items);
+        if (!layout.has_share_gap) return;
+        // A percent gap is of the subgrid's content box, which its parent
+        // has sized by now, and counts nothing before (css-align-3 §gaps).
+        const index = @backingInt(axis);
+        for (items, layout.view) |*item, *placed| {
+            const subgrid = item.subgrid orelse continue;
+            const gap = subgrid.template.gap(axis);
+            if (!subgrid.axis(axis) or !gap.isShare()) continue;
+            layout.subgrids.items[placed.child].gap[index] = resolveGap(gap, subgrid.content(axis, placed));
+            layout.lift(items);
+            layout.arrangeOwn(axis, template, items, size, 0);
+            try layout.arrangeSubgrids(gpa, axis, items);
+        }
+    }
+
+    /// `arrange` for the subgrids in `items`, once their parents have placed
+    /// them.
+    fn arrangeSubgrids(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item) Allocator.Error!void {
         // Then each subgrid that sizes its own tracks along the axis, in its
         // content box, once the grid it is in has placed it.
         const index = @backingInt(axis);
@@ -3048,7 +3082,7 @@ pub const Layout = struct {
             if (subgrid.axis(axis)) continue;
             const child = &layout.subgrids.items[placed.child];
             const own = items[position + 1 ..][0..subgridCount(items, position)];
-            const content = @max(placed.size[index] - subgrid.insets.start(axis) - subgrid.insets.end(axis), 0);
+            const content = subgrid.content(axis, placed);
             _ = try child.sizeTracks(gpa, axis, &subgrid.template, own, .definite(content));
             child.arrangeOwn(axis, &subgrid.template, own, content, placed.offset[index] + subgrid.insets.start(axis));
         }
@@ -3098,15 +3132,17 @@ pub const Layout = struct {
             assert(run.end <= tracks.len);
             const first = &tracks[if (turned) run.end - 1 else run.start];
             const last = &tracks[if (turned) run.start else run.end - 1];
-            const start = first.offset;
-            const area = @max(last.offset + last.base - start, 0);
+            // What the subgrids around the item keep clear is none of its
+            // area, which a percent is of (§subgrid-margins).
+            const start = first.offset + placed.extra[index][0];
+            const area = @max(last.offset + last.base - placed.extra[index][1] - start, 0);
             placed.area[index] = area;
             if (placed.is_empty[index]) {
                 // §subgrid-box-alignment: a subgrid always stretches along an
                 // axis it takes from its parent.
                 const width = placed.area[0];
-                const before = (item.margin.start(axis).resolve(width) orelse 0) + placed.extra[index][0];
-                const after = (item.margin.end(axis).resolve(width) orelse 0) + placed.extra[index][1];
+                const before = item.margin.start(axis).resolve(width) orelse 0;
+                const after = item.margin.end(axis).resolve(width) orelse 0;
                 placed.offset[index] = start + before;
                 placed.size[index] = @max(area - before - after, 0);
             } else {
@@ -3120,17 +3156,16 @@ pub const Layout = struct {
     /// `start` and is `area` long.
     fn alignItem(layout: *const Layout, axis: Axis, template: *const Template, item: *const Item, placed: *Placed, start: f32, area: f32) void {
         const index = @backingInt(axis);
-        const extra = placed.extra[index];
         if (placed.is_plain[index]) {
-            placed.offset[index] = start + extra[0];
-            placed.size[index] = @max(area - extra[0] - extra[1], placed.automatic[index]);
+            placed.offset[index] = start;
+            placed.size[index] = @max(area, placed.automatic[index]);
             return;
         }
         const width = placed.area[0];
         const margin_start = item.margin.start(axis);
         const margin_end = item.margin.end(axis);
-        const before = (margin_start.resolve(width) orelse 0) + extra[0];
-        const after = (margin_end.resolve(width) orelse 0) + extra[1];
+        const before = margin_start.resolve(width) orelse 0;
+        const after = margin_end.resolve(width) orelse 0;
         const is_auto_margin = margin_start == .auto or margin_end == .auto;
         const alignment = item.alignment(axis, template);
         const room = area - before - after;
@@ -4424,6 +4459,8 @@ test "§subgrid-gaps: the specification's subgrid with gaps of its own" {
         .{ .gap = .{ .fixed = 0 }, .left = 125, .right = 175 },
         .{ .gap = .{ .fixed = 25 }, .left = 112.5, .right = 162.5 },
         .{ .gap = .{ .fixed = 75 }, .left = 87.5, .right = 137.5 },
+        // A percent is of the 300px of the subgrid.
+        .{ .gap = .{ .percent = 0.25 }, .left = 87.5, .right = 137.5 },
     };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
@@ -4450,6 +4487,22 @@ test "§subgrid-margins: a subgrid's padding counts as margin of the items at it
     // with the padding before it.
     try expectTracks(&layout, .horizontal, &.{ 300, 150, 300 });
     try expectRect(&layout, 1, .{ .x = 400, .y = 0, .w = 50, .h = 0 });
+}
+
+test "§subgrid-margins: a percent of an item of a subgrid is of the area that the subgrid's padding and gap leave" {
+    const parent: Template = .{ .rows = trackList(&.{ .fixed(100), .fixed(100) }), .row_gap = .{ .fixed = 60 } };
+    const subgrid: Subgrid = .{ .rows = true, .template = .{ .row_gap = .{ .fixed = 40 } }, .insets = .{ .top = 5, .bottom = 10 }, .count = 2 };
+    const items = [_]Item{
+        .{ .row = .lines(1, 3), .subgrid = &subgrid },
+        .{ .row = .at(1), .height = .{ .percent = 1 }, .align_self = .start },
+        .{ .row = .at(2), .height = .{ .percent = 0.5 }, .align_self = .start },
+    };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &parent, &items, .{ .definite(50), .definite(260) }, Boxes{ .contents = &no_content });
+    try testing.expectEqual(105, layout.areaHeight(1));
+    try expectRect(&layout, 1, .{ .x = 0, .y = 5, .w = 50, .h = 105 });
+    try expectRect(&layout, 2, .{ .x = 0, .y = 150, .w = 50, .h = 50 });
 }
 
 test "§subgrid-line-name-inheritance: the specification's three grids of named lines" {
@@ -4604,6 +4657,18 @@ test "§subgrid-size-contribution: a subgrid sizes the tracks at its edges where
     // The first track holds the item past the padding before it, and the
     // last one the padding and the margin after it.
     try expectTracks(&layout, .horizontal, &.{ 80, 15 });
+}
+
+test "§subgrid-size-contribution: an item that a smaller gap reaches past its track leaves the padding at its edge to the subgrid" {
+    const parent: Template = .{ .columns = trackList(&.{ .auto, .auto }), .column_gap = .{ .fixed = 60 }, .justify_content = .start };
+    const subgrid: Subgrid = .{ .columns = true, .template = .{ .column_gap = .{ .fixed = 40 } }, .insets = .{ .left = 5, .right = 10 }, .count = 2 };
+    const items = [_]Item{ .{ .column = .lines(1, 3), .subgrid = &subgrid }, .{ .column = .at(1) }, .{ .column = .at(2) } };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &parent, &items, .{ .definite(300), .max_content }, Boxes{ .contents = &.{ .{}, .{}, .{ .min = 100, .max = 100 } } });
+    // Each item reaches 10 into the gap between the tracks. The first is
+    // empty, and its padding alone keeps the first track 5 wide.
+    try expectTracks(&layout, .horizontal, &.{ 5, 100 });
 }
 
 test "§min-size-auto: an item is no smaller than its border and padding, which size the tracks it spans" {
