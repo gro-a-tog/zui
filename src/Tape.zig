@@ -2058,9 +2058,9 @@ pub const LayoutScratch = struct {
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
-    /// The heights around those pictures that the first of two layouts made
-    /// definite, by element, for the second to size widths by. NaN for one
-    /// that is not definite, and empty outside the second layout.
+    /// The heights of the content boxes around those pictures that the first
+    /// of two layouts made definite, by element, for the second to size widths
+    /// by. NaN for one that is not definite, and empty outside the second.
     held_heights: std.ArrayList(f32) = .empty,
     /// Written by layout: what each column that wraps and each of its items
     /// has across before its edges move to device pixels, by its element.

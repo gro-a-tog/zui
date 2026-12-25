@@ -1186,6 +1186,11 @@ test "a box that shrinks to its content fits a picture as wide as a share of its
         ".r { display: block } .o { display: block; float: left; height: 30px } .c { height: 100% }",
         ".r { display: block } .o { display: block; width: max-content; height: 30px } .c { height: 100% }",
         ".r { display: flex; flex-direction: row; height: 30px !important } .o { display: block; align-self: stretch } .c { height: 100% }",
+        // A maximum that is a share of the box is none while the box shrinks.
+        ".r { display: block } .o { display: block; float: left; height: 30px } .c { height: 100%; max-width: 100% }",
+        // The padding is a share of the 300 that the root is wide.
+        ".r { display: block } .o { display: block; width: max-content; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
+        ".r { display: block } .o { display: block; float: left; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
     };
     for (displays) |text| for ([_]bool{ true, false }) |is_anonymous| {
         errdefer std.debug.print("{s}\nanonymous: {}\n", .{ text, is_anonymous });

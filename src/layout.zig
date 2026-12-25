@@ -614,8 +614,9 @@ noinline fn runHeld(
         if (columns.layout[flexbox.node].height != .percent and flexbox.min_height != .percent and flexbox.max_height != .percent) continue;
         if (flexbox.isReplaced()) {
             if (!columns.lengthsOf(flexbox).is_width_natural) continue;
-            // The passes held to it a share of what was definite before them.
-            if (columns.definiteHeightAround(scratch, flexbox.node) != null) continue;
+            // The passes held to it a share of what was definite before them,
+            // unless a padding around it waited for a width.
+            if (!columns.hasAddedPaddingAround(scratch, flexbox.node) and columns.definiteHeightAround(scratch, flexbox.node) != null) continue;
             try columns.keepHeights(scratch, flexbox.node);
         }
         const basis = containerHeight(gridded, scratch, columns, parents, flexbox.node, space.height);
@@ -939,15 +940,28 @@ const Columns = struct {
         }
     }
 
-    /// Keeps the heights of the elements around `c` that layout has made
-    /// definite, for `definiteHeight` to find in the next one.
+    /// Whether an element around `c` has a padding that is a share of a width.
+    fn hasAddedPaddingAround(columns: Columns, scratch: *const Tape.LayoutScratch, c: usize) bool {
+        if (!scratch.has_padding_share) return false;
+        var n = c;
+        while (n != 0) {
+            n = scratch.parents[n];
+            const added = columns.rareLayoutOf(n).padding_added;
+            if (added.top != 0 or added.bottom != 0) return true;
+        }
+        return false;
+    }
+
+    /// Keeps the heights of the content boxes of the elements around `c` that
+    /// layout has made definite, for `definiteHeight` to find in the next one.
     fn keepHeights(columns: Columns, scratch: *Tape.LayoutScratch, c: usize) Allocator.Error!void {
         const heights = &scratch.held_heights;
         if (heights.items.len == 0) try heights.appendNTimes(scratch.gpa, std.math.nan(f32), columns.rect.len);
         var n = c;
         while (n != 0) {
             n = scratch.parents[n];
-            if (columns.isDefinite(scratch, n)) heights.items[n] = columns.rect[n].h;
+            const padding = columns.layout[n].padding;
+            if (columns.isDefinite(scratch, n)) heights.items[n] = @max(columns.rect[n].h - padding.top - padding.bottom, 0);
         }
     }
 
@@ -962,11 +976,11 @@ const Columns = struct {
     /// or null (css-sizing-3 §2.1). A share of a grid area is null, since
     /// its rows have no size yet.
     noinline fn definiteHeight(columns: Columns, scratch: *const Tape.LayoutScratch, n: usize) ?f32 {
+        const layout = &columns.layout[n];
         if (scratch.held_heights.items.len != 0) {
             const height = scratch.held_heights.items[n];
-            if (!std.math.isNan(height)) return height;
+            if (!std.math.isNan(height)) return height + layout.padding.top + layout.padding.bottom;
         }
-        const layout = &columns.layout[n];
         const flexbox = columns.rareLayoutOf(n);
         const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
         switch (layout.height) {
@@ -6064,7 +6078,10 @@ fn runParagraphs(
     }
     // A float or an atomic inline sized in another width than its
     // paragraph's is sized again in that width, and the copy laid out again.
-    if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) {
+    // The first round finds a height for pictures, which may give the
+    // paragraph another width for the second.
+    for (0..2) |_| {
+        if (!has_parts or !try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) break;
         size = try runCopy(Error, copy, space, leaf, Leaf.size);
     }
     // Paint reads which elements are hidden by their place in the tape.
@@ -6273,6 +6290,9 @@ fn boundParts(
         const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, around) orelse if (tape.layout_scratch.?.has_natural_width) kept.known_height else null;
         const height = definite orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
+        // A limit of a picture's width that is a share is none while its
+        // paragraph's width is found (css-sizing-3 §5.2.1).
+        if (height != kept.part_height and tape.layout_scratch.?.has_natural_width) width = std.math.inf(f32);
         const has_extremes = height != kept.part_height and kept.atomic_extremes.items.len == kept.atomics.items.len;
         kept.part_limit = width;
         kept.part_height = height;
@@ -6300,8 +6320,9 @@ fn definiteHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n
     const parents = tape.nodes.items(.parent);
     var at = n;
     while (layouts[at].height != .fixed) : (at = parents[at]) if (layouts[at].height != .percent or at == 0) return null;
-    const padding = layouts[n].padding;
-    return @max(paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]].h - padding.top - padding.bottom, 0);
+    const copied = paragraphs.before.items[n];
+    const padding = paragraphs.copy.nodes.items(.layout)[copied].padding;
+    return @max(paragraphs.copy.nodes.items(.rect)[copied].h - padding.top - padding.bottom, 0);
 }
 
 /// Notes for each paragraph the height that the copy, just laid out, gave it,
