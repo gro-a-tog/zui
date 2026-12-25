@@ -542,7 +542,7 @@ pub const Tab = struct {
 
     /// The advance of the tab where its pen stands `pen` from the edge. A pen
     /// that rounding left just short of a stop stands on it.
-    fn advanceFrom(tab: Tab, pen: f32) f32 {
+    pub fn advanceFrom(tab: Tab, pen: f32) f32 {
         if (tab.interval <= 0) return 0;
         const stop = (@floor((pen + rounding) / tab.interval) + 1) * tab.interval;
         return if (stop - pen < tab.least) stop + tab.interval - pen else stop - pen;
@@ -795,7 +795,8 @@ pub const Lines = struct {
     isolate_glyphs: std.ArrayList(?u32) = .empty,
     row_ranks: std.ArrayList(u32) = .empty,
     row_gaps: std.ArrayList([2]f32) = .empty,
-    /// The room that `text-autospace` opens between the glyphs, in the order
+    /// The room that `text-autospace` opens between the glyphs, and that ruby
+    /// closes where an annotation hangs over the text beside it, in the order
     /// of the text, which `text/element.zig` finds as it builds the content.
     gaps: std.ArrayList(autospace.Gap) = .empty,
     /// The boxes of the content with their metrics in the look of a first

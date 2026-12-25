@@ -1539,6 +1539,7 @@ fn buildParagraph(
     const is_transforming = firsts != null and typographic.isTransforming(firsts.?);
     const is_trimming = paragraphs.is_trimming;
     kept.lines.rubies.clearRetainingCapacity();
+    kept.lines.gaps.clearRetainingCapacity();
     if (is_trimming) {
         try white_space_trim.gather(own_gpa, tape, declared, paragraphs, &paragraphs.cuts);
         if (paragraphs.has_rubies) try ruby.gather(own_gpa, tape, declared, &kept.lines.rubies, paragraphs.cuts.items, &paragraphs.unbroken);
@@ -1759,7 +1760,6 @@ fn buildParagraph(
             shaped.ends_in_floats = kept.floats.items.len != 0 and phantom.endsInFloats(shaped);
         }
         try shapeMarks(system, gpa, tape, paragraphs, p, scale);
-        kept.lines.gaps.clearRetainingCapacity();
         if (autospace.isOn(tape)) try autospace.openParagraph(system, gpa, tape, paragraphs, p, firsts, scale);
         if (emphasis.isOn(tape)) try emphasis.makeRoom(system, gpa, tape, paragraphs, p, firsts, scale);
         if (std.mem.findScalar(u8, shaped.text.items, '\t') != null) try gatherTabs(system, gpa, tape, paragraphs, p, scale);

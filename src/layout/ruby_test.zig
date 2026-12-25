@@ -15,7 +15,7 @@ const Core = @import("../Window.zig");
 const Harness = @import("../testing.zig").Harness;
 const Window = @import("../testing.zig").Window;
 
-const sheet = ".c { white-space: normal } .t { font-size: 8px; white-space: nowrap }";
+const sheet = ".c { white-space: normal; ruby-overhang: spaces } .t { font-size: 8px; white-space: nowrap }";
 
 /// The base `base`, an anonymous one, under the annotation `annotation`.
 fn over(comptime base: []const u8, comptime annotation: []const u8) []const Item {
@@ -51,15 +51,29 @@ fn expectGlyphs(window: *const Window, expected: []const [2]f32) !void {
     try testing.expectEqualSlices([2]f32, expected, corners[0..glyphs.len]);
 }
 
+/// Checks where the glyphs at height `y` start, from the left.
+fn expectRow(window: *const Window, y: f32, expected: []const f32) !void {
+    var buffer: [32]Record = undefined;
+    var xs: [32]f32 = undefined;
+    var count: usize = 0;
+    for (try clamp_test.glyphsOf(window, &buffer)) |glyph| {
+        if (glyph.rect.y != y) continue;
+        xs[count] = glyph.rect.x;
+        count += 1;
+    }
+    std.mem.sort(f32, xs[0..count], {}, std.sort.asc(f32));
+    try testing.expectEqualSlices(f32, expected, xs[0..count]);
+}
+
 fn isBefore(_: void, a: [2]f32, b: [2]f32) bool {
     return if (a[1] != b[1]) a[1] < b[1] else a[0] < b[0];
 }
 
 test "an annotation stands over its base, and the narrower of the two is spread over the other (css-ruby-1 §4.3)" {
     // 12 pixels over 8.
-    var wide = try open(over("\u{6f22}", "\u{304b}\u{3093}\u{3058}") ++ [_]Item{.{ .text = "x" }}, "");
-    defer wide.deinit();
-    try expectGlyphs(&wide, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 8, 0 }, .{ 2, 8 }, .{ 12, 8 } });
+    var broad = try open(over("\u{6f22}", "\u{304b}\u{3093}\u{3058}") ++ [_]Item{.{ .text = "x" }}, "");
+    defer broad.deinit();
+    try expectGlyphs(&broad, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 8, 0 }, .{ 2, 8 }, .{ 12, 8 } });
     // 8 over 16, and 4 over 16.
     var narrow = try open(over("\u{6f22}\u{5b57}", "\u{304b}\u{306a}") ++ over("\u{6f22}\u{5b57}", "\u{304b}"), "");
     defer narrow.deinit();
@@ -80,6 +94,82 @@ test "ruby-align puts the room at the end, at both ends, between the characters 
         const above, const below = .{ case[1], case[2] };
         try expectGlyphs(&window, &.{ .{ above[0], 0 }, .{ above[1], 0 }, .{ 16, 0 }, .{ 20, 0 }, .{ 24, 0 }, .{ 28, 0 }, .{ 32, 0 }, .{ 36, 0 }, .{ 0, 8 }, .{ 8, 8 }, .{ below[0], 8 }, .{ below[1], 8 } });
     }
+}
+
+/// A base of 8 pixels under an annotation of 24.
+const wide = over("\u{6f22}", "\u{304b}\u{304b}\u{304b}\u{304b}\u{304b}\u{304b}");
+
+test "an annotation hangs over the text beside its base by half an em of its own, and by half of that text at most (css-ruby-1 §5.1)" {
+    const page = comptime [_]Item{.{ .text = "aa" }} ++ wide ++ [_]Item{.{ .text = "bb" }};
+    inline for (.{
+        .{ ".c { ruby-overhang: auto }", .{ 0, 8, 20, 32, 40 } },
+        .{ ".c { ruby-overhang: auto; ruby-align: start }", .{ 0, 8, 16, 36, 44 } },
+        .{ ".c { ruby-overhang: auto; ruby-align: space-between }", .{ 0, 8, 24, 40, 48 } },
+        .{ ".c { ruby-overhang: spaces }", .{ 0, 8, 24, 40, 48 } },
+        .{ ".c { ruby-overhang: none }", .{ 0, 8, 24, 40, 48 } },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var window = try open(page, case[0]);
+        defer window.deinit();
+        try expectRow(&window, 8, &case[1]);
+    }
+    // An em of the annotation is 16 here, and half of an a is 4.
+    var narrow = try open(comptime [_]Item{.{ .text = "a" }} ++ over("\u{6f22}", "\u{304b}\u{304b}\u{304b}") ++ [_]Item{.{ .text = "b" }}, ".c { ruby-overhang: auto } .t { font-size: 16px }");
+    defer narrow.deinit();
+    try expectRow(&narrow, 16, &.{ 0, 12, 24 });
+    // A base that shows no character hangs over nothing.
+    var bare = try open(comptime [_]Item{.{ .text = "aa" }} ++ over("\u{a0}", "\u{304b}\u{304b}\u{304b}\u{304b}\u{304b}\u{304b}") ++ [_]Item{.{ .text = "bb" }}, ".c { ruby-overhang: auto }");
+    defer bare.deinit();
+    try expectRow(&bare, 8, &.{ 0, 8, 24, 40, 48 });
+}
+
+test "a line that ends beside a base keeps the room of its annotation, and one that holds both counts what hangs" {
+    const page = comptime [_]Item{.{ .text = "aa" }} ++ wide ++ [_]Item{.{ .text = "\u{6f22}" }};
+    var broken = try open(page, ".c { width: 24px; ruby-overhang: auto }");
+    defer broken.deinit();
+    try expectRow(&broken, 0, &.{ 0, 8 });
+    try expectRow(&broken, 24, &.{8});
+    try expectRow(&broken, 40, &.{0});
+    var held = try open(page, ".c { width: 36px; ruby-overhang: auto }");
+    defer held.deinit();
+    try expectRow(&held, 8, &.{ 0, 8, 20 });
+    try expectRow(&held, 24, &.{0});
+    // The room after the base counts in the width of the line that ends there.
+    var aligned = try open(comptime wide ++ [_]Item{.{ .text = "\u{6f22}\u{6f22}\u{6f22}" }}, ".c { width: 26px; text-align: right; ruby-overhang: auto }");
+    defer aligned.deinit();
+    try expectRow(&aligned, 8, &.{10});
+    try expectRow(&aligned, 24, &.{ 2, 10, 18 });
+}
+
+test "an annotation of a right-to-left line hangs over the texts on both sides of its base" {
+    const page = comptime [_]Item{.{ .text = "\u{5d0}\u{5d0}" }} ++ wide ++ [_]Item{.{ .text = "\u{5d1}\u{5d1}" }};
+    var window = try open(page, ".c { direction: rtl; width: 60px; ruby-overhang: auto }");
+    defer window.deinit();
+    try expectRow(&window, 8, &.{ 12, 20, 32, 44, 52 });
+}
+
+test "under ruby-overhang: spaces an annotation hangs over the spaces beside its base (css-ruby-1 §5.1)" {
+    inline for (.{
+        .{ "a ", " b", "", .{ 0, 16, 32 } },
+        .{ "a\u{a0}", "\u{2003}b", "", .{ 0, 8, 16, 24, 32 } },
+        .{ "a\t", "\tb", ".c { white-space: pre; tab-size: 8px }", .{ 0, 16, 32 } },
+        .{ "a\u{a0}", "\u{a0}b", ".c { ruby-align: start }", .{ 0, 8, 16, 32, 40 } },
+        // A middle dot is blank for a quarter em at each side.
+        .{ "a\u{b7}", "\u{b7}b", "", .{ 0, 8, 20, 32, 40 } },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var window = try open(comptime [_]Item{.{ .text = case[0] }} ++ wide ++ [_]Item{.{ .text = case[1] }}, case[2]);
+        defer window.deinit();
+        try expectRow(&window, 8, &case[3]);
+    }
+    // The first of two annotations takes the space between their bases.
+    var beside = try open(comptime wide ++ [_]Item{.{ .text = "\u{a0}" }} ++ wide, "");
+    defer beside.deinit();
+    try expectRow(&beside, 8, &.{ 8, 16, 32 });
+    // A dot narrower than half an em has less for the second.
+    var dot = try open(comptime wide ++ [_]Item{.{ .text = "\u{b7}" }} ++ wide, ".c { letter-spacing: -2px } .t { letter-spacing: 0px }");
+    defer dot.deinit();
+    try expectRow(&dot, 8, &.{ 9, 20, 33 });
 }
 
 test "no line ends inside a base, whose annotation goes to the next line with it" {
@@ -337,7 +427,7 @@ test "an annotation comes and goes with its display, and a frame that changes no
         window.invalidate();
         try window.frame();
         if (step) {
-            try expectGlyphs(&window, &.{ .{ 8, 0 }, .{ 12, 0 }, .{ 16, 0 }, .{ 0, 8 }, .{ 10, 8 } });
+            try expectGlyphs(&window, &.{ .{ 6, 0 }, .{ 10, 0 }, .{ 14, 0 }, .{ 0, 8 }, .{ 8, 8 } });
         } else {
             try expectGlyphs(&window, &.{ .{ 0, 0 }, .{ 8, 0 } });
         }

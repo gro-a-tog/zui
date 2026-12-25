@@ -548,6 +548,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-autospace-size", .target = .box, .fields = &.{} },
     .{ .property = "hanging-punctuation", .target = .box, .fields = &.{} },
     .{ .property = "ruby-align", .target = .box, .fields = &.{} },
+    .{ .property = "ruby-overhang", .target = .box, .fields = &.{} },
     .{ .property = "ruby-position", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
