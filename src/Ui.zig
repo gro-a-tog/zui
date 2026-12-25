@@ -1411,9 +1411,10 @@ fn pictureBox(box: style.Box, width: u32, height: u32, lengths: *style.Lengths) 
 }
 
 /// `box` with the sides it leaves to its content sized by a picture of `w` by
-/// `h` texels, held to its limits in proportion (CSS 2.2 §10.4). Layout sizes
-/// a height that waits for a width only it resolves. `lengths` is room for the
-/// `lengths` of the result.
+/// `h` texels, held to its limits in proportion (CSS 2.2 §10.4). An aspect
+/// ratio that `box` declares without `auto` takes the place of the picture's
+/// (css-sizing-4 §5.1). Layout sizes a height that waits for a width only it
+/// resolves. `lengths` is room for the `lengths` of the result.
 pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.Box {
     var sized = box;
     const insets = box.insets();
@@ -1423,17 +1424,20 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
     const extra_h = if (is_content_box) 0 else insets.top + insets.bottom;
     const across: ImageLimits = .of(box.width, box.min_width, box.max_width, extra_w);
     const down: ImageLimits = .of(box.height, box.min_height, box.max_height, extra_h);
+    const has_ratio = box.aspect_ratio > 0 and !(box.lengths != null and box.lengths.?.is_ratio_auto);
+    const proportion: Proportion = if (has_ratio) .{ .declared = .{ .ratio = box.aspect_ratio, .extra_w = extra_w, .extra_h = extra_h } } else .{ .natural = .{ .w = w, .h = h } };
+    if (!has_ratio and box.aspect_ratio != 0) sized.aspect_ratio = w / h;
     const is_height_left = box.height == .fit or box.height.isIntrinsic();
     const width: ?f32 = switch (box.width) {
         .fixed => |length| @max(length - extra_w, 0),
         .fit => switch (box.height) {
-            .fixed => |length| inProportion(down.hold(@max(length - extra_h, 0)), h, w),
+            .fixed => |length| proportion.widthOf(down.hold(@max(length - extra_h, 0))),
             .grow, .percent => w,
-            .fit, .min_content, .max_content, .fit_content => inProportion(down.hold(h), h, w),
+            .fit, .min_content, .max_content, .fit_content => proportion.widthOf(down.hold(proportion.heightOf(w))),
         },
         // A picture's min-content and max-content widths are its natural
         // width (css-sizing-3 §5.1).
-        .min_content, .max_content, .fit_content => if (is_height_left) inProportion(down.hold(h), h, w) else w,
+        .min_content, .max_content, .fit_content => if (is_height_left) proportion.widthOf(down.hold(proportion.heightOf(w))) else w,
         .grow, .percent => null,
     };
     if (width) |length| if (box.width != .fixed) {
@@ -1445,7 +1449,7 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
         (box.height != .grow and !(isKnownLimit(box.min_height) and isKnownLimit(box.max_height))));
     const is_known = !is_held and (!is_height_left or (width != null and isKnownLimit(box.min_width) and isKnownLimit(box.max_width)));
     if (is_known) {
-        if (is_height_left) sized.height = .{ .fixed = down.hold(inProportion(across.hold(width.?), w, h)) + extra_h };
+        if (is_height_left) sized.height = .{ .fixed = down.hold(proportion.heightOf(across.hold(width.?))) + extra_h };
         const was_held = if (box.lengths) |own| own.is_width_natural else false;
         if (!was_held) return sized;
     } else if (is_height_left and width != null) {
@@ -1463,10 +1467,11 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
         if (box.width.fit.min > 0 and isKnownLimit(box.min_width)) sized.min_width = .{ .fixed = across.least + extra_w };
         if (box.width.fit.max < std.math.inf(f32) and isKnownLimit(box.max_width)) sized.max_width = .{ .fixed = across.most + extra_w };
     }
-    if (!is_known and box.aspect_ratio == 0) {
+    if (!is_known and !has_ratio) {
         sized.aspect_ratio = w / h;
-        // The ratio is of the content box, whatever the box sizing.
-        if (!is_content_box) lengths.is_ratio_auto = true;
+        // The ratio is of the content box, whatever the box sizing, and gives
+        // way to one that a sheet declares.
+        lengths.is_ratio_auto = true;
     }
     if (!std.meta.eql(lengths.*, own)) sized.lengths = lengths;
     return sized;
@@ -1500,6 +1505,28 @@ const ImageLimits = struct {
 fn isKnownLimit(limit: style.Length) bool {
     return limit == .auto or limit == .fixed;
 }
+
+/// How long one side of a picture's content box is beside the other.
+const Proportion = union(enum) {
+    /// The picture's own size.
+    natural: geometry.Size,
+    /// The ratio of a box that holds `extra_w` and `extra_h` past the content.
+    declared: struct { ratio: f32, extra_w: f32, extra_h: f32 },
+
+    fn widthOf(proportion: Proportion, height: f32) f32 {
+        return switch (proportion) {
+            .natural => |size| inProportion(height, size.h, size.w),
+            .declared => |declared| @max((height + declared.extra_h) * declared.ratio - declared.extra_w, 0),
+        };
+    }
+
+    fn heightOf(proportion: Proportion, width: f32) f32 {
+        return switch (proportion) {
+            .natural => |size| inProportion(width, size.w, size.h),
+            .declared => |declared| @max((width + declared.extra_w) / declared.ratio - declared.extra_h, 0),
+        };
+    }
+};
 
 /// The other side of a picture whose side of `own` texels is `length` long,
 /// where the other is `other` texels.

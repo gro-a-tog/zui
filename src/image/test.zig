@@ -990,6 +990,28 @@ test "a share of a height that the content gives does not hold a picture (CSS 2.
     };
 }
 
+test "an aspect ratio declared without auto takes the place of a picture's (css-sizing-4 §5.1)" {
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c { width: 100px; aspect-ratio: 1 }", .size = .{ 100, 100 } },
+        .{ .text = ".c { height: 50px; aspect-ratio: 1 }", .size = .{ 50, 50 } },
+        .{ .text = ".c { width: 100px; aspect-ratio: auto 1 }", .size = .{ 100, 50 } },
+        .{ .text = ".c { aspect-ratio: 1 }", .size = .{ 120, 120 } },
+        .{ .text = ".c { aspect-ratio: 1; max-height: 40px }", .size = .{ 40, 40 } },
+        .{ .text = ".o { display: block; width: 100px } .c { aspect-ratio: 1; max-width: 50% }", .size = .{ 50, 50 } },
+        .{ .text = ".o { display: block; width: 100px; height: 40px } .c { height: 100%; aspect-ratio: 1 }", .size = .{ 40, 40 } },
+        // The ratio is of the border box where that is what the size is of, and
+        // `auto` keeps it of the content box.
+        .{ .text = ".c { width: 100px; padding: 10px; box-sizing: border-box; aspect-ratio: 2 }", .size = .{ 80, 30 } },
+        .{ .text = ".c { height: 50px; padding: 10px; box-sizing: border-box; aspect-ratio: 2 }", .size = .{ 80, 30 } },
+        .{ .text = ".c { width: 100px; padding: 10px; box-sizing: border-box; aspect-ratio: auto 1 }", .size = .{ 80, 40 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        try testing.expectEqual(case.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, case.text));
+    }
+    try testing.expectEqual([2]f32{ 100, 100 }, try drawnSize(.{}, .{ .width = .{ .fixed = 100 }, .aspect_ratio = 1 }, ""));
+}
+
 test "a sheet holds a picture to a share of its containing block's height in proportion" {
     const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
         .{ .text = ".o { width: 100px; height: 40px } .c { max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },
