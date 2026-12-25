@@ -37,6 +37,23 @@ test "a style() test of if() reads the element's own custom properties" {
     try testing.expectEqual(fixed(10), computed(&window, .named("inside")).width);
 }
 
+test "a style() test of if() compares a registered property's value as its syntax computes it" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("dark"), .classes = classes(&.{ "dark", "box" }) } },
+        .{ .box = .{ .id = .named("plain"), .classes = classes(&.{"box"}) } },
+    } };
+    var window = try open(&root,
+        \\@property --ink { syntax: "<color>"; inherits: true; initial-value: white }
+        \\.dark { --ink: rgb(0 0 0) }
+        \\.box { width: if(style(--ink: black): 10px; else: 40px); height: if(style(--ink): 5px; else: 7px) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(fixed(10), computed(&window, .named("dark")).width);
+    try testing.expectEqual(fixed(5), computed(&window, .named("dark")).height);
+    try testing.expectEqual(fixed(40), computed(&window, .named("plain")).width);
+    try testing.expectEqual(fixed(7), computed(&window, .named("plain")).height);
+}
+
 test "a supports() test of if() holds where zui reads the declaration" {
     const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) } }} };
     var window = try open(&root,

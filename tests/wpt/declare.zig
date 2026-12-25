@@ -271,6 +271,9 @@ pub const Plan = struct {
                 }) });
                 now.outer = .atomic;
             }
+            // An element whose content is no child box of its own shows
+            // nothing without its box (css-display-3 §unbox-html).
+            if (now.outer == .contents and isUnboxedWhole(&plan.page.document, @intCast(i))) now = .{ .outer = .none };
             if (isBreak(&plan.page.document, @intCast(i)) and plan.isInRuby(@intCast(i))) {
                 plan.boxes[i] = plan.boxes[i].with(.{ .display = .none });
                 now = .{ .outer = .none };
@@ -564,6 +567,17 @@ fn isAligned(core: anytype, tape_node: u32) bool {
     const styles = core.styles orelse return false;
     const aligns = styles.views.items[0].aligns.items;
     return tape_node < aligns.len and aligns[tape_node] != .start;
+}
+
+/// Whether `node` is one of the elements of HTML that `display: contents`
+/// takes away whole, as `none` does (css-display-3 §unbox-html).
+fn isUnboxedWhole(document: *const Document, node: Document.Index) bool {
+    if (document.namespace(node) != .html) return false;
+    const names = [_][]const u8{ "br", "wbr", "meter", "progress", "canvas", "embed", "object", "audio", "iframe", "img", "video", "frame", "frameset", "input", "textarea", "select" };
+    for (names) |name| {
+        if (std.mem.eql(u8, document.name(node), name)) return true;
+    }
+    return false;
 }
 
 fn isLineBreak(document: *const Document, node: Document.Index) bool {
@@ -1142,7 +1156,7 @@ const Walk = struct {
     /// Declares the children of flex or grid container `node`: each element an
     /// item, and an anonymous paragraph around each run of texts that is not
     /// white space alone, which an element that makes no box does not end
-    /// (css-flexbox-1 §4).
+    /// (css-flexbox-1 §4), nor one of `display: contents` that holds only text.
     fn items(walk: *Walk, node: Document.Index) void {
         var run_start: ?Document.Index = null;
         var run_has_text = false;
@@ -1150,6 +1164,11 @@ const Walk = struct {
         while (children.next()) |child| {
             const is_text = walk.document.kind(child) == .text;
             const makes_box = !is_text and walk.plan.displays[child].outer != .none and !walk.isHidden(child);
+            if (makes_box and walk.plan.displays[child].outer == .contents and walk.holdsTextAlone(child)) {
+                if (run_start == null) run_start = child;
+                run_has_text = true;
+                continue;
+            }
             if (makes_box) {
                 if (run_start) |start| walk.itemRun(start, child, run_has_text);
                 run_start = null;
@@ -1166,6 +1185,25 @@ const Walk = struct {
             if (is_text and !isSpace(walk.document.text(child))) run_has_text = true;
         }
         if (run_start) |start| walk.itemRun(start, walk.document.end(node), run_has_text);
+    }
+
+    /// Whether `node`, an element of `display: contents`, holds a text that is
+    /// not white space alone and no box, however deep.
+    fn holdsTextAlone(walk: *const Walk, node: Document.Index) bool {
+        const document = walk.document;
+        const stop = document.end(node);
+        var has_text = false;
+        var child = node + 1;
+        while (child < stop) {
+            if (document.kind(child) == .text) {
+                has_text = has_text or !isSpace(document.text(child));
+            } else if (walk.plan.displays[child].outer == .none or walk.isHidden(child)) {
+                child = document.end(child);
+                continue;
+            } else if (walk.plan.displays[child].outer != .contents) return false;
+            child += 1;
+        }
+        return has_text;
     }
 
     /// Declares the siblings from `start` up to `stop`, none of which makes a

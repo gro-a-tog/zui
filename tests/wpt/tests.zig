@@ -57,6 +57,10 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
     .{ .name = "white.html", .bytes = "<!DOCTYPE html><link rel=match href=white-ref.html><style>p { width: 20px; height: 20px; margin: 0; background: green } .a:empty, .b { background: red } .b:empty { background: green }</style><body><p class=a> </p><p class=b></p>" },
     .{ .name = "white-ref.html", .bytes = "<!DOCTYPE html><style>p { width: 20px; height: 20px; margin: 0; background: green }</style><body><p></p><p></p>" },
+    .{ .name = "joined.html", .bytes = "<!DOCTYPE html><link rel=match href=joined-ref.html><style>div { display: flex } b { display: contents; font-weight: normal }</style><body><div>a <b>b <b>c</b></b> d<b><i>e</i>f</b></div>" },
+    .{ .name = "joined-ref.html", .bytes = "<!DOCTYPE html><style>div { display: flex }</style><body><div><span>a b c d</span><i>e</i><span>f</span></div>" },
+    .{ .name = "unboxed.html", .bytes = "<!DOCTYPE html><link rel=match href=unboxed-ref.html><style>br { display: contents }</style><body><div>a<br>b</div>" },
+    .{ .name = "unboxed-ref.html", .bytes = "<!DOCTYPE html><body><div>ab</div>" },
     .{ .name = "underlined.html", .bytes = "<!DOCTYPE html><link rel=match href=underlined-ref.html><body><span style='text-decoration: underline'>a<div>b</div></span>" },
     .{ .name = "underlined-ref.html", .bytes = "<!DOCTYPE html><body><div><u>a</u></div><div><u>b</u></div>" },
     .{ .name = "unknown.html", .bytes = "<!DOCTYPE html><link rel=match href=unknown-ref.html><style>x-row { display: flex }</style><body><x-row>" ++ two_squares ++ "</x-row>" },
@@ -201,6 +205,18 @@ test "an element of no known tag that holds blocks keeps the display its sheet g
     // it is a flex container, and broken around its blocks on that guess
     // it would stay no box, with the squares one under the other.
     const outcome = try runPage("unknown.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a text in an element of display: contents joins the texts beside it in one flex item (css-flexbox-1 §4)" {
+    const outcome = try runPage("joined.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "display: contents takes a br away whole (css-display-3 §unbox-html)" {
+    const outcome = try runPage("unboxed.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }

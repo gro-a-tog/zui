@@ -243,7 +243,8 @@ custom_runs: []const Sheet.Range = &.{},
 
 /// What one declaration of a custom property says, in the sheet's tokens.
 pub const CustomApplication = struct {
-    /// The token of its name.
+    /// The token of its name in the first of the applications that declare
+    /// it, so that two of one name hold one number.
     name: u32,
     /// The tokens of its value.
     value: Sheet.Range,
@@ -856,6 +857,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     errdefer rules.starting_rules.deinit(gpa);
     rules.container_applications = try builder.containers.toOwnedSlice(gpa);
     errdefer gpa.free(rules.container_applications);
+    try shareNames(gpa, &rules.sheet, builder.customs.items);
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
     errdefer gpa.free(rules.custom_applications);
     try listErrors(gpa, &rules.sheet, builder.skipped.items);
@@ -1131,11 +1133,40 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
     return features;
 }
 
-/// Finds the `media()` and `supports()` tests of `if()` in the contextual
-/// values and the custom properties, deciding each `supports()` test once
-/// and reading each `media()` test for `evaluateTests`. A rule that
-/// declares a custom property with a `media()` test joins
-/// `environment_rules`, so that a change of the window recomputes it.
+/// Gives each of `customs` the name token of the first that declares the
+/// same property.
+fn shareNames(gpa: Allocator, sheet: *const Sheet, customs: []CustomApplication) Allocator.Error!void {
+    var firsts: std.hash_map.Custom(u32, void, NameContext, std.hash_map.default_max_load_percentage) = .empty;
+    defer firsts.deinit(gpa);
+    for (customs) |*custom| {
+        const entry = try firsts.getOrPutContext(gpa, custom.name, .{ .sheet = sheet });
+        custom.name = entry.key_ptr.*;
+    }
+}
+
+/// Compares the custom property names of two tokens with their escapes
+/// decoded.
+const NameContext = struct {
+    sheet: *const Sheet,
+
+    pub fn eql(ctx: @This(), a: u32, b: u32) bool {
+        return css_values.eqlCustomName(ctx.sheet.tokenText(a), ctx.sheet.tokenText(b));
+    }
+
+    pub fn hash(ctx: @This(), name: u32) u64 {
+        var hasher: std.hash.Wyhash = .init(0);
+        var points: tokenizer.CodePoints = .{ .raw = ctx.sheet.tokenText(name) };
+        while (points.next()) |point| hasher.update(std.mem.asBytes(&point));
+        return hasher.final();
+    }
+};
+
+/// Finds the `media()` and `supports()` tests of `if()` in every value that
+/// waits for the element and in the custom properties, deciding each
+/// `supports()` test once and reading each `media()` test for
+/// `evaluateTests`. A rule that declares a custom property with a `media()`
+/// test joins `environment_rules`, so that a change of the window recomputes
+/// it.
 fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
     const sheet = &rules.sheet;
     var found: std.ArrayList(FoundTest) = .empty;
@@ -1153,6 +1184,11 @@ fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
             for ([_]*std.bit_set.Dynamic{ &rules.viewport_rules, &rules.scheme_rules, &rules.environment_rules }) |set| set.set(r);
             rules.has_environment = true;
         }
+    }
+    // What maps to no field, such as `content`, is read for each element.
+    for (sheet.declarations) |d| {
+        if (d.property == .custom or properties.mapping(d.property) != null) continue;
+        _ = try findTestsIn(gpa, sheet, d.value, &decider, &found, &nodes);
     }
     if (found.items.len == 0) return;
     std.mem.sort(FoundTest, found.items, {}, FoundTest.isBefore);
@@ -1853,6 +1889,12 @@ pub fn customsOf(rules: *const Rules, entry: u32) []const CustomApplication {
     return rules.custom_applications[run.start..run.end];
 }
 
+/// Whether entry `entry` is of a rule inside `@scope`, whose ranks `ranksAt`
+/// reads for an element.
+pub fn isScoped(rules: *const Rules, entry: u32) bool {
+    return rules.index.scopes.len != 0 and rules.index.scopeOf(rules.index.entries[entry].rule) != Index.none;
+}
+
 /// The container applications of the rule that entry `entry` belongs to.
 pub fn containersOf(rules: *const Rules, entry: u32) []const ContainerApplication {
     const run = rules.container_runs[rules.index.entries[entry].rule];
@@ -2520,6 +2562,11 @@ const Builder = struct {
                     if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                     if (needs.contains(.container)) b.scaled_rules.set(r);
                 }
+                if (!b.index.generated.isEmpty()) {
+                    const needs = b.needsOfUnmapped(@intCast(r));
+                    if (needs.contains(.viewport)) b.viewport_rules.set(r);
+                    if (needs.contains(.scheme)) b.scheme_rules.set(r);
+                }
                 if (b.keyframe_needs.count() != 0 and b.runsKeyframes(@intCast(r))) {
                     if (b.keyframe_needs.contains(.viewport)) b.viewport_rules.set(r);
                     if (b.keyframe_needs.contains(.scheme)) b.scheme_rules.set(r);
@@ -2901,6 +2948,31 @@ const Builder = struct {
         if (b.has_container_customs) all.insert(.container);
         if (b.has_sibling_customs) all.insert(.siblings);
         return all;
+    }
+
+    /// What the values with a `var()`, an `if()` or an `attr()` of the
+    /// declarations of rule `r` that map to no field need, such as `content`
+    /// and the counters, which are read for each element.
+    fn needsOfUnmapped(b: *const Builder, r: u32) Needs {
+        const sheet = b.sheet;
+        var needs = unmappedIn(sheet, sheet.rules[r]);
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations) needs.setUnion(unmappedIn(sheet, sheet.rules[child]));
+        }
+        if (needs.contains(.customs) and b.has_viewport_customs) needs.insert(.viewport);
+        if (needs.contains(.customs) and b.has_scheme_customs) needs.insert(.scheme);
+        return needs;
+    }
+
+    fn unmappedIn(sheet: *const Sheet, rule: Sheet.Rule) Needs {
+        var needs: Needs = .empty;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+            if (d.property == .custom or properties.mapping(d.property) != null) continue;
+            const value = sheet.tokens[d.value.start..d.value.end];
+            if (css_values.hasVar(value, sheet.source)) needs.setUnion(needsOf(value, sheet.source, .color));
+        }
+        return needs;
     }
 
     /// Whether rule `r` declares which keyframes an element runs, itself or

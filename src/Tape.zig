@@ -2023,6 +2023,12 @@ pub const LayoutScratch = struct {
     /// its aspect ratio has a say in, so that no other looks for the sizes a
     /// ratio gives its items.
     ratio_container: OneOrSeveral = .none,
+    /// Scratch of layout: whether what asks for a least width wants that of
+    /// the slots in it, whose views lay out to answer.
+    asks_slots: bool = false,
+    /// Written by layout: whether a slot held its content as its least width
+    /// while a row prepared its items.
+    has_held_slot: bool = false,
     /// Written by layout: whether an element measured in this layout has a
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.

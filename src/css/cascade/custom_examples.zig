@@ -422,6 +422,34 @@ test "keyframes move a registered custom property by its computed value, which r
     try testing.expectEqual(1, runs);
 }
 
+test "a CSS-wide keyword in a keyframe gives a custom property another's value (css-cascade-5 §defaulting-keywords)" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{"outer"}) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{"inner"}) } },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\@property --w { syntax: "<length>"; inherits: false; initial-value: 10px }
+        \\@property --h { syntax: "<length>"; inherits: false; initial-value: 10px }
+        \\@property --p { syntax: "<length>"; inherits: true; initial-value: 10px }
+        \\@property --m { syntax: "<length>"; inherits: false; initial-value: 10px }
+        \\@keyframes move {
+        \\  from { --w: 50px; --h: 50px; --p: 50px; --m: 50px }
+        \\  to { --w: revert-layer; --h: unset; --p: unset; --m: inherit }
+        \\}
+        \\.outer { --p: 30px; --m: 20px }
+        \\.inner { --w: 150px; --h: 150px; --p: 150px; --m: 150px }
+        \\.inner { width: var(--w); height: var(--h); padding: 0 var(--m) 0 var(--p) }
+        \\.inner { animation: move 2s linear -1s paused }
+    );
+    defer window.deinit();
+    const inner = computed(&window, .named("inner"));
+    try testing.expectEqual(style.Sizing{ .fixed = 100 }, inner.width);
+    try testing.expectEqual(style.Sizing{ .fixed = 30 }, inner.height);
+    try testing.expectEqual(40, inner.padding.left);
+    try testing.expectEqual(35, inner.padding.right);
+}
+
 test "an important declaration of a custom property beats its keyframes, and a paused animation holds where it is" {
     var is_on = false;
     var runs: u32 = 0;
