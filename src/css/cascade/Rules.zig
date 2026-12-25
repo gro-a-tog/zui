@@ -613,6 +613,8 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.font);
             } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
                 needs.insert(.font);
+            } else if (property == .font_size_adjust and tokenizer.eqlKeyword(raw, "from-font")) {
+                needs.setUnion(.initMany(&.{ .font, .glyph_metrics }));
             } else if (systemColorOf(property, raw) != null) {
                 needs.insert(.scheme);
             },
@@ -1369,6 +1371,8 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
     for (rules.contextual) |contextual| {
         const d = sheet.declarations[contextual.declaration];
         noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+        // `from-font`, which a `var()` may hold, takes any metric.
+        if (contextual.property == .font_size_adjust) units.setUnion(.full);
     }
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
     if (rules.keyframe_needs.count() != 0) for (sheet.rules) |rule| {
@@ -2660,6 +2664,8 @@ const Builder = struct {
             // `smaller` and `larger` are of the parent's font size.
             if (std.mem.eql(u8, mapping.property, "font-weight") and needsOf(value, b.sheet.source, .font_weight).count() != 0) return .contextual;
             if (std.mem.eql(u8, mapping.property, "font-size") and needsOf(value, b.sheet.source, .font_size).count() != 0) return .contextual;
+            // `from-font` is what the element's font measures.
+            if (std.mem.eql(u8, mapping.property, "font-size-adjust") and needsOf(value, b.sheet.source, .font_size_adjust).count() != 0) return .contextual;
         }
         if (css_values.hasVar(value, b.sheet.source)) return .contextual;
         if (query.Units.find(b.sheet, d.value)) |found| {

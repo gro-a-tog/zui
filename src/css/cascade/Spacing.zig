@@ -29,6 +29,7 @@ text_transform: ?text_spacing.Transform = null,
 font_family: ?text.Family = null,
 font_style: ?fonts.Slant = null,
 font_stretch: ?text.Stretch = null,
+font_size_adjust: ?text.SizeAdjust = null,
 font_feature_settings: ?fonts.Settings = null,
 font_variation_settings: ?fonts.Variations = null,
 font_variant_ligatures: ?fonts.Ligatures = null,
@@ -81,6 +82,7 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .tab_size = whole.tab_size,
         .text_transform = whole.text_transform,
         .font_stretch = variant.stretch,
+        .font_size_adjust = variant.size_adjust,
         .font_feature_settings = variant.settings,
         .font_variation_settings = .{ .list = variant.variations },
         .font_variant_ligatures = .{
@@ -195,6 +197,7 @@ pub fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     var features = &variant.features;
     if (spacing.font_style) |slant| variant.oblique = slant.oblique;
     if (spacing.font_stretch) |stretch| variant.stretch = stretch;
+    if (spacing.font_size_adjust) |adjust| variant.size_adjust = adjust;
     if (spacing.font_feature_settings) |settings| variant.settings = settings;
     if (spacing.font_variation_settings) |variations| variant.variations = variations.list;
     if (spacing.font_variant_ligatures) |ligatures| {

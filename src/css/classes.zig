@@ -684,6 +684,7 @@ pub const Longhands = struct {
     font_family: ?text.Family = null,
     /// The rest of a font that no field of the box holds, as `fonts.zig`
     /// reads them: css-fonts-4's `font-style` (§2.3), `font-width` (§2.4),
+    /// css-fonts-5's `font-size-adjust` (§3.4),
     /// `font-feature-settings` (§7.1), `font-variation-settings` (§8.2), the
     /// `font-variant-*` properties (§6), `font-kerning` (§6.5) and
     /// `font-synthesis` (§2.8), among the variant properties
@@ -691,6 +692,7 @@ pub const Longhands = struct {
     /// `font-language-override`.
     font_style: ?fonts.Slant = null,
     font_stretch: ?text.Stretch = null,
+    font_size_adjust: ?text.SizeAdjust = null,
     font_feature_settings: ?fonts.Settings = null,
     font_variation_settings: ?fonts.Variations = null,
     font_variant_ligatures: ?fonts.Ligatures = null,
@@ -843,7 +845,7 @@ pub const Longhands = struct {
         .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
-        .wrap_inside,           .box_orient,
+        .wrap_inside,           .box_orient,            .font_size_adjust,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -3018,6 +3020,8 @@ const Builder = struct {
             }) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
             setLonghand(entry, .line_clamp, values.maxLines() orelse return false, at);
+        } else if (eql(u8, property, "font-size-adjust")) {
+            setLonghand(entry, .font_size_adjust, values.sizeAdjust() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -3183,6 +3187,7 @@ const Builder = struct {
         setLonghand(entry, .font_style, set.style, at);
         setLonghand(entry, .font_stretch, set.stretch, at);
         setLonghand(entry, .font_variant_caps, set.caps, at);
+        setLonghand(entry, .font_size_adjust, .none, at);
         setLonghand(entry, .font_feature_settings, .none, at);
         setLonghand(entry, .font_variation_settings, .normal, at);
         setLonghand(entry, .font_kerning, .auto, at);
@@ -3890,7 +3895,7 @@ const Builder = struct {
         "font-stretch",            "font-width",           "font-variant",            "font-variant-caps",
         "font-variant-ligatures",  "font-variant-numeric", "font-variant-east-asian", "font-variant-position",
         "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-variation-settings",
-        "font-language-override",  "font-kerning",
+        "font-language-override",  "font-kerning",         "font-size-adjust",
     };
 };
 
@@ -4326,11 +4331,12 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
-    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_variation_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
+    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_variation_settings, .font_size_adjust, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
     .{ "font-family", &[_]Longhands.Name{.font_family} },
     .{ "font-style", &[_]Longhands.Name{.font_style} },
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
     .{ "font-width", &[_]Longhands.Name{.font_stretch} },
+    .{ "font-size-adjust", &[_]Longhands.Name{.font_size_adjust} },
     .{ "font-feature-settings", &[_]Longhands.Name{.font_feature_settings} },
     .{ "font-variation-settings", &[_]Longhands.Name{.font_variation_settings} },
     .{ "font-variant", &[_]Longhands.Name{ .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_variant_alternates, .font_variant_emoji } },
@@ -5036,6 +5042,23 @@ const Values = struct {
         if (v.maybeKeyword(f32, &absolute_sizes)) |size| return size;
         if (v.isKeyword("larger") or v.isKeyword("smaller")) v.context = true;
         return null;
+    }
+
+    /// A `font-size-adjust` (css-fonts-5 §3.4): `none`, or the aspect of the
+    /// metric that the value names, the x-height where it names none.
+    /// `from-font` waits for what the element's font measures.
+    fn sizeAdjust(v: *Values) ?text.SizeAdjust {
+        if (v.isKeyword("none")) return .none;
+        const metric = v.maybeKeyword(text.SizeAdjust.Metric, &.{
+            .{ "ex-height", .ex_height }, .{ "cap-height", .cap_height }, .{ "ch-width", .ch_width },
+            .{ "ic-width", .ic_width },   .{ "ic-height", .ic_height },
+        }) orelse .ex_height;
+        if (v.isKeyword("from-font")) {
+            v.context = v.isEnd();
+            return null;
+        }
+        const aspect = v.number() orelse return null;
+        return if (v.isEnd()) .of(metric, aspect) else null;
     }
 
     /// The size of each `<absolute-size>` keyword under a `medium` of 16px,

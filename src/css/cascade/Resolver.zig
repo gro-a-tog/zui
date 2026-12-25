@@ -516,6 +516,21 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
     return true;
 }
 
+/// The share of the size of `font` that the metric `tokens` name is, the
+/// x-height where they name none, as `from-font` computes to it (css-fonts-5
+/// §3.4).
+fn aspectOf(tokens: []const Token, source: []const u8, font: css_values.Font) f64 {
+    if (font.size == 0) return 0;
+    const metric: ?f64 = for (tokens) |token| {
+        const raw = token.loc.slice(source);
+        if (tokenizer.eqlKeyword(raw, "cap-height")) break font.cap_height;
+        if (tokenizer.eqlKeyword(raw, "ch-width")) break font.zero_advance;
+        if (tokenizer.eqlKeyword(raw, "ic-width")) break font.water_advance;
+        if (tokenizer.eqlKeyword(raw, "ic-height")) break font.size;
+    } else font.x_height;
+    return (metric orelse (font.size / 2)) / font.size;
+}
+
 /// Writes `tokens`, which point into `source`, as `write` does the value
 /// of `property`. The color of `light-dark()` that the element's scheme
 /// picks is written in its place, with what it needs in turn put in place.
@@ -561,6 +576,9 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
                     try writer.print("{d}", .{weight.lighter().number()});
                     continue;
                 }
+            } else if (property == .font_size_adjust and tokenizer.eqlKeyword(raw, "from-font")) {
+                try writer.print("{d}", .{aspectOf(tokens[0..i], source, context.font)});
+                continue;
             } else if (property == .font_size) {
                 // A ratio of 1.2 between sizes, as css-fonts-4
                 // §relative-size-value suggests and WebKit takes.

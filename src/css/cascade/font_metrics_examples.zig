@@ -7,6 +7,7 @@
 const std = @import("std");
 const testing = std.testing;
 const text = @import("../../text.zig");
+const Tape = @import("../../Tape.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
 const classes = examples.classes;
@@ -110,6 +111,41 @@ test "an element's ex measures its own font, and rex the root's" {
     try testing.expectEqual(1, styles.fonts.list.items.len);
     try testing.expectEqual(text.Font{ .family = .mono }, styles.fonts.list.items[0].font);
     try testing.expectEqual(0.5, styles.fonts.list.items[0].proportions.?.x_height);
+}
+
+test "font-size-adjust takes the aspect of the metric it names, and from-font that of the element's own font" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{
+        .{ .box = .{ .id = .named("number"), .classes = classes(&.{"number"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("ch"), .classes = classes(&.{"ch"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("own"), .classes = classes(&.{"own"}) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
+        } },
+        .{ .box = .{ .id = .named("invalid"), .classes = classes(&.{"invalid"}) }, .text = "a" },
+    } };
+    var window = try open(&root,
+        \\.root { font-size-adjust: none }
+        \\.number { font-size-adjust: calc(3 / 4) }
+        \\.ch { font-size-adjust: ch-width 0.4 }
+        \\.own { font-family: monospace; font-size-adjust: cap-height from-font; width: 2ex }
+        \\.inner { font-family: serif }
+        \\.invalid { font-size-adjust: 0.5 ex-height; font-size-adjust: -1; font-size-adjust: from-font 2 }
+    );
+    defer window.deinit();
+    const cap_height = window.core.font_proportions.?.cap_height;
+    try testing.expect(cap_height != 0.5);
+    for ([_]struct { Tape.Id, text.SizeAdjust }{
+        .{ .named("number"), .of(.ex_height, 0.75) },
+        .{ .named("ch"), .of(.ch_width, 0.4) },
+        // The number inherits, not the keyword.
+        .{ .named("inner"), .of(.cap_height, @floatCast(cap_height)) },
+        .{ .named("invalid"), .none },
+    }) |expected| try testing.expectEqual(expected[1], window.core.groups.spacingOf(examples.inherited(&window, expected[0]).spacing).variant.size_adjust);
+    // What `from-font` measured is the face at its own size, and what `ex`
+    // did is the adjusted one.
+    const measured = window.core.styles.?.fonts.list.items;
+    try testing.expectEqual(2, measured.len);
+    try testing.expect(measured[0].variant.size_adjust.isNone());
+    try testing.expectEqual(text.SizeAdjust.Metric.cap_height, measured[1].variant.size_adjust.metric);
 }
 
 test "a sheet that measures no font with cap or lh resolves no font early" {

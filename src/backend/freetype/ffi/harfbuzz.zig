@@ -171,6 +171,12 @@ pub const Font = struct {
         return c.hb_font_get_glyph_h_advance(font.handle, index);
     }
 
+    /// The advance of glyph `index` down a vertical line at the size set
+    /// last, with the font's variations.
+    pub fn verticalAdvance(font: Font, index: u32) i32 {
+        return -c.hb_font_get_glyph_v_advance(font.handle, index);
+    }
+
     /// Line metrics at the size set last. `descender` is below the
     /// baseline and negative.
     pub const Extents = struct {

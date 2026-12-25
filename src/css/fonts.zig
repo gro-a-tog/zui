@@ -1269,10 +1269,38 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.A
             const variations = readVariations(&probe) orelse continue;
             try findFeatures(arena, name, r, lists);
             face.variations = variations.list;
+        } else if (tokenizer.eqlKeyword(name, "size-adjust")) {
+            const percent = r.percentage() orelse continue;
+            if (percent >= 0 and r.isEnd()) face.size_adjust = @floatCast(percent / 100);
+        } else if (tokenizer.eqlKeyword(name, "ascent-override")) {
+            face.overrides.ascent = readOverride(&r) orelse continue;
+        } else if (tokenizer.eqlKeyword(name, "descent-override")) {
+            face.overrides.descent = readOverride(&r) orelse continue;
+        } else if (tokenizer.eqlKeyword(name, "line-gap-override")) {
+            face.overrides.line_gap = readOverride(&r) orelse continue;
         }
     }
     if (!has_family or face.sources.len == 0) return null;
     return face;
+}
+
+/// Reads `ascent-override`, `descent-override` or `line-gap-override`
+/// (css-fonts-5 §4.5): a share of the size, or null for `normal`, along each
+/// axis, of which horizontal text reads the first. Null for a value that does
+/// not read.
+fn readOverride(r: *Reader) ??f32 {
+    var shares: [2]?f32 = undefined;
+    for (&shares, 0..) |*share, i| {
+        if (i != 0 and r.isEnd()) break;
+        if (r.isKeyword("normal")) {
+            share.* = null;
+            continue;
+        }
+        const percent = r.percentage() orelse return null;
+        if (percent < 0) return null;
+        share.* = @floatCast(percent / 100);
+    }
+    return if (r.isEnd()) shares[0] else null;
 }
 
 /// Reads the descriptor `unicode-range` of `@font-face` (css-fonts-4
@@ -1652,6 +1680,25 @@ test "find reads the font-feature-settings of a face, and tells where the face s
     const group = sheet.rules[1];
     try testing.expectEqual(Sheet.AtRule.supports, group.at);
     for (found.places.items[1..]) |place| try testing.expect(place > 1 and place < group.end);
+}
+
+test "a face says its size and its metrics as shares of the font size" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-face { font-family: Said; src: url(a.ttf); size-adjust: 150%; ascent-override: 80%; descent-override: 20% normal; line-gap-override: 0% }
+        \\@font-face { font-family: Left; src: url(a.ttf); ascent-override: 80%; ascent-override: normal; descent-override: normal 20% }
+        \\@font-face { font-family: Unread; src: url(a.ttf); size-adjust: -1%; size-adjust: 1.5; ascent-override: -1%; descent-override: 20; line-gap-override: 1% 2% 3% }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    const rules = found.rules.items;
+    try testing.expectEqual(1.5, rules[0].size_adjust);
+    try testing.expectEqual(text.FaceRule.Overrides{ .ascent = 0.8, .descent = 0.2, .line_gap = 0 }, rules[0].overrides);
+    for (rules[1..]) |rule| {
+        try testing.expectEqual(1, rule.size_adjust);
+        try testing.expectEqual(text.FaceRule.Overrides{}, rule.overrides);
+    }
 }
 
 test "a face says which of its weight, style and width it leaves to the font, and which axes it sets" {

@@ -232,6 +232,7 @@ pub const Variant = extern struct {
     /// The axes that `font-variation-settings` sets, in order. A later
     /// setting of the same axis wins.
     variations: FeatureList = .none,
+    size_adjust: SizeAdjust = .none,
     features: Features = .{},
     stretch: Stretch = .normal,
     /// The angle of `oblique` in degrees, or 0 where the font is upright or
@@ -261,12 +262,12 @@ pub const Variant = extern struct {
 
     /// Whether the face it asks for may differ from the one `Font` alone
     /// finds: a width other than `normal`, an oblique, a synthesis it turns
-    /// off, an axis it sets, or a language that asks for its own forms of
-    /// Han, whose Han, kana, Hangul and punctuation of CJK the faces the
-    /// font finds for those forms draw. Any other language leaves the face
-    /// as it is, and changes only how its text is shaped.
+    /// off, an axis or an aspect it sets, or a language that asks for its
+    /// own forms of Han, whose Han, kana, Hangul and punctuation of CJK the
+    /// faces the font finds for those forms draw. Any other language leaves
+    /// the face as it is, and changes only how its text is shaped.
     pub fn choosesFace(variant: Variant) bool {
-        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.variations != .none or variant.language.han() != null;
+        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.variations != .none or !variant.size_adjust.isNone() or variant.language.han() != null;
     }
 
     /// What of it chooses the face of a font for text of any language, with
@@ -278,6 +279,7 @@ pub const Variant = extern struct {
             .oblique = variant.oblique,
             .synthesis = variant.synthesis,
             .variations = variant.variations,
+            .size_adjust = variant.size_adjust,
         };
     }
 
@@ -285,6 +287,41 @@ pub const Variant = extern struct {
     /// `font-language-override`.
     pub fn overridesLanguage(variant: *const Variant) bool {
         return !variant.language_override.isNormal();
+    }
+};
+
+/// The aspect of css-fonts-5's `font-size-adjust` (§3.4): the share of the
+/// font size that a metric of every face is to be, for which each face is
+/// drawn larger or smaller.
+pub const SizeAdjust = extern struct {
+    /// The bits of the aspect, an `f32` of 0 or more.
+    bits: u32 = 0,
+    metric: Metric = .none,
+    /// Fills the struct out to its size, as `Variant.unused` does.
+    unused: [3]u8 = @splat(0),
+
+    pub const Metric = enum(u8) {
+        /// Each face keeps its size.
+        none,
+        ex_height,
+        cap_height,
+        ch_width,
+        ic_width,
+        ic_height,
+    };
+
+    pub const none: SizeAdjust = .{};
+
+    pub fn of(metric: Metric, share: f32) SizeAdjust {
+        return .{ .bits = @bitCast(@abs(share)), .metric = metric };
+    }
+
+    pub fn aspect(adjust: SizeAdjust) f32 {
+        return @bitCast(adjust.bits);
+    }
+
+    pub fn isNone(adjust: SizeAdjust) bool {
+        return adjust.metric == .none;
     }
 };
 
@@ -767,6 +804,21 @@ pub const FaceRule = struct {
     /// The axes that its descriptor `font-variation-settings` sets, under
     /// those of the property (§7.2), or none.
     variations: FeatureList = .none,
+    /// The share of the font size its glyphs and metrics are drawn at, as
+    /// `size-adjust` gives it (css-fonts-5 §4.4), which `font-size-adjust`
+    /// overrides.
+    size_adjust: f32 = 1,
+    overrides: Overrides = .{},
+
+    /// The metrics of its line that take the place of the font's, each as a
+    /// share of the size the face is drawn at, or null for `normal`:
+    /// `ascent-override`, `descent-override` and `line-gap-override`
+    /// (css-fonts-4 §4.11).
+    pub const Overrides = struct {
+        ascent: ?f32 = null,
+        descent: ?f32 = null,
+        line_gap: ?f32 = null,
+    };
 
     /// A run of code points, both ends included, as one item of
     /// `unicode-range` names it.
@@ -1176,7 +1228,7 @@ test Variant {
     try std.testing.expectEqual(Stretch.ultra_expanded, Stretch.of(400));
     try std.testing.expectEqual(4, @sizeOf(Features));
     // No padding, so that a variant's bytes key it.
-    try std.testing.expectEqual(36, @sizeOf(Variant));
+    try std.testing.expectEqual(44, @sizeOf(Variant));
     try std.testing.expect(!(Variant{ .language_override = LanguageSystem.of("TRK").? }).choosesFace());
     try std.testing.expect((Variant{ .language_override = LanguageSystem.of("TRK").? }).overridesLanguage());
     try std.testing.expect(!Variant.none.overridesLanguage());

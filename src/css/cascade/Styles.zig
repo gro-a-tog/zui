@@ -4715,7 +4715,13 @@ noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *con
     const group: *const Style.Spacing = computed.text_spacing orelse &.{};
     if (group.font_style) |slant| font.italic = slant.italic;
     parent.font = font;
+    // `from-font` measures the face at its own size.
     parent.variant = group.variantOver(inherited).faceOnly();
+    const inherited_adjust = parent.variant.size_adjust;
+    parent.variant.size_adjust = .none;
+    try resolveFirst(rules, entries, winners, order, declared, parent, computed, .font_size_adjust);
+    const own: *const Style.Spacing = computed.text_spacing orelse &.{};
+    parent.variant.size_adjust = own.font_size_adjust orelse inherited_adjust;
 }
 
 /// Resolves `property` into `computed` ahead of the rest of `order`, which
