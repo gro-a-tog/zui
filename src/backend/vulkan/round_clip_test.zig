@@ -164,7 +164,7 @@ const Contoured = struct {
     const round: style.Images = .{ .contour = .{ .radii = @splat(half) } };
     const held: style.paint.BorderShape = .{
         .outer = .{ .shape = .{ .circle = .{} }, .box = .border_box },
-        .inner = .{ .shape = .{ .inset = .{ .top = .pixels(14), .right = .pixels(10), .bottom = .pixels(12), .left = .pixels(11), .radius = .{ .top_left = 8, .bottom_right = 14 } } }, .box = .padding_box },
+        .inner = .{ .shape = .{ .inset = .{ .top = .pixels(14), .right = .pixels(10), .bottom = .pixels(12), .left = .pixels(11), .radii = .{ .{ .x = .pixels(8), .y = .pixels(8) }, .{}, .{ .x = .pixels(14), .y = .pixels(14) }, .{} } } }, .box = .padding_box },
     };
     const between: style.Images = .{ .contour = .{ .border_shape = &held } };
 

@@ -110,7 +110,7 @@ const Bleed = struct {
 };
 
 test "a blur reads what the window's edge cuts, and so do the groups inside it" {
-    const faded: style.Box = .{ .width = .fill, .height = .fill, .background = green, .clip_path = &.{ .inset = .{} } };
+    const faded: style.Box = .{ .width = .fill, .height = .fill, .background = green, .clip_path = &.{ .shape = .{ .inset = .{} } } };
     for ([_]?*const style.Box{ null, &faded }) |inner| {
         var window: Window = try .init(testing.allocator, testing.io, Bleed, .{ .inner = inner }, .{ .size = .{ .w = 30, .h = 30 } });
         defer window.deinit();
