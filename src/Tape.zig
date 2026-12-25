@@ -968,12 +968,9 @@ pub const Decor = struct {
     /// group or that decorates text: the innermost element around this one
     /// that is one of those too, as an index into `decors`, or `none`.
     parent: u32 = none,
-    /// Written by paint, for a decor that is a group: the group, as an
-    /// index into its segment's `scene.Effects.groups`, or `none`.
-    group: u32 = none,
-    /// Written by paint, for a decor whose opacity is under one: the record that
-    /// opens the group which fades as one picture, `apart` where each part
-    /// fades alone, or `none` where no paint decided since a fade started.
+    /// Written by paint, for a decor that is a group or whose opacity is under
+    /// one: the record that opens its group, `apart` where each part fades
+    /// alone, or `none` where no paint decided since a fade started.
     opened: u32 = none,
     /// What it paints of `style/paint.zig`, which `style.Box.hasEffect`
     /// says it has.
@@ -991,6 +988,12 @@ pub const Decor = struct {
     /// texture first, as `style.Box.isGroup` says.
     pub fn isGroup(decor: *const Decor) bool {
         return decor.effect.isGroup();
+    }
+
+    /// Whether the paint that reaches the end of the element opened a group
+    /// for it.
+    pub fn hasOpened(decor: *const Decor) bool {
+        return decor.opened < apart and (decor.opacity != 1 or decor.isGroup());
     }
 };
 
