@@ -30,7 +30,6 @@ const assert = std.safety.assert;
 const backend = @import("../backend.zig");
 const trace = @import("../trace.zig");
 const video = @import("video.zig");
-const borderShade = @import("../color.zig").borderShade;
 const contour = @import("../scene/contour.zig");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;

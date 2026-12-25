@@ -204,8 +204,9 @@ test "a contour cuts beside and around an element with a plane of its own" {
     // The child turns by half about its middle, which leaves it where it is.
     const turned = ".child { background: lime; transform: rotateY(180deg) }";
     try expectPixels(".box { background: blue; border-radius: 10px; corner-shape: notch; overflow: hidden }" ++ turned, &.{ .{ 9, 9, white }, .{ 11, 11, lime }, .{ 30, 9, white }, .{ 28, 11, lime } });
-    // An element in a plane has the round corners nearest to its own.
     try expectPixels(".box { background: blue; border-radius: 50%; transform: rotateY(180deg) }", &.{ .{ 4, 4, white }, .{ 7, 7, blue }, .{ 20, 1, blue } });
+    // The notch of the top left turns to the top right.
+    try expectPixels(".box { background: blue; border-top-left-radius: 10px; corner-shape: notch; transform: rotateY(180deg) }", &.{ .{ 2, 2, blue }, .{ 32, 7, white }, .{ 28, 7, blue }, .{ 32, 12, blue } });
 }
 
 test "the background of a row is cut to the contour of each cell (css-backgrounds-3 §corner-clipping)" {
@@ -341,6 +342,17 @@ test "shadows, outlines and what an element clips follow a border shape" {
     try expectPixels(".box { overflow: clip; overflow-clip-margin: 4px;" ++ diamond ++ "} .child { background: blue }", &.{ .{ 7, 10, blue }, .{ 5, 9, white } });
 }
 
+test "an outline wider than the corners it goes around leaves no gap at them" {
+    for ([_][]const u8{ "solid", "double" }) |line| {
+        var buffer: [160]u8 = undefined;
+        // The corner of the background ends 2 pixels in from the box's, and
+        // the outline starts there.
+        const sheet = try std.mem.print(&buffer, ".box {{ border-radius: 8px; background: blue; outline: 18px {s} blue }}", .{line});
+        try expectPixels(sheet, &.{ .{ 1, 1, blue }, .{ 38, 1, blue }, .{ 1, 38, blue }, .{ 38, 38, blue }, .{ -2, 20, blue }, .{ -17, -17, white } });
+    }
+    try expectPixels(".box { border-radius: 10% / 20%; background: blue; outline: 18px solid blue }", &.{ .{ 0, 0, blue }, .{ 39, 39, blue }, .{ -17, 20, blue } });
+}
+
 test "the dashes of an outline run along round corners and along a border shape" {
     // Twelve go around either circle, one of them in the middle of the
     // right, and each turns 30 degrees from the next.
@@ -419,9 +431,128 @@ test "a cell's border shape cuts what its row paints under it" {
     const table = ".root { display: table; padding: 20px } .box { display: table-row; background: blue } .child { display: table-cell; width: 40px; height: 40px;";
     try expectPixels(table ++ "}", &.{ .{ 2, 2, blue }, .{ 20, 20, blue } });
     try expectPixels(table ++ "border-shape: circle(15px) }", &.{ .{ 2, 2, white }, .{ 20, 20, blue } });
-    // Nothing cuts by a curve in a plane, and nothing after the row is cut.
     const turned = ".table { transform: rotateY(180deg) } .box { background: blue } .child { border: 4px solid lime; border-shape: circle(15px) }";
-    try expectViewPixels(Row, turned, &.{ .{ -2, -2, white }, .{ 20, 20, blue }, .{ 60, 20, white } });
+    try expectViewPixels(Row, turned, &.{ .{ -2, -2, white }, .{ 7, 7, white }, .{ 20, 5, lime }, .{ 20, 20, blue }, .{ 60, 20, white } });
+}
+
+/// Sheets that draw the edges of an element in each way a contour does.
+const contoured_sheets = [_][]const u8{
+    ".box { " ++ tab ++ " border: 2px solid red; background: blue }",
+    ".box { " ++ tab ++ " background: blue; box-shadow: 6px 0 0 2px lime, inset 3px 3px 0 1px red; outline: 2px solid red; outline-offset: 2px }",
+    ".box { " ++ tab ++ " background: blue; box-shadow: 0 2px 6px black; overflow: hidden } .child { background: lime; margin-top: 20px }",
+    ".box { " ++ diamond ++ " border: 3px dashed red; background: lime }",
+    ".box { border: 4px double red; border-shape: circle(18px) circle(10px); background: linear-gradient(blue, lime); overflow: hidden } .child { background: lime; border-radius: 6px }",
+    ".box { border: 3px solid red; border-radius: 16px; corner-shape: bevel scoop; background: blue; overflow: hidden } .child { background: lime; border-radius: 12px; corner-shape: notch }",
+    ".box { border-radius: 14px; background: blue; outline: 3px dotted red; outline-offset: 3px }",
+};
+
+test "a contour cuts in a plane what it cuts outside one" {
+    for (contoured_sheets) |sheet| {
+        for ([_]struct { []const u8, usize, usize }{
+            .{ " .box { transition: all 1s }", 0, 0 },
+            .{ " .box { transform: translate(5px, 7px) }", 5, 7 },
+            .{ " .root { transform: translate(5px, 7px) }", 5, 7 },
+        }) |plane| {
+            const more, const right, const down = plane;
+            var flat = try open(testing.allocator, sheet);
+            defer flat.deinit();
+            const text = try std.mem.concat(testing.allocator, u8, &.{ sheet, more });
+            defer testing.allocator.free(text);
+            var held = try open(testing.allocator, text);
+            defer held.deinit();
+            for (0..80 - down) |y| {
+                for (0..80 - right) |x| {
+                    const expected = pixel(&flat, x, y);
+                    const actual = pixel(&held, x + right, y + down);
+                    if (std.meta.eql(expected, actual)) continue;
+                    std.debug.print("{s}\nat {d}, {d}: expected {any}, found {any}\n", .{ text, x, y, expected, actual });
+                    return error.TestExpectedEqual;
+                }
+            }
+        }
+    }
+}
+
+/// A box of the class `box`, 40 pixels square, that holds a child of the
+/// class `child` in as many more of its kind as `depth` says.
+const Leaf = struct {
+    pub const Props = struct { depth: u32 = 0 };
+
+    pub fn render(_: *Leaf, ui: *Ui, props: Props) !void {
+        try fill(ui, props.depth);
+    }
+
+    fn fill(ui: *Ui, depth: u32) !void {
+        const box = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .classes = &.{.fromName("box")} });
+        defer ui.close(box);
+        if (depth != 0) return fill(ui, depth - 1);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.fromName("child")} }));
+    }
+};
+
+/// A box of the class `outer`, 40 pixels square, 20 from the top left of the
+/// window, around a `Leaf` whose boxes nest `depth` deep.
+fn Mounted(comptime depth: u32) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+            defer ui.close(root);
+            const outer = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .classes = &.{.fromName("outer")} });
+            defer ui.close(outer);
+            _ = ui.mount(Leaf, .{ .depth = depth }, .{ .width = .fill, .height = .fill });
+        }
+    };
+}
+
+test "a view in a plane keeps its contours, and what holds it cuts it by its own" {
+    const sheet = ".box { background: blue; border-shape: circle(18px); overflow: hidden } .child { background: lime }";
+    const turned = sheet ++ " .outer { transform: rotate(90deg); overflow: hidden; border-shape: polygon(0 50%, 50% 0, 50% 100%) }";
+    try expectViewPixels(Mounted(0), sheet, &.{ .{ 4, 4, white }, .{ 20, 4, lime }, .{ 20, 36, lime } });
+    try expectViewPixels(Mounted(0), turned, &.{ .{ 4, 4, white }, .{ 20, 1, white }, .{ 20, 5, lime }, .{ 20, 18, lime }, .{ 20, 36, white }, .{ 4, 20, white } });
+}
+
+test "a backdrop filter in the border shape of a turned box reads what is behind the box" {
+    const sheet = ".root { background: red } .box { transform: rotate(90deg); overflow: hidden; border-shape: circle(15px) } .child { backdrop-filter: invert(1) }";
+    try expectPixels(sheet, &.{ .{ 20, 20, .rgb(0x00ffff) }, .{ 20, 7, .rgb(0x00ffff) }, .{ 3, 3, red }, .{ 20, 2, red } });
+}
+
+test "contours nest in a plane as deep as a program nests them" {
+    const sheet = ".box { border-shape: inset(4px) border-box; overflow: hidden } .child { background: lime }";
+    for ([_][]const u8{ "", " .outer { transform: rotate(90deg) }" }) |turned| {
+        var buffer: [160]u8 = undefined;
+        try expectViewPixels(Mounted(24), try std.mem.print(&buffer, "{s}{s}", .{ sheet, turned }), &.{ .{ 2, 2, white }, .{ 5, 5, lime }, .{ 20, 20, lime }, .{ 34, 34, lime }, .{ 37, 37, white } });
+    }
+}
+
+test "a look recolors a contour in a plane, and a warm frame of it allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window = try open(failing.allocator(), ".box { background: red; border: 4px solid red; box-sizing: border-box; outline: 2px dashed lime; box-shadow: 0 2px 8px red; transform: rotate(90deg); overflow: hidden;" ++ diamond ++ "} .box:hover { background: blue; border-color: lime }");
+    defer window.deinit();
+    var before = failing;
+    for (0..8) |i| {
+        if (i == 4) before = failing;
+        try window.dispatch(.{ .pointer_move = .{ .x = if (i % 2 == 0) 40 else 2, .y = 40 } });
+        try window.frame();
+        try testing.expectEqual(if (i % 2 == 0) blue else red, pixel(&window, 40, 40));
+        try testing.expectEqual(if (i % 2 == 0) lime else red, pixel(&window, 30, 30));
+    }
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+test "a contour turns and grows with its plane" {
+    // A quarter turn of the diamond's left half, whose point stays left of
+    // the middle until it turns up.
+    const half = "border-shape: polygon(0 50%, 50% 0, 50% 100%) border-box;";
+    try expectPixels(".box { " ++ half ++ " background: blue }", &.{ .{ 4, 20, blue }, .{ 20, 4, white }, .{ 36, 20, white }, .{ 19, 4, blue }, .{ 4, 10, white } });
+    try expectPixels(".box { " ++ half ++ " background: blue; transform: rotate(90deg) }", &.{ .{ 20, 4, blue }, .{ 20, 36, white }, .{ 4, 20, white }, .{ 10, 4, white }, .{ 36, 18, blue } });
+    // Twice as large from its middle, with a border twice as wide.
+    try expectPixels(".box { " ++ diamond ++ " border: 4px solid red; background: blue; transform: scale(2) }", &.{ .{ 20, -19, red }, .{ 20, -16, red }, .{ 20, 0, blue }, .{ 0, 20, blue }, .{ -16, 20, red }, .{ -10, -10, white }, .{ 50, 50, white } });
+    // A shape that a picture's corner leaves is as sharp: no curve of a
+    // radius cuts a notch.
+    try expectPixels(".box { border-radius: 10px; corner-shape: notch; background: blue; transform: scale(2) }", &.{ .{ -4, -4, white }, .{ -2, 20, blue }, .{ 2, 2, blue }, .{ 20, -4, blue }, .{ -12, 20, blue } });
 }
 
 test "a border shape cuts a picture, its own and one in what it clips" {

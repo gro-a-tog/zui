@@ -55,6 +55,18 @@ pub const Traces = struct {
         traces.blurs_len = 0;
     }
 
+    /// Keeps `shape`, whose points are the last in `points`, and returns the
+    /// curve record that cuts a run by it, as `cut` does.
+    pub fn add(traces: *Traces, gpa: Allocator, shape: contour.Shape, is_outside: bool) Allocator.Error!Record {
+        var stamp: std.hash.Wyhash = .init(0);
+        if (shape.outline) |*outline| {
+            stamp.update(std.mem.sliceAsBytes(traces.points.items[outline.first..]));
+            outline.hash(&stamp);
+        } else for (shape.cuts) |line| stamp.update(std.mem.sliceAsBytes(traces.points.items[line.first..][0..line.len]));
+        try traces.shapes.append(gpa, shape);
+        return .contour(shape.rect, @intCast(traces.shapes.items.len - 1), @truncate(stamp.final()), is_outside);
+    }
+
     fn blur(traces: *Traces, gpa: Allocator, deviation: f32) Allocator.Error![]const style.Filter {
         if (traces.blurs_len == traces.blurs.items.len) {
             try traces.blurs.ensureUnusedCapacity(gpa, 1);
@@ -75,16 +87,11 @@ pub const Traces = struct {
 pub fn cut(target: *scene.Scene, gpa: Allocator, index: u32, side: *const contour.Side, offset: geometry.Point, is_outside: bool, held: ?Rect) Allocator.Error!Record {
     if (target.contours.items.len <= index) try target.contours.appendNTimes(gpa, .{}, index + 1 - target.contours.items.len);
     const traces = &target.contours.items[index];
-    const first = traces.points.items.len;
     var shape = try side.trace(gpa, &traces.points, target.scale, held);
     shape.rect.x += offset.x;
     shape.rect.y += offset.y;
-    var stamp: std.hash.Wyhash = .init(0);
-    stamp.update(std.mem.sliceAsBytes(traces.points.items[first..]));
-    if (shape.outline) |outline| outline.hash(&stamp);
-    try traces.shapes.append(gpa, shape);
     target.extras.curves = true;
-    return .contour(shape.rect, @intCast(traces.shapes.items.len - 1), @truncate(stamp.final()), is_outside);
+    return traces.add(gpa, shape, is_outside);
 }
 
 /// The edges of element `n` of `tape`, which declares `declared` and a
@@ -253,8 +260,15 @@ pub const Painter = struct {
         return painter.start(try cut(painter.target, painter.gpa, painter.index, &side, .{}, false, held), rect);
     }
 
-    /// Opens a run that `curve` and `rect` cut.
+    /// Opens a run that `curve` and `rect` cut. What a plane holds has its
+    /// runs among the plane's.
     fn start(painter: *Painter, curve: Record, rect: Rect) Allocator.Error!Run {
+        if (painter.segment.planes_of != scene.Plane.none) {
+            const runs = &painter.target.spatial.items[painter.segment.planes_of].runs;
+            try runs.append(painter.gpa, .ofCurve(painter.segment, rect));
+            try painter.segment.records.append(painter.gpa, curve);
+            return .{ .index = @intCast(runs.items.len - 1), .rect = curve.rect };
+        }
         const index: u32 = @intCast(painter.segment.clips.items.len);
         try painter.segment.clips.ensureUnusedCapacity(painter.gpa, 1);
         try painter.segment.stacking.sources.ensureUnusedCapacity(painter.gpa, 1);
@@ -269,7 +283,7 @@ pub const Painter = struct {
     const Run = struct { index: u32, rect: Rect };
 
     fn close(painter: *Painter, run: Run) void {
-        closeRun(painter.segment, run.index);
+        closeRun(painter.target, painter.segment, run.index);
     }
 
     fn append(painter: *Painter, record: Record) Allocator.Error!void {
@@ -289,6 +303,8 @@ pub const Painter = struct {
         const filled = hole orelse curve.rect;
         // Three standard deviations, as a filter draws one.
         const reached = grown(filled, 3 * deviation);
+        // `PlaneGroups` finds how far a filter in a plane reaches.
+        const is_held = painter.segment.planes_of != scene.Plane.none;
         var group: u32 = undefined;
         var filtered: u32 = undefined;
         if (deviation > 0) {
@@ -300,14 +316,14 @@ pub const Painter = struct {
             try groups.append(painter.gpa, .{ .box = reached, .radii = .{}, .filter = filter, .reach = 3 * deviation, .source = reached });
             group = @intCast(groups.items.len - 1);
             try painter.append(.group(group, reached, .open));
-            filtered = try filter_reach.open(painter.target, painter.gpa, painter.segment, reached, 3 * deviation);
+            if (!is_held) filtered = try filter_reach.open(painter.target, painter.gpa, painter.segment, reached, 3 * deviation);
         }
         const run = try painter.start(curve, scene.everywhere);
         const record: u32 = @intCast(painter.segment.records.items.len);
         try painter.append(.quad(.{ .rect = filled, .background = color }));
         painter.close(run);
         if (deviation > 0) {
-            filter_reach.close(painter.segment, filtered);
+            if (!is_held) filter_reach.close(painter.segment, filtered);
             try painter.append(.group(group, reached, .close));
         }
         return record;
@@ -379,9 +395,8 @@ pub const Painter = struct {
     /// edge `from` inside the outer one inward.
     fn drawLine(painter: *Painter, from: Edges, outline: style.Outline) Allocator.Error!void {
         const edge = painter.edge;
-        if (edge.shaped != null or isOutlineApart(edge, outline.style)) {
-            return if (outline.isDashed()) painter.drawDashes(from, outline) else painter.drawRings(from, outline);
-        }
+        if (outline.isDashed() and isOutlineApart(edge, outline)) return painter.drawDashes(from, outline);
+        if (edge.shaped != null) return painter.drawRings(from, outline);
         _ = try painter.border(edge.outer.movedIn(from), .all(outline.width), .{ .border_styles = .all(outline.style) }, outline.color);
     }
 
@@ -394,15 +409,16 @@ pub const Painter = struct {
         for (Part.all) |part| {
             const drawn = part.stylesOf(styles) orelse continue;
             const color = if (shadeOf(drawn.top)) |way| way.of(outline.color) else outline.color;
-            const plain = if (edge.outer == .box and from.top == from.left) edge.outer.box.corners.plain() else null;
-            if (plain) |radii| {
+            const ring: style.Outline = .{
+                .width = outline.width * (part.to - part.from),
+                .offset = -from.top - outline.width * part.to,
+                .color = color,
+                .style = .solid,
+            };
+            if (edge.outer == .box and from.top == from.left and isQuad(&edge.outer.box.corners, ring)) {
+                const corners = &edge.outer.box.corners;
                 try painter.segment.records.ensureUnusedCapacity(painter.gpa, 1);
-                if (scene.appendOutline(&painter.segment.records, edge.outer.box.corners.rect, radii, .{
-                    .width = outline.width * (part.to - part.from),
-                    .offset = -from.top - outline.width * part.to,
-                    .color = color,
-                    .style = .solid,
-                })) |rect| painter.reach(rect);
+                if (scene.appendOutline(&painter.segment.records, corners.rect, corners.plain().?, ring)) |rect| painter.reach(rect);
                 continue;
             }
             const outermost = edge.outer.movedIn(from);
@@ -674,16 +690,37 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     return painted;
 }
 
-/// Whether an outline of `outline_style` around `edge` is drawn apart from
-/// the box that has its corners: dashes run along what is not straight, and
-/// around a border shape, which has no sides, each ring has one shade.
-pub fn isOutlineApart(edge: *const contour.Edge, outline_style: style.BorderStyle) bool {
-    return switch (outline_style) {
-        .none, .hidden, .solid, .double => false,
+/// Whether `outline` around `edge` is drawn apart from the box that has its
+/// corners: dashes run along what is not straight, one quad has not every
+/// two edges, and around a border shape, which has no sides, each ring has
+/// one shade.
+pub fn isOutlineApart(edge: *const contour.Edge, outline: style.Outline) bool {
+    return switch (outline.style) {
+        .none, .hidden => false,
         .dashed, .dotted => edge.shaped != null or !edge.outer.box.corners.isSquare(),
-        .groove, .ridge, .inset, .outset => edge.shaped != null,
+        .solid, .double => edge.outer == .box and !isQuad(&edge.outer.box.corners, outline),
+        .groove, .ridge, .inset, .outset => edge.shaped != null or !isQuad(&edge.outer.box.corners, outline),
     };
 }
+
+/// Whether one quad draws `outline` around the box of `corners`. The radii
+/// inside a quad's border are those outside less its width, and a corner
+/// smaller than its distance grows by less than that.
+fn isQuad(corners: *const contour.Corners, outline: style.Outline) bool {
+    const radii = corners.plain() orelse return false;
+    if (std.meta.eql(radii, .{})) return true;
+    const reach = outline.reach(.{ .w = corners.rect.w, .h = corners.rect.h });
+    const out = @max(reach.w, reach.h);
+    const outer = scene.grownCorners(radii, corners.rect, out);
+    const inner = scene.grownCorners(radii, corners.rect, out - outline.width);
+    inline for (@typeInfo(geometry.Corners).@"struct".field_names) |name| {
+        if (@field(inner, name) - @max(@field(outer, name) - outline.width, 0) > max_corner_error) return false;
+    }
+    return true;
+}
+
+/// How far in logical pixels a quad's inner radius may fall short.
+const max_corner_error = 0.125;
 
 /// Draws `outline` around `edge` and returns a rectangle that holds it, or
 /// null when it shows nothing.
@@ -751,8 +788,8 @@ pub const Under = struct {
         return .{ .rect = run.rect, .radii = .{}, .run = run.index };
     }
 
-    pub fn close(under: Under, segment: *Segment) void {
-        if (under.run) |run| closeRun(segment, run);
+    pub fn close(under: Under, target: *const scene.Scene, segment: *Segment) void {
+        if (under.run) |run| closeRun(target, segment, run);
     }
 };
 
@@ -770,7 +807,15 @@ pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, in
     painter.close(run);
 }
 
-pub fn closeRun(segment: *Segment, run: u32) void {
+/// Ends `run` of `segment`, which a `Painter` or `openContent` opened.
+pub fn closeRun(target: *const scene.Scene, segment: *Segment, run: u32) void {
+    if (segment.planes_of != scene.Plane.none) {
+        const runs = target.spatial.items[segment.planes_of].runs.items;
+        runs[run].end = @intCast(segment.records.items.len);
+        runs[run].end_child = @intCast(segment.children.items.len);
+        runs[run].end_run = @intCast(runs.len);
+        return;
+    }
     const opened = &segment.clips.items[run];
     opened.end = @intCast(segment.records.items.len);
     opened.end_child = @intCast(segment.children.items.len);

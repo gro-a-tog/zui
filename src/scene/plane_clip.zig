@@ -1,10 +1,12 @@
 //! The rounded clips inside the planes of a 3D rendering context. A curve
 //! record cuts by a shape that stands square to the window, which a plane
 //! turns away from. What such a clip holds draws into an effect group whose
-//! clip path is the curve, and `PlaneGroups` maps it with the plane.
+//! clip path is the curve, or for the edge of a contour into a run that it
+//! cuts, and `PlaneGroups` maps either with the plane.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const contoured = @import("contoured.zig");
 const scenes = @import("../scene.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -15,14 +17,28 @@ const Segment = scenes.Segment;
 /// The group of a clip that its rectangle alone cuts.
 pub const none = std.math.maxInt(u32);
 
+/// The group of a clip whose run stands in one that a contour cuts.
+const in_curve = none - 1;
+
 /// Opens the group that cuts by the curve of `clip` what comes next in
-/// `held`, the plane segment `index`, and returns its index for `close`, or
-/// `none`. With `is_slot`, the clip holds the child just added to `held`.
+/// `held`, the plane segment `index`, and returns its index, or opens a run
+/// for the next run to stand in. The next run keeps what this returns for
+/// `close`, where it is not `none`. With `is_slot`, the clip holds the child
+/// just added to `held`.
 pub noinline fn open(target: *Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, clip: *const Tape.Clip, is_slot: bool) Allocator.Error!u32 {
     const shape: scenes.ClipShape = .of(tape, clip);
     if (shape.edge == null and !scenes.hasPaddingCurve(shape.radii, shape.widths)) return none;
-    if (scenes.inlineBoxOf(tape, clip.node) != null or readsBehind(tape, clip.node)) return none;
-    const figure = figureOf(shape);
+    if (scenes.inlineBoxOf(tape, clip.node) != null) return none;
+    if (shape.edge) |*edge| {
+        var run: scenes.PlaneRun = .ofCurve(held, scenes.everywhere);
+        run.first_child -= @intFromBool(is_slot);
+        try target.spatial.items[held.planes_of].runs.append(gpa, run);
+        try appendMark(gpa, tape, held, try contoured.cut(target, gpa, index, edge, .{}, false, contoured.inside(shape.rect, shape.widths)));
+        if (is_slot) held.children.items[held.children.items.len - 1].before = @intCast(held.records.items.len);
+        return in_curve;
+    }
+    if (readsBehind(tape, clip.node)) return none;
+    const figure: style.shape.Figure = .ofCorners(.init(shape.rect, .{}, shape.radii), shape.widths);
     const box = figure.bounds();
     if (target.effects.items.len <= index) try scenes.growEffects(target, gpa, index);
     const groups = &target.effects.items[index].groups;
@@ -34,8 +50,9 @@ pub noinline fn open(target: *Scene, gpa: Allocator, tape: *const Tape, held: *S
 }
 
 /// Closes `group`, which `open` returned and which is not `none`, after
-/// everything its clip holds. Out of line, as `open` is.
-pub noinline fn close(target: *const Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, group: u32) Allocator.Error!void {
+/// everything its clip, plane run `run`, holds. Out of line, as `open` is.
+pub noinline fn close(target: *Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, run: u32, group: u32) Allocator.Error!void {
+    if (group == in_curve) return contoured.closeRun(target, held, run - 1);
     try appendMark(gpa, tape, held, .group(group, target.effects.items[index].groups.items[group].box, .close));
 }
 
@@ -55,15 +72,4 @@ fn readsBehind(tape: *const Tape, n: u32) bool {
         if (decor.effect.backdrop_filter.len != 0 or decor.effect.blend.mixes()) return true;
     }
     return false;
-}
-
-/// What `shape` lets through, as what cuts a group.
-fn figureOf(shape: scenes.ClipShape) style.shape.Figure {
-    const edge = shape.edge orelse return .ofCorners(.init(shape.rect, .{}, shape.radii), shape.widths);
-    return switch (edge) {
-        .box => |box| .ofCorners(box.corners, box.insets),
-        // A group is cut by the shape itself, where the stroke along it has
-        // its middle.
-        .figure => |drawn| drawn.figure,
-    };
 }

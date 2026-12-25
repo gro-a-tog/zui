@@ -1,9 +1,11 @@
-//! The effect groups inside the planes of a 3D rendering context. A
-//! renderer draws a group from the records between its marks in a segment,
-//! and those of a group in a plane stand among the plane's, which draw
-//! through a matrix. `spread` puts in place of each context that holds a
-//! group the marks of its groups, measured on screen, and between them the
-//! parts of the context, each a context record of its own.
+//! The effect groups inside the planes of a 3D rendering context, and the
+//! contours that cut there. A renderer draws a group from the records
+//! between its marks in a segment, and those of a group in a plane stand
+//! among the plane's, which draw through a matrix. `spread` puts in place of
+//! each context that holds a group the marks of its groups, measured on
+//! screen, and between them the parts of the context, each a context record
+//! of its own. The parts that a contour cuts go in a placement that the
+//! contour cuts where the plane shows it.
 
 const PlaneGroups = @This();
 
@@ -43,8 +45,9 @@ pub const empty: PlaneGroups = .{};
 
 const none = std.math.maxInt(u32);
 
-/// How deep groups nest in the planes of one context. The marks of one
-/// deeper are left out, and its records draw into the group around it.
+/// How deep groups nest in the planes of one context, and how deep contours
+/// do. The marks of a group deeper are left out, and its records draw into
+/// the group around it. A contour deeper cuts nothing.
 const max_depth = 16;
 
 /// What a context draws between two of the marks it hands out.
@@ -105,17 +108,34 @@ pub noinline fn spread(scene: *Scene, gpa: Allocator, first: usize, pass: Pass) 
 
 /// Adds the items of the records from `first` on, which `addContext` wrote
 /// for a context in `placement`. What a filter reads past what shows of it
-/// is an item of its own, in a placement that cuts as far outside.
+/// is an item of its own, in a placement that cuts as far outside, and so is
+/// what a contour cuts, in a placement with its curve.
 fn addItems(self: *PlaneGroups, scene: *Scene, gpa: Allocator, first: u32, placement: u32) Allocator.Error!void {
     const records = scene.segments.items[self.segment].records.items;
-    // The placement of what each open group draws, outermost first.
-    var placements: [max_depth + 1]u32 = undefined;
+    // The placement of what each open group draws and each contour cuts,
+    // outermost first.
+    var placements: [2 * max_depth + 1]u32 = undefined;
     placements[0] = placement;
     var depth: usize = 0;
     var at = first;
     for (records[first..], first..) |record, index| {
-        const mark = record.groupOf() orelse continue;
         const i: u32 = @intCast(index);
+        if (record.isContour()) {
+            if (i > at) try self.items.append(gpa, .{ .segment = self.segment, .first = at, .len = i - at, .placement = placements[depth] });
+            at = i + 1;
+            if (isEnd(record)) {
+                depth -= 1;
+                continue;
+            }
+            const outer = placements[depth];
+            depth += 1;
+            placements[depth] = @intCast(scene.placements.items.len);
+            try scene.curves.ensureUnusedCapacity(gpa, 1);
+            try scene.placements.append(gpa, scene.placements.items[outer]);
+            try scene.placement_curves.append(gpa, scenes.appendCurve(scene, self.segment, record, .{}, scene.placement_curves.items[outer]));
+            continue;
+        }
+        const mark = record.groupOf() orelse continue;
         if (mark.part == .open) {
             const outer = placements[depth];
             depth += 1;
@@ -158,6 +178,7 @@ fn clear(self: *PlaneGroups, scene: *Scene, gpa: Allocator) void {
     self.arena = arena.state;
     if (self.segment == none) return;
     scene.segments.items[self.segment].records.clearRetainingCapacity();
+    if (self.segment < scene.contours.items.len) scene.contours.items[self.segment].clearRetainingCapacity();
     scene.effects.items[self.segment].groups.clearRetainingCapacity();
     scene.spatial.items[self.segment].contexts.clearRetainingCapacity();
 }
@@ -167,9 +188,9 @@ fn recordsLen(self: *const PlaneGroups, scene: *const Scene) u32 {
 }
 
 /// Writes the marks and the parts of context `context` of the view whose
-/// segment is `segment`, and returns whether it holds a group.
+/// segment is `segment`, and returns whether it holds a group or a contour.
 fn addContext(self: *PlaneGroups, scene: *Scene, gpa: Allocator, segment: u32, context: u32) Allocator.Error!bool {
-    if (!reachesGroup(scene, scene.spatial.items[segment].segment)) return false;
+    if (!reachesMark(scene, scene.spatial.items[segment].segment)) return false;
     if (self.segment == none) try self.addSegment(scene, gpa);
     var arena = self.arena.promote(gpa);
     defer self.arena = arena.state;
@@ -205,13 +226,26 @@ pub fn hasGroups(scene: *const Scene, segment: u32) bool {
     return segment < scene.effects.items.len and scene.effects.items[segment].groups.items.len != 0;
 }
 
-/// Whether segment `segment` holds a group, or a view mounted in it does.
-fn reachesGroup(scene: *const Scene, segment: u32) bool {
-    if (hasGroups(scene, segment)) return true;
+/// Whether the records of segment `segment` hold effect groups or runs that
+/// a contour cuts.
+pub fn hasMarks(scene: *const Scene, segment: u32) bool {
+    return hasGroups(scene, segment) or (segment < scene.contours.items.len and scene.contours.items[segment].shapes.items.len != 0);
+}
+
+/// Whether segment `segment` has marks, or a view mounted in it does.
+fn reachesMark(scene: *const Scene, segment: u32) bool {
+    if (hasMarks(scene, segment)) return true;
     for (scene.segments.items[segment].children.items) |child| {
-        if (reachesGroup(scene, child.segment)) return true;
+        if (reachesMark(scene, child.segment)) return true;
     }
     return false;
+}
+
+/// The record that ends what the innermost contour cuts.
+const end_record: Record = .contour(.{}, none, 0, false);
+
+fn isEnd(record: Record) bool {
+    return std.meta.eql(record, end_record);
 }
 
 /// The records of a plane item, cut at each mark among them.
@@ -264,6 +298,14 @@ fn Within(comptime Visitor: type) type {
                 within.passed += @intFromBool(cut.mark != null);
             }
         }
+
+        pub fn openCut(within: *@This(), _: u32, _: u32, _: space.Mat4) void {
+            within.passed += 1;
+        }
+
+        pub fn closeCut(within: *@This()) void {
+            within.passed += 1;
+        }
     };
 }
 
@@ -288,6 +330,8 @@ const Splitter = struct {
     open: [max_depth]Open = undefined,
     depth: u32 = 0,
     passed: u32 = 0,
+    /// How many contours are open.
+    cuts: u32 = 0,
     failure: ?Allocator.Error = null,
 
     /// A group of the spread segment whose close has not come.
@@ -322,6 +366,51 @@ const Splitter = struct {
             splitter.part.marks += 1;
             try splitter.addMark(item, mark);
         }
+    }
+
+    pub fn openCut(splitter: *Splitter, segment: u32, record: u32, matrix: space.Mat4) void {
+        if (splitter.failure != null) return;
+        splitter.addCut(segment, splitter.scene.segments.items[segment].records.items[record], matrix) catch |err| {
+            splitter.failure = err;
+        };
+    }
+
+    /// Writes the record of what `given`, a contour of segment `segment`,
+    /// is on the screen, where `matrix` takes it.
+    fn addCut(splitter: *Splitter, segment: u32, given: Record, matrix: space.Mat4) Allocator.Error!void {
+        const scene = splitter.scene;
+        const gpa = splitter.gpa;
+        try splitter.endPart();
+        splitter.part.marks += 1;
+        splitter.cuts += 1;
+        if (splitter.cuts > max_depth) return;
+        const curve: scenes.Curve = .ofContour(segment, given, .{}, scenes.Curve.none);
+        const own = splitter.spread.segment;
+        if (scene.contours.items.len <= own) try scene.contours.appendNTimes(gpa, .{}, own + 1 - scene.contours.items.len);
+        const traces = &scene.contours.items[segment];
+        var shape = traces.shapes.items[curve.edge];
+        shape.rect = given.rect;
+        const map: Map = .init(matrix, scene.scale);
+        const is_outside = curve.is_outside != 0;
+        try scene.segments.items[own].records.append(gpa, try scene.contours.items[own].add(gpa, if (map.shift()) |by|
+            try shape.moved(gpa, traces.points.items, &scene.contours.items[own].points, .{ .x = given.rect.x + by.x, .y = given.rect.y + by.y })
+        else
+            try shape.through(gpa, traces.points.items, &scene.contours.items[own].points, map.logical(), Lengths.at(map, given.rect).across, scene.scale, is_outside), is_outside));
+    }
+
+    pub fn closeCut(splitter: *Splitter) void {
+        if (splitter.failure != null) return;
+        splitter.endCut() catch |err| {
+            splitter.failure = err;
+        };
+    }
+
+    fn endCut(splitter: *Splitter) Allocator.Error!void {
+        try splitter.endPart();
+        splitter.part.marks += 1;
+        splitter.cuts -= 1;
+        if (splitter.cuts >= max_depth) return;
+        try splitter.scene.segments.items[splitter.spread.segment].records.append(splitter.gpa, end_record);
     }
 
     fn hashItem(splitter: *Splitter, item: scenes.PlaneItem, cut: Cuts.Cut) void {
@@ -469,12 +558,17 @@ const Map = struct {
         return map.points.h[2][0] == 0 and map.points.h[2][1] == 0;
     }
 
+    /// The map that gives a point in logical pixels.
+    fn logical(map: Map) space.Homography {
+        const s = map.scale;
+        const h = map.points.h;
+        return .{ .h = .{ .{ h[0][0] / s, h[0][1] / s, h[0][2] / s }, .{ h[1][0] / s, h[1][1] / s, h[1][2] / s }, h[2] } };
+    }
+
     /// Takes a place in the window, in logical pixels, to the one whose
     /// point of the plane is `offset` before the point it shows.
     fn moved(map: Map, offset: Point) space.Homography {
-        const s = map.scale;
-        const h = map.points.h;
-        const points: space.Homography = .{ .h = .{ .{ h[0][0] / s, h[0][1] / s, h[0][2] / s }, .{ h[1][0] / s, h[1][1] / s, h[1][2] / s }, h[2] } };
+        const points = map.logical();
         const back: space.Homography = .{ .h = .{ .{ 1, 0, -offset.x }, .{ 0, 1, -offset.y }, .{ 0, 0, 1 } } };
         return points.times(back).times(points.inverse());
     }

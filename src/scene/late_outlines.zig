@@ -51,9 +51,9 @@ pub noinline fn paint(target: *scene.Scene, gpa: Allocator, tape: *const Tape, s
     else drawn: {
         const rect = boxOf(tape, &tape.decors.items[held.decor]) orelse break :drawn null;
         const radii = tape.nodes.items(.paint)[held.node].radius;
-        if (index) |own| if (held.outline.isDashed() and !std.meta.eql(radii, .{})) {
+        if (index) |own| if (!std.meta.eql(radii, .{})) {
             const edge: Edge = .ofBox(rect, .{}, radii, .{});
-            break :drawn try contoured.paintOutline(target, gpa, segment, own, &edge, held.outline);
+            if (contoured.isOutlineApart(&edge, held.outline)) break :drawn try contoured.paintOutline(target, gpa, segment, own, &edge, held.outline);
         };
         try segment.records.ensureUnusedCapacity(gpa, 1);
         break :drawn scene.appendOutline(&segment.records, rect, radii, held.outline);

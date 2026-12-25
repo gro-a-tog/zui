@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
+const space = @import("../space.zig");
 const Outline = @import("Outline.zig");
 const Figure = style.shape.Figure;
 const Rect = geometry.Rect;
@@ -24,6 +25,8 @@ const zero2: Vec2 = @splat(0);
 pub const Shape = struct {
     rect: Rect,
     cuts: [4]Cut = @splat(.{}),
+    /// Whether the cut of each corner goes on along the side clockwise of it.
+    cuts_sides: bool = false,
     outline: ?Outline = null,
 
     /// What is cut out of one corner: everything on the corner's side of a
@@ -64,6 +67,69 @@ pub const Shape = struct {
             share *= std.math.clamp(0.5 + distanceTo(points[cut.first..][0..cut.len], from) * scale, 0, 1);
         }
         return share;
+    }
+
+    /// The edge with its rectangle at `corner` and its points, those of
+    /// `points`, in `into`.
+    pub fn moved(shape: Shape, gpa: Allocator, points: []const [2]f32, into: *std.ArrayList([2]f32), corner: geometry.Point) Allocator.Error!Shape {
+        var result = shape;
+        result.rect.x = corner.x;
+        result.rect.y = corner.y;
+        if (result.outline) |*outline| {
+            outline.first = @intCast(into.items.len);
+            try into.appendSlice(gpa, points[shape.outline.?.first..][0 .. 2 * @as(usize, outline.len)]);
+        }
+        for (&result.cuts, shape.cuts) |*to, from| {
+            to.first = @intCast(into.items.len);
+            try into.appendSlice(gpa, points[from.first..][0..from.len]);
+        }
+        return result;
+    }
+
+    /// The edge that this one, whose points are in `points`, makes on the
+    /// screen, where `map` takes it and makes a length `by` times as long.
+    /// Appends its points to `into`. The sides of the rectangle count when
+    /// `has_sides`, as in `coverage`.
+    pub fn through(shape: *const Shape, gpa: Allocator, points: []const [2]f32, into: *std.ArrayList([2]f32), map: space.Homography, by: f32, scale: f32, has_sides: bool) Allocator.Error!Shape {
+        const corner: Vec2 = .{ shape.rect.x, shape.rect.y };
+        var buffer: [8 * (max_points + 2)][2]f32 = undefined;
+        var lines: std.ArrayList([2]f32) = .initBuffer(&buffer);
+        const outline, const rect = if (shape.outline) |*outline|
+            try outline.through(gpa, points, corner, into, map, by, scale)
+        else
+            try shape.around(points, &lines, if (has_sides or shape.cuts_sides) 0 else 2 / @max(by, 0.01)).through(gpa, lines.items, corner, into, map, by, scale);
+        return .{ .rect = rect, .outline = outline };
+    }
+
+    /// The outline of what the corners leave of the rectangle, clockwise
+    /// from the top left, with its lines in `lines`. Each side lies `past`
+    /// the rectangle's.
+    fn around(shape: *const Shape, points: []const [2]f32, lines: *std.ArrayList([2]f32), past: f32) Outline {
+        const size: Vec2 = .{ shape.rect.w, shape.rect.h };
+        for (shape.cuts, 0..) |cut, corner| {
+            const goes_down = corner % 2 != 0;
+            var line = points[cut.first..][0..cut.len];
+            if (shape.cuts_sides) line = line[if (goes_down) 2 else 1 .. line.len - @as(usize, if (goes_down) 1 else 2)];
+            const count = line.len + 2;
+            for (0..count) |i| {
+                const at = if (goes_down) count - 1 - i else i;
+                // The ends go straight out of the box.
+                const from: Vec2 = if (line.len == 0)
+                    @splat(-past)
+                else if (at == 0)
+                    .{ -past, @max(line[0][1], 0) }
+                else if (at == count - 1)
+                    .{ @max(line[line.len - 1][0], 0), -past }
+                else
+                    @max(@as(Vec2, line[at - 1]), zero2);
+                const point: [2]f32 = .{ if (isLeft(corner)) from[0] else size[0] - from[0], if (isTop(corner)) from[1] else size[1] - from[1] };
+                if (lines.items.len != 0) lines.appendAssumeCapacity(point);
+                lines.appendAssumeCapacity(point);
+            }
+        }
+        lines.appendAssumeCapacity(lines.items[0]);
+        const len: u32 = @intCast(lines.items.len / 2);
+        return .{ .len = len, .drawn = len };
     }
 };
 
@@ -185,7 +251,7 @@ pub const Corners = struct {
         const own = try corners.trace(gpa, points, insets, scale);
         if (own.rect.x <= around.x and own.rect.y <= around.y and own.rect.x + own.rect.w >= around.x + around.w and own.rect.y + own.rect.h >= around.y + around.h) return own;
         const far: Vec2 = .{ around.w + 1, around.h + 1 };
-        var shape: Shape = .{ .rect = around };
+        var shape: Shape = .{ .rect = around, .cuts_sides = true };
         for (&shape.cuts, own.cuts, 0..) |*cut, curve, corner| {
             const beside: Vec2 = .{
                 if (isLeft(corner)) own.rect.x - around.x else around.x + around.w - own.rect.x - own.rect.w,
