@@ -2682,7 +2682,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         // `display` comes before these in the order the cascade sets a style.
         inline .overflow_x, .overflow_y => |tag| {
             const scrolls = value.overflow == .auto or value.overflow == .scroll;
-            @field(s, @tagName(tag)) = if (scrolls and s.display.isTableBox()) .visible else value.overflow;
+            @field(s, @tagName(tag)) = if (s.display.isTableBox() and (scrolls or s.display.isTableTrack())) .visible else value.overflow;
         },
         .transform => try s.setTransform(arena, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color, .orphans, .widows => |tag| {

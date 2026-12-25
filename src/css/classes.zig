@@ -455,6 +455,12 @@ pub const Display = enum(u5) {
         return @backingInt(display) >= @backingInt(Display.table) and @backingInt(display) <= @backingInt(Display.table_column);
     }
 
+    /// Whether it is a row, a column or a group of either, which take no
+    /// `overflow` (css-overflow-3 §overflow-control).
+    pub fn isTableTrack(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.table_row_group) and @backingInt(display) <= @backingInt(Display.table_column);
+    }
+
     /// The display a box of `display` takes once it holds a grid template.
     pub fn withGrid(display: Display) Display {
         return switch (display) {
