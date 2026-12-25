@@ -10,6 +10,16 @@ pub const Face = struct {
     weight: [2]f32 = .{ 400, 400 },
     style: Style = .normal,
     stretch: [2]f32 = .{ 100, 100 },
+    auto: Auto = .{},
+
+    /// Which of the three a rule leaves to its font by `auto`. The face is
+    /// matched as `normal`, which is what its field then holds, and any value
+    /// the axis of its font has is served (css-fonts-4 §4.4).
+    pub const Auto = struct {
+        weight: bool = false,
+        style: bool = false,
+        stretch: bool = false,
+    };
 };
 
 /// The style a face serves, as css-fonts-4 §5.2 tells the styles apart:
@@ -62,7 +72,7 @@ pub fn best(faces: []const Face, request: Request) ?usize {
 /// composite face to §5.2, which then takes each character from the last
 /// declared of them that has it.
 pub fn isSame(a: Face, b: Face) bool {
-    return std.meta.eql(a, b);
+    return std.meta.eql(a.weight, b.weight) and std.meta.eql(a.style, b.style) and std.meta.eql(a.stretch, b.stretch);
 }
 
 /// Whether `a` serves `request` better than `b`.

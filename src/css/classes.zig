@@ -684,13 +684,15 @@ pub const Longhands = struct {
     font_family: ?text.Family = null,
     /// The rest of a font that no field of the box holds, as `fonts.zig`
     /// reads them: css-fonts-4's `font-style` (§2.3), `font-width` (§2.4),
-    /// `font-feature-settings` (§7.1), the `font-variant-*` properties
-    /// (§6), `font-kerning` (§6.5) and `font-synthesis` (§2.8), among
-    /// the variant properties `font-variant-alternates` (§6.8) and
-    /// `font-variant-emoji` (§9.3), and `font-language-override`.
+    /// `font-feature-settings` (§7.1), `font-variation-settings` (§8.2), the
+    /// `font-variant-*` properties (§6), `font-kerning` (§6.5) and
+    /// `font-synthesis` (§2.8), among the variant properties
+    /// `font-variant-alternates` (§6.8) and `font-variant-emoji` (§9.3), and
+    /// `font-language-override`.
     font_style: ?fonts.Slant = null,
     font_stretch: ?text.Stretch = null,
     font_feature_settings: ?fonts.Settings = null,
+    font_variation_settings: ?fonts.Variations = null,
     font_variant_ligatures: ?fonts.Ligatures = null,
     font_variant_caps: ?text.Features.Caps = null,
     font_variant_numeric: ?fonts.Numeric = null,
@@ -839,9 +841,9 @@ pub const Longhands = struct {
         .word_break,            .line_break,            .hyphens,                   .text_align_last,         .text_justify,
         .text_overflow,         .line_clamp,            .text_box_trim,             .text_box_edge,           .font_language_override,
         .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
-        .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .box_orient,
+        .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
-        .wrap_inside,
+        .wrap_inside,           .box_orient,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -3044,6 +3046,8 @@ const Builder = struct {
             setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
         } else if (eql(u8, property, "font-feature-settings")) {
             setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variation-settings")) {
+            setLonghand(entry, .font_variation_settings, fonts.readVariations(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant")) {
             const variants = fonts.readVariants(&r) orelse return false;
             setLonghand(entry, .font_variant_ligatures, variants.ligatures, at);
@@ -3180,6 +3184,7 @@ const Builder = struct {
         setLonghand(entry, .font_stretch, set.stretch, at);
         setLonghand(entry, .font_variant_caps, set.caps, at);
         setLonghand(entry, .font_feature_settings, .none, at);
+        setLonghand(entry, .font_variation_settings, .normal, at);
         setLonghand(entry, .font_kerning, .auto, at);
         setLonghand(entry, .font_variant_alternates, .normal, at);
         setLonghand(entry, .font_variant_east_asian, .normal, at);
@@ -3884,8 +3889,8 @@ const Builder = struct {
         "line-height",             "font-family",          "font-style",              "font-weight",
         "font-stretch",            "font-width",           "font-variant",            "font-variant-caps",
         "font-variant-ligatures",  "font-variant-numeric", "font-variant-east-asian", "font-variant-position",
-        "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-kerning",
-        "font-language-override",
+        "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-variation-settings",
+        "font-language-override",  "font-kerning",
     };
 };
 
@@ -4321,12 +4326,13 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
-    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
+    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_variation_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
     .{ "font-family", &[_]Longhands.Name{.font_family} },
     .{ "font-style", &[_]Longhands.Name{.font_style} },
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
     .{ "font-width", &[_]Longhands.Name{.font_stretch} },
     .{ "font-feature-settings", &[_]Longhands.Name{.font_feature_settings} },
+    .{ "font-variation-settings", &[_]Longhands.Name{.font_variation_settings} },
     .{ "font-variant", &[_]Longhands.Name{ .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_variant_alternates, .font_variant_emoji } },
     .{ "font-variant-ligatures", &[_]Longhands.Name{.font_variant_ligatures} },
     .{ "font-variant-caps", &[_]Longhands.Name{.font_variant_caps} },
