@@ -19,7 +19,9 @@ const Seen = @import("../invalidate/Seen.zig");
 const Sets = @import("../invalidate/Sets.zig");
 const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
+const LinearPoints = @import("../LinearPoints.zig");
 const OwnKeyframes = @import("OwnKeyframes.zig");
+const OwnMotions = @import("OwnMotions.zig");
 const query = @import("../query.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
@@ -36,6 +38,7 @@ const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
+const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
@@ -79,6 +82,10 @@ afters: std.ArrayList(After) = .empty,
 motions: Motions,
 /// The keyframes read for the elements whose values they need.
 own_keyframes: OwnKeyframes = .{},
+/// The declarations of motion that need the element.
+own_motions: OwnMotions = .{},
+/// The points of the `linear()` easings of every sheet so far.
+linear_points: LinearPoints = .{},
 matched: Matched = .{},
 /// By view, as an index into the window's views.
 views: std.ArrayList(View) = .empty,
@@ -697,9 +704,11 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.generated.deinit(gpa);
     styles.counters = try .init(gpa, &styles.rules, &styles.generated);
     errdefer styles.counters.deinit(gpa);
-    styles.motions = try .init(gpa, &styles.rules);
+    errdefer styles.linear_points.deinit(gpa);
+    styles.motions = try .init(gpa, &styles.rules, &styles.linear_points);
     errdefer styles.motions.deinit(gpa);
     styles.moves_customs = styles.movesCustoms();
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
     styles.sets = try .init(gpa, &styles.rules.index);
     errdefer styles.sets.deinit(gpa);
     styles.media_open = try gpa.alloc(bool, styles.rules.gates.gates.len);
@@ -713,6 +722,8 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.matched.deinit(gpa);
     styles.motions.deinit(gpa);
     styles.own_keyframes.deinit(gpa);
+    styles.own_motions.deinit(gpa);
+    styles.linear_points.deinit(gpa);
     styles.sets.deinit(gpa);
     styles.seen.deinit(gpa);
     styles.pending.deinit(gpa);
@@ -790,6 +801,7 @@ fn restoreMotions(styles: *Styles, core: *Core) void {
 /// as a body's change does (css-transitions-1 §3), and writes what moves
 /// back into the columns.
 fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (styles.motions.has_widened) try styles.followWidened(core);
     if (!styles.is_motion_restored) {
         // A restyle that gave an element a transition it had no entry for
         // kept what it showed, which the take-in starts from.
@@ -798,6 +810,17 @@ fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     }
     styles.is_motion_restored = false;
     try animation.takeDeclared(core, true);
+}
+
+/// Restyles every view once a `var()` in a transition gave the first that
+/// moves a custom property or a font size, whose values the cascade kept for
+/// no element.
+noinline fn followWidened(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.motions.has_widened = false;
+    styles.moves_customs = styles.movesCustoms();
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    styles.pass +%= 1;
+    try styles.restyleAll(core);
 }
 
 /// Styles `core` from `source` as `setSheet` says. With `keeps_text` the
@@ -827,7 +850,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     };
     var next: Rules = undefined;
     try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
-    var next_motions = Motions.init(gpa, &next) catch |err| {
+    var next_motions = Motions.init(gpa, &next, &styles.linear_points) catch |err| {
         next.deinit(gpa);
         return err;
     };
@@ -876,6 +899,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.motions.deinit(gpa);
     styles.motions = next_motions;
     styles.own_keyframes.reset(gpa);
+    styles.own_motions.reset();
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
     // The custom properties and contextual values point into the sheet, and
@@ -905,6 +929,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.custom_motions.reset(gpa);
     styles.live_readers.clear();
     styles.moves_customs = styles.movesCustoms();
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
     styles.matched.reset();
     styles.seen.reset();
     styles.has_followers = false;
@@ -1012,7 +1037,7 @@ fn walkCounters(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Whether the values kept of custom properties, or of the substitutions they
 /// went into, are more than one of their holders allows.
 fn isFull(styles: *const Styles) bool {
-    return styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull() or styles.generated.isFull() or styles.counters.isFull();
+    return styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull() or styles.own_motions.isFull() or styles.generated.isFull() or styles.counters.isFull();
 }
 
 /// Forgets the custom properties of every element and the contextual
@@ -1024,6 +1049,8 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
     try styles.resolver.forget(core.gpa);
     styles.own_keyframes.forget(core.gpa);
+    styles.own_motions.reset();
+    styles.motions.forgetOwn(core.gpa);
     styles.generated.forget();
     styles.counters.forgetSubstituted();
     styles.custom_motions.forgetMaps();
@@ -1039,17 +1066,17 @@ fn movesCustoms(styles: *const Styles) bool {
     return styles.motions.moves_customs or (styles.motions.has_transitions and styles.customs.registrations.len != 0);
 }
 
-/// Whether a transition of custom properties is under way or an animation
-/// moves them at `now`, which the window moves at each frame with
-/// `stepCustomMotions`.
+/// Whether a transition of a custom property or of a font size is under way
+/// or an animation moves one at `now`, which the window moves at each frame
+/// with `stepCustomMotions`.
 pub fn isMovingCustoms(styles: *const Styles, now: std.Io.Timestamp) bool {
     return styles.custom_motions.isMoving(now);
 }
 
-/// Restyles each element whose custom properties move, with no body, so
-/// that they show where they are on the window's clock, as `followInput`
-/// restyles the elements whose states changed, and marks their views for
-/// what that changed. An element that went ends its motions.
+/// Restyles each element whose custom properties or font size move, with no
+/// body, so that they show where they are on the window's clock, as
+/// `followInput` restyles the elements whose states changed, and marks their
+/// views for what that changed. An element that went ends its motions.
 pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
     const now = core.scene.animations.now;
@@ -1083,6 +1110,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         } else false;
         if (!has_element) try styles.stated.append(gpa, element);
     }
+    if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
     // The live values that `followLive` moved wrote no text, which a
     // restyle may read.
     if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
@@ -1162,7 +1190,7 @@ fn followLive(styles: *Styles, core: *Core, element: tree.Element, key: Tape.Key
 /// Where the element `key` of the view `view` is now, or null when it is
 /// gone. `hint` is where it was last, which a body that ran since may have
 /// moved.
-fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?tree.Element {
+pub fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?tree.Element {
     return movedIn(core, core.by_key.get(view), key, hint);
 }
 
@@ -1189,6 +1217,7 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     styles.environment = environment;
     if (styles.rules.evaluateTests(environment)) {
         styles.resolver.forgetSubstitutions();
+        styles.own_motions.by_customs.clearRetainingCapacity();
         styles.customs.forgetKept();
     }
     // A test that flipped in a value an app declared changes what every
@@ -1196,6 +1225,7 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
     if (declared != 0) {
         styles.is_reordered = true;
+        styles.own_motions.by_customs.clearRetainingCapacity();
         styles.customs.forgetKept();
     }
     if (!styles.rules.gates.has_media) return declared;
@@ -1939,6 +1969,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The shadows the elements give the texts.
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
+    const fills_texts = features.contains(.text_fill);
     const writes_scrollbars = features.contains(.scrollbar_colors);
     const writes_scrolling = features.contains(.scrolling);
     // `text-overflow` acts on the lines of the element that sets it, and
@@ -1970,7 +2001,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         view.customs.items[node] = outer_customs;
         switch (kinds[node]) {
             .text => {
-                change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], outer, outer_source));
+                const filled: inherit.Group, const color_source = if (fills_texts) try filledFrom(core, outer, outer_source) else .{ outer, outer_source };
+                change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], filled, color_source));
                 continue;
             },
             .icon => {
@@ -2063,6 +2095,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .end = nodes.items(.end)[node],
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
+                .is_contents = computed.display == .contents,
                 .is_scope = contain.style and computed.display != .contents,
                 .use = use,
                 .customs = own_customs,
@@ -2106,8 +2139,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
-        if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
-        if (scopes_clamp) own.spacing = try styles.withoutClamp(core, tape, node, outer, own.spacing);
+        // The lines of an anonymous block are those of the block container it
+        // stands in, whose `text-overflow` they take.
+        const is_outer = tree.isAnonymous(tape, node) and position.isBlockContainer(tape, parent);
+        if ((scopes_overflow or marks_mode) and own.spacing == null and !is_outer) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
+        if (scopes_clamp) own.spacing = try styles.withoutClamp(gpa, core, tape, node, outer, own.spacing);
         if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
         sources[node] = outer_source;
@@ -2115,7 +2151,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             groups[node] = try core.groups.step(gpa, outer, own);
             if (own.color != null) sources[node] = node;
         }
-        if (row == Core.root and node == 0) styles.root_font = core.groups.get(groups[node]);
+        if (row == Core.root and node == 0) zooming.keepRootFont(styles, core, element, groups[node]);
         if (styles_firsts and kinds[node] == .box) try followFirsts(styles, core, tape, view, element, groups, own_customs);
         if (kinds[node] == .slot) {
             const child = payloads[node];
@@ -2159,6 +2195,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
+    if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
 }
 
 /// Styles the first line and the first letter of `element`, as
@@ -2261,7 +2298,7 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries))));
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesFontSize(&styles.rules, entries)));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
@@ -2292,6 +2329,7 @@ fn shareOrCascade(
         up.own = &own;
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
+    if (extended and styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     if (picture) |shown| try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
@@ -2358,9 +2396,10 @@ fn styleGenerated(
     }
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     try cascade(&styles.rules, slot.applicable.items, &slot.declared, &up, &slot.styled.computed);
-    if (up.failure) |err| return err;
     slot.styled.looks = null;
     slot.styled.follows = conditional;
+    if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, slot.applicable.items, &slot.declared, &up, &slot.styled);
+    if (up.failure) |err| return err;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (which == .marker) {
@@ -2967,7 +3006,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // blocks around it hand down, which the walk of the view finds.
     if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
     styles.stats.alone += 1;
-    const is_noting = styles.noteLive(core, element);
+    styles.noteLive(core, element);
     defer styles.live_readers.is_noting = false;
     styles.restoreMotions(core);
     _ = styles.rare.reset(.retain_capacity);
@@ -3035,6 +3074,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             up.own = &asked;
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
+        if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
@@ -3051,6 +3091,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         .end = nodes.items(.end)[node],
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
+        .is_contents = styled.computed.display == .contents,
         .is_scope = contain.style and styled.computed.display != .contents,
         .use = use,
         .customs = own_customs,
@@ -3110,21 +3151,19 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
-    if (is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
+    if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
 }
 
 /// Prepares the restyle of `element` alone for `LiveReaders`: forgets the
-/// element's reader, which the restyle makes stale, and returns whether
-/// the element's custom properties move, whose restyle then notes its
-/// contextual values for `recordLive`.
-fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) bool {
-    if (styles.custom_motions.running.items.len == 0) return false;
+/// element's reader, which the restyle makes stale, and has the restyle of
+/// an element whose custom properties move note its contextual values for
+/// `recordLive`.
+fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) void {
+    if (styles.custom_motions.running.items.len == 0) return;
     const key = core.views.items(.tape)[element.view].nodes.items(.key)[element.node];
     styles.live_readers.drop(key);
-    if (styles.custom_motions.transitionsOf(key).len == 0) return false;
-    styles.live_readers.startNoting(key);
-    return true;
+    if (styles.custom_motions.transitionsOf(key).len != 0) styles.live_readers.startNoting(key);
 }
 
 /// Keeps a reader of `element`, whose restyle alone `noteLive` prepared
@@ -3386,12 +3425,16 @@ noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Gro
 
 /// `own`, the spacing element `node` hands down over the group `outer`, or
 /// null for the group's, without a clamp from outside its formatting context
-/// or on a box with no lines (css-overflow-4 §max-lines).
-noinline fn withoutClamp(styles: *Styles, core: *const Core, tape: *const Tape, node: u32, outer: inherit.Group, own: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
+/// or on a box with no lines (css-overflow-4 §max-lines). Notes in `tape` a
+/// clamp that stays.
+noinline fn withoutClamp(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, node: u32, outer: inherit.Group, own: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
     const spacing = if (own) |found| found.* else core.groups.spacingOf(core.groups.get(outer).spacing);
     if (!spacing.wrapping.isClamped()) return own;
     const is_own = own != null and spacing.wrapping.clamp_owner == text_wrap.Wrapping.ownerOf(node);
-    if (if (is_own) position.holdsLines(tape, node) else !position.hasOwnLines(tape, node)) return own;
+    if (if (is_own) position.holdsLines(tape, node) else !position.hasOwnLines(tape, node)) {
+        try tape.noteClamp(gpa);
+        return own;
+    }
     const made = try styles.rare.allocator().create(style.TextSpacing);
     made.* = spacing;
     made.wrapping.clamp = .unset;
@@ -3443,6 +3486,15 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     }
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
+}
+
+/// The group that a text in `group` takes and the element its color comes from,
+/// which is `source` unless `-webkit-text-fill-color` sets the color. That color
+/// is the text's own, since no `color` moves it.
+noinline fn filledFrom(core: *Core, group: inherit.Group, source: u32) Allocator.Error!struct { inherit.Group, u32 } {
+    const emphasis = core.groups.spacingOf(core.groups.get(group).spacing).emphasis orelse return .{ group, source };
+    const fill = emphasis.fill orelse return .{ group, source };
+    return .{ try core.groups.step(core.gpa, group, .{ .color = fill }), Tape.own_color };
 }
 
 /// The proportions of each font other than the window's own that an
@@ -3524,6 +3576,9 @@ pub const Own = struct {
     /// `float` and `clear` follow, as do the sides of the flow-relative
     /// properties where the element sets none of its own.
     direction: bidi.Direction = .left_to_right,
+    /// Whether the size that `attached` holds is the one that
+    /// `font_sizes.apply` found under way, over any declaration.
+    shows_size: bool = false,
     /// Where the cascade mirrors what follows the direction, for its second
     /// pass over an element whose direction or containing block is `rtl`
     /// (`mirrorFlow`), or null for the first pass.
@@ -4081,6 +4136,17 @@ noinline fn readAttributes(styles: *Styles, core: *const Core, element: tree.Ele
     return has_attribute;
 }
 
+/// Where `CustomMotions` keeps the motions of `element`, which this pass
+/// reaches.
+pub fn placeOf(styles: *const Styles, core: *const Core, element: tree.Element) CustomMotions.Place {
+    return .{
+        .element = core.views.items(.tape)[element.view].nodes.items(.key)[element.node],
+        .view = core.views.items(.key)[element.view],
+        .node = element.node,
+        .stamp = styles.pass,
+    };
+}
+
 /// The custom properties `element` shows, whose declarations make
 /// `target` over its parent's `outer`: those its transitions and its
 /// animations move at the window's clock in the place of its own
@@ -4089,16 +4155,21 @@ noinline fn readAttributes(styles: *Styles, core: *const Core, element: tree.Ele
 fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map, target: Customs.Map) Allocator.Error!Customs.Map {
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
-    const built = try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = element });
-    const place: CustomMotions.Place = .{
-        .element = core.views.items(.tape)[element.view].nodes.items(.key)[element.node],
-        .view = core.views.items(.key)[element.view],
-        .node = element.node,
-        .stamp = styles.pass,
-    };
-    if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) return target;
-    const sheet_source = styles.rules.sheet.source;
     const tokens_before = styles.customs.tokens.items;
+    const built = built: {
+        // A declaration of motion reads the properties as declared, as no
+        // animation of one may time itself (css-variables-1
+        // §animation-tainted).
+        const shown = &styles.views.items[element.view].customs.items[element.node];
+        const before = shown.*;
+        if (styles.motions.asks_element) shown.* = target;
+        defer shown.* = before;
+        break :built try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = element });
+    };
+    const place = styles.placeOf(core, element);
+    if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) return target;
+    const was_moving = motions.transitionsOf(place.element).len != 0;
+    const sheet_source = styles.rules.sheet.source;
     const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, outer, target, core.scene.animations.now);
     var map = target;
     if (shown.len != 0) {
@@ -4124,7 +4195,7 @@ fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element
         }
         map = try styles.customs.step(gpa, sheet_source, outer, styles.own_customs.items);
     }
-    if (built.customs.len != 0) try motions.noteShowed(gpa, place, map);
+    if (built.customs.len != 0) try motions.noteShowed(gpa, place, map, if (was_moving) core.scene.animations.now else null);
     return map;
 }
 
@@ -4520,7 +4591,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     }
     // What the element put over its box holds over every normal rule, so
     // such a rule wins nothing there.
-    if (parent.own) |own| winners.dropBelowAttached(&own.attached);
+    if (parent.own) |own| winners.dropBelowAttached(own);
     computed.* = declared.*;
     // The font size first, then the line height and `color`, since `em`,
     // `lh` and `currentcolor` in the rest read them, as the initial
@@ -4760,6 +4831,8 @@ noinline fn inheritedByName(rules: *const Rules, property: Style.Property, paren
     const held = parent.get().inheritedOf(property);
     if (property == .border_widths or property.whole() == .border_widths) return held;
     if (rules.hands_own_color) if (recoloredFrom(rules, property, parent)) |value| return value;
+    // A tape keeps nothing of a property that only texts read.
+    if (held == .inherit) return inheritedFrom(rules, property, parent) orelse Style.initial.get(property);
     if (!parent.get().eqlProperty(&Style.initial, property)) return held;
     return inheritedFrom(rules, property, parent) orelse held;
 }
@@ -5043,12 +5116,14 @@ const Winners = struct {
     values: [Style.Property.count]u32 = undefined,
     set: std.EnumSet(Style.Property) = .empty,
 
-    /// Takes out each of `own` whose winner ranks below the element's own
-    /// fields. Out of line, since few elements put fields over their boxes.
-    noinline fn dropBelowAttached(winners: *Winners, own: *const attached_fields.Properties) void {
-        var attached = own.iterator();
+    /// Takes out each property of `own.attached` whose winner ranks below
+    /// the element's own fields, and a font size that moves whatever its
+    /// rank. Out of line, since few elements put fields over their boxes.
+    noinline fn dropBelowAttached(winners: *Winners, own: *const Own) void {
+        var attached = own.attached.iterator();
         while (attached.next()) |property| {
-            if (winners.has(property) and winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) winners.set.remove(property);
+            if (!winners.has(property)) continue;
+            if (winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached) or (own.shows_size and property == .font_size)) winners.set.remove(property);
         }
     }
 
@@ -5539,4 +5614,6 @@ test "a cell takes what a sibling that declared the same computed, and one that 
 test {
     _ = @import("plain_examples.zig");
     _ = OwnKeyframes;
+    _ = OwnMotions;
+    _ = LinearPoints;
 }

@@ -295,16 +295,19 @@ pub const Buffer = struct {
     /// process's locale. Bytes that are not UTF-8 shape as the replacement
     /// character.
     pub fn shape(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction) error{OutOfMemory}!void {
-        return buffer.shapeWith(font, line, start, end, forced, .none, &.{});
+        return buffer.shapeWith(font, line, start, end, forced, .none, &.{}, true);
     }
 
     /// Shapes as `shape` does, in `language` unless it is none, with each of
-    /// `features` turned on or off over the font's own.
-    pub fn shapeWith(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction, language: Language, features: []const Feature) error{OutOfMemory}!void {
+    /// `features` turned on or off over the font's own. A no-break space is
+    /// drawn and kerned as a space where `has_no_break_space` says that the
+    /// text may hold one.
+    pub fn shapeWith(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction, language: Language, features: []const Feature, has_no_break_space: bool) error{OutOfMemory}!void {
         std.safety.assert(start <= end);
         std.safety.assert(end <= line.len);
         c.hb_buffer_clear_contents(buffer.handle);
         c.hb_buffer_add_utf8(buffer.handle, line.ptr, @intCast(line.len), @intCast(start), @intCast(end - start));
+        if (has_no_break_space) buffer.replaceNoBreakSpaces();
         if (forced) |way| c.hb_buffer_set_direction(buffer.handle, switch (way) {
             .left_to_right => c.HB_DIRECTION_LTR,
             .right_to_left => c.HB_DIRECTION_RTL,
@@ -315,6 +318,27 @@ pub const Buffer = struct {
         const settings: [*c]const c.hb_feature_t = if (features.len == 0) null else @ptrCast(features.ptr);
         c.hb_shape(font.handle, buffer.handle, settings, @intCast(features.len));
         if (c.hb_buffer_allocation_successful(buffer.handle) == 0) return error.OutOfMemory;
+    }
+
+    /// Gives each no-break space of the text added the glyph of a space, which
+    /// alone a font may kern. One that a mark stands on stays, since it holds
+    /// the place of a letter there and a space does not.
+    noinline fn replaceNoBreakSpaces(buffer: Buffer) void {
+        var len: c_uint = 0;
+        const all: ?[*]c.hb_glyph_info_t = c.hb_buffer_get_glyph_infos(buffer.handle, &len);
+        const infos = (all orelse return)[0..len];
+        for (infos, 1..) |*info, next| {
+            if (info.codepoint != 0xa0) continue;
+            if (next < infos.len and isMark(infos[next].codepoint)) continue;
+            info.codepoint = ' ';
+        }
+    }
+
+    fn isMark(code_point: u32) bool {
+        return switch (c.hb_unicode_general_category(c.hb_unicode_funcs_get_default(), code_point)) {
+            c.HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK, c.HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK, c.HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK => true,
+            else => false,
+        };
     }
 
     /// The way the shaped text runs. Glyphs are in visual order, so their

@@ -1,7 +1,8 @@
 //! The clamp points of css-overflow-4 §5.3: where the content that a block
-//! with a `line-clamp` shows ends. `settle` finds the point of each such block
-//! of a tape from the layout of all its content, and takes the boxes that
-//! follow the point out of the layout after it, which `restore` puts back.
+//! with a `line-clamp` shows ends. `Rounds` lays a tape out until its clamps
+//! are settled: `settle` finds the point of each such block from the layout of
+//! all its content, and takes the boxes that follow the point out of the layout
+//! after it, which `restore` puts back.
 
 const std = @import("std");
 const assert = std.safety.assert;
@@ -76,6 +77,25 @@ pub const Scratch = struct {
     }
 };
 
+/// The layouts of a tape that has a clamp, for one space.
+pub const Rounds = struct {
+    /// Whether the texts were counted since the clamp points last moved.
+    is_counted: bool = false,
+
+    /// Whether `tape`, just laid out at `scale` in frame `frame`, has to be laid
+    /// out again: a text has another height than its clamp leaves it, or a clamp
+    /// point moved. The caller calls `restore` after the last layout.
+    pub fn next(rounds: *Rounds, system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
+        if (!rounds.is_counted) {
+            rounds.is_counted = true;
+            if (!try text_element.isClampSettled(system, gpa, tape, scale, frame)) return true;
+        }
+        if (!try settle(system, gpa, tape, scale, frame)) return false;
+        rounds.is_counted = false;
+        return true;
+    }
+};
+
 /// Whether the layout of `tape` running now is of all its content, before
 /// `settle` finds its clamp points. Its lines are balanced only after that
 /// (css-overflow-4 §5.3).
@@ -90,7 +110,7 @@ pub fn isUnsettled(tape: *const Tape) bool {
 /// Finds the clamp point of each block of `tape`, which was laid out at
 /// `scale` with all of its content, and returns whether it has to be laid out
 /// again without what follows them, as it then is until `restore`.
-pub fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
+fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
     const layout_scratch = tape.layout_scratch orelse return false;
     var has_block = false;
     for (tape.rare_layouts.items) |record| has_block = has_block or record.marks.is_clamped;

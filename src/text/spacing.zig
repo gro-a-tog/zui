@@ -67,7 +67,7 @@ pub const Device = struct {
             .hyphen = spacing.wrapping.hyphens.showsHyphen(),
             .hyphenation = hyphenationOf(spacing),
             .overflow = if (spacing.wrapping.overflow == .strings) spacing.overflow_strings else null,
-            .emphasis = spacing.emphasis,
+            .emphasis = if (spacing.emphasis) |emphasis| (if (emphasis.mark.len != 0) emphasis else null) else null,
         };
     }
 

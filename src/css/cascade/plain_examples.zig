@@ -123,6 +123,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .generated => ".a::before { content: \"x\" }",
         .firsts => ".p::first-line { color: #ff0000 }",
         .text_shadows => ".a { text-shadow: 1px 1px #000000 }",
+        .text_fill => ".a { -webkit-text-fill-color: #00ff00 }",
         .scrollbar_colors => ".a { scrollbar-color: #ff0000 #0000ff }",
         .scrolling => ".a { scroll-snap-align: start }",
         .text_overflow => ".a { overflow: hidden; text-overflow: ellipsis }",
@@ -132,6 +133,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .attributes => ".b { width: attr(data-width px, 5px) }",
         .corner_radii => ".a { border-radius: 50% }",
         .inline_align => ".p { white-space-trim: discard-inner; wrap-inside: avoid }",
+        .font_sizes => ".a { font-size: 10px; transition: font-size 1s }",
     };
 }
 
@@ -153,6 +155,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .generated => view.rooms.list.items.len != 0,
         .firsts => if (tape.paragraphScratch()) |paragraphs| paragraphs.firsts.items.len != 0 else false,
         .text_shadows => if (tape.text_shadows) |shadows| shadows.entries.items.len != 0 else false,
+        .text_fill => std.meta.eql(tape.texts.items[0].color, .rgb(0x00ff00)),
         .scrollbar_colors => window.core.scrollbars.styled.count() != 0,
         .scrolling => window.core.scrolling.styled.count() != 0,
         // The paragraph inside takes no `text-overflow` from the box.
@@ -167,6 +170,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .attributes => styles.stats.shared == 0,
         .corner_radii => tape.contourOf(0) != null,
         .inline_align => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming and paragraphs.has_avoids else false,
+        .font_sizes => styles.custom_motions.sizes.count() != 0,
     };
 }
 

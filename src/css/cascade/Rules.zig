@@ -12,6 +12,7 @@ const imports = @import("../imports.zig");
 const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
+const Customs = @import("Customs.zig");
 const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
@@ -1071,6 +1072,9 @@ pub const Feature = enum {
     firsts,
     /// A rule sets `text-shadow`, which the texts take from their elements.
     text_shadows,
+    /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
+    /// their elements' color.
+    text_fill,
     /// A rule sets `scrollbar-color`, which inherits.
     scrollbar_colors,
     /// A rule sets a property of scrolling, which the window keeps for a
@@ -1100,6 +1104,10 @@ pub const Feature = enum {
     /// A rule gives a corner a radius that takes a share of the box, or may
     /// once its value is known, which `Style.nextDecor` puts in a contour.
     corner_radii,
+    /// A transition or keyframes may move `font-size`, as
+    /// `Motions.movesFontSize` says. `Styles` adds it, since `Motions` reads
+    /// the rules.
+    font_sizes,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1112,6 +1120,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .generated => !rules.index.generated.isEmpty(),
         .firsts => !rules.index.typographic.isEmpty(),
         .text_shadows => rules.sets.contains(.text_shadow),
+        .text_fill => rules.sets.contains(.text_fill_color),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
         .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
@@ -1129,6 +1138,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (attributes.holdsAttr(rules.sheet.tokens[custom.value.start..custom.value.end], rules.sheet.source)) break true;
         } else false,
         .corner_radii => rules.setsRadii(),
+        .font_sizes => false,
     });
     return features;
 }
@@ -2540,7 +2550,9 @@ const Builder = struct {
             if (needs.contains(.siblings)) b.has_sibling_customs = true;
         }
         for (sheet.rules) |rule| {
-            if (rule.kind == .keyframe) b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
+            if (rule.kind != .keyframe) continue;
+            b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
+            try b.addKeyframeSizes(rule);
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -2993,6 +3005,25 @@ const Builder = struct {
             if (std.ascii.eqlIgnoreCase(name, "animation") or std.ascii.eqlIgnoreCase(name, "animation-name")) return true;
         }
         return false;
+    }
+
+    /// Adds the contextual value of each declaration of the keyframe `rule`
+    /// that gives a font size, which no entry applies: `Motions` finds it by
+    /// its declaration, for each element that the keyframes move.
+    fn addKeyframeSizes(b: *Builder, rule: Sheet.Rule) Allocator.Error!void {
+        const sheet = b.sheet;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end], rule.declarations.start..) |declaration, d| {
+            if (declaration.important) continue;
+            const name = sheet.propertyName(declaration);
+            const is_shorthand = std.ascii.eqlIgnoreCase(name, "font");
+            if (!is_shorthand and !std.ascii.eqlIgnoreCase(name, "font-size")) continue;
+            const value = sheet.tokens[declaration.value.start..declaration.value.end];
+            var needs = b.widened(needsOf(value, sheet.source, .font_size));
+            // `Resolver` reads a CSS-wide keyword where a `var()` may make
+            // one.
+            if (Customs.keywordOf(value, sheet.source) != null) needs.insert(.customs);
+            try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = .font_size, .needs = needs, .is_shorthand = is_shorthand });
+        }
     }
 
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {

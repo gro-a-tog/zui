@@ -313,7 +313,7 @@ fn Measure(comptime Core: type) type {
             const fragments = paragraphs.fragmentsOf(measure.tape, n) orelse return box;
             if (measure.tape.columnScratch() != null) return measure.fail("an inline box in columns");
             box.kind = .inline_box;
-            const origin = position.lineOrigin(measure.tape, fragments.paragraph, n);
+            const origin = position.lineOrigin(measure.tape, fragments.paragraph, fragments.inset, n);
             var around: ?Rect = null;
             for (fragments.all) |fragment| {
                 if (fragment.box != fragments.box) continue;

@@ -65,6 +65,63 @@ test "a class a body changes restyles what its sets reach in the views it mounts
     try testing.expectEqual(2, styles.stats.alone);
 }
 
+/// A root that declares a row for each of `rows`, with a box that has the
+/// row's class around a view of its own.
+const Rows = struct {
+    pub const Props = struct { rows: *const []const Row, runs: *u32 };
+
+    const Row = struct { id: u64, class: []const u8 };
+
+    pub fn render(_: *Rows, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{});
+        defer ui.close(root);
+        for (props.rows.*) |row| {
+            const outer = ui.open(.{ .id = .index(row.id) });
+            defer ui.close(outer);
+            const box = ui.open(.{ .classes = &.{Tape.Class.fromName(row.class)} });
+            defer ui.close(box);
+            _ = ui.mount(Toggle.Leaf, .{ .class = "leaf", .runs = props.runs }, .{});
+        }
+    }
+};
+
+test "a class that changes as rows move, come and go restyles what it reaches in a view that does not run" {
+    var rows: []const Rows.Row = &.{};
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rows, .{ .rows = &rows, .runs = &runs }, .{
+        .sheet = ".on .leaf { padding: 3px }",
+    });
+    defer window.deinit();
+    // How many leaves have run after each step, once for each that is new, and
+    // how many the step matched again beside them: those whose class changed,
+    // and none that only moved.
+    for ([_]struct { []const Rows.Row, u32, u64 }{
+        .{ &.{ .{ .id = 1, .class = "off" }, .{ .id = 2, .class = "off" }, .{ .id = 3, .class = "off" } }, 3, 0 },
+        .{ &.{ .{ .id = 3, .class = "on" }, .{ .id = 1, .class = "off" }, .{ .id = 2, .class = "off" } }, 3, 1 },
+        .{ &.{ .{ .id = 1, .class = "off" }, .{ .id = 2, .class = "off" }, .{ .id = 3, .class = "on" } }, 3, 0 },
+        .{ &.{ .{ .id = 2, .class = "on" }, .{ .id = 4, .class = "on" }, .{ .id = 3, .class = "off" } }, 4, 2 },
+        .{ &.{ .{ .id = 2, .class = "off" }, .{ .id = 3, .class = "on" } }, 4, 2 },
+    }, 0..) |step, i| {
+        errdefer std.debug.print("in step {d}\n", .{i});
+        rows, const expected_runs, const expected_rematched = step;
+        window.invalidate();
+        window.core.styles.?.stats = .{};
+        try window.frame();
+        try testing.expectEqual(expected_runs, runs);
+        try testing.expectEqual(expected_rematched, window.core.styles.?.stats.rematched);
+        const tapes = window.core.views.items(.tape);
+        const nodes = tapes[Core.root].nodes.slice();
+        var row: usize = 0;
+        for (nodes.items(.kind), nodes.items(.payload)) |kind, leaf| {
+            if (kind != .slot) continue;
+            const is_on = std.mem.eql(u8, rows[row].class, "on");
+            try testing.expectEqual(@as(f32, if (is_on) 3 else 0), tapes[leaf].nodes.items(.layout)[0].padding.top);
+            row += 1;
+        }
+        try testing.expectEqual(rows.len, row);
+    }
+}
+
 /// A root that declares a field, whose text comes and goes, beside a view of
 /// its own.
 const Field = struct {

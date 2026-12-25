@@ -255,13 +255,18 @@ pub const Language = enum(u8) {
     greek,
 
     /// The language of a BCP 47 tag, as an HTML `lang` attribute gives it,
-    /// from its primary subtag.
+    /// from its primary subtag. A tag whose script is not the language's own
+    /// has the default mappings, since a text in it writes other letters.
     pub fn ofTag(tag: []const u8) Language {
-        const primary = tag[0 .. std.mem.findAny(u8, tag, "-_") orelse tag.len];
-        if (std.ascii.eqlIgnoreCase(primary, "tr") or std.ascii.eqlIgnoreCase(primary, "az")) return .turkic;
-        if (std.ascii.eqlIgnoreCase(primary, "lt")) return .lithuanian;
-        if (std.ascii.eqlIgnoreCase(primary, "nl")) return .dutch;
-        if (std.ascii.eqlIgnoreCase(primary, "el")) return .greek;
+        const parts: text.Language = .of(tag);
+        const languages = [_]struct { []const u8, []const u8, Language }{
+            .{ "tr", "Latn", .turkic }, .{ "az", "Latn", .turkic }, .{ "lt", "Latn", .lithuanian },
+            .{ "nl", "Latn", .dutch },  .{ "el", "Grek", .greek },
+        };
+        for (languages) |language| {
+            if (!std.mem.eql(u8, parts.codeSlice(), language[0])) continue;
+            return if (parts.script[0] == 0 or std.mem.eql(u8, parts.scriptSlice(), language[1])) language[2] else .other;
+        }
         return .other;
     }
 };
@@ -518,12 +523,13 @@ test Indent {
     try testing.expectEqual(20, hanging.of(300, false, false));
 }
 
-test "a language's case rules come from the primary subtag of its tag" {
+test "a language's case rules come from the primary subtag of its tag, and from its script" {
     try testing.expectEqual(Language.turkic, Language.ofTag("tr"));
     try testing.expectEqual(Language.turkic, Language.ofTag("az-Latn"));
     try testing.expectEqual(Language.lithuanian, Language.ofTag("LT"));
     try testing.expectEqual(Language.dutch, Language.ofTag("NL-be"));
     try testing.expectEqual(Language.greek, Language.ofTag("el"));
     try testing.expectEqual(Language.other, Language.ofTag("en-US"));
+    try testing.expectEqual(Language.other, Language.ofTag("tr-Cyrl"));
     try testing.expectEqual(Language.other, Language.ofTag(""));
 }

@@ -6,7 +6,6 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Motions = @import("../Motions.zig");
 const style = @import("../../style.zig");
 const Styles = @import("Styles.zig");
 const Rules = @import("Rules.zig");
@@ -128,7 +127,7 @@ fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, 
         copy.next = null;
         if (styles.motions.waiting.get(item)) |waiting| {
             const len = std.mem.findScalar(u8, rest, 0).?;
-            copy.keyframes = try Motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, zoom, waiting.fixed);
+            copy.keyframes = try styles.motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, zoom, waiting.fixed);
             rest = rest[len + 1 ..];
         }
         if (last) |previous| previous.next = copy else first = copy;
