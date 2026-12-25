@@ -1,5 +1,6 @@
-//! Tests of elements that an opacity fades, drawn by the software renderer
-//! from a sheet: which fade as one picture, and what each picture shows.
+//! Tests of elements that draw as one picture, drawn by the software renderer
+//! from a sheet: which an opacity fades so, which root what a backdrop filter
+//! inside them sees, and what each picture shows.
 
 const std = @import("std");
 const testing = std.testing;
@@ -115,6 +116,27 @@ test "an element with another effect fades with it in one group" {
 test "the backdrop filter of an element that fades shows as far as the element does" {
     // White inverts to black, and half of it over white is gray.
     try expectFade(".box { backdrop-filter: invert(1); opacity: 0.5 }", 1, &.{.{ 5, 5, .rgb(0x808080) }});
+}
+
+test "an element whose will-change names an effect roots what a backdrop filter inside it sees (filter-effects-2 §BackdropRoot)" {
+    // A filter turns the red of the element's left half cyan, and one sees
+    // the white of the page behind its right half where nothing roots it.
+    const rules = ".box { background: linear-gradient(90deg, red 50%, transparent 50%); will-change: VALUE } .first, .second { backdrop-filter: invert(1) }";
+    const cases = [_]struct { []const u8, bool }{
+        .{ "opacity", true },    .{ "filter", true },     .{ "backdrop-filter", true }, .{ "mix-blend-mode", true },
+        .{ "clip-path", true },  .{ "mask-image", true }, .{ "transform", false },      .{ "isolation", false },
+        .{ "left, mask", true }, .{ "auto", false },
+    };
+    for (cases) |case| {
+        const names, const is_root = case;
+        const sheet = try std.mem.replaceOwned(u8, testing.allocator, rules, "VALUE", names);
+        defer testing.allocator.free(sheet);
+        try expectFade(sheet, if (is_root) 3 else 2, &.{ .{ 5, 5, .rgb(0x00ffff) }, .{ 35, 35, if (is_root) white else .rgb(0x000000) } });
+    }
+    // An element that draws into a texture for its own effect takes no other.
+    try expectFade(".box { will-change: filter; filter: grayscale(1) } .second { backdrop-filter: invert(1) }", 2, &.{.{ 35, 35, white }});
+    // With no filter inside, it takes no texture.
+    try expectFade(".box { will-change: opacity; background: red }", 0, &.{.{ 5, 5, .rgb(0xff0000) }});
 }
 
 test "a shadow that its box covers fades with the box, and one cut by it beside it" {

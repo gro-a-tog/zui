@@ -3370,8 +3370,9 @@ fn aboveFloor(tape: *const Tape, n: u32) Rect {
 /// group so that nothing outside mixes (compositing-1 §csscompositingrules_CSS).
 /// Those whose effects make a group anyway are left out, and so are those
 /// whose blended descendants lie on an opaque background, over which they
-/// mix to the same colors. Returns the part of `out` it filled, with no
-/// more than fit.
+/// mix to the same colors. Finds too the elements whose `will-change` roots
+/// what a backdrop filter inside them sees. Returns the part of `out` it
+/// filled, with no more than fit.
 fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index: u32, out: *[max_stacked_groups]u32) []const u32 {
     var len: usize = 0;
     for (tape.decors.items) |*decor| {
@@ -3387,7 +3388,39 @@ fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index:
         out[len] = context;
         len += 1;
     }
+    if (mayRootBackdrops(tape)) for (tape.decors.items) |*decor| {
+        if (decor.effect.backdrop_filter.len == 0) continue;
+        const root = backdropRootOf(tape, decor.node) orelse continue;
+        if (std.mem.findScalar(u32, out[0..len], root) != null) continue;
+        if (len == out.len) break;
+        out[len] = root;
+        len += 1;
+    };
     return out[0..len];
+}
+
+/// Whether `tape` holds a filter and an element whose `will-change` roots what
+/// a backdrop filter inside it sees.
+fn mayRootBackdrops(tape: *const Tape) bool {
+    if (!tape.hasFilter()) return false;
+    return for (tape.declaredTransforms()) |declared| {
+        if (declared.individual.will_change.roots_backdrop) break true;
+    } else false;
+}
+
+/// The nearest element around element `n` of `tape` whose `will-change` roots
+/// what the backdrop filter of `n` sees, or null when none does or an element
+/// between them draws into a texture, which does so too.
+fn backdropRootOf(tape: *const Tape, n: u32) ?u32 {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (parents[at] != at) {
+        at = parents[at];
+        if (tape.decorOf(at)) |found| if (isWholeStep(tape, found)) return null;
+        const declared = tape.transformOf(at) orelse continue;
+        if (tape.declaredTransforms()[declared].individual.will_change.roots_backdrop) return at;
+    }
+    return null;
 }
 
 /// Whether an opaque background, of `context` or of an element between it
@@ -7779,7 +7812,7 @@ noinline fn paintSpatial(
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = try prepareTables(tape, scene.scale);
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
-    if (!is_stacked and isOutOfTreeOrder(tape)) {
+    if (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
         try tape.markStepped(gpa);
         is_stacked = true;
     }
