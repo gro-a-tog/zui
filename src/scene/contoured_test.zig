@@ -341,6 +341,17 @@ test "shadows, outlines and what an element clips follow a border shape" {
     try expectPixels(".box { overflow: clip; overflow-clip-margin: 4px;" ++ diamond ++ "} .child { background: blue }", &.{ .{ 7, 10, blue }, .{ 5, 9, white } });
 }
 
+test "an outline wider than the corners it goes around leaves no gap at them" {
+    for ([_][]const u8{ "solid", "double" }) |line| {
+        var buffer: [160]u8 = undefined;
+        // The corner of the background ends 2 pixels in from the box's, and
+        // the outline starts there.
+        const sheet = try std.fmt.bufPrint(&buffer, ".box {{ border-radius: 8px; background: blue; outline: 18px {s} blue }}", .{line});
+        try expectPixels(sheet, &.{ .{ 1, 1, blue }, .{ 38, 1, blue }, .{ 1, 38, blue }, .{ 38, 38, blue }, .{ -2, 20, blue }, .{ -17, -17, white } });
+    }
+    try expectPixels(".box { border-radius: 10% / 20%; background: blue; outline: 18px solid blue }", &.{ .{ 0, 0, blue }, .{ 39, 39, blue }, .{ -17, 20, blue } });
+}
+
 test "the dashes of an outline run along round corners and along a border shape" {
     // Twelve go around either circle, one of them in the middle of the
     // right, and each turns 30 degrees from the next.

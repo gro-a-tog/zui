@@ -379,9 +379,8 @@ pub const Painter = struct {
     /// edge `from` inside the outer one inward.
     fn drawLine(painter: *Painter, from: Edges, outline: style.Outline) Allocator.Error!void {
         const edge = painter.edge;
-        if (edge.shaped != null or isOutlineApart(edge, outline.style)) {
-            return if (outline.isDashed()) painter.drawDashes(from, outline) else painter.drawRings(from, outline);
-        }
+        if (outline.isDashed() and isOutlineApart(edge, outline)) return painter.drawDashes(from, outline);
+        if (edge.shaped != null) return painter.drawRings(from, outline);
         _ = try painter.border(edge.outer.movedIn(from), .all(outline.width), .{ .border_styles = .all(outline.style) }, outline.color);
     }
 
@@ -394,15 +393,16 @@ pub const Painter = struct {
         for (Part.all) |part| {
             const drawn = part.stylesOf(styles) orelse continue;
             const color = if (shadeOf(drawn.top)) |way| way.of(outline.color) else outline.color;
-            const plain = if (edge.outer == .box and from.top == from.left) edge.outer.box.corners.plain() else null;
-            if (plain) |radii| {
+            const ring: style.Outline = .{
+                .width = outline.width * (part.to - part.from),
+                .offset = -from.top - outline.width * part.to,
+                .color = color,
+                .style = .solid,
+            };
+            if (edge.outer == .box and from.top == from.left and isQuad(&edge.outer.box.corners, ring)) {
+                const corners = &edge.outer.box.corners;
                 try painter.segment.records.ensureUnusedCapacity(painter.gpa, 1);
-                if (scene.appendOutline(&painter.segment.records, edge.outer.box.corners.rect, radii, .{
-                    .width = outline.width * (part.to - part.from),
-                    .offset = -from.top - outline.width * part.to,
-                    .color = color,
-                    .style = .solid,
-                })) |rect| painter.reach(rect);
+                if (scene.appendOutline(&painter.segment.records, corners.rect, corners.plain().?, ring)) |rect| painter.reach(rect);
                 continue;
             }
             const outermost = edge.outer.movedIn(from);
@@ -674,16 +674,37 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     return painted;
 }
 
-/// Whether an outline of `outline_style` around `edge` is drawn apart from
-/// the box that has its corners: dashes run along what is not straight, and
-/// around a border shape, which has no sides, each ring has one shade.
-pub fn isOutlineApart(edge: *const contour.Edge, outline_style: style.BorderStyle) bool {
-    return switch (outline_style) {
-        .none, .hidden, .solid, .double => false,
+/// Whether `outline` around `edge` is drawn apart from the box that has its
+/// corners: dashes run along what is not straight, one quad has not every
+/// two edges, and around a border shape, which has no sides, each ring has
+/// one shade.
+pub fn isOutlineApart(edge: *const contour.Edge, outline: style.Outline) bool {
+    return switch (outline.style) {
+        .none, .hidden => false,
         .dashed, .dotted => edge.shaped != null or !edge.outer.box.corners.isSquare(),
-        .groove, .ridge, .inset, .outset => edge.shaped != null,
+        .solid, .double => edge.outer == .box and !isQuad(&edge.outer.box.corners, outline),
+        .groove, .ridge, .inset, .outset => edge.shaped != null or !isQuad(&edge.outer.box.corners, outline),
     };
 }
+
+/// Whether one quad draws `outline` around the box of `corners`. The radii
+/// inside a quad's border are those outside less its width, and a corner
+/// smaller than its distance grows by less than that.
+fn isQuad(corners: *const contour.Corners, outline: style.Outline) bool {
+    const radii = corners.plain() orelse return false;
+    if (std.meta.eql(radii, .{})) return true;
+    const reach = outline.reach(.{ .w = corners.rect.w, .h = corners.rect.h });
+    const out = @max(reach.w, reach.h);
+    const outer = scene.grownCorners(radii, corners.rect, out);
+    const inner = scene.grownCorners(radii, corners.rect, out - outline.width);
+    inline for (@typeInfo(geometry.Corners).@"struct".field_names) |name| {
+        if (@field(inner, name) - @max(@field(outer, name) - outline.width, 0) > max_corner_error) return false;
+    }
+    return true;
+}
+
+/// How far in logical pixels a quad's inner radius may fall short.
+const max_corner_error = 0.125;
 
 /// Draws `outline` around `edge` and returns a rectangle that holds it, or
 /// null when it shows nothing.

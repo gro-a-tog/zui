@@ -11260,7 +11260,6 @@ css/css-masking/clip-path/clip-path-inline-001.html
 css/css-masking/clip-path/clip-path-inline-004.html
 css/css-masking/clip-path/clip-path-inline-005.html
 css/css-masking/clip-path/clip-path-inline-006.html
-css/css-masking/clip-path/clip-path-inline-007.html
 css/css-masking/clip-path/clip-path-inline-008.html
 css/css-masking/clip-path/clip-path-inline-009.html
 css/css-masking/clip-path/clip-path-inline-010.html

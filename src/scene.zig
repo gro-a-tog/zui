@@ -4143,7 +4143,7 @@ noinline fn paintContoured(
     const first = segment.records.items.len;
     const plain = if (edge.shaped == null or contoured.Element.drawsAsBox(decor.effect, widths)) edge.plainOf(rect, widths) else null;
     // An outline that the box of these corners does not draw follows it.
-    const outline: ?style.Outline = if (has_runs and plain != null and decor.effect.outline != null and contoured.isOutlineApart(&edge, decor.effect.outline.?.style)) decor.effect.outline else null;
+    const outline: ?style.Outline = if (has_runs and plain != null and decor.effect.outline != null and contoured.isOutlineApart(&edge, decor.effect.outline.?)) decor.effect.outline else null;
     const ordinary = plain orelse if (has_runs) null else contoured.roundOf(edge.outer.boxOf());
     if (ordinary) |radii| {
         const radius = &nodes.items(.paint)[n].radius;
@@ -5392,7 +5392,7 @@ pub fn borderWidthsOf(widths: geometry.Edges, styles: style.BorderStyles) geomet
 
 /// The radii `radii` of the box `rect` moved `distance` out of it, or into it
 /// below zero.
-noinline fn grownCorners(radii: geometry.Corners, rect: Rect, distance: f32) geometry.Corners {
+pub noinline fn grownCorners(radii: geometry.Corners, rect: Rect, distance: f32) geometry.Corners {
     const edge = @min(rect.w, rect.h);
     return .{
         .top_left = grownRadius(radii.top_left, edge, distance),
