@@ -4311,16 +4311,21 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         }
         parent.note(property, computed);
     }
-    var properties = order.iterator();
-    while (properties.next()) |property| {
-        // A part goes over its field only where it ranks above the
-        // declaration that set the field whole, which came before it.
-        if (property.whole()) |whole| {
-            if (winners.has(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
+    // Word by word, since std's iterator keeps a slice of the words left, at a
+    // cost to each element that grows with each word.
+    for (order.bits.masks, 0..) |mask, word| {
+        var left = mask;
+        while (left != 0) : (left &= left - 1) {
+            const property: Style.Property = @fromBackingInt(@intCast(word * @bitSizeOf(@TypeOf(mask)) + @ctz(left)));
+            // A part goes over its field only where it ranks above the
+            // declaration that set the field whole, which came before it.
+            if (property.whole()) |whole| {
+                if (winners.has(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
+            }
+            const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
+            try computed.set(parent.arena, property, value);
+            if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
         }
-        const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
-        try computed.set(parent.arena, property, value);
-        if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
     }
     if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
     if (is_rare and rules.has_widthless_borders) widenBorders(rules, &winners, declared, parent, computed);
