@@ -11,6 +11,7 @@ const word = @import("edit/word.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const ruby = @import("layout/ruby.zig");
 const input = @import("input.zig");
 const scene = @import("scene.zig");
 const Tape = @import("Tape.zig");
@@ -83,6 +84,21 @@ const Source = struct {
     contain: Tape.Key,
     list: Tape.Key,
     row: u32,
+    /// Where it stands in the paragraph around it, for an annotation of ruby.
+    annotated: ?Annotated = null,
+    /// How many sources after it hold what is inside it up to its last
+    /// annotation, or 0 for none.
+    annotations: u32 = 0,
+};
+
+/// The place of an annotation in the text of its paragraph.
+const Annotated = struct {
+    /// The paragraph, among the sources.
+    source: usize,
+    /// The byte of the paragraph's text it comes before in document order, and
+    /// whether that is its end.
+    offset: u32,
+    is_last: bool,
 };
 
 /// A measured list of the window, and the rows its body declared.
@@ -126,10 +142,6 @@ const Place = struct {
     /// Whether its row is not declared, and it stands at the edge of the
     /// rows that are.
     is_missing: bool = false,
-
-    fn isBefore(a: Place, b: Place) bool {
-        return a.index < b.index or (a.index == b.index and a.offset < b.offset);
-    }
 };
 
 const Range = struct {
@@ -493,6 +505,19 @@ const Placed = struct {
     }
 };
 
+/// The place of an annotation that comes `place` in its paragraph, which is
+/// among the sources before it, or null where it is not. One inside another
+/// annotation comes where that does.
+fn annotatedAt(state: *const State, place: ruby.Place) ?Annotated {
+    var at = state.sources.items.len;
+    while (at != 0) {
+        at -= 1;
+        const source = state.sources.items[at];
+        if (source.node == place.paragraph) return source.annotated orelse .{ .source = at, .offset = place.offset, .is_last = place.is_last };
+    }
+    return null;
+}
+
 fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context) Allocator.Error!void {
     const state = &core.selection;
     const tape = &core.views.items(.tape)[index];
@@ -506,6 +531,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const styles = core.styles;
     const has_declared = state.declared.count() != 0;
     const paragraphs = tape.declaredParagraphs();
+    const has_rubies = if (tape.paragraphScratch()) |scratch| scratch.has_rubies else false;
     const targets = tape.targets.items;
     const clips = tape.clips.items;
     var paragraph: usize = 0;
@@ -601,6 +627,12 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             if (child < core.views.len) try walkView(core, child, .{ .x = corner.x + padding.left, .y = corner.y + padding.top }, shown, context);
             continue;
         }
+        var annotated: ?Annotated = null;
+        if (has_rubies) if (ruby.placeOf(tape, if (kind == .text) parents[n] else n)) |place| {
+            if (!place.is_shown) continue;
+            annotated = annotatedAt(state, place);
+            if (annotated) |found| state.sources.items[found.source].annotations = @intCast(state.sources.items.len - found.source);
+        };
         try state.sources.append(core.gpa, .{
             .view = index,
             .node = n,
@@ -613,6 +645,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .contain = context.contain,
             .list = context.list,
             .row = context.row,
+            .annotated = annotated,
         });
     }
 }
@@ -755,21 +788,34 @@ fn placeOf(state: *const State, position: Position) ?Place {
     return .{ .index = last, .offset = std.math.maxInt(u32) };
 }
 
+/// Where `place` stands in the document: the source and the byte, and for a
+/// place in an annotation those of its paragraph before its own.
+fn orderOf(state: *const State, place: Place) [4]usize {
+    const sources = state.sources.items;
+    const annotated = if (place.index < sources.len) sources[place.index].annotated else null;
+    if (annotated) |found| return .{ found.source, found.offset, place.index, place.offset };
+    return .{ place.index, place.offset, 0, 0 };
+}
+
+fn isBefore(state: *const State, a: Place, b: Place) bool {
+    return std.mem.order(usize, &orderOf(state, a), &orderOf(state, b)) == .lt;
+}
+
 /// The two ends in the order of the text, or null when nothing is selected
 /// or an end's element is gone.
 fn rangeOf(state: *const State) ?Range {
     const anchor = state.anchor orelse return null;
     const from = placeOf(state, anchor) orelse return null;
     const to = placeOf(state, state.focus) orelse return null;
-    const is_forward = if (from.is_missing or to.is_missing) isListForward(anchor, state.focus, from, to) else !to.isBefore(from);
+    const is_forward = if (from.is_missing or to.is_missing) isListForward(state, anchor, state.focus, from, to) else !isBefore(state, to, from);
     return if (is_forward) .{ .start = from, .end = to, .is_forward = true } else .{ .start = to, .end = from, .is_forward = false };
 }
 
 /// Whether the anchor comes before the focus when a row of one of them is
 /// not declared, which their rows tell where one list holds both.
-fn isListForward(anchor: Position, focus: Position, from: Place, to: Place) bool {
+fn isListForward(state: *const State, anchor: Position, focus: Position, from: Place, to: Place) bool {
     if (anchor.list == focus.list and anchor.list != no_key and anchor.row != focus.row) return anchor.row < focus.row;
-    return !to.isBefore(from);
+    return !isBefore(state, to, from);
 }
 
 /// The word around `offset` of `bytes`: the run of grapheme clusters of
@@ -872,7 +918,7 @@ fn extendTo(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!
     var focus = positionOf(state, place);
     if (state.unit != .grapheme) {
         const is_same = anchor.element == focus.element;
-        const is_before = if (is_same) place.offset < state.chosen[0] else if (from.is_missing) isListForward(focus, anchor, place, from) else place.index < from.index;
+        const is_before = if (is_same) place.offset < state.chosen[0] else if (from.is_missing) isListForward(state, focus, anchor, place, from) else isBefore(state, place, from);
         if (is_same and place.offset >= state.chosen[0] and place.offset <= state.chosen[1]) {
             anchor.offset = state.chosen[0];
             focus.offset = state.chosen[1];
@@ -902,26 +948,62 @@ fn keepRow(core: *Core, system: anytype, which: u1, index: usize, offset: u32) @
     while (first > 0 and sources[first - 1].list == source.list and sources[first - 1].row == source.row) first -= 1;
     var i = first;
     while (i < sources.len and sources[i].list == source.list and sources[i].row == source.row) : (i += 1) {
-        if (sources[i].used == .none) continue;
+        if (sources[i].used == .none or sources[i].annotated != null) continue;
         const bytes = try rowsOf(core, system, i);
+        if (sources[i].annotations != 0) {
+            @branchHint(.unlikely);
+            const at: Place = .{ .index = index, .offset = offset };
+            try appendAnnotated(core, system, &kept.before, .{ .start = .{ .index = first, .offset = 0 }, .end = at, .is_forward = true }, i, bytes);
+            try appendAnnotated(core, system, &kept.after, .{ .start = at, .end = .{ .index = sources.len, .offset = 0 }, .is_forward = true }, i, bytes);
+            continue;
+        }
         const cut: usize = if (i < index) bytes.len else if (i > index) 0 else @min(offset, bytes.len);
         try appendText(core.gpa, &kept.before, bytes[0..cut]);
         try appendText(core.gpa, &kept.after, bytes[cut..]);
     }
 }
 
+/// Appends the part that `range` holds of source `index`, a paragraph that shows
+/// `bytes`, with that of each of its annotations where it stands in the
+/// document, as a browser copies ruby.
+noinline fn appendAnnotated(core: *Core, system: anytype, out: *std.ArrayList(u8), range: Range, index: usize, bytes: []const u8) @TypeOf(system.*).Error!void {
+    const state = &core.selection;
+    const sources = state.sources.items;
+    const part = partOf(state, range, index, bytes.len) orelse .{ 0, 0 };
+    var at = part[0];
+    var is_joined = false;
+    for (sources[index + 1 ..][0..sources[index].annotations], index + 1..) |source, i| {
+        const found = source.annotated orelse continue;
+        if (found.source != index) continue;
+        const to = std.math.clamp(found.offset, at, part[1]);
+        is_joined = try appendPart(core.gpa, out, bytes[at..to], is_joined);
+        at = to;
+        const inner = try rowsOf(core, system, i);
+        const held = partOf(state, range, i, inner.len) orelse continue;
+        is_joined = try appendPart(core.gpa, out, inner[held[0]..held[1]], is_joined);
+    }
+    _ = try appendPart(core.gpa, out, bytes[at..part[1]], is_joined);
+}
+
 /// Appends `bytes` to `out` on a line of its own, without the mark that
 /// stands for a box among the texts of a paragraph.
 fn appendText(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!void {
-    if (bytes.len == 0) return;
+    _ = try appendPart(gpa, out, bytes, false);
+}
+
+/// `appendText`, on the line that `out` ends in where `is_joined`. Returns
+/// whether what comes after goes on that line.
+fn appendPart(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, is_joined: bool) Allocator.Error!bool {
+    if (bytes.len == 0) return is_joined;
     try out.ensureUnusedCapacity(gpa, bytes.len + 1);
-    if (out.items.len != 0) out.appendAssumeCapacity('\n');
+    if (out.items.len != 0 and !is_joined) out.appendAssumeCapacity('\n');
     var rest = bytes;
     while (std.mem.find(u8, rest, object_replacement)) |at| {
         out.appendSliceAssumeCapacity(rest[0..at]);
         rest = rest[at + object_replacement.len ..];
     }
     out.appendSliceAssumeCapacity(rest);
+    return true;
 }
 
 const object_replacement = "\u{fffc}";
@@ -933,8 +1015,27 @@ fn partOf(state: *const State, range: Range, index: usize, len: usize) ?[2]u32 {
     if (source.used == .none) return null;
     const size: u32 = @intCast(len);
     if (source.used == .all) return .{ 0, size };
-    const from: u32 = if (index == range.start.index) @min(range.start.offset, size) else 0;
-    const to: u32 = if (index == range.end.index) @min(range.end.offset, size) else size;
+    const start = orderOf(state, range.start);
+    const end = orderOf(state, range.end);
+    if (source.annotated) |found| return annotatedPart(state, start, end, index, found, size);
+    if (index > end[0]) return null;
+    const from: u32 = if (index == start[0]) @intCast(@min(start[1], size)) else 0;
+    const to: u32 = if (index == end[0]) @intCast(@min(end[1], size)) else size;
+    return if (from < to) .{ from, to } else null;
+}
+
+/// `partOf` for source `index`, an annotation that stands where `found` says,
+/// between two places in the document: all of it where the text on both sides
+/// is, or up to the end of the paragraph, but for a word selected there.
+fn annotatedPart(state: *const State, start: [4]usize, end: [4]usize, index: usize, found: Annotated, size: u32) ?[2]u32 {
+    const own: [4]usize = .{ found.source, found.offset, index, 0 };
+    const is_from_inside = std.mem.eql(usize, start[0..3], own[0..3]);
+    const is_to_inside = std.mem.eql(usize, end[0..3], own[0..3]);
+    if (!is_from_inside and std.mem.order(usize, start[0..2], own[0..2]) != .lt) return null;
+    const is_at_end = found.is_last and state.unit != .word and end[0] == own[0] and end[1] == own[1] and end[2] == 0;
+    if (!is_to_inside and !is_at_end and std.mem.order(usize, &end, &own) == .lt) return null;
+    const from: u32 = if (is_from_inside) @intCast(@min(start[3], size)) else 0;
+    const to: u32 = if (is_to_inside) @intCast(@min(end[3], size)) else size;
     return if (from < to) .{ from, to } else null;
 }
 
@@ -943,9 +1044,11 @@ fn partOf(state: *const State, range: Range, index: usize, len: usize) ?[2]u32 {
 fn reachOf(state: *const State, range: Range) [2]usize {
     const sources = state.sources.items;
     if (sources.len == 0 or range.start.index >= sources.len) return .{ 0, 0 };
-    var first = range.start.index;
-    var end = @min(range.end.index + 1, sources.len);
+    var first = orderOf(state, range.start)[0];
+    const last = orderOf(state, range.end)[0];
+    var end = @min(last + 1, sources.len);
     if (end <= first) return .{ first, first };
+    end += sources[end - 1].annotations;
     const head = sources[first];
     if (head.used == .all) {
         while (first > 0 and sources[first - 1].all == head.all) first -= 1;
@@ -1005,6 +1108,8 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
     const reach = reachOf(state, range);
     for (reach[0]..reach[1]) |i| {
         const source = sources[i];
+        // Its paragraph appends it.
+        if (source.annotated != null) continue;
         if (wanted) |rows| {
             const is_listed = source.list == rows.list;
             if (is_listed and source.row >= rows.rows.first and source.row < rows.rows.end) continue;
@@ -1015,6 +1120,11 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
             }
         }
         const bytes = try rowsOf(core, system, i);
+        if (source.annotations != 0) {
+            @branchHint(.unlikely);
+            try appendAnnotated(core, system, out, range, i, bytes);
+            continue;
+        }
         var part = partOf(state, range, i, bytes.len) orelse continue;
         if (range.start.is_missing and i == range.start.index) part[0] = 0;
         if (range.end.is_missing and i == range.end.index) part[1] = @intCast(bytes.len);

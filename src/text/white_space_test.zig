@@ -974,6 +974,14 @@ test "an inline box that holds a forced break alone stands on the line the break
     defer before.deinit();
     try testing.expectEqual(1, keptOf(&before).lines.fragments.items.len);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 13, .h = 16 }, keptOf(&before).lines.box_rects.items[1]);
+    var inside = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .text = "b" }, .close }, sheet ++ " .p { direction: rtl }");
+    defer inside.deinit();
+    const fragments = keptOf(&inside).lines.fragments.items;
+    try testing.expectEqual(2, fragments.len);
+    for ([_]u32{ 2, 1 }, [_]f32{ 0, 16 }, fragments) |box, y, fragment| {
+        try testing.expectEqual(box, fragment.box);
+        try testing.expectEqual(y, fragment.rect.y);
+    }
 }
 
 test "an empty inline box before a forced break stands on the line the break ends, with the boxes around it" {
