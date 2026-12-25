@@ -291,6 +291,59 @@ test "a subject that is positioned is where that puts it, and one that sticks st
     }
 }
 
+test "a timeline across a container that runs right to left starts at its right (§2.1)" {
+    // One that lays out from the right and scrolls to the right of where it
+    // stands unscrolled, as the row fills it from the left.
+    const reversed = ".port { direction: rtl; display: flex; flex-direction: row; justify-content: flex-end; width: 200px } .row { flex: none; width: 1700px } ";
+    const page = comptime block("port", &.{block("row", &.{ space, target, block("rest", &.{}) })});
+    for ([_]struct { []const u8, f32, f32 }{
+        // scroll-timelines/current-time-writing-modes.html
+        .{ "scroll(inline)", 1500, 0 },
+        .{ "scroll(x)", 1500, 0 },
+        .{ "scroll(inline); animation-range: 300px 100%", 1200, 0 },
+        // The subject is 800 from the right, and 1500 is where the port shows
+        // that end.
+        .{ "view(inline)", 900, 600 },
+        .{ "view(x)", 900, 600 },
+        .{ "view(inline); animation-range: entry", 900, 800 },
+        .{ "view(inline 10px 20px)", 880, 610 },
+        // css/view-timeline-inset-animation.html, auto, inline, rtl
+        .{ "view(inline) } .port { scroll-padding-right: 10px; scroll-padding-left: 20px", 880, 610 },
+        .{ "view(inline) } .port { scroll-padding-right: 10px", 900, 610 },
+        // A target that runs the other way in it changes nothing.
+        .{ "view(inline 10px 20px); direction: ltr", 880, 610 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var buffer: [512]u8 = undefined;
+        var window = try open(&page, try std.mem.print(&buffer, "{s} .rest {{ width: 800px; flex: none }} .target {{ animation-timeline: {s} }}", .{ reversed, case[0] }));
+        defer window.deinit();
+        try expectExtent(case[1], case[2], &window, .across);
+    }
+    // The ranges of one that sticks are those of its mirror image.
+    const sticky = comptime block("port", &.{block("row", &.{ space, block("around", &.{block("holder", &.{target})}), space })});
+    const across_ranges = ".space { width: 550px; height: 100px } .around { width: 550px; padding-inline-start: 150px } .holder { position: sticky; inset-inline-start: 400px; width: 200px } .target { width: 100px; position: relative; inset-inline-start: 50px; animation-timeline: view(inline) } .port { flex-direction: row; display: flex } .row { flex: none; display: flex; flex-direction: row; width: 1650px } ";
+    const expected: [6][2]f64 = .{ .{ 250, 1050 }, .{ 550, 950 }, .{ 250, 550 }, .{ 250, 550 }, .{ 950, 1050 }, .{ 950, 1050 } };
+    for ([_]f32{ 1, 1.5 }) |scale| {
+        try expectRanges(expected, &sticky, scale, across_ranges);
+        try expectRanges(expected, &sticky, scale, across_ranges ++ ".port { direction: rtl; justify-content: flex-end }");
+    }
+    // In one that does not scroll, and in the window, a view starts there too.
+    const still = comptime block("port", &.{target});
+    for ([_]struct { []const u8, f32 }{
+        .{ ".port { direction: rtl }", 2.0 / 3.0 },
+        .{ ".port { direction: rtl } .target { margin-inline-start: 50px }", 0.5 },
+        .{ ".port { direction: rtl; overflow: clip; width: 100%; border: none }", 8.0 / 9.0 },
+        .{ ".port { direction: ltr; overflow: clip; width: 100%; border: none }", 8.0 / 9.0 },
+        .{ ".port { direction: ltr; overflow: clip; width: 100%; border: none } .target { margin-inline-start: 350px }", 0.5 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var buffer: [512]u8 = undefined;
+        var window = try open(&still, try std.mem.print(&buffer, ".target {{ animation-timeline: view(inline) }} {s}", .{case[0]}));
+        defer window.deinit();
+        try expectProgress(case[1], &window, .named("target"));
+    }
+}
+
 test "a sticky box moves the ranges of its subject by whole device pixels, as it is drawn" {
     // view-timelines/view-timeline-sticky-subpixel-adjustment.html
     const page = comptime block("port", &.{ space, block("around", &.{ block("lead", &.{}), block("holder", &.{target}) }), space });

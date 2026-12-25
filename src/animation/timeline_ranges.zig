@@ -180,17 +180,20 @@ pub const Subject = struct {
     /// The element of `tape` that is the subject or mounts the view it is in.
     node: u32,
     is_horizontal: bool,
+    /// Whether the timeline starts at the right, at the largest offset.
+    is_reversed: bool,
     scale: f32,
-    /// Its border edges while the container is unscrolled, and the edges it
-    /// is seen between, each from the start of the scrollport.
+    /// Its border edges at the start of the timeline, and the edges it is seen
+    /// between, each from the start side of the scrollport.
     start: f64,
     end: f64,
     seen: Span,
     /// The largest offset of the container.
     limit: f64,
 
-    /// The scroll offsets of the ranges (scroll-animations-1 §3.1), each past
-    /// what the container can scroll to where the box is so near an end.
+    /// The scroll offsets of the ranges (scroll-animations-1 §3.1), from the
+    /// start of the timeline, each past what the container can scroll to where
+    /// the box is so near an end.
     pub fn spans(subject: *const Subject) Spans {
         const start = subject.start;
         const end = subject.end;
@@ -225,8 +228,9 @@ pub const Subject = struct {
         var high: u32 = @floor(subject.limit * subject.scale);
         while (low < high) {
             const middle = low + (high - low + @intFromBool(which == .latest)) / 2;
-            offset.* = @as(f32, @floatFromInt(middle)) / subject.scale;
-            const place = edge + subject.stickyShift() - offset.* - at;
+            const along = @as(f32, @floatFromInt(middle)) / subject.scale;
+            offset.* = subject.fromStart(along);
+            const place = edge + subject.stickyShift() - along - at;
             switch (which) {
                 .earliest => if (place <= half) {
                     high = middle;
@@ -240,15 +244,21 @@ pub const Subject = struct {
                 },
             }
         }
-        offset.* = @as(f32, @floatFromInt(low)) / subject.scale;
+        offset.* = subject.fromStart(@as(f32, @floatFromInt(low)) / subject.scale);
         return edge + subject.stickyShift() - at;
     }
 
-    /// How far the sticky boxes inside the container move the subject at the
-    /// container's offset.
+    /// The container's offset at `along` of the timeline.
+    fn fromStart(subject: *const Subject, along: f32) f32 {
+        return if (subject.is_reversed) @as(f32, @floatCast(subject.limit)) - along else along;
+    }
+
+    /// How far the sticky boxes inside the container move the subject away
+    /// from the start side at the container's offset.
     fn stickyShift(subject: *const Subject) f64 {
         const inner = position.stickyShift(subject.tape, subject.node, subject.scale);
         const outer: geometry.Point = if (subject.clip) |clip| position.stickyShift(subject.tape, subject.tape.clips.items[clip].node, subject.scale) else .{};
+        if (subject.is_reversed) return outer.x - inner.x;
         return if (subject.is_horizontal) inner.x - outer.x else inner.y - outer.y;
     }
 };

@@ -284,13 +284,18 @@ const Port = struct {
     /// Where it was last found.
     at: scroll.Container,
     is_horizontal: bool,
+    /// The largest offset, from which the timeline is measured back, or null
+    /// for a timeline that starts where zui's offset is zero.
+    back_from: ?f64,
 
-    /// How far the container is scrolled, or null for one that is gone.
+    /// How far the container is scrolled from the start of its timeline, or
+    /// null for one that is gone.
     fn offsetOf(port: *Port, core: *const Core) ?f64 {
         port.at = scroll.locate(core, port.view_key, port.key, port.at.view, port.at.clip) orelse return null;
         const clip = &core.views.items(.tape)[port.at.view].clips.items[port.at.clip];
         const offset = clip.clamp(clip.offset);
-        return if (port.is_horizontal) offset.x else offset.y;
+        const along: f64 = if (port.is_horizontal) offset.x else offset.y;
+        return if (port.back_from) |limit| limit - along else along;
     }
 };
 
@@ -468,7 +473,7 @@ fn measure(core: *Core, source: tree.Element, timeline: *const Timeline) ?struct
             const container = containerOf(core, source, scrolled.scroller, scrolled.axis) orelse return null;
             const limit = limitOf(core, container, scrolled.axis);
             if (limit <= 0) return null;
-            return .{ .{ .port = portOf(core, container, scrolled.axis) }, .{ .whole = .{ .start = 0, .end = limit }, .limit = limit, .named = .scroll } };
+            return .{ .{ .port = portOf(core, container, scrolled.axis, limit) }, .{ .whole = .{ .start = 0, .end = limit }, .limit = limit, .named = .scroll } };
         },
         .view => |*view| {
             if (!hasBox(core, source)) return null;
@@ -476,19 +481,32 @@ fn measure(core: *Core, source: tree.Element, timeline: *const Timeline) ?struct
             const subject = subjectOf(core, source, container, view);
             const spans = subject.spans();
             if (spans.whole.end - spans.whole.start <= 0) return null;
-            return .{ if (container) |port| .{ .port = portOf(core, port, view.axis) } else .window, spans };
+            return .{ if (container) |port| .{ .port = portOf(core, port, view.axis, subject.limit) } else .window, spans };
         },
     }
 }
 
-fn portOf(core: *const Core, container: scroll.Container, axis: Axis) Port {
+/// `container`, whose largest offset along `axis` is `limit`.
+fn portOf(core: *const Core, container: scroll.Container, axis: Axis, limit: f64) Port {
     const views = core.views.slice();
     return .{
         .view_key = views.items(.key)[container.view],
         .key = views.items(.tape)[container.view].clips.items[container.clip].key,
         .at = container,
         .is_horizontal = axis.isHorizontal(),
+        .back_from = if (startsAtRight(core, container, axis)) limit else null,
     };
+}
+
+/// Whether a timeline along `axis` of `container`, or of the window, starts at
+/// the right, as the scroll of one that runs right to left does whether the
+/// axis is `inline` or `x` (scroll-animations-1 §2.1).
+fn startsAtRight(core: *const Core, container: ?scroll.Container, axis: Axis) bool {
+    if (!axis.isHorizontal()) return false;
+    const tapes = core.views.items(.tape);
+    if (container) |found| return tapes[found.view].isRightToLeft(tapes[found.view].clips.items[found.clip].node);
+    const root = rootOf(core);
+    return tapes[root.view].isRightToLeft(root.node);
 }
 
 /// The container that `scroller` is for `element`, which scrolls along `axis`:
@@ -570,13 +588,17 @@ fn subjectOf(core: *Core, element: tree.Element, container: ?scroll.Container, v
         break :of .{ clip.rect, clip.key };
     } else .{ .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h }, keyOf(core, rootOf(core)) };
     const is_horizontal = view.axis.isHorizontal();
-    const start, const length, const port_length = if (is_horizontal)
+    const is_reversed = startsAtRight(core, container, view.axis);
+    const near, const length, const port_length = if (is_horizontal)
         .{ rect.x - port.x, rect.w, port.w }
     else
         .{ rect.y - port.y, rect.h, port.h };
+    const start = if (is_reversed) port_length + limit - near - length else near;
     const initial: scroll.Properties = .{};
     const padding = scroll.styleOf(core, key) orelse &initial;
-    const before, const after = if (is_horizontal)
+    const before, const after = if (is_reversed)
+        .{ padding.scroll_padding_right, padding.scroll_padding_left }
+    else if (is_horizontal)
         .{ padding.scroll_padding_left, padding.scroll_padding_right }
     else
         .{ padding.scroll_padding_top, padding.scroll_padding_bottom };
@@ -586,6 +608,7 @@ fn subjectOf(core: *Core, element: tree.Element, container: ?scroll.Container, v
         .clip = if (container) |found| found.clip else null,
         .node = at.node,
         .is_horizontal = is_horizontal,
+        .is_reversed = is_reversed,
         .scale = core.scene.scale,
         .start = start,
         .end = start + length,
