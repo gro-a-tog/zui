@@ -362,8 +362,19 @@ pub const Sticky = struct {
     /// moves the element's place up and to the left by as much. A percent
     /// inset is of the scrollport. Where `top` and `bottom` would both move
     /// it, `top` wins, and `left` wins over `right`.
-    pub fn offset(sticky: Sticky, port: Rect, scroll: Point, scale: f32) Point {
-        const offsets = if (sticky.calculations.isAny()) sticky.calculations.resolve(sticky.offsets, .{ .w = port.w, .h = port.h }) else sticky.offsets;
+    pub fn offset(sticky: *const Sticky, port: Rect, scroll: Point, scale: f32) Point {
+        if (sticky.calculations.isAny()) return sticky.calculatedOffset(port, scroll, scale);
+        return sticky.offsetWith(sticky.offsets, port, scroll, scale);
+    }
+
+    /// `offset` with a calculated inset. Out of line, as few elements have
+    /// one.
+    noinline fn calculatedOffset(sticky: *const Sticky, port: Rect, scroll: Point, scale: f32) Point {
+        const offsets = sticky.calculations.resolve(sticky.offsets, .{ .w = port.w, .h = port.h });
+        return sticky.offsetWith(offsets, port, scroll, scale);
+    }
+
+    inline fn offsetWith(sticky: *const Sticky, offsets: geometry.Edges, port: Rect, scroll: Point, scale: f32) Point {
         const x = shift(.{ sticky.inset.left, sticky.inset.right }, .{ offsets.left, offsets.right }, port.x, port.w, sticky.rect.x - scroll.x, sticky.rect.w, sticky.rect.x, sticky.bounds.x, sticky.bounds.w);
         const y = shift(.{ sticky.inset.top, sticky.inset.bottom }, .{ offsets.top, offsets.bottom }, port.y, port.h, sticky.rect.y - scroll.y, sticky.rect.h, sticky.rect.y, sticky.bounds.y, sticky.bounds.h);
         return .{ .x = @round(x * scale) / scale, .y = @round(y * scale) / scale };
