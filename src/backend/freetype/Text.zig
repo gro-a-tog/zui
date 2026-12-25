@@ -94,6 +94,8 @@ cased: std.ArrayList(u8) = .empty,
 /// For each byte of `cased`, the byte of the line that it stands for.
 cased_from: std.ArrayList(u32) = .empty,
 segments: std.ArrayList(Segment) = .empty,
+/// The stretches of one script that `shapeScripts` cuts a line into.
+stretches: std.ArrayList(Stretch) = .empty,
 /// The entries of each list of features the stack was told, by the hash
 /// that `text.FeatureList.of` gives it, with the stack's own copy of each
 /// name.
@@ -713,6 +715,7 @@ pub fn deinit(stack: *Text) void {
     stack.cased.deinit(gpa);
     stack.cased_from.deinit(gpa);
     stack.segments.deinit(gpa);
+    stack.stretches.deinit(gpa);
     var lists = stack.feature_lists.valueIterator();
     while (lists.next()) |entries| freeFeatureEntries(gpa, entries.*);
     stack.feature_lists.deinit(gpa);
@@ -2556,24 +2559,37 @@ const Run = struct {
 };
 
 /// The characters a run may hold that few runs do, found in one pass, since
-/// every run is looked through for them.
+/// every run is looked through for them. A run of ASCII holds none.
 const Rare = struct {
     /// Whether it holds a variation selector of U+FE00 to U+FE0F.
-    has_selector: bool,
+    has_selector: bool = false,
     /// Whether it holds U+00A0 or another character with the same first byte.
-    has_no_break_space: bool,
+    has_no_break_space: bool = false,
+    /// Whether it may hold a letter of a script other than Latin.
+    has_scripts: bool = false,
 
     fn of(line: []const u8) Rare {
+        var all: u8 = 0;
+        for (line) |b| all |= b;
+        return if (std.ascii.isAscii(all)) .{} else .ofUnicode(line);
+    }
+
+    noinline fn ofUnicode(line: []const u8) Rare {
         var starts_selector: u8 = 0;
         var starts_space: u8 = 0;
+        var starts_script: u8 = 0;
         for (line) |b| {
             starts_selector |= @intFromBool(b == 0xef);
             starts_space |= @intFromBool(b == 0xc2);
+            // Greek is the first script after Latin and its marks. The byte
+            // 0xe2 starts the quotes, dashes and signs that Latin text holds.
+            starts_script |= @intFromBool(b >= 0xcd) & @intFromBool(b != 0xe2);
         }
         return .{
             // UTF-8 starts every selector with these two bytes.
             .has_selector = starts_selector != 0 and std.mem.find(u8, line, "\xEF\xB8") != null,
             .has_no_break_space = starts_space != 0,
+            .has_scripts = starts_script != 0,
         };
     }
 };
@@ -2800,6 +2816,50 @@ fn isCombining(code_point: u21) bool {
 /// run's size, as `shapeWith` describes. Each glyph names the face that
 /// draws it, or one that draws its glyphs at `percent` of the size.
 fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, start: usize, end: usize, percent: u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    if (run.rare.has_scripts) return stack.shapeScripts(gpa, run, line, start, end, percent, pen, out);
+    return stack.shapeStretch(gpa, run, line, start, end, percent, pen, out);
+}
+
+/// A stretch of a line whose letters are of one script, in bytes.
+const Stretch = struct { start: u32, end: u32 };
+
+/// Shapes a range as `shapeRange` does, each stretch of one script by itself,
+/// since a font keeps its features by script and HarfBuzz picks a shaper by it.
+noinline fn shapeScripts(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, start: usize, end: usize, percent: u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    stack.stretches.clearRetainingCapacity();
+    try appendStretches(stack.gpa, line, start, end, &stack.stretches);
+    const stretches = stack.stretches.items;
+    for (0..stretches.len) |position| {
+        // Glyphs go out in visual order.
+        const stretch = stretches[if (run.direction == .right_to_left) stretches.len - 1 - position else position];
+        try stack.shapeStretch(gpa, run, line, stretch.start, stretch.end, percent, pen, out);
+    }
+}
+
+/// Appends the stretches of one script in `line[start..end]`, which together
+/// cover it. A space, a digit or a mark goes with the letters before it, or
+/// with the first ones after it at the start (UAX #24 §5.2).
+fn appendStretches(gpa: Allocator, line: []const u8, start: usize, end: usize, out: *std.ArrayList(Stretch)) Allocator.Error!void {
+    var first = start;
+    if (std.unicode.Utf8View.init(line[start..end])) |view| {
+        var characters = view.iterator();
+        var current: ?harfbuzz.Script = null;
+        var at = start;
+        while (characters.nextCodepoint()) |code_point| : (at = start + characters.i) {
+            const script = harfbuzz.Script.of(code_point) orelse continue;
+            if (current != null and current != script) {
+                try out.append(gpa, .{ .start = @intCast(first), .end = @intCast(at) });
+                first = at;
+            }
+            current = script;
+        }
+    } else |_| {}
+    try out.append(gpa, .{ .start = @intCast(first), .end = @intCast(end) });
+}
+
+/// Shapes a range as `shapeRange` does, all of it in the script that HarfBuzz
+/// finds in its first letter.
+fn shapeStretch(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, start: usize, end: usize, percent: u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
     const size = scaledSize(run.size, percent);
     const owner = stack.ownerOf(run.font);
     const primary = stack.faces.items[@backingInt(owner)];
@@ -4833,6 +4893,29 @@ fn skipUnlessBoth(stack: *Text, font: FontId, cluster: []const u8) !void {
         std.debug.print("skipped: no installed font has {s} in {s}\n", .{ cluster, if (has[0]) "color" else "black" });
         return error.SkipZigTest;
     }
+}
+
+test "a line is cut where the script of its letters changes" {
+    var stretches: std.ArrayList(Stretch) = .empty;
+    defer stretches.deinit(testing.allocator);
+    // Greek and Latin, Latin around Devanagari with a mark of its own, and
+    // Japanese, which is never cut within itself.
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "αβ fi", &.{ "αβ ", "fi" } },
+        .{ "1. naïve हिन्दी, 2", &.{ "1. naïve ", "हिन्दी, 2" } },
+        .{ "日本語のテキスト。", &.{"日本語のテキスト。"} },
+        .{ "“ — ” 12", &.{"“ — ” 12"} },
+        .{ "", &.{""} },
+    }) |example| {
+        const line, const expected = example;
+        stretches.clearRetainingCapacity();
+        try appendStretches(testing.allocator, line, 0, line.len, &stretches);
+        try testing.expectEqual(expected.len, stretches.items.len);
+        for (expected, stretches.items) |part, stretch| try testing.expectEqualStrings(part, line[stretch.start..stretch.end]);
+    }
+    try testing.expect(!Rare.of("plain").has_scripts);
+    try testing.expect(!Rare.of("“naïve” — €5").has_scripts);
+    try testing.expect(Rare.of("αβ fi").has_scripts);
 }
 
 test "small capitals that a face lacks are its capitals at 70 percent of the size" {

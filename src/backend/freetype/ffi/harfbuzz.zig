@@ -301,6 +301,22 @@ pub const Direction = enum {
     right_to_left,
 };
 
+/// A script of Unicode (UAX #24), by its ISO 15924 tag.
+pub const Script = enum(u32) {
+    _,
+
+    /// The script of `code_point`, or null for a character that takes the
+    /// script of the text around it. Kana, Hangul and Bopomofo count as Han,
+    /// which one word sets beside them.
+    pub fn of(code_point: u21) ?Script {
+        return switch (c.hb_unicode_script(c.hb_unicode_funcs_get_default(), code_point)) {
+            c.HB_SCRIPT_COMMON, c.HB_SCRIPT_INHERITED, c.HB_SCRIPT_UNKNOWN => null,
+            c.HB_SCRIPT_HIRAGANA, c.HB_SCRIPT_KATAKANA, c.HB_SCRIPT_HANGUL, c.HB_SCRIPT_BOPOMOFO => @fromBackingInt(c.HB_SCRIPT_HAN),
+            else => |script| @fromBackingInt(script),
+        };
+    }
+};
+
 /// One shaped glyph, laid out as `hb_glyph_info_t`. `codepoint` is the
 /// glyph's index in the font, where 0 is the glyph a font shows for a
 /// character it lacks, and `cluster` is the byte offset of the text the
