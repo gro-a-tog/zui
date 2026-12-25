@@ -15755,3 +15755,5 @@ css/selectors/text-fill-color-visited-inheritance.html
 css/selectors/text-stroke-color-visited-inheritance.html
 css/selectors/visited-nested.html
 css/selectors/xml-class-selector.xml
+scroll-animations/css/scroll-timeline-on-pseudo-002.html
+scroll-animations/css/view-timeline-pseudo-on-scroller-002.html

@@ -2,7 +2,7 @@
 //! test, zui's picture beside its picture of the test's reference, and of a
 //! test of positions, where zui puts each element beside where the page says.
 //! `zig build wpt` fetches the tests at the commit `tests/wpt/fetch.sh`
-//! pins, runs every such test under `css/`, writes the results to
+//! pins, runs every such test of theirs, writes the results to
 //! `zig-out/wpt/`, and fails naming each test that `tests/wpt/passes.txt`
 //! records and that no longer passes, and each test that crashes zui.
 //! `-Dwpt-quick` runs only the recorded tests and those of
