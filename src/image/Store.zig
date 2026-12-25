@@ -946,9 +946,8 @@ const Showing = enum {
 
 /// Looks through the segments that drew `picture` for the records that draw
 /// it, adds to the damage of `target` where each shows, and forgets a
-/// segment that holds none. Out of line, so that the walk over the records
-/// has the registers to itself.
-noinline fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, target: *scene.Scene) Showing {
+/// segment that holds none.
+fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, target: *scene.Scene) Showing {
     var showing: Showing = .unnamed;
     const own: []const Atlas.ImageCell = if (picture.is_resident and picture.atlas_generation == atlas.generation) picture.tiles else &.{};
     var listed: usize = 0;
@@ -956,9 +955,8 @@ noinline fn findShown(picture: *const Picture, playback: *Playback, atlas: *cons
         const segment = playback.segments.items[listed];
         var is_named = false;
         const records: []const scene.Record = if (segment < target.segments.items.len) target.segments.items[segment].records.items else &.{};
-        for (records, 0..) |*record, n| {
-            if (record.kind != .image) continue;
-            if (!holds(own, record) and !isOfMip(picture, atlas, record)) continue;
+        var start: usize = 0;
+        while (findRecordPos(records, start, picture, own, atlas)) |n| : (start = n + 1) {
             is_named = true;
             if (!target.has_damage or segment >= target.drawn.items.len) {
                 showing = .shown;
@@ -977,6 +975,18 @@ noinline fn findShown(picture: *const Picture, playback: *Playback, atlas: *cons
         listed += 1;
     }
     return showing;
+}
+
+/// The index of the first of `records` from `start` on that draws `picture`,
+/// whose own tiles are `own`, or null. Out of line, so that the walk over
+/// the records has the registers to itself.
+noinline fn findRecordPos(records: []const scene.Record, start: usize, picture: *const Picture, own: []const Atlas.ImageCell, atlas: *const Atlas) ?usize {
+    const has_mips = picture.mips.items.len != 0;
+    for (records[start..], start..) |*record, n| {
+        if (record.kind != .image) continue;
+        if (holds(own, record) or (has_mips and isOfMip(picture, atlas, record))) return n;
+    }
+    return null;
 }
 
 /// Whether `record`, an image record, draws texels of a smaller level of
