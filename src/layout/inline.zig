@@ -3797,6 +3797,10 @@ pub const Kept = struct {
     /// box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
+    /// For each element inside the paragraph, by its offset less one: how far
+    /// the lines put a float or an atomic inline from the device pixel it
+    /// stands on. Zero elsewhere.
+    shifts: std.ArrayList(LineCache.Corner) = .empty,
     /// Whether layout met a float of the paragraph as it sized floats in
     /// the layout running now.
     is_float_met: bool = false,
@@ -3954,6 +3958,7 @@ pub const Kept = struct {
         kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
+        kept.shifts.deinit(gpa);
         kept.records.deinit(gpa);
         kept.unit_records.deinit(gpa);
         kept.glyph_records.deinit(gpa);
@@ -6458,6 +6463,31 @@ test "an inline block that starts between two device pixels draws its text from 
     try testing.expectEqual(23, glyphs[3].x);
     try testing.expectEqual(31, glyphs[4].x);
     try testing.expectEqual(38, glyphs[5].x);
+}
+
+fn declarePlainBetweenPixels(ui: *Ui, _: TestProps) void {
+    ui.styleText(.{ .size = 15.5 });
+    ui.write("abc", .{});
+    const block = ui.open(.{ .display = .inline_block });
+    ui.write("de", .{});
+    ui.close(block);
+    ui.write("f", .{});
+}
+
+test "a text that is no paragraph draws from where its inline block starts, between two device pixels, in each layout (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declarePlainBetweenPixels), .{ .width = 200 }, .{});
+    defer window.deinit();
+    for (0..3) |_| {
+        window.invalidate();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(6, glyphs.len);
+        // From a box put on pixel 23 the second pen would stand at 30.75.
+        try testing.expectEqual(23, glyphs[3].x);
+        try testing.expectEqual(31, glyphs[4].x);
+        try testing.expectEqual(38, glyphs[5].x);
+    }
 }
 
 fn declareStackBetweenPixels(ui: *Ui, _: TestProps) void {

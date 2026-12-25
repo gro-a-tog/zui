@@ -7105,6 +7105,34 @@ fn placeParagraphs(
         }
         @memset(inside[placed.len..], .{ .x = x, .y = y });
         if (kept.lines.rubies.items.len != 0) ruby.noteCorners(tape, kept, n);
+        if (comptime keepsCorners(@TypeOf(context))) if (kept.shifts.items.len != 0) shiftTexts(paragraphs, tape, kept, n, context);
+    }
+}
+
+/// Moves the corner of each text inside a float or an atomic inline of `kept`,
+/// the paragraph at element `n`, as far as the lines put that box from its
+/// device pixel. A paragraph inside the box moves by its own `Kept.shift`.
+noinline fn shiftTexts(paragraphs: *const inline_layout.Scratch, tape: *const Tape, kept: *const inline_layout.Kept, n: u32, context: anytype) void {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
+        for (offsets) |offset| {
+            const shift = kept.shifts.items[offset - 1];
+            if (shift.eql(.{})) continue;
+            const end = ends[n + offset];
+            var c = n + offset;
+            while (c < end) {
+                if (kinds[c] == .text) {
+                    const corner = leafCorner(context, @fromBackingInt(c));
+                    corner.* = shiftedCorner(corner.*, shift);
+                } else if (c + 1 < end and kinds[c + 1] == .text and paragraphs.paragraphOfAnchor(nodes.items(.payload)[c + 1]) != null) {
+                    c = ends[c];
+                    continue;
+                }
+                c += 1;
+            }
+        }
     }
 }
 

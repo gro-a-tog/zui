@@ -2689,6 +2689,8 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
 /// there. The content box of `p` stands `at` from its device pixel.
 noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32, at: geometry.Point) Allocator.Error!void {
     const kept = &paragraphs.kept.items[p];
+    try kept.shifts.resize(paragraphs.gpa, kept.placed.items.len);
+    @memset(kept.shifts.items, .{});
     if (kept.lines.rubies.items.len != 0) {
         try ruby.place(tape, paragraphs, p, scale, at);
         // The annotations took the floats inside them along.
@@ -2725,6 +2727,7 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
     if (offset - 1 >= around.float_rects.items.len) return;
     const stands: Pair = .{ around.partLeft(offset, scale, corner.x), @floor(corner.y + 0.5) };
     const shift: LineCache.Corner = .fromParts(@floatCast(@as(Pair, .{ corner.x, corner.y }) - stands));
+    around.shifts.items[offset - 1] = shift;
     // The paragraphs of the box itself: each declared inside it that no
     // paragraph declared before it there holds, which takes its own shift
     // from the paragraph around it.
