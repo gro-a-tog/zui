@@ -168,6 +168,9 @@ pub const Plan = struct {
     /// Whether the page's sheet names `:empty`, which white space that no
     /// line shows keeps from matching.
     asks_empty: bool,
+    /// Whether a sheet of the page names `:has()`, which matches elements
+    /// that make no box as well.
+    asks_has: bool,
     /// What the lists of a declaration live in.
     arena: Allocator,
 
@@ -245,7 +248,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -876,10 +879,7 @@ const Walk = struct {
     /// flex, grid or table container.
     fn block(walk: *Walk, node: Document.Index) void {
         const display = walk.plan.displays[node];
-        if (display.outer == .none or walk.isHidden(node)) {
-            walk.ui.close(walk.open(node));
-            return;
-        }
+        if (display.outer == .none or walk.isHidden(node)) return walk.unboxed(node);
         if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         switch (display.inner) {
             .flow => walk.flow(node),
@@ -897,6 +897,16 @@ const Walk = struct {
         const tape_node = walk.ui.nodes.len;
         const shown = walk.ui.image(.{ .bytes = bytes }, walk.plan.boxes[node], .{});
         if (shown == .shown) walk.plan.tape_nodes[node] = @intCast(tape_node);
+    }
+
+    /// Declares element `node`, which makes no box, and the elements inside
+    /// it where a selector may ask for them.
+    fn unboxed(walk: *Walk, node: Document.Index) void {
+        const opened = walk.open(node);
+        defer walk.ui.close(opened);
+        if (!walk.plan.asks_has or walk.isHidden(node)) return;
+        var children = walk.document.children(node);
+        while (children.next()) |child| if (walk.document.kind(child) != .text) walk.unboxed(child);
     }
 
     /// Whether the walk declares `node` with no children: the head and
@@ -1239,10 +1249,7 @@ const Walk = struct {
             return;
         }
         const display = walk.plan.displays[node];
-        if (display.outer == .none or walk.isHidden(node)) {
-            walk.ui.close(walk.open(node));
-            return;
-        }
+        if (display.outer == .none or walk.isHidden(node)) return walk.unboxed(node);
         if (display.is_out_of_flow or display.outer == .atomic or display.outer == .block) {
             walk.block(node);
             return;

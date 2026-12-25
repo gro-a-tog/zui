@@ -606,7 +606,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     else => {},
                 }
             },
-            .percentage => if (property == .font_size or property == .line_height) needs.insert(.font),
+            .percentage => if (property == .font_size or property == .line_height or property == .vertical_align) needs.insert(.font),
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
                 needs.insert(.color);
             } else if (property == .font_size and (tokenizer.eqlKeyword(raw, "smaller") or tokenizer.eqlKeyword(raw, "larger"))) {
