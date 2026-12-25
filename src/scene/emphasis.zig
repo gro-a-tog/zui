@@ -218,8 +218,7 @@ const Painter = struct {
 
     /// Draws one mark whose left end and baseline are at `pen`.
     fn paintMark(painter: *Painter, system: anytype, pen: Point) @TypeOf(system.*).Error!void {
-        // Not `ensureUnusedCapacity`, which paint calls for every text.
-        try painter.records.ensureTotalCapacity(painter.gpa, painter.records.items.len + painter.shaped.glyphs.len);
+        try painter.records.ensureUnusedCapacity(painter.gpa, painter.shaped.glyphs.len);
         for (painter.shaped.glyphs) |glyph| {
             var record = try system.glyphRecord(painter.gpa, painter.shaped.size, glyph, pen.x + glyph.x, pen.y, painter.target.scale, painter.target) orelse continue;
             record.color = switch (record.kind) {

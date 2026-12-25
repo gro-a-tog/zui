@@ -402,7 +402,7 @@ fn runColumns(
             try runScratch(true, true, Error, tape, space, context, leafSize);
         // A tape that positions an element is cut before what is out of flow
         // is placed.
-        if (tape.declaredPositions().len == 0) try css_fragments.cutFlow(tape, space.scale, &.{});
+        if (tape.declaredPositions().len == 0) try css_fragments.cutFlow(tape, space.scale);
         if (columns.is_changed and !columns.is_last) continue;
         try css_fragments.finish(tape, space.scale);
         dropCorners(tape.nodes.items(.kind), context);
@@ -6484,7 +6484,9 @@ fn boundParts(
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         var width = kept.exact_width / scale;
-        if (columns) |cut| width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
+        if (!found.is_table_part) if (columns) |cut| {
+            width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
+        };
         const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, found.node);
         const height = definite orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
@@ -7073,7 +7075,10 @@ fn ParagraphLeaf(
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             const kept = &leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]];
-            const columns = leaf.scratch.columns;
+            // A cell of text is a box of the copy too, whose columns share
+            // out its width before its paragraph asks.
+            const i = @backingInt(node);
+            const columns = if (i != 0 and leaf.nodes[i - 1] == at) null else leaf.scratch.columns;
             var held = try leafSize(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
             if (leaf.has_parts and (width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
             if (held.h == 0 and kept.shaped.is_phantom) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
@@ -7354,6 +7359,7 @@ fn placeParagraphs(
     const columns = tape.layout_scratch.?.columns;
     for (paragraphs.found.items) |found| {
         const n = found.node;
+        const kept = &paragraphs.kept.items[found.paragraph];
         const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[n].padding;
         // The leaf of a cell, whose lines go in it, is the last that the
         // copy gave the cell's element.
@@ -7363,10 +7369,12 @@ fn placeParagraphs(
             rects[n] = outer;
             const shift = rect.y - outer.y - layouts[n].padding.top;
             if (shift > 0) padCell(tape, n, shift, &next_record);
+            kept.fall = @max(shift, 0);
         }
-        const kept = &paragraphs.kept.items[found.paragraph];
         var width = @max(rect.w - padding.left - padding.right, 0);
-        if (columns) |cut| width = columnWidth(cut, kept, nodes.items(.key)[n], width).?;
+        if (!found.is_table_part) if (columns) |cut| {
+            width = columnWidth(cut, kept, nodes.items(.key)[n], width).?;
+        };
         // What is inside rounds from where the paragraph stands on the
         // page, so a paragraph that moved off the device pixel it was
         // placed for places it again.

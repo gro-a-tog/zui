@@ -173,9 +173,7 @@ pub fn paint(gpa: Allocator, tape: *Tape, segment: *Segment, n: u32, given: Iter
             if (!piece.has_left) padding.left = 0;
             padding.right = if (piece.has_right) insets.right else 0;
         }
-        // Not `ensureUnusedCapacity`, for the reason `scene.paintInlineText`
-        // gives.
-        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
+        try segment.records.ensureUnusedCapacity(gpa, room);
         const looks = segment.effect_looks.items.len;
         const run = segment.clips.items.len;
         if (has_runs) try openBand(gpa, segment, piece.band);

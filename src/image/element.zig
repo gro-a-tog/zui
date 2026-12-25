@@ -48,10 +48,8 @@ pub fn paint(
     const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;
 
     const columns, const rows = level.tileCounts();
-    // Room for every tile, and for the elements after this one. One call of
-    // `ensureTotalCapacity` stays inline; a further `ensureUnusedCapacity` call
-    // made text cost 1.7% more.
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + columns * rows + (nodes.len - n) + tape.decors.items.len);
+    // Room for every tile, and for the elements after this one.
+    try scene.ensureUnusedRecords(&segment.records, gpa, columns * rows + (nodes.len - n) + tape.decors.items.len);
     const scale: geometry.Size = .{ .w = placed.w / @as(f32, @floatFromInt(level.width)), .h = placed.h / @as(f32, @floatFromInt(level.height)) };
     for (0..rows) |row| {
         const down = span(placed.y, placed.h, scale.h, row, level.height, content.y, content.h) orelse continue;

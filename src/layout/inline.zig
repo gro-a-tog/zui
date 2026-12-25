@@ -3799,6 +3799,9 @@ pub const Kept = struct {
     /// layout asks for its least width, which `is_least_asked` tells, or none.
     atomic_extremes: std.ArrayList(Extremes) = .empty,
     is_least_asked: bool = false,
+    /// How far down a cell of a table holds its lines, for its
+    /// `vertical-align`.
+    fall: f32 = 0,
     /// The border and the padding of a paragraph with floats or atomic
     /// inlines, in logical pixels, which its outside marker stands past.
     padding: geometry.Edges = .{},
@@ -4514,6 +4517,8 @@ pub const Scratch = struct {
         const element = n - paragraph;
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
             if (box.element != element) continue;
+            // The empty box where a box out of flow would have stood.
+            if (isOutOfFlow(tape, n)) return null;
             const records: []const u32 = if (kept.line_paint == .done) kept.fragment_records.items else &.{};
             return .{
                 .all = kept.lines.fragments.items,
