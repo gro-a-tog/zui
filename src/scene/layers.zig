@@ -617,8 +617,9 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
     const stops = stopsOf(image);
     if (stops.len == 0) return;
     const count = if (expansion) |found| found.len else stops.len;
-    // `appendLayer` makes room for one piece of each tile.
-    if (pieces.len > 1) try records.ensureUnusedCapacity(gpa, pieces.len * @max(count, 2));
+    // `appendLayer` makes room for one piece of each tile. The call that
+    // checks the sum too costs every tile an instruction.
+    if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(count, 2));
     var positions: [max_stops]f32 = undefined;
     var shape: Record.Ramp.Shape = undefined;
     var origin: geometry.Point = undefined;
