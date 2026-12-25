@@ -1416,28 +1416,26 @@ fn pictureBox(box: style.Box, width: u32, height: u32, lengths: *style.Lengths) 
 /// (css-sizing-4 §5.1). Layout sizes a height that waits for a width only it
 /// resolves. `lengths` is room for the `lengths` of the result.
 pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.Box {
+    if (isContentLimit(box.min_width) or isContentLimit(box.max_width) or isContentLimit(box.min_height) or isContentLimit(box.max_height)) {
+        return imageBox(withFixedLimits(box, w, h), w, h, lengths);
+    }
     var sized = box;
-    const insets = box.insets();
-    const is_content_box = box.box_sizing == .content_box;
-    // What a fixed length holds past the content, by the box sizing.
-    const extra_w = if (is_content_box) 0 else insets.left + insets.right;
-    const extra_h = if (is_content_box) 0 else insets.top + insets.bottom;
+    const extra_w, const extra_h = imageExtra(box);
     const across: ImageLimits = .of(box.width, box.min_width, box.max_width, extra_w);
     const down: ImageLimits = .of(box.height, box.min_height, box.max_height, extra_h);
-    const has_ratio = box.aspect_ratio > 0 and !(box.lengths != null and box.lengths.?.is_ratio_auto);
-    const proportion: Proportion = if (has_ratio) .{ .declared = .{ .ratio = box.aspect_ratio, .extra_w = extra_w, .extra_h = extra_h } } else .{ .natural = .{ .w = w, .h = h } };
+    const proportion: Proportion = .of(box, w, h);
+    const has_ratio = proportion == .declared;
     if (!has_ratio and box.aspect_ratio != 0) sized.aspect_ratio = w / h;
     const is_height_left = box.height == .fit or box.height.isIntrinsic();
     const width: ?f32 = switch (box.width) {
         .fixed => |length| @max(length - extra_w, 0),
-        .fit => switch (box.height) {
+        // A picture's min-content and max-content widths are the one it takes
+        // by itself (css-sizing-3 §5.1).
+        .fit, .min_content, .max_content, .fit_content => switch (box.height) {
             .fixed => |length| proportion.widthOf(down.hold(@max(length - extra_h, 0))),
             .grow, .percent => w,
             .fit, .min_content, .max_content, .fit_content => proportion.widthOf(down.hold(proportion.heightOf(w))),
         },
-        // A picture's min-content and max-content widths are its natural
-        // width (css-sizing-3 §5.1).
-        .min_content, .max_content, .fit_content => if (is_height_left) proportion.widthOf(down.hold(proportion.heightOf(w))) else w,
         .grow, .percent => null,
     };
     if (width) |length| if (box.width != .fixed) {
@@ -1477,6 +1475,34 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
     return sized;
 }
 
+/// What a fixed length of `box` holds past its content across and down, by its
+/// box sizing.
+fn imageExtra(box: style.Box) [2]f32 {
+    if (box.box_sizing == .content_box) return .{ 0, 0 };
+    const insets = box.insets();
+    return .{ insets.left + insets.right, insets.top + insets.bottom };
+}
+
+/// `box` with a length in place of each limit that is a size of its content,
+/// which for a picture is what the other side gives, or its own size
+/// (css-sizing-3 §5.1).
+noinline fn withFixedLimits(box: style.Box, w: f32, h: f32) style.Box {
+    const extra_w, const extra_h = imageExtra(box);
+    const proportion: Proportion = .of(box, w, h);
+    const across: ImageLimits = .of(box.width, box.min_width, box.max_width, extra_w);
+    const down: ImageLimits = .of(box.height, box.min_height, box.max_height, extra_h);
+    const width = if (box.height == .fixed) proportion.widthOf(down.hold(@max(box.height.fixed - extra_h, 0))) else w;
+    const height = proportion.heightOf(if (box.width == .fixed) across.hold(@max(box.width.fixed - extra_w, 0)) else w);
+    var limited = box;
+    for ([_]*style.Length{ &limited.min_width, &limited.max_width }) |limit| if (isContentLimit(limit.*)) {
+        limit.* = .{ .fixed = width + extra_w };
+    };
+    for ([_]*style.Length{ &limited.min_height, &limited.max_height }) |limit| if (isContentLimit(limit.*)) {
+        limit.* = .{ .fixed = height + extra_h };
+    };
+    return limited;
+}
+
 /// The least and the most a side of a picture's content box takes, as far as
 /// its lengths say before layout.
 const ImageLimits = struct {
@@ -1506,12 +1532,27 @@ fn isKnownLimit(limit: style.Length) bool {
     return limit == .auto or limit == .fixed;
 }
 
+/// Whether `limit` is a size of the content.
+fn isContentLimit(limit: style.Length) bool {
+    return switch (limit) {
+        .min_content, .max_content, .fit_content => true,
+        .auto, .fixed, .percent => false,
+    };
+}
+
 /// How long one side of a picture's content box is beside the other.
 const Proportion = union(enum) {
     /// The picture's own size.
     natural: geometry.Size,
     /// The ratio of a box that holds `extra_w` and `extra_h` past the content.
     declared: struct { ratio: f32, extra_w: f32, extra_h: f32 },
+
+    fn of(box: style.Box, w: f32, h: f32) Proportion {
+        const is_auto = if (box.lengths) |lengths| lengths.is_ratio_auto else false;
+        if (is_auto or !(box.aspect_ratio > 0)) return .{ .natural = .{ .w = w, .h = h } };
+        const extra_w, const extra_h = imageExtra(box);
+        return .{ .declared = .{ .ratio = box.aspect_ratio, .extra_w = extra_w, .extra_h = extra_h } };
+    }
 
     fn widthOf(proportion: Proportion, height: f32) f32 {
         return switch (proportion) {

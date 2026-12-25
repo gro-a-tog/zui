@@ -1012,6 +1012,24 @@ test "an aspect ratio declared without auto takes the place of a picture's (css-
     try testing.expectEqual([2]f32{ 100, 100 }, try drawnSize(.{}, .{ .width = .{ .fixed = 100 }, .aspect_ratio = 1 }, ""));
 }
 
+test "a size of a picture's content is what its other side gives, as a size and as a limit (css-sizing-3 §5.1)" {
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c { width: min-content; height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: max-content; height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: fit-content; height: 50px; max-height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 500px; height: 30px; max-width: min-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 10px; height: 30px; min-width: min-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 500px; max-width: max-content }", .size = .{ 120, 60 } },
+        .{ .text = ".c { width: 60px; height: 500px; max-height: min-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 60px; height: 10px; min-height: fit-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 500px; height: 50px; padding: 10px; box-sizing: border-box; max-width: min-content }", .size = .{ 60, 30 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        try testing.expectEqual(case.size, try drawnSize(.{}, .{ .classes = &.{.named("c")} }, case.text));
+    }
+}
+
 test "a sheet holds a picture to a share of its containing block's height in proportion" {
     const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
         .{ .text = ".o { width: 100px; height: 40px } .c { max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },

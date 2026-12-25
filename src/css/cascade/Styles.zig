@@ -2148,6 +2148,10 @@ fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Ta
     const sized = Ui.imageBox(box, size.w, size.h, &lengths);
     computed.width = sized.width;
     computed.height = sized.height;
+    computed.min_width = sized.min_width;
+    computed.max_width = sized.max_width;
+    computed.min_height = sized.min_height;
+    computed.max_height = sized.max_height;
     computed.aspect_ratio = sized.aspect_ratio;
     if (sized.lengths != box.lengths) {
         const kept = try arena.create(style.Lengths);
