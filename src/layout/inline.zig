@@ -4792,7 +4792,10 @@ pub fn levelOf(tape: *const Tape, n: u32) enum {
     if (record.display == .contents) return .none;
     if (record.display == .none) return .hidden;
     if (record.display.isAtomicInline()) return if (record.float == .none and !isOutOfFlow(tape, n)) .atomic else .box;
-    if (block_item.isBlockLevel(record.display)) return if (record.float == .none and !isOutOfFlow(tape, n)) .block else .box;
+    if (block_item.isBlockLevel(record.display)) {
+        if (record.float != .none or isOutOfFlow(tape, n)) return .box;
+        return if (ruby.isInlinized(tape, n)) .atomic else .block;
+    }
     return if (record.display != .@"inline" and record.display.isInlineBox()) .ruby else .box;
 }
 
@@ -4800,7 +4803,17 @@ pub fn levelOf(tape: *const Tape, n: u32) enum {
 pub fn isInlineBlock(tape: *const Tape, n: u32) bool {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
-    return rare_layouts[found].display == .inline_block;
+    return isBlockContainer(tape, &rare_layouts[found]);
+}
+
+/// Whether the atomic inline or block-level box with `record` is an inline
+/// block, as a block in a ruby is.
+fn isBlockContainer(tape: *const Tape, record: *const Tape.RareLayout) bool {
+    return switch (record.display) {
+        .inline_block => true,
+        .block, .flow_root => ruby.isInlinized(tape, record.node),
+        else => false,
+    };
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`
@@ -4815,7 +4828,7 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     if (layouts[n].scroll != .none) return null;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
-    const takes_last = rare_layouts[found].display == .inline_block;
+    const takes_last = isBlockContainer(tape, &rare_layouts[found]);
     // An inline block whose `overflow` is not `visible` stands on its
     // bottom margin edge, one that clips and does not scroll too (CSS 2.2
     // section 10.8.1). A flex or a grid container takes its baseline from

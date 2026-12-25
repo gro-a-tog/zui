@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const block = @import("block.zig");
 const inline_layout = @import("inline.zig");
+const ruby = @import("ruby.zig");
 const style = @import("../style.zig");
 const table = @import("table.zig");
 const Tape = @import("../Tape.zig");
@@ -49,10 +50,11 @@ pub inline fn isBlockLevel(display: style.Display) bool {
 }
 
 /// Whether element `n` of `part`, a tape or the part of one that layout
-/// gathered, is a block-level box where a paragraph's lines hold it.
+/// gathered, is a block-level box where a paragraph's lines hold it, outside a
+/// ruby.
 pub noinline fn isInPart(part: *const Tape, n: u32) bool {
     for (part.rare_layouts.items) |*record| {
-        if (record.node == n) return record.float == .none and isBlockLevel(record.display);
+        if (record.node == n) return record.float == .none and isBlockLevel(record.display) and !ruby.isInlinized(part, n);
     }
     return false;
 }
@@ -206,11 +208,9 @@ pub noinline fn stack(lines: *Lines, content: Content, line: *Line, above: []con
     line.baseline = unit.ascent - overlap;
     @memset(lines.is_present.items, false);
     lines.is_present.items[0] = true;
-    lines.roots.items[0] = 0;
-    lines.shifts.items[0] = 0;
-    const boxes = content.boxes.len;
-    @memset(lines.roots.items[boxes + on.first .. boxes + on.end], 0);
-    @memset(lines.shifts.items[boxes + on.first .. boxes + on.end], 0);
+    const places = content.boxes.len + on.end;
+    @memset(lines.roots.items[0..places], 0);
+    @memset(lines.shifts.items[0..places], 0);
     return true;
 }
 

@@ -306,7 +306,9 @@ pub const Plan = struct {
             const collapse = spacing.wrapping.collapse;
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
-            const parts = try partsOf(arena, core, tape_node);
+            var parts = try partsOf(arena, core, tape_node);
+            // The library lays a block in a ruby out as an inline block.
+            if (parts.has_block and (kind != .none or (now.outer == .inline_box and plan.isInRuby(@intCast(i))))) parts = .{ .has_inline = true };
             if (parts.has_block != plan.has_block_part[i] or parts.has_inline != plan.has_inline_part[i]) is_changed = true;
             plan.has_block_part[i] = parts.has_block;
             plan.has_inline_part[i] = parts.has_inline;

@@ -6706,6 +6706,7 @@ fn sizePartIn(
         try part.rare_layouts.append(gpa, record);
     }
     if (is_annotation) ruby.dropFloats(part, tape, n);
+    if (paragraphs.has_blocks) ruby.inlinize(part, tape, base);
     for (tape.grids.items) |grid| {
         if (grid.node < n or grid.node >= end) continue;
         var record = grid;
