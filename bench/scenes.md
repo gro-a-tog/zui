@@ -317,6 +317,39 @@ gpui from the scene's quads when it is built with `scene-stats`.
 `run.sh` runs both with 300 frames after 30, and `zig build bench-check`
 counts zui's.
 
+## The light scene
+
+A card that leans toward the pointer under a light that follows it, with no
+change to the app's state.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Page | 1 | Fills the window. Padding 40, and a perspective of 800. | Nothing. |
+| Card | 1 | A column of 480 by 320 with a padding of 24 and a gap of 8. | `#1C1F26` with round corners, and over it a light, a radial gradient of 240 pixels from `#3B82F6` to transparent. |
+| Bar | 8 | As wide as the card allows and 16 high. | `#3A4151` with round corners. |
+
+Each frame moves the pointer by 7 pixels along the card and 3 down it, from
+the far edge back to the near one. The light's center goes where the pointer
+is, and the card turns by up to 12 degrees about each axis.
+
+zui's side is `bench/zui/light.zig`. Two registered custom properties give
+the center of the gradient, and `animation-timeline` has four animations of
+the sheet follow the pointer over the card, one for each property and one for
+the turn about each axis. A sample is what a program does at a move: the
+event, the window's frame timers, and the frame. No body runs and nothing is
+laid out. The scene checks where the light of each frame is.
+
+gpui draws no radial gradient, turns no element in space, and has no style
+sheets. On its side the view hears the mouse, keeps its place, and renders
+the card again with a `linear_gradient` that ends where the pointer is, and
+the card does not lean. So gpui's frame draws less than zui's. It checks the
+card's gradient when it is built with `scene-stats`.
+
+`zig-out/bin/zui-bench light <frames> <warmup>` and
+`bench/gpui/target/release/gpui-bench light <frames> <warmup>` run it,
+`run.sh` runs both with 300 frames after 30, and `zig build bench-check`
+counts zui's.
+
 ## The pictures scene
 
 A window of animated pictures, each a picture of its own, where every

@@ -89,6 +89,7 @@ FRAMES = {
     "variables": (50, 10),
     "sizes": (50, 10),
     "hovers": (50, 10),
+    "light": (100, 30),
 }
 
 # Parts of a function's name that differ from one build to the next: the
@@ -264,6 +265,8 @@ def arguments(scene, frames, warmup):
         return ["blocks", str(frames), str(warmup)]
     if kind == "messages" and len(words) <= 2:
         return ["messages", str(frames), str(warmup)]
+    if kind == "light" and len(words) <= 2:
+        return ["light", str(frames), str(warmup)]
     raise SystemExit(f"compare.py: no scene is named {scene!r}")
 
 
