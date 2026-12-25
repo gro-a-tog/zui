@@ -2014,11 +2014,13 @@ pub const Lines = struct {
             if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
         }
         if (lines.gaps.items.len != 0) autospace.openRow(lines.gaps.items, line.first, line.end, levels, gaps);
+        const broken = if (line.mark.hasHyphen()) brokenAgainst(content, line) else null;
+        if (broken) |g| gaps[g - line.first][if (content.isRightToLeft(line.first)) 1 else 0] += lines.hyphen_width;
         // The white space that hangs at the end of a line that reads right to
         // left goes past its left, and the line's mark stands at its left.
         var pen = line.offset;
         if (content.isRightToLeft(line.first)) {
-            pen += lines.markWidth(line.mark);
+            pen += lines.markWidth(line.mark) - if (broken != null) lines.hyphen_width else 0;
             if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content.glyphs, shown, line.end);
             pen -= lines.hungBy(content, line);
         }
@@ -2071,6 +2073,27 @@ pub const Lines = struct {
         }
         if (has_ended) lines.placeEnded(content, line, shown, is_last, 0, first_fragment);
         std.mem.reverse(Fragment, lines.fragments.items[first_fragment..]);
+    }
+
+    /// The last glyph of `line`, which ends in a hyphen, where the word that the
+    /// hyphen breaks reads against the line. The hyphen is a letter of the word,
+    /// and stands after it and not at the line's edge (css-text-4 §5.3).
+    fn brokenAgainst(content: Content, line: Line) ?u32 {
+        if (content.levels.len == 0) return null;
+        var end = removedFrom(content, line);
+        while (end > line.first and std.mem.startsWith(u8, content.text[content.glyphs[end - 1].cluster..], soft_hyphen)) end -= 1;
+        if (end == line.first) return null;
+        const is_right_to_left = content.levels[end - 1] & 1 == 1;
+        return if (is_right_to_left != content.isRightToLeft(line.first)) end - 1 else null;
+    }
+
+    /// Where the pen of the hyphen that `line` ends in stands where
+    /// `brokenAgainst` finds its word, once the glyphs are placed.
+    pub fn hyphenWithin(lines: *const Lines, content: Content, line: Line) ?f32 {
+        const g = brokenAgainst(content, line) orelse return null;
+        const x = lines.positions.items[g].x;
+        if (content.isRightToLeft(line.first)) return x - content.offsets[g] + content.glyphs[g].advance;
+        return x + content.offsets[g] - lines.hyphen_width;
     }
 
     /// Returns the fragment of box `b`, which is `part` of `line`, and gives

@@ -699,7 +699,7 @@ noinline fn findStyled(
             if (side.kind == .string) try system.shapeOverflow(gpa, run.line, side) else if (run.overflow != .visible or ends_clamp) try system.shapeEllipsis(gpa, run.line);
             if (value.emphasis != null) if (emphasis.ofSpacing(value)) |marks| try emphasis.growRows(system, gpa, run.line, marks);
             if (value.wrapping.hyphens.showsHyphen() and (system.lines.at(run.line).breaking.has_patterns or std.mem.find(u8, bytes, wrap.soft_hyphen) != null)) {
-                try system.shapeHyphen(gpa, run.line, value.hyphenation.character);
+                try system.shapeHyphen(gpa, run.line, value.hyphenation.character, device.letter);
             }
         }
     }
@@ -2152,11 +2152,27 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     }
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
         const glyphs = if (value.hyphenation.character.slice()) |string|
-            (if (string.len == 0) wrap.Ellipsis.empty else try markGlyphs(system, gpa, anchor.font, px, string, string))
+            try system.shapeString(gpa, string, anchor.font, px, direction)
         else
             try markGlyphs(system, gpa, anchor.font, px, "\u{2010}", "-");
         marks.hyphen = try marks.append(paragraphs.gpa, glyphs);
+        const device: spacing.Device = .of(value, anchor.size, scale);
+        if (device.letter != 0) spaceHyphen(marks, device.letter);
     }
+}
+
+/// Moves the characters of the hyphen of `marks` apart by `letter` device
+/// pixels, as `wrap.spaceMark` does.
+fn spaceHyphen(marks: *inline_layout.Marks, letter: f32) void {
+    const hyphen = &marks.hyphen.?;
+    const glyphs = marks.glyphs.items[hyphen.first..hyphen.end];
+    std.sort.insertion(text.ShapedGlyph, glyphs, {}, isLeftOf);
+    wrap.spaceMark(glyphs, letter);
+    hyphen.width = wrap.Ellipsis.fromGlyphs(glyphs).width;
+}
+
+fn isLeftOf(_: void, a: text.ShapedGlyph, b: text.ShapedGlyph) bool {
+    return a.x < b.x;
 }
 
 /// The glyphs of `mark` in `font` at `px` device pixels, or of `fallback`
@@ -2798,7 +2814,8 @@ fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
 }
 
 /// Appends the records of mark `kind` that `line` ends in, at the end its
-/// paragraph reads to, on the root's baseline, and returns whether every
+/// paragraph reads to, or a hyphen after the word it breaks where that reads
+/// the other way, on the root's baseline, and returns whether every
 /// glyph of it has its bitmap, as `appendGlyphRecords` does. Out of line, as
 /// few lines end in a mark.
 noinline fn appendMark(
@@ -2819,7 +2836,8 @@ noinline fn appendMark(
     const edges = if (kind == .hyphen and content_view.levels.len == 0) kept.lines.repeatedAfter(line) else 0;
     const beside = (if (kind == .hyphen and line.mark == .hyphen_ellipsis) kept.marks.widthOf(.ellipsis) else 0) - hang + edges;
     const at = kept.corner.offset();
-    const x = at.x + line.offset + if (content_view.isRightToLeft(line.first)) beside else line.stretchedWidth(content_view) - mark.width - beside;
+    const within = if (kind == .hyphen) kept.lines.hyphenWithin(content_view, line) else null;
+    const x = at.x + (within orelse (line.offset + if (content_view.isRightToLeft(line.first)) beside else line.stretchedWidth(content_view) - mark.width - beside));
     const pen: geometry.Point = .{ .x = x, .y = line.top + line.baseline + at.y };
     const glyphs = kept.marks.glyphs.items[mark.first..mark.end];
     const is_right_to_left = content_view.isRightToLeft(line.first);
