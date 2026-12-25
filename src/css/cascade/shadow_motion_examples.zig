@@ -475,6 +475,22 @@ test "the views inside keep the text shadows that an ended animation holds while
     }
 }
 
+test "zoom scales the lengths of the shadows and the outlines of keyframes (css-viewport-1 §zoom-property)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes grown {
+        \\  from { box-shadow: 0 0 #ff0000, 0 0 #0000ff; outline: 2px solid #ff0000; outline-offset: 0 }
+        \\  to { box-shadow: 0 4px 2px #ff0000, 0 8px 0 6px #0000ff; outline: 6px solid #ff0000; outline-offset: 10px }
+        \\}
+        \\.inner { zoom: 2; animation: grown 1s linear }
+    );
+    defer dial.window.deinit();
+    try dial.step(500);
+    const inner: Tape.Id = .named("inner");
+    try expectShadows(&dial.window, inner, &.{ cast(4, 2, 0, .rgb(0xff0000)), cast(8, 0, 6, .rgb(0x0000ff)) });
+    try expectOutline(&dial.window, inner, 8, 10, .solid, .rgb(0xff0000));
+}
+
 test "a text shadow in currentcolor takes the color of each text, at rest and between two in currentcolor" {
     for ([_][]const u8{ "0 2px", "0 2px, 2px 0" }) |list| {
         var buffer: [512]u8 = undefined;
