@@ -1,8 +1,5 @@
 # Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes and takes its line out of here.
 
-# Waits for `-webkit-text-fill-color` of the Compatibility Standard.
-css/css-backgrounds/background-gradient-interpolation-002.html
-
 # Waits for `text-fit: grow consistent` (css-text-5 §1.1).
 css/css-text/text-fit/writing-mode.html
 
