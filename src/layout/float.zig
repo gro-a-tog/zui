@@ -703,6 +703,46 @@ test "a paragraph that shrinks to fit holds its lines beside its floats on both 
     }
 }
 
+fn declareAfterForcedBreak(ui: *Ui) void {
+    ui.styleText(.{ .size = 16, .spacing = &.{ .text_indent = .{ .length = .pixels(8) } } });
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa\n", .{});
+    ui.close(ui.open(box(30, 10, .{ .float = .left })));
+    ui.close(ui.open(box(90, 20, .{ .display = .inline_block })));
+}
+
+test "a float after a forced break ends no line before the atomic inline after it (css-text-3 5.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareAfterForcedBreak), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .y = 16, .w = 30, .h = 10 }, rects[4]);
+    // It does not fit beside the float, so its line goes below it.
+    try testing.expectEqual(Rect{ .y = 26, .w = 90, .h = 20 }, rects[5]);
+}
+
+fn declareFloatInInlineBlock(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa", .{});
+    const block = ui.open(.{ .display = .inline_block });
+    defer ui.close(block);
+    ui.close(ui.open(box(8, 8, .{ .float = .left })));
+    ui.close(ui.open(box(20, 20, .{ .display = .block })));
+}
+
+test "a float inside an atomic inline paints once, with it (CSS 2.2 Appendix E)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareFloatInInlineBlock), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const scratch = window.core.tapeOf(Core.root).positionScratch().?;
+    var count: usize = 0;
+    for (scratch.steps.items) |step| count += @intFromBool(step.kind == .own and step.index == 5);
+    try testing.expectEqual(1, count);
+    try testing.expect(scratch.rank.items[4] < scratch.rank.items[5]);
+}
+
 fn declareInlineBlockInFloat(ui: *Ui) void {
     const p = ui.openParagraph(.{ .float = .left }, .{});
     defer ui.closeParagraph(p);

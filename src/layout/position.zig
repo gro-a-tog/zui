@@ -643,7 +643,8 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const own = paragraphs.fragmentsOf(tape, n) orelse return null;
     const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(own.paragraph).?];
     const before = kept.startAtLineEnd(own.box, tape.isRightToLeft(own.paragraph));
-    if (before == null and own.count() < 2) return null;
+    const count = own.count();
+    if (count == 0 or (count == 1 and before == null)) return null;
     const origin = lineOrigin(tape, own.paragraph, own.inset, n);
     const borders = tape.nodes.items(.paint)[n].border_widths;
     var start: ?Rect = null;
@@ -1155,12 +1156,12 @@ fn keepOut(scratch: *Scratch, n: u32) Allocator.Error!void {
 /// float or atomic inline stands between it and the nearest paragraph
 /// around it.
 fn isInLines(tape: *const Tape, n: u32) bool {
-    if (inline_layout.floatOf(tape, n) == .none and !inline_layout.isAtomic(tape, n)) return false;
+    if (inline_layout.floatOf(tape, n) == .none and !inline_layout.isWhole(tape, n)) return false;
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (true) : (at = parents[at]) {
         if (isParagraphBox(tape, at)) return true;
-        if (at == 0 or inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at)) return false;
+        if (at == 0 or inline_layout.floatOf(tape, at) != .none or inline_layout.isWhole(tape, at)) return false;
     }
 }
 
@@ -2758,7 +2759,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -2964,6 +2965,8 @@ const Planner = struct {
     has_clamp: bool,
     /// Whether a table of the tape has columns that come after its cells.
     has_late_columns: bool,
+    /// Whether a paragraph of the tape has a block-level box among its runs.
+    has_line_blocks: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
     /// Where the stacked elements of the root's stacking context start in
@@ -3223,19 +3226,25 @@ const Planner = struct {
             // A paragraph that the walk enters by itself, as a float, an
             // atomic inline or the root of a stacking context is one, has
             // no block around it whose step 4 set its floats aside.
-            try planner.paragraphFloats(n);
+            try planner.paragraphBackgrounds(n, alpha);
             var f = if (planner.has_clamp) try planner.clampedFloats(mark, alpha) else mark;
             while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
             scratch.floats.shrinkRetainingCapacity(mark);
             return planner.inlineContent(n, alpha);
         }
-        if (!holdsBlocks(tape, n)) return planner.items(n, alpha);
-        try planner.blockBackgrounds(n, alpha);
+        const is_inline_box = planner.has_line_blocks and isInlineBox(tape, n);
+        if (is_inline_box) {
+            try planner.paragraphBackgrounds(n, alpha);
+        } else {
+            if (!holdsBlocks(tape, n)) return planner.items(n, alpha);
+            try planner.blockBackgrounds(n, alpha);
+        }
         // The floats this walk set aside, each of which may set aside more
         // and paint them before it returns.
         var f = if (planner.has_clamp) try planner.clampedFloats(mark, alpha) else mark;
         while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
         scratch.floats.shrinkRetainingCapacity(mark);
+        if (is_inline_box) return planner.inlineContent(n, alpha);
         try planner.blockForeground(n, alpha);
     }
 
@@ -3304,22 +3313,24 @@ const Planner = struct {
                 try scratch.floats.append(scratch.gpa, c);
                 continue;
             }
-            if (kinds[c] != .box) continue;
-            if (scratch.clip_of.items[c] != none) {
-                try planner.whole(c, alpha);
-                continue;
-            }
-            try planner.own(c, alpha);
-            if (isParagraphBox(tape, c)) {
-                try planner.paragraphFloats(c);
-            } else if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) {
-                try planner.blockBackgrounds(c, alpha);
-            }
+            if (kinds[c] == .box) try planner.blockBackground(c, alpha);
         }
         const tables = tape.layout_scratch.?.tables orelse return;
         if (tables.bordersOf(n) == null) return;
         tables.has_border_steps = true;
         try scratch.steps.append(scratch.gpa, .{ .kind = .borders, .index = n, .alpha = alpha });
+    }
+
+    /// Step 4 for block `c` in flow, whole when it clips.
+    fn blockBackground(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
+        const tape = planner.tape;
+        if (planner.scratch.clip_of.items[c] != none) return planner.whole(c, alpha);
+        try planner.own(c, alpha);
+        if (isParagraphBox(tape, c)) {
+            try planner.paragraphBackgrounds(c, alpha);
+        } else if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) {
+            try planner.blockBackgrounds(c, alpha);
+        }
     }
 
     /// Paints the columns of the table whose cells start at element `c`, where
@@ -3342,19 +3353,32 @@ const Planner = struct {
         return false;
     }
 
-    /// Sets aside the floats among the runs of paragraph `n`.
-    fn paragraphFloats(planner: *Planner, n: u32) Allocator.Error!void {
+    /// Step 4 inside paragraph or inline box `n`: the backgrounds of the blocks
+    /// among its runs, which sets the floats there aside. What an atomic inline
+    /// holds paints with it.
+    fn paragraphBackgrounds(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const tape = planner.tape;
         const scratch = planner.scratch;
-        const ends = planner.tape.nodes.items(.end);
+        const ends = tape.nodes.items(.end);
+        const kinds = tape.nodes.items(.kind);
         var i = n + 1;
         while (i < ends[n]) {
-            const is_floating = inline_layout.floatOf(planner.tape, i) != .none;
             if (planner.isSkipped(i)) {
                 i = ends[i];
-            } else if (is_floating) {
+                continue;
+            }
+            if (kinds[i] != .box) {
+                i += 1;
+                continue;
+            }
+            if (inline_layout.floatOf(tape, i) != .none) {
                 try scratch.floats.append(scratch.gpa, i);
                 i = ends[i];
-            } else i += 1;
+                continue;
+            }
+            const level = inline_layout.levelOf(tape, i);
+            if (level == .block) try planner.blockBackground(i, alpha);
+            i = if (level == .block or level == .atomic) ends[i] else i + 1;
         }
     }
 
@@ -3369,23 +3393,24 @@ const Planner = struct {
         var c = n + 1;
         while (c < ends[n]) : (c = ends[c]) {
             if (planner.isSkipped(c) or isFloating(tape, c)) continue;
-            if (kinds[c] != .box) {
-                try planner.whole(c, alpha);
-            } else if (planner.scratch.clip_of.items[c] != none) {
-                // Step 4 painted it whole.
-            } else if (isParagraphBox(tape, c)) {
-                try planner.inlineContent(c, alpha);
-            } else if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) {
-                try planner.blockForeground(c, alpha);
-            } else {
-                try planner.flowInLayers(c, alpha);
-            }
+            if (kinds[c] == .box) try planner.blockContent(c, alpha) else try planner.whole(c, alpha);
         }
     }
 
-    /// The content of paragraph `n` in tree order: its inline boxes, its
-    /// runs, and its atomic inlines and boxes that clip whole, leaving out
-    /// the floats among its runs, which step 5 painted.
+    /// Step 7 for block `c` in flow, which `blockBackground` painted whole
+    /// when it clips.
+    fn blockContent(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
+        const tape = planner.tape;
+        if (planner.scratch.clip_of.items[c] != none) return;
+        if (isParagraphBox(tape, c)) return planner.inlineContent(c, alpha);
+        if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) return planner.blockForeground(c, alpha);
+        try planner.flowInLayers(c, alpha);
+    }
+
+    /// The content of paragraph or inline box `n` in tree order: its inline
+    /// boxes, its runs, the content of the blocks among them, and its atomic
+    /// inlines and boxes that clip whole, leaving out the floats among its
+    /// runs, which step 5 painted.
     fn inlineContent(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const nodes = tape.nodes.slice();
@@ -3397,8 +3422,9 @@ const Planner = struct {
                 i = ends[i];
                 continue;
             }
-            if (kinds[i] == .box and (planner.scratch.clip_of.items[i] != none or inline_layout.isAtomic(tape, i))) {
-                try planner.whole(i, alpha);
+            if (kinds[i] == .box and (planner.scratch.clip_of.items[i] != none or inline_layout.isWhole(tape, i))) {
+                const is_block = inline_layout.levelOf(tape, i) == .block;
+                if (is_block) try planner.blockContent(i, alpha) else try planner.whole(i, alpha);
                 i = ends[i];
                 continue;
             }
@@ -3423,6 +3449,13 @@ fn isEmptyParagraph(tape: *const Tape, index: u32) bool {
         if (box.margin_left != 0 or box.margin_right != 0 or !std.meta.eql(box.padding, .{})) return false;
     }
     return true;
+}
+
+/// Whether a paragraph of `tape` has a block-level box among its runs, by its
+/// last layout.
+fn hasLineBlocks(tape: *const Tape) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    return paragraphs.has_blocks;
 }
 
 /// Whether element `n` of `tape` is a paragraph: a box whose first child is
@@ -3468,8 +3501,8 @@ pub fn isLayered(tape: *const Tape) bool {
 
 /// `isLayered` for a tape without a list of transforms, which has no table: an
 /// element floats, a negative margin pulls a block, or a paragraph reaches out
-/// of its box. A tape with neither a float nor a block container pays three
-/// tests.
+/// of its box or holds a block. A tape with neither a float nor a block
+/// container pays three tests.
 pub fn isLayeredInFlow(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats != null and hasFloat(tape)) return true;
@@ -3525,8 +3558,10 @@ fn usedMargin(margin: style.Length, offset: f32, width: f32) f32 {
 
 /// Whether a paragraph of `tape` among blocks shows something past its box:
 /// a font taller than its lines, the padding of an inline box, or lines that
-/// `text-box-trim` cuts or that its height leaves out.
+/// `text-box-trim` cuts or that its height leaves out. So may the lines around
+/// a block among a paragraph's runs, over that block.
 noinline fn hasWideParagraph(tape: *const Tape) bool {
+    if (hasLineBlocks(tape)) return true;
     const declared = tape.declaredParagraphs();
     const kept = tape.paragraphScratch().?.kept.items;
     for (declared[0..@min(declared.len, kept.len)], kept[0..@min(declared.len, kept.len)]) |paragraph, *found| {

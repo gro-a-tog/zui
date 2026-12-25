@@ -210,6 +210,7 @@ fn partOf(tape: *const Tape, n: u32) Part {
         .none => .contents,
         .hidden => .none,
         .atomic => if (display == .ruby_text) .annotation else .atomic,
+        .block => .atomic,
         .box => .content,
         .ruby => switch (display) {
             .ruby => .ruby,
@@ -265,7 +266,7 @@ pub const FloatIterator = struct {
             if (kinds[n] != .box) continue;
             const is_float = inline_layout.floatOf(it.tape, n) != .none;
             // Any other block container keeps its own floats.
-            if (is_float or inline_layout.isOutOfFlow(it.tape, n) or (inline_layout.isAtomic(it.tape, n) and !isAnnotation(it.tape, n))) it.next_node = ends[n];
+            if (is_float or inline_layout.isOutOfFlow(it.tape, n) or (inline_layout.isWhole(it.tape, n) and !isAnnotation(it.tape, n))) it.next_node = ends[n];
             if (is_float) return n;
         }
         return null;
