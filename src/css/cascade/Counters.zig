@@ -12,17 +12,13 @@ const Input = @import("../match/Input.zig");
 const properties = @import("../properties.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
-const css_values = @import("../values.zig");
 const tree = @import("../tree.zig");
 const inherit = @import("../../inherit.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
-const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
-const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Styles = @import("Styles.zig");
-const Token = tokenizer.Token;
 const Counters = @This();
 
 /// For each rule of the sheet, its declarations of the properties above
@@ -30,20 +26,12 @@ const Counters = @This();
 runs: []const Sheet.Range = &.{},
 declarations: []const Declaration = &.{},
 /// The counters the declarations of the three counter properties name.
-ops: std.ArrayList(lists.Op) = .empty,
+ops: []const lists.Op = &.{},
 /// The strings of `list-style-type` and `quotes`.
-bytes: std.ArrayList(u8) = .empty,
+bytes: []const u8 = "",
 /// The strings of each `quotes`, in `bytes`, an open and a close quote for
 /// each pair.
-quote_pairs: std.ArrayList(Sheet.Range) = .empty,
-/// How many of the three the sheet's own values take, before those of
-/// `substituted`.
-own: struct { ops: u32 = 0, bytes: u32 = 0, quote_pairs: u32 = 0 } = .{},
-/// What `resolve` read of each value with its `var()`s substituted, so that
-/// a steady frame allocates nothing.
-substituted: std.hash_map.Auto(Substituted, ?Declaration.Value) = .empty,
-/// How many values `substituted` holds before `isFull`.
-limit: usize = 4096,
+quote_pairs: []const Sheet.Range = &.{},
 /// The counter styles that `list-style-type` names.
 counter_styles: *const lists.Registry = &.empty,
 /// Whether the sheet numbers anything: it declares one of the properties,
@@ -89,57 +77,8 @@ pub const Declaration = struct {
         position: lists.Position,
         image: lists.Image,
         quotes: lists.Quotes,
-        /// A CSS-wide keyword that leaves the field what no declaration
-        /// makes it: its parent's, or no counter.
-        unset: Field,
-        /// A value that holds a `var()`, which `resolve` reads for each
-        /// element.
-        pending: Pending,
-
-        fn field(value: Value) Field {
-            return switch (value) {
-                .reset => .reset,
-                .increment => .increment,
-                .set => .set,
-                .marker => .marker,
-                .position => .position,
-                .image => .image,
-                .quotes => .quotes,
-                .unset => |unset| unset,
-                .pending => |pending| pending.field,
-            };
-        }
-    };
-
-    pub const Pending = struct {
-        field: Field,
-        property: Property,
-        /// Its tokens in the sheet.
-        value: Sheet.Range,
     };
 };
-
-/// What a declaration sets, as `Found` names it.
-const Field = enum {
-    reset,
-    increment,
-    set,
-    marker,
-    position,
-    image,
-    quotes,
-
-    fn isInherited(field: Field) bool {
-        return switch (field) {
-            .reset, .increment, .set => false,
-            .marker, .position, .image, .quotes => true,
-        };
-    }
-};
-
-/// A field of a value of a property with its `var()`s substituted, whose
-/// tokens hash to `digest`.
-const Substituted = struct { digest: u64, property: Property, field: Field };
 
 /// What the rules of an element give it, the winner of each property, null
 /// where none sets it.
@@ -151,19 +90,6 @@ pub const Found = struct {
     position: ?lists.Position = null,
     image: ?lists.Image = null,
     quotes: ?lists.Quotes = null,
-
-    fn put(found: *Found, value: Declaration.Value) void {
-        switch (value) {
-            .reset => |ops| found.reset = ops,
-            .increment => |ops| found.increment = ops,
-            .set => |ops| found.set = ops,
-            .marker => |marker| found.marker = marker,
-            .position => |position| found.position = position,
-            .image => |image| found.image = image,
-            .quotes => |quotes| found.quotes = quotes,
-            .unset, .pending => {},
-        }
-    }
 };
 
 /// What a box of `::before`, `::after` or `::marker` shows that the walk
@@ -336,6 +262,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
     const sheet = &rules.sheet;
     var reader: Reader = .{
         .gpa = gpa,
+        .rules = rules,
         .counter_styles = &generated.counter_styles,
     };
     defer reader.deinit();
@@ -345,16 +272,15 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
     for (sheet.rules, 0..) |rule, r| {
         if (!rules.index.hasDeclarations(@intCast(r))) continue;
         const start: u32 = @intCast(reader.declarations.items.len);
-        try reader.readRun(rules, rule.declarations);
+        try reader.readRun(rule.declarations);
         var inside = sheet.children(@intCast(r));
         while (inside.next()) |child| {
-            if (sheet.rules[child].kind == .nested_declarations) try reader.readRun(rules, sheet.rules[child].declarations);
+            if (sheet.rules[child].kind == .nested_declarations) try reader.readRun(sheet.rules[child].declarations);
         }
         runs[r] = .{ .start = start, .end = @intCast(reader.declarations.items.len) };
     }
-    // A value that holds a `var()` may show a counter too.
-    var shows = generated.hasPending();
-    for (generated.parts.items) |part| {
+    var shows = false;
+    for (generated.parts) |part| {
         if (part == .counter or part == .counters or part == .quote) shows = true;
     }
     const is_active = reader.declarations.items.len != 0 or rules.index.generated.items.len != 0 or shows;
@@ -363,22 +289,17 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
         return .empty;
     }
     const declarations = try reader.declarations.toOwnedSlice(gpa);
-    defer {
-        reader.ops = .empty;
-        reader.bytes = .empty;
-        reader.quote_pairs = .empty;
-    }
+    errdefer gpa.free(declarations);
+    const ops = try reader.ops.toOwnedSlice(gpa);
+    errdefer gpa.free(ops);
+    const quote_pairs = try reader.quote_pairs.toOwnedSlice(gpa);
+    errdefer gpa.free(quote_pairs);
     return .{
         .runs = runs,
         .declarations = declarations,
-        .ops = reader.ops,
-        .bytes = reader.bytes,
-        .quote_pairs = reader.quote_pairs,
-        .own = .{
-            .ops = @intCast(reader.ops.items.len),
-            .bytes = @intCast(reader.bytes.items.len),
-            .quote_pairs = @intCast(reader.quote_pairs.items.len),
-        },
+        .ops = ops,
+        .bytes = try reader.bytes.toOwnedSlice(gpa),
+        .quote_pairs = quote_pairs,
         .counter_styles = &generated.counter_styles,
         .is_active = true,
     };
@@ -387,10 +308,9 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
 pub fn deinit(counters: *Counters, gpa: Allocator) void {
     gpa.free(counters.runs);
     gpa.free(counters.declarations);
-    counters.ops.deinit(gpa);
-    counters.bytes.deinit(gpa);
-    counters.quote_pairs.deinit(gpa);
-    counters.substituted.deinit(gpa);
+    gpa.free(counters.ops);
+    gpa.free(counters.bytes);
+    gpa.free(counters.quote_pairs);
     for (counters.views.items) |*view| view.deinit(gpa);
     counters.views.deinit(gpa);
     counters.stack.deinit(gpa);
@@ -412,51 +332,15 @@ const names = struct {
     const quotes = properties.lookup("quotes").?;
 };
 
-/// A property that numbers or marks.
-const Property = enum {
-    counter_reset,
-    counter_increment,
-    counter_set,
-    list_style_type,
-    list_style_position,
-    list_style_image,
-    list_style,
-    quotes,
-
-    fn of(property: properties.Name) ?Property {
-        inline for (comptime std.enums.values(Property)) |one| {
-            if (property == @field(names, @tagName(one))) return one;
-        }
-        return null;
-    }
-
-    /// What it sets, each longhand of a shorthand by itself.
-    fn fields(property: Property) []const Field {
-        return switch (property) {
-            .counter_reset => &.{.reset},
-            .counter_increment => &.{.increment},
-            .counter_set => &.{.set},
-            .list_style_type => &.{.marker},
-            .list_style_position => &.{.position},
-            .list_style_image => &.{.image},
-            .list_style => &.{ .marker, .position, .image },
-            .quotes => &.{.quotes},
-        };
-    }
-};
-
-/// What `init` reads the sheet into, and `resolve` a value of it.
+/// What `init` reads the sheet into.
 const Reader = struct {
     gpa: Allocator,
+    rules: *const Rules,
     counter_styles: *const lists.Registry,
     declarations: std.ArrayList(Declaration) = .empty,
     ops: std.ArrayList(lists.Op) = .empty,
     bytes: std.ArrayList(u8) = .empty,
     quote_pairs: std.ArrayList(Sheet.Range) = .empty,
-
-    /// The values a declaration gives what its property sets, or null for
-    /// one that zui does not read.
-    const Given = [3]?Declaration.Value;
 
     fn deinit(reader: *Reader) void {
         reader.declarations.deinit(reader.gpa);
@@ -467,66 +351,64 @@ const Reader = struct {
 
     /// Reads the declarations of the properties among those in `range`
     /// that apply, which `Rules` lists as skipped for their property alone.
-    fn readRun(reader: *Reader, rules: *const Rules, range: Sheet.Range) Allocator.Error!void {
-        const sheet = &rules.sheet;
+    fn readRun(reader: *Reader, range: Sheet.Range) Allocator.Error!void {
+        const sheet = &reader.rules.sheet;
         for (range.start..range.end) |d| {
             const declaration = sheet.declarations[d];
-            const property = Property.of(declaration.property) orelse continue;
-            if (!Generated.isLive(rules, @intCast(d))) continue;
+            const property = declaration.property;
+            if (property != names.counter_reset and property != names.counter_increment and property != names.counter_set and
+                property != names.list_style_type and property != names.list_style_position and property != names.list_style and
+                property != names.list_style_image and property != names.quotes) continue;
+            if (!Generated.isLive(reader.rules, @intCast(d))) continue;
             const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
-            var values: Given = @splat(null);
-            if (css_values.hasVar(tokens, sheet.source)) {
-                for (property.fields(), values[0..property.fields().len]) |field, *value| value.* = .{ .pending = .{ .field = field, .property = property, .value = declaration.value } };
-            } else {
-                values = try reader.read(property, sheet.source, tokens, declaration.value.start) orelse continue;
+            const source = sheet.source;
+            const order: u22 = @intCast(d);
+            const keyword: ?Keyword = if (tokens.len == 1 and tokens[0].tag == .ident) .of(tokens[0].loc.slice(source)) else null;
+            if (property == names.list_style_type or property == names.list_style_position or property == names.list_style or
+                property == names.list_style_image or property == names.quotes)
+            {
+                // Each inherits, so `inherit`, `unset` and the rest leave
+                // the value of the element around.
+                if (keyword != null and keyword != .initial) continue;
+                if (property == names.list_style) {
+                    const all: lists.ListStyle = if (keyword == .initial) .{} else try lists.ListStyle.read(reader.gpa, reader.counter_styles, source, tokens, declaration.value.start, &reader.bytes) orelse continue;
+                    try reader.add(declaration, order, .{ .marker = all.marker });
+                    try reader.add(declaration, order, .{ .position = all.position });
+                    try reader.add(declaration, order, .{ .image = all.image });
+                } else if (property == names.list_style_type) {
+                    const marker = if (keyword == .initial) lists.Marker.initial else try lists.readMarker(reader.gpa, reader.counter_styles, source, tokens, &reader.bytes) orelse continue;
+                    try reader.add(declaration, order, .{ .marker = marker });
+                } else if (property == names.list_style_image) {
+                    const image = if (keyword == .initial) lists.Image.none else lists.Image.read(source, tokens, declaration.value.start) orelse continue;
+                    try reader.add(declaration, order, .{ .image = image });
+                } else if (property == names.quotes) {
+                    const quotes = if (keyword == .initial) lists.Quotes.initial else try lists.Quotes.read(reader.gpa, source, tokens, &reader.bytes, &reader.quote_pairs) orelse continue;
+                    try reader.add(declaration, order, .{ .quotes = quotes });
+                } else {
+                    const position = if (keyword == .initial) lists.Position.outside else lists.Position.read(source, tokens) orelse continue;
+                    try reader.add(declaration, order, .{ .position = position });
+                }
+                continue;
             }
-            for (values) |held| try reader.declarations.append(reader.gpa, .{
-                .order = @intCast(d),
-                .is_important = declaration.important,
-                .value = held orelse continue,
+            const which: lists.Property = if (property == names.counter_reset) .counter_reset else if (property == names.counter_increment) .counter_increment else .counter_set;
+            const start: u32 = @intCast(reader.ops.items.len);
+            // None of the three inherits, and each CSS-wide keyword gives
+            // its initial value, `none`, but `revert`, which takes what a
+            // user agent gives it, which is none here too.
+            if (keyword == null) {
+                _ = try lists.readOps(reader.gpa, which, source, tokens, &reader.ops) orelse continue;
+            }
+            const ops: Sheet.Range = .{ .start = start, .end = @intCast(reader.ops.items.len) };
+            try reader.add(declaration, order, switch (which) {
+                .counter_reset => .{ .reset = ops },
+                .counter_increment => .{ .increment = ops },
+                .counter_set => .{ .set = ops },
             });
         }
     }
 
-    /// What the value `tokens` of `property`, which point into `source`,
-    /// sets, or null for one zui does not read. `first` is the sheet's token
-    /// it starts with, or null where no run of the sheet's holds it, which
-    /// leaves out an image.
-    fn read(reader: *Reader, property: Property, source: []const u8, tokens: []const Token, first: ?u32) Allocator.Error!?Given {
-        const gpa = reader.gpa;
-        const keyword: ?Keyword = if (tokens.len == 1 and tokens[0].tag == .ident) .of(tokens[0].loc.slice(source)) else null;
-        var values: Given = @splat(null);
-        if (keyword != null and keyword != .initial) {
-            for (property.fields(), values[0..property.fields().len]) |field, *value| value.* = .{ .unset = field };
-            return values;
-        }
-        const is_initial = keyword == .initial;
-        values[0] = switch (property) {
-            .counter_reset, .counter_increment, .counter_set => value: {
-                const start: u32 = @intCast(reader.ops.items.len);
-                const which: lists.Property = switch (property) {
-                    .counter_reset => .counter_reset,
-                    .counter_increment => .counter_increment,
-                    else => .counter_set,
-                };
-                if (!is_initial) _ = try lists.readOps(gpa, which, source, tokens, &reader.ops) orelse return null;
-                const ops: Sheet.Range = .{ .start = start, .end = @intCast(reader.ops.items.len) };
-                break :value switch (which) {
-                    .counter_reset => .{ .reset = ops },
-                    .counter_increment => .{ .increment = ops },
-                    .counter_set => .{ .set = ops },
-                };
-            },
-            .list_style => {
-                const all: lists.ListStyle = if (is_initial) .{} else try lists.ListStyle.read(gpa, reader.counter_styles, source, tokens, first orelse 0, &reader.bytes) orelse return null;
-                return .{ .{ .marker = all.marker }, .{ .position = all.position }, if (first != null) .{ .image = all.image } else null };
-            },
-            .list_style_type => .{ .marker = if (is_initial) .initial else try lists.readMarker(gpa, reader.counter_styles, source, tokens, &reader.bytes) orelse return null },
-            .list_style_position => .{ .position = if (is_initial) .outside else lists.Position.read(source, tokens) orelse return null },
-            .list_style_image => .{ .image = if (is_initial) .none else lists.Image.read(source, tokens, first orelse return null) orelse return null },
-            .quotes => .{ .quotes = if (is_initial) .initial else try lists.Quotes.read(gpa, source, tokens, &reader.bytes, &reader.quote_pairs) orelse return null },
-        };
-        return values;
+    fn add(reader: *Reader, declaration: Sheet.Declaration, order: u22, value: Declaration.Value) Allocator.Error!void {
+        try reader.declarations.append(reader.gpa, .{ .order = order, .is_important = declaration.important, .value = value });
     }
 };
 
@@ -549,11 +431,17 @@ const Keyword = enum {
 /// The declaration of each property that wins among those of the rules of
 /// `entries`, ranked as `Rules` ranks the declarations of an entry, with
 /// the proximity of an entry's scoping root to `subject`, the element the
-/// entries matched, as `Rules.ranksAt` gives it. Where `now` is given, only
-/// the entries whose user action states hold in it count.
-fn winnersIn(counters: *Counters, rules: *const Rules, entries: []const u32, now: ?Input.States, subject: ?*const Rules.Subject, reading: Resolver.Reading) Allocator.Error!Found {
-    var best: std.EnumArray(Field, ?Declaration.Value) = .initFill(null);
-    var ranks: std.EnumArray(Field, u64) = .initFill(0);
+/// entries matched, as `Rules.ranksAt` gives it.
+pub fn winnersOf(counters: *const Counters, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Found {
+    return counters.winnersIn(rules, entries, null, subject);
+}
+
+/// `winnersOf` for the entries whose user action states hold in `now`, or
+/// for all of them where `now` is null.
+fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u32, now: ?Input.States, subject: ?*const Rules.Subject) Found {
+    var found: Found = .{};
+    var ranks: [@typeInfo(Declaration.Value).@"union".field_names.len]u64 = @splat(0);
+    var is_set: [ranks.len]bool = @splat(false);
     for (entries) |entry| {
         if (now) |states| if (!rules.index.entries[entry].requires.subsetOf(states)) continue;
         const run = counters.runs[rules.index.entries[entry].rule];
@@ -562,76 +450,22 @@ fn winnersIn(counters: *Counters, rules: *const Rules, entries: []const u32, now
         for (counters.declarations[run.start..run.end]) |declaration| {
             var rank = if (declaration.is_important) entry_ranks.important else entry_ranks.normal;
             rank.order = declaration.order;
-            const field = declaration.value.field();
-            if (best.get(field) != null and @backingInt(rank) <= ranks.get(field)) continue;
-            best.set(field, declaration.value);
-            ranks.set(field, @backingInt(rank));
+            const at = @backingInt(std.meta.activeTag(declaration.value));
+            if (is_set[at] and @backingInt(rank) <= ranks[at]) continue;
+            is_set[at] = true;
+            ranks[at] = @backingInt(rank);
+            switch (declaration.value) {
+                .reset => |ops| found.reset = ops,
+                .increment => |ops| found.increment = ops,
+                .set => |ops| found.set = ops,
+                .marker => |marker| found.marker = marker,
+                .position => |position| found.position = position,
+                .image => |image| found.image = image,
+                .quotes => |quotes| found.quotes = quotes,
+            }
         }
-    }
-    var found: Found = .{};
-    for (best.values) |held| {
-        const value = held orelse continue;
-        found.put(if (value == .pending) try counters.resolve(rules, reading, value.pending) orelse continue else value);
     }
     return found;
-}
-
-/// What `pending` gives with the custom properties of `reading`, or null
-/// where they make it invalid at computed-value time, which leaves the
-/// property unset (css-variables-1 §invalid-variables).
-noinline fn resolve(counters: *Counters, rules: *const Rules, reading: Resolver.Reading, pending: Declaration.Pending) Allocator.Error!?Declaration.Value {
-    const gpa = reading.gpa;
-    const tokens = try reading.substitute(&rules.sheet, pending.value) orelse return null;
-    const source = reading.customs.sourceOf(rules.sheet.source);
-    const key: Substituted = .{ .digest = Customs.digestOf(source, tokens), .property = pending.property, .field = pending.field };
-    if (counters.substituted.get(key)) |found| return found;
-    try counters.substituted.ensureUnusedCapacity(gpa, 1);
-    var reader: Reader = .{
-        .gpa = gpa,
-        .counter_styles = counters.counter_styles,
-        .ops = counters.ops,
-        .bytes = counters.bytes,
-        .quote_pairs = counters.quote_pairs,
-    };
-    defer {
-        counters.ops = reader.ops;
-        counters.bytes = reader.bytes;
-        counters.quote_pairs = reader.quote_pairs;
-    }
-    const values = try reader.read(pending.property, source, tokens, null) orelse @as(Reader.Given, @splat(null));
-    const value = for (values) |held| {
-        if (held != null and held.?.field() == pending.field) break held;
-    } else null;
-    counters.substituted.putAssumeCapacity(key, value);
-    return value;
-}
-
-/// Whether `substituted` holds all it may, after which `Styles` forgets it.
-pub fn isFull(counters: *const Counters) bool {
-    return counters.substituted.count() >= counters.limit;
-}
-
-/// Forgets what `resolve` read. Every view is restyled after it, and the
-/// counters walk.
-pub fn forgetSubstituted(counters: *Counters) void {
-    if (counters.substituted.count() == 0) return;
-    counters.substituted.clearRetainingCapacity();
-    counters.ops.shrinkRetainingCapacity(counters.own.ops);
-    counters.bytes.shrinkRetainingCapacity(counters.own.bytes);
-    counters.quote_pairs.shrinkRetainingCapacity(counters.own.quote_pairs);
-    counters.is_stale = true;
-}
-
-/// Whether a declaration of the rules of `entries` holds a `var()`.
-pub fn hasPending(counters: *const Counters, rules: *const Rules, entries: []const u32) bool {
-    if (!counters.is_active) return false;
-    for (entries) |entry| {
-        const run = counters.runs[rules.index.entries[entry].rule];
-        for (counters.declarations[run.start..run.end]) |declaration| {
-            if (declaration.value == .pending) return true;
-        }
-    }
-    return false;
 }
 
 /// The user action states that the rules of `entries` read to number or
@@ -656,7 +490,10 @@ pub fn hasStatedListStyle(counters: *const Counters, rules: *const Rules, entrie
         if (filed.requires.count() == 0) continue;
         const run = counters.runs[filed.rule];
         for (counters.declarations[run.start..run.end]) |declaration| {
-            if (declaration.value.field().isInherited()) return true;
+            switch (declaration.value) {
+                .marker, .position, .image, .quotes => return true,
+                .reset, .increment, .set => {},
+            }
         }
     }
     return false;
@@ -694,10 +531,8 @@ pub const Noted = struct {
 
 /// Writes down what the restyle of view `row` gives element `noted.node`,
 /// whose rules are `entries` and which is `subject`: whether it is a list
-/// item, and what its box shows that the walk writes. Its values read the
-/// custom properties of `reading`.
-pub fn noteElement(counters: *Counters, rules: *const Rules, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject, reading: Resolver.Reading) Allocator.Error!void {
-    const gpa = reading.gpa;
+/// item, and what its box shows that the walk writes.
+pub fn noteElement(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
     const view = &counters.views.items[row];
     if (noted.node < counters.hidden_end) return;
     if (!noted.has_box) {
@@ -705,13 +540,13 @@ pub fn noteElement(counters: *Counters, rules: *const Rules, row: u32, entries: 
         return;
     }
     if (noted.is_item) try view.items.append(gpa, noted.node);
-    const step = try counters.stepOf(rules, entries, noted, subject, reading);
+    const step = counters.stepOf(rules, entries, noted, subject);
     if (!step.isEmpty()) try view.steps.append(gpa, step);
 }
 
-fn stepOf(counters: *Counters, rules: *const Rules, entries: []const u32, noted: Noted, subject: *const Rules.Subject, reading: Resolver.Reading) Allocator.Error!Step {
+fn stepOf(counters: *const Counters, rules: *const Rules, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Step {
     if (!noted.has_box) return .{ .node = noted.node };
-    const found = if (rules.index.scopes.len == 0) try counters.winnersIn(rules, entries, null, null, reading) else try counters.winnersIn(rules, entries, null, &ownerOf(subject), reading);
+    const found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
     return .{
         .node = noted.node,
         .reset = found.reset orelse .empty,
@@ -727,14 +562,14 @@ fn stepOf(counters: *Counters, rules: *const Rules, entries: []const u32, noted:
 /// rooms are `rooms`. Its counters need a walk when its steps changed. When
 /// a body that ran declared the same steps, each text takes back what the
 /// last walk wrote, unless it shows an attribute the body may have changed.
-pub fn endView(counters: *Counters, gpa: Allocator, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
+pub fn endView(counters: *Counters, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms, row: u32, has_run: bool) void {
     const view = &counters.views.items[row];
     if (!haveSameSteps(view.steps.items, view.last.items)) {
         counters.is_stale = true;
         return;
     }
     if (!has_run or !view.hasUses()) return;
-    if (!try restore(gpa, view, generated, tape, rooms)) counters.is_stale = true;
+    if (!restore(view, generated, tape, rooms)) counters.is_stale = true;
 }
 
 fn haveSameSteps(steps: []const Step, last: []const Step) bool {
@@ -747,7 +582,7 @@ fn haveSameSteps(steps: []const Step, last: []const Step) bool {
 
 /// Writes back into `tape` the texts the last walk wrote for the steps of
 /// `view`, and returns whether it could.
-fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms) Allocator.Error!bool {
+fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms) bool {
     var at: usize = 0;
     for (view.steps.items) |step| {
         switch (step.use) {
@@ -761,7 +596,7 @@ fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape:
     if (at != view.shown.items.len) return false;
     for (view.shown.items) |shown| {
         const text = view.bytes.items[shown.start..][0..shown.len];
-        _ = try Generated.writeText(gpa, tape, rooms, shown.node, text);
+        _ = Generated.writeText(tape, shown.node, text, rooms.of(shown.node + 1));
     }
     return true;
 }
@@ -769,15 +604,14 @@ fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape:
 /// Writes down what a restyle of element `node` of view `row` alone gives
 /// it, in the place of what the view's restyle found, as `noteElement`
 /// writes it, and has the counters walk when it changed.
-pub fn noteAlone(counters: *Counters, rules: *const Rules, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject, reading: Resolver.Reading) Allocator.Error!void {
-    const gpa = reading.gpa;
+pub fn noteAlone(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
     const view = try counters.viewOf(gpa, row);
     const node = noted.node;
     // The elements inside one that makes no box change no counter either
     // (css-lists-3 §4.5), and count again once it makes one.
     const has_moved = if (noted.has_box) try view.showInside(gpa, node, noted.end) else try view.hideInside(gpa, node, noted.end);
     if (has_moved) counters.is_stale = true;
-    const step = try counters.stepOf(rules, entries, noted, subject, reading);
+    const step = counters.stepOf(rules, entries, noted, subject);
     const at = std.sort.lowerBound(Step, view.steps.items, node, orderStep);
     const is_kept = at < view.steps.items.len and view.steps.items[at].node == node;
     if (is_kept) {
@@ -837,7 +671,7 @@ pub const MarkerStyle = struct {
 /// The `list-style-type`, `list-style-position` and `list-style-image` of
 /// the list item `item`: those of its rules, or of the rules of the nearest
 /// element around it that sets them, since each inherits.
-pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, item: tree.Element) Allocator.Error!MarkerStyle {
+pub fn markerOf(counters: *const Counters, styles: *const Styles, core: *const Core, item: tree.Element) MarkerStyle {
     var style: MarkerStyle = .{};
     const rules = &styles.rules;
     var marker: ?lists.Marker = null;
@@ -848,7 +682,7 @@ pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, item: t
         if (marker != null and position != null and image != null) break;
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0) continue;
-        const found = try counters.winnersIn(rules, entries, styles.matched.input.of(element), &.{ .core = core, .element = element }, styles.readingOf(core, element));
+        const found = counters.winnersIn(rules, entries, styles.matched.input.of(element), &.{ .core = core, .element = element });
         if (marker == null) marker = found.marker;
         if (position == null) position = found.position;
         if (image == null) image = found.image;
@@ -874,7 +708,7 @@ const lang: Tape.Attribute.Name = .fromName("lang");
 /// the nearest element around it that sets it, and the language of the
 /// nearest element that declares one. The box's rules apply in the user
 /// action states of its element, as `Styles` cascades them.
-fn quotingOf(counters: *Counters, styles: *Styles, core: *const Core, box: tree.Element) Allocator.Error!Quoting {
+fn quotingOf(counters: *const Counters, styles: *const Styles, core: *const Core, box: tree.Element) Quoting {
     var quoting: Quoting = .{};
     const rules = &styles.rules;
     var quotes: ?lists.Quotes = null;
@@ -893,8 +727,7 @@ fn quotingOf(counters: *Counters, styles: *Styles, core: *const Core, box: tree.
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0) continue;
         const stated = if (element.node == box.node) tree.parent(core, box) orelse box else element;
-        const found = try counters.winnersIn(rules, entries, styles.matched.input.of(stated), &.{ .core = core, .element = stated }, styles.readingOf(core, element));
-        quotes = found.quotes;
+        quotes = counters.winnersIn(rules, entries, styles.matched.input.of(stated), &.{ .core = core, .element = stated }).quotes;
     }
     if (quotes) |value| quoting.quotes = value;
     return quoting;
@@ -903,7 +736,7 @@ fn quotingOf(counters: *Counters, styles: *Styles, core: *const Core, box: tree.
 /// Gives every counter its value in document order, across the views from
 /// the root, and writes each text that shows one where it changed, which
 /// lays its view out again. Does nothing unless some view's steps changed.
-pub fn walk(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!void {
+pub fn walk(counters: *Counters, styles: *const Styles, core: *Core) Allocator.Error!void {
     if (!counters.is_stale) return;
     counters.is_stale = false;
     // A walk that ran out of memory left some texts unwritten.
@@ -919,7 +752,7 @@ pub fn walk(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!v
     try counters.walkTree(styles, core);
 }
 
-fn walkTree(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!void {
+fn walkTree(counters: *Counters, styles: *const Styles, core: *Core) Allocator.Error!void {
     counters.stack.clearRetainingCapacity();
     counters.scopes.clearRetainingCapacity();
     counters.quote_depth = 0;
@@ -929,7 +762,7 @@ fn walkTree(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!v
 
 /// Walks view `row`: its steps in order, and the views it mounts where
 /// their slots stand.
-fn walkView(counters: *Counters, styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+fn walkView(counters: *Counters, styles: *const Styles, core: *Core, row: u32) Allocator.Error!void {
     const views = core.views.slice();
     var steps: []const Step = &.{};
     if (row < counters.views.items.len) {
@@ -1035,7 +868,7 @@ fn innermostPast(counters: *const Counters, outside: usize, name: lists.Name) ?u
 
 /// Applies the steps of element `step.node` of view `row`, and writes the
 /// text it shows. Returns whether that text changed.
-fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, step: Step) Allocator.Error!bool {
+fn apply(counters: *Counters, styles: *const Styles, core: *Core, row: u32, step: Step) Allocator.Error!bool {
     const gpa = core.gpa;
     const tape = &core.views.items(.tape)[row];
     const nodes = tape.nodes.slice();
@@ -1045,9 +878,9 @@ fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, step: Step
     const is_first = up == node;
     const parent = if (is_first) Instance.whole else up;
     const end = if (is_first) Instance.whole else nodes.items(.end)[up];
-    for (counters.ops.items[step.reset.start..step.reset.end]) |op| try counters.reset(gpa, row, node, parent, end, op);
+    for (counters.ops[step.reset.start..step.reset.end]) |op| try counters.reset(gpa, row, node, parent, end, op);
     var names_item = false;
-    for (counters.ops.items[step.increment.start..step.increment.end]) |op| {
+    for (counters.ops[step.increment.start..step.increment.end]) |op| {
         names_item = names_item or op.name == lists.Name.list_item;
         try counters.increment(gpa, row, node, parent, end, op, counters.setsCounter(step, op.name));
     }
@@ -1057,7 +890,7 @@ fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, step: Step
         const op: lists.Op = .{ .name = .list_item, .value = if (is_reversed) -1 else 1 };
         try counters.increment(gpa, row, node, parent, end, op, counters.setsCounter(step, .list_item));
     }
-    for (counters.ops.items[step.set.start..step.set.end]) |op| try counters.set(gpa, row, node, parent, end, op);
+    for (counters.ops[step.set.start..step.set.end]) |op| try counters.set(gpa, row, node, parent, end, op);
     if (step.is_scope) try counters.scopes.append(gpa, .{
         .view = row,
         .node = node,
@@ -1112,7 +945,7 @@ fn instanceOf(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: 
 
 /// Whether the element of `step` sets the counter named `name`.
 fn setsCounter(counters: *const Counters, step: Step, name: lists.Name) bool {
-    for (counters.ops.items[step.set.start..step.set.end]) |op| if (op.name == name) return true;
+    for (counters.ops[step.set.start..step.set.end]) |op| if (op.name == name) return true;
     return false;
 }
 
@@ -1194,8 +1027,8 @@ const Values = struct {
             },
             .pairs => |range| {
                 const pair = @min(depth, range.len() / 2 - 1);
-                const string = values.walk.quote_pairs.items[range.start + (2 * pair) + side];
-                return values.walk.bytes.items[string.start..string.end];
+                const string = values.walk.quote_pairs[range.start + (2 * pair) + side];
+                return values.walk.bytes[string.start..string.end];
             },
         }
     }
@@ -1204,7 +1037,7 @@ const Values = struct {
 /// Writes the text that the box at `step.node` of view `row` shows, within
 /// the room its body declared, keeps it for a run of the body that declares
 /// the same steps, and returns whether it changed.
-fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core, tape: *Tape, row: u32, step: Step) Allocator.Error!bool {
+fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, core: *const Core, tape: *Tape, row: u32, step: Step) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = step.node + 1;
     if (nodes.items(.end)[step.node] <= child or nodes.items(.kind)[child] != .text) return false;
@@ -1219,20 +1052,20 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
                 counters.counter_styles.writeMarker(style, values.counter(.list_item), &w) catch {};
                 if (bulletOf(style)) |shape| try (try tape.bulletsOf(gpa)).append(gpa, .{ .node = child, .shape = shape });
             },
-            .string => |string| w.writeAll(counters.bytes.items[string.start..string.end]) catch {},
+            .string => |string| w.writeAll(counters.bytes[string.start..string.end]) catch {},
         },
         .parts => |range| {
             const element = nodes.items(.parent)[step.node];
-            if (styles.generated.hasQuotes(range)) values.quoting = try counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
+            if (styles.generated.hasQuotes(range)) values.quoting = counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
             styles.generated.writeParts(range, tape.declaredBy(element), &values, &w) catch {};
         },
     }
-    if (row >= styles.views.items.len) return false;
+    const room = if (row < styles.views.items.len) styles.views.items[row].rooms.of(child) else 0;
     const view = &counters.views.items[row];
     const start: u32 = @intCast(view.bytes.items.len);
     try view.bytes.appendSlice(gpa, w.buffered());
     try view.shown.append(gpa, .{ .node = step.node, .start = start, .len = @intCast(w.buffered().len) });
-    return Generated.writeText(gpa, tape, &styles.views.items[row].rooms, step.node, w.buffered());
+    return Generated.writeText(tape, step.node, w.buffered(), room);
 }
 
 /// The shape paint draws for the marker of `style`, a bullet or a
