@@ -118,6 +118,28 @@ test "a light stays where it is while its animation is paused, and a card that c
     try testing.expect(!window.hasFrameTimers());
 }
 
+test "a sheet that asks for less motion takes a light off its timeline, and a pointer that moves then draws nothing" {
+    for ([_][]const u8{
+        "@media (prefers-reduced-motion: reduce) { .card { animation: none } }",
+        "@media (prefers-reduced-motion: reduce) { .card { animation-timeline: none } }",
+        ".card { animation: none } @media (prefers-reduced-motion: no-preference) { .card { animation: across linear both, down linear both; animation-timeline: pointer(x), pointer(y) } }",
+    }) |limits| {
+        errdefer std.debug.print("{s}\n", .{limits});
+        var buffer: [2048]u8 = undefined;
+        var window = try examples.open(&paged, try std.mem.print(&buffer, "{s} {s}", .{ lit_sheet, limits }));
+        defer window.deinit();
+        _ = try movePointer(&window, .{ .x = 150, .y = 40 });
+        try expectLight(150, 40, &window);
+        window.setPreferences(.{ .is_motion_reduced = true });
+        try window.frame();
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+        // Where the element's own values have it.
+        try expectLight(100, 7, &window);
+        try testing.expect(!try movePointer(&window, .{ .x = 50, .y = 60 }));
+        try testing.expect(!window.hasFrameTimers());
+    }
+}
+
 test "a custom property that lays its element out, and one that is not registered, follow a timeline that another element names" {
     var window = try examples.open(&paged,
         \\@property --w { syntax: "<length>"; inherits: false; initial-value: 10px }
