@@ -796,18 +796,18 @@ test "a frame that changes what records hold alone keeps the plan of its groups,
 }
 
 test "the stamps of a plan kept through a fade are those of a plan made anew" {
-    const planner = @import("Effects.zig");
+    const Planner = @import("Effects.zig");
     var window: zui.testing.Window = try .init(gpa, testing.io, Fading, .{}, .{ .size = .{ .w = 120, .h = 100 }, .has_damage = true, .sheet = Fading.sheet });
     defer window.deinit();
     try window.frame();
     const drawn = &window.core.scene;
     var half_planes: std.ArrayList(zui.space.HalfPlane) = .empty;
     defer half_planes.deinit(gpa);
-    var kept: planner.Plan = .{};
+    var kept: Planner.Plan = .{};
     defer kept.deinit(gpa);
-    var anew: planner.Plan = .{};
+    var anew: Planner.Plan = .{};
     defer anew.deinit(gpa);
-    try planner.plan(gpa, &kept, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+    try Planner.plan(gpa, &kept, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
     var now: i96 = 0;
     // The box in a plane and the one beside it, in the first group.
     for ([_]f32{ 50, 25 }) |y| {
@@ -821,12 +821,12 @@ test "the stamps of a plan kept through a fade are those of a plan made anew" {
             try window.frame();
             // A move of the pointer may compose the scene once more.
             if (drawn.arrangement == arrangement) {
-                try planner.stamp(gpa, &kept, drawn, &half_planes);
+                try Planner.stamp(gpa, &kept, drawn, &half_planes);
             } else {
                 try testing.expect(step < 2);
-                try planner.plan(gpa, &kept, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+                try Planner.plan(gpa, &kept, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
             }
-            try planner.plan(gpa, &anew, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+            try Planner.plan(gpa, &anew, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
             try testing.expectEqual(4, kept.draws.items.len);
             for (kept.draws.items, anew.draws.items) |draw, expected| try testing.expectEqual(expected.stamp, draw.stamp);
             if (step >= 2) try testing.expect(before != kept.draws.items[0].stamp);
