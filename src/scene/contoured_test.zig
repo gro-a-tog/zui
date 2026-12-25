@@ -35,8 +35,29 @@ const Page = struct {
     }
 };
 
+/// A table of the class `table` with a row of the class `box`, whose one
+/// cell, of the class `child`, is 40 pixels square, 20 from the top left of
+/// the window.
+const Row = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Row, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .classes = &.{.fromName("table")} });
+        defer ui.close(table);
+        const row = ui.open(.{ .id = .named("row"), .display = .table_row, .classes = &.{.fromName("box")} });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .classes = &.{.fromName("child")} }));
+    }
+};
+
 fn open(gpa: std.mem.Allocator, sheet: []const u8) !Window {
-    var window: Window = try .init(gpa, testing.io, Page, .{}, .{ .size = .{ .w = 80, .h = 80 }, .sheet = sheet });
+    return openView(Page, gpa, sheet);
+}
+
+fn openView(comptime View: type, gpa: std.mem.Allocator, sheet: []const u8) !Window {
+    var window: Window = try .init(gpa, testing.io, View, .{}, .{ .size = .{ .w = 80, .h = 80 }, .sheet = sheet });
     errdefer window.deinit();
     window.core.scene.background = white;
     try window.frame();
@@ -51,8 +72,14 @@ fn pixel(window: *const Window, x: usize, y: usize) Color {
 
 /// Draws `sheet` and compares the pixel at each place, from the top left
 /// of the box.
-fn expectPixels(sheet: []const u8, expected: []const struct { i32, i32, Color }) !void {
-    var window = try open(testing.allocator, sheet);
+fn expectPixels(sheet: []const u8, expected: []const Place) !void {
+    return expectViewPixels(Page, sheet, expected);
+}
+
+const Place = struct { i32, i32, Color };
+
+fn expectViewPixels(comptime View: type, sheet: []const u8, expected: []const Place) !void {
+    var window = try openView(View, testing.allocator, sheet);
     defer window.deinit();
     for (expected) |place| {
         const x, const y, const color = place;
@@ -104,6 +131,47 @@ test "a contour cuts beside and around an element with a plane of its own" {
     try expectPixels(".box { background: blue; border-radius: 10px; corner-shape: notch; overflow: hidden }" ++ turned, &.{ .{ 9, 9, white }, .{ 11, 11, lime }, .{ 30, 9, white }, .{ 28, 11, lime } });
     // An element in a plane has the round corners nearest to its own.
     try expectPixels(".box { background: blue; border-radius: 50%; transform: rotateY(180deg) }", &.{ .{ 4, 4, white }, .{ 7, 7, blue }, .{ 20, 1, blue } });
+}
+
+test "the background of a row is cut to the contour of each cell (css-backgrounds-3 §corner-clipping)" {
+    // The circle is as wide as the padding box, 4 pixels inside the cell.
+    const cell = ".child { box-sizing: border-box; padding: 0; border: 4px solid transparent; border-shape: circle(50%) padding-box }";
+    const circle: []const Place = &.{ .{ 7, 7, white }, .{ 20, 2, white }, .{ 20, 6, blue }, .{ 12, 12, blue }, .{ 33, 33, white } };
+    try expectViewPixels(Row, cell ++ ".box { background: blue }", circle);
+    try expectViewPixels(Row, cell ++ ".box { background: linear-gradient(blue, blue) }", circle);
+    try expectViewPixels(Row, cell ++ ".box { background: linear-gradient(blue, blue) fixed }", circle);
+    try expectViewPixels(Row, ".child { border-radius: 10px; corner-shape: notch } .box { background: blue }", &.{ .{ 9, 9, white }, .{ 11, 11, blue }, .{ 30, 9, white }, .{ 20, 1, blue } });
+}
+
+test "a path whose numbers are as large and as small as they come clips and offsets, and stops nothing" {
+    // One of these overflows once it is placed, so that only its running to
+    // the end counts.
+    for ([_][]const u8{
+        "M-3e38 -3e38 H3e38 V3e38 H-3e38 z",
+        "M1e-40 1e-40 L1e-40 1e-45 L-1e-40 0 z",
+        "M3e38 0 C-3e38 3e38 3e38 -3e38 0 0 A3e38 1e-40 7 1 1 3e38 3e38 Q3e38 3e38 -3e38 0",
+        "M0 0 A1e-40 1e-40 0 0 1 40 40 A3e38 3e38 0 1 0 0 40 z",
+    }) |data| {
+        for ([_][]const u8{ "clip-path", "offset-path", "border-shape" }) |property| {
+            var buffer: [256]u8 = undefined;
+            const sheet = try std.mem.print(&buffer, ".box {{ background: blue; {s}: path('{s}'); offset-distance: 50% }}", .{ property, data });
+            var window = try open(testing.allocator, sheet);
+            defer window.deinit();
+            try window.dispatch(.{ .pointer_move = .{ .x = 25, .y = 25 } });
+            try window.frame();
+        }
+    }
+    try expectPixels(".box { background: blue; clip-path: path('M-1e6 -1e6 H1e6 V20 H-1e6 z') }", &.{ .{ 1, 1, blue }, .{ 39, 18, blue }, .{ 20, 22, white } });
+}
+
+test "a look recolors the background of a row under a cell with a contour" {
+    var window = try openView(Row, testing.allocator, ".child { border-radius: 10px; corner-shape: notch } .box { background: blue } .box:hover { background: red }");
+    defer window.deinit();
+    try testing.expectEqual(blue, pixel(&window, 40, 40));
+    try window.dispatch(.{ .pointer_move = .{ .x = 40, .y = 40 } });
+    try window.frame();
+    try testing.expectEqual(red, pixel(&window, 40, 40));
+    try testing.expectEqual(white, pixel(&window, 25, 25));
 }
 
 test "a contour cuts its own element and nothing after it in a square clip around both" {

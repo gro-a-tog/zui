@@ -12,8 +12,8 @@ const Distance = paint.Distance;
 const Position = paint.Position;
 const Rect = geometry.Rect;
 
-pub const Figure = @import("Figure.zig").Figure;
-pub const Lines = @import("Figure.zig").Lines;
+pub const Figure = @import("figure.zig").Figure;
+pub const Lines = @import("figure.zig").Lines;
 pub const FillRule = @import("../path.zig").FillRule;
 
 pub const Shape = union(enum) {

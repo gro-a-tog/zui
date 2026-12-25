@@ -358,7 +358,7 @@ const Moved = struct {
     /// Its text color moved, which the glyph records of the texts and
     /// icons that take their color from it show.
     recolor: bool = false,
-    /// What it draws changed shape: a shadow came or went.
+    /// Its own records no longer show what it draws, as `write` says.
     reshaped: bool = false,
     /// A property that moves its plane moved, an individual transform or
     /// the transform of an animation.
@@ -3594,8 +3594,8 @@ noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown:
 }
 
 /// Writes `shown` as `property` into the columns of element `node` of
-/// `tape`, and returns whether a shadow came or went, which changes the
-/// records the element paints.
+/// `tape`, and returns whether the element's own records no longer show it:
+/// a shadow came or went, or a row paints under the corners it rounds.
 fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
     const nodes = tape.nodes.slice();
     const paint = &nodes.items(.paint)[node];
@@ -3608,6 +3608,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .radius => {
             const least: f32 = if (shown.class == .discrete) -std.math.inf(f32) else 0;
             paint.radius = .{ .top_left = @max(v[0], least), .top_right = @max(v[1], least), .bottom_right = @max(v[2], least), .bottom_left = @max(v[3], least) };
+            return scene.paintsUnderCells(tape);
         },
         .shadow => {
             const index = tape.decorOf(node) orelse return false;
@@ -5872,7 +5873,7 @@ test "a polygon and a path move point by point to one of as many, and to any oth
         var buffer: [600]u8 = undefined;
         const is_animation = std.mem.startsWith(u8, motion_of, "animation");
         var clipped: Clipped = undefined;
-        try clipped.open(testing.allocator, try std.fmt.bufPrint(&buffer,
+        try clipped.open(testing.allocator, try std.mem.print(&buffer,
             \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; clip-path: {s}; {s} }}
             \\.swatch:open {{ clip-path: {s} }}
             \\@keyframes turn {{ from {{ clip-path: {s} }} to {{ clip-path: {s} }} }}
@@ -5989,7 +5990,7 @@ test "a clip path on its way turns back from where it shows, and goes on from th
     try clipped.expectPoint(20, 10);
     for ([_][]const u8{ "60px 10px", "20px 50px" }, [_]geometry.Point{ .{ .x = 40, .y = 10 }, .{ .x = 30, .y = 30 } }) |to, half| {
         var buffer: [300]u8 = undefined;
-        try window.setSheet(try std.fmt.bufPrint(&buffer,
+        try window.setSheet(try std.mem.print(&buffer,
             \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon({s}, 80px 0px, 0px 40px); transition: clip-path 1s linear }}
         , .{to}), null);
         try clipped.harness.advance(.zero);
@@ -5998,6 +5999,20 @@ test "a clip path on its way turns back from where it shows, and goes on from th
     }
     try clipped.wait(600);
     try clipped.expectPoint(20, 50);
+}
+
+test "a clip path moves from what the element showed when a look brings the transition with it" {
+    var clipped: Clipped = undefined;
+    try clipped.open(testing.allocator,
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon(0px 0px, 100px 0px, 100px 50px, 0px 50px) }
+        \\.swatch:hover { clip-path: polygon(40px 20px, 100px 0px, 100px 50px, 0px 50px); transition: clip-path 1s linear }
+    );
+    defer clipped.harness.deinit();
+    try clipped.driver.hover(.{ .id = .named("swatch") });
+    try clipped.wait(0);
+    try clipped.wait(500);
+    try testing.expectEqual(1, clipped.renders);
+    try clipped.expectPoint(20, 10);
 }
 
 test "a clip path moves from none by an inset of nothing, with corners that round, and jumps to none from a polygon" {
@@ -6376,6 +6391,30 @@ fn sheetedPlane(sheet: []const u8) !Mat4 {
     defer harness.deinit();
     const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
     return swatchPlane(driver);
+}
+
+test "an element is moved from the box of its containing block along a ray, a shape or the edge of that box (motion-1 §offset-path-property)" {
+    const Case = struct { []const u8, geometry.Point };
+    for ([_]Case{
+        .{ "offset-path: ray(90deg farthest-side at 10px 50%); offset-distance: 50%", .{ .x = 165, .y = 120 } },
+        .{ "offset-path: ray(180deg sides contain at 100px 40px); offset-distance: 100%", .{ .x = 100, .y = 220 } },
+        .{ "offset-path: ray(0deg closest-side); offset-position: 60px 70px", .{ .x = 60, .y = 70 } },
+        .{ "offset-path: ray(0deg closest-side); offset-position: auto", .{ .x = 0, .y = 0 } },
+        .{ "offset-path: circle(50px at 100px 100px); offset-distance: 25%", .{ .x = 100, .y = 150 } },
+        .{ "offset-path: circle(50px); offset-position: 60px 70px", .{ .x = 110, .y = 70 } },
+        .{ "offset-path: border-box; offset-distance: 330px", .{ .x = 320, .y = 10 } },
+        .{ "offset-path: border-box; offset-distance: 110%", .{ .x = 112, .y = 0 } },
+        .{ "offset-path: border-box; offset-anchor: 0 0", .{ .x = 20, .y = 10 } },
+        .{ "offset-path: content-box } :root { padding: 15px", .{ .x = 0, .y = 0 } },
+        // What no positioned element holds goes around the window.
+        .{ "position: absolute; left: 30px; top: 40px; offset-path: content-box; offset-distance: 10px } :root { padding: 15px", .{ .x = -20, .y = -40 } },
+    }) |case| {
+        const declared, const middle = case;
+        errdefer std.debug.print("{s}\n", .{declared});
+        var buffer: [300]u8 = undefined;
+        const plane = try sheetedPlane(try std.mem.print(&buffer, ".swatch {{ width: 40px; height: 20px; offset-rotate: 0deg; {s} }}", .{declared}));
+        try expectNear(Mat4.translation(.{ .x = middle.x - 20, .y = middle.y - 10, .z = 0 }), plane);
+    }
 }
 
 test "a transition of offset-rotate turns the plane through the angles between, reverse moves as auto turned half way round, and a fixed angle and one that follows the path jump (css-motion-1 §offset-rotate)" {

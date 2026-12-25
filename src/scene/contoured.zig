@@ -19,6 +19,7 @@ const layers = @import("layers.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
+const table = @import("../layout/table.zig");
 const Tape = @import("../Tape.zig");
 const Color = geometry.Color;
 const Edges = geometry.Edges;
@@ -644,29 +645,32 @@ pub fn openContent(target: *scene.Scene, gpa: Allocator, segment: *Segment, inde
     return run.index;
 }
 
-/// Opens a run for what a row or a column of a table paints in `piece`, cut
-/// by the shape of the border of the cell there, and returns it for
-/// `closeRun`, or null where the cell has none. The shape is the one the
-/// sheet names, without the stroke along it.
-pub fn openCell(target: *scene.Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, piece: Rect) Allocator.Error!?u32 {
-    const rects = tape.nodes.items(.rect);
-    const node, const shape = for (tape.decors.items) |decor| {
-        const images = decor.effect.images orelse continue;
-        const declared = images.contour orelse continue;
-        const shape = declared.border_shape orelse continue;
-        if (std.meta.eql(rects[decor.node], piece)) break .{ decor.node, shape };
-    } else return null;
-    const edge = shapedEdgeOf(tape, node, shape, .{});
-    const drawn = edge.shaped.?.stroked;
-    var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = &edge };
-    const side: contour.Side = if (drawn) |figure| .of(figure, 0) else edge.outer;
-    // A circle needs no lines, and `clip-path` cuts one to the same pixels.
-    if (side == .box) if (side.box.corners.plain()) |radii| {
-        target.extras.curves = true;
-        return (try painter.start(.curve(side.box.corners.rect, radii, .{}), scene.everywhere)).index;
-    };
-    return (try painter.open(side, .{}, false, scene.everywhere)).index;
-}
+/// Where a row or a column paints its background under one cell.
+pub const Under = struct {
+    rect: Rect,
+    radii: geometry.Corners,
+    /// The run that cuts what is painted there, where no radii do.
+    run: ?u32 = null,
+
+    /// Finds the corners of the cell of `piece`, and opens a run where a
+    /// contour gives them, which `close` ends.
+    pub fn open(target: *scene.Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, piece: table.Piece) Allocator.Error!Under {
+        const cell = piece.contoured;
+        if (cell == table.none) return .{ .rect = piece.rect, .radii = piece.radii };
+        const effect = tape.decors.items[tape.decorOf(cell).?].effect;
+        const widths = scene.borderWidthsOf(tape.nodes.items(.paint)[cell].border_widths, effect.border_styles);
+        const edge = edgeOf(tape, cell, effect.images.?.contour.?, widths);
+        const side = edge.underCell();
+        if (side == .box) if (side.box.corners.plain()) |radii| return .{ .rect = side.box.corners.rect, .radii = radii };
+        var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = &edge };
+        const run = try painter.open(side, .{}, false, scene.everywhere);
+        return .{ .rect = run.rect, .radii = .{}, .run = run.index };
+    }
+
+    pub fn close(under: Under, segment: *Segment) void {
+        if (under.run) |run| closeRun(segment, run);
+    }
+};
 
 /// Draws the backdrop filter of the element at `rect` inside its outer
 /// edge, faded by `alpha`, in a group that holds nothing else.

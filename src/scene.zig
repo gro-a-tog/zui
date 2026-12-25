@@ -2407,6 +2407,13 @@ pub fn tablePieces(tape: *const Tape, n: u32) ?u32 {
     return substitute.backgroundCount();
 }
 
+/// Whether a row, a column or a group of either on `tape` paints its
+/// background under a cell, with the corners of the cell.
+pub fn paintsUnderCells(tape: *const Tape) bool {
+    const tables = substitutesOf(tape) orelse return false;
+    return tables.pieces.items.len != 0;
+}
+
 /// What the elements of the tables of `tape` paint in place of what they
 /// declared, once `prepareTables` found some, or null.
 fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
@@ -2464,8 +2471,8 @@ fn paintSubstitute(
             const pieces = tables.pieces.items[substitute.first_piece..substitute.end_piece];
             if (pieces.len == 0) segment.records.appendAssumeCapacity(.quad(.{ .rect = .{} }));
             for (pieces) |piece| {
-                segment.records.appendAssumeCapacity(.quad(.{ .rect = piece, .background = look.background }));
-                drawn = if (drawn) |inside| hull(inside, piece) else piece;
+                segment.records.appendAssumeCapacity(.quad(.{ .rect = piece.rect, .background = look.background, .corner_radii = piece.radii }));
+                drawn = if (drawn) |inside| hull(inside, piece.rect) else piece.rect;
             }
         },
     }
@@ -2476,19 +2483,35 @@ fn paintSubstitute(
     return drawn;
 }
 
-/// Paints `color` under each cell of `substitute`, a row or a column of
-/// `tape` that has no look, in the border shape of a cell that has one, and
-/// returns a rectangle that holds the cells, or null for a tape with no
-/// such cell. A look rewrites the quads in place where they follow one
-/// another, so no run comes between those of one.
-noinline fn paintUnderShapes(scene: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, substitute: *const css_table.Substitute, color: Color) Allocator.Error!?Rect {
-    if (!tape.isStepped() or substitute.kind != .cells or color.a == 0) return null;
+/// `paintSubstitute` for a part of a table with a cell whose edge a contour
+/// gives, in segment `index`: the color under that cell ends at that edge. A
+/// tape with a contour paints each element in a step of its own, so that only
+/// the elements of `paintOwn` come here.
+noinline fn paintUnderContours(
+    scene: *Scene,
+    gpa: Allocator,
+    tape: *const Tape,
+    segment: *Segment,
+    index: u32,
+    substitute: *const css_table.Substitute,
+    look: Tape.Paint,
+    has_look: bool,
+    room: usize,
+) Allocator.Error!?Rect {
+    const tables = substitutesOf(tape).?;
+    const borders = tables.bordersAfter(substitute);
     var drawn: ?Rect = null;
-    for (substitutesOf(tape).?.pieces.items[substitute.first_piece..substitute.end_piece]) |piece| {
-        const run = try contoured.openCell(scene, gpa, tape, segment, indexOf(scene, segment), piece);
-        try segment.records.append(gpa, .quad(.{ .rect = piece, .background = color }));
-        if (run) |opened| contoured.closeRun(segment, opened);
-        drawn = if (drawn) |inside| hull(inside, piece) else piece;
+    if (has_look or look.background.a != 0) for (tables.pieces.items[substitute.first_piece..substitute.end_piece]) |piece| {
+        const under: contoured.Under = try .open(scene, gpa, tape, segment, index, piece);
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1);
+        segment.records.appendAssumeCapacity(.quad(.{ .rect = under.rect, .background = look.background, .corner_radii = under.radii }));
+        under.close(segment);
+        drawn = if (drawn) |inside| hull(inside, under.rect) else under.rect;
+    };
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + borders.len + room);
+    for (borders) |border| {
+        segment.records.appendAssumeCapacity(collapsedBorder(border));
+        drawn = if (drawn) |inside| hull(inside, border.rect) else border.rect;
     }
     return drawn;
 }
@@ -2569,20 +2592,20 @@ noinline fn paintSubstituteDecor(
     // A bottom layer that clips to a shape takes the color with it.
     var plain = look;
     if (backgrounds.len != 0 and backgrounds[backgrounds.len - 1].clip.isShape()) plain.background = .transparent;
-    if (!has_look) if (try paintUnderShapes(scene, gpa, tape, segment, substitute, plain.background)) |under| {
-        drawn = if (drawn) |inside| hull(inside, under) else under;
-        plain.background = .transparent;
-    };
-    if (try paintSubstitute(gpa, segment, tables, substitute, plain, has_look, 0)) |under| {
-        drawn = if (drawn) |inside| hull(inside, under) else under;
+    const colored = if (substitute.has_contour)
+        try paintUnderContours(scene, gpa, tape, segment, index, substitute, plain, has_look, 0)
+    else
+        try paintSubstitute(gpa, segment, tables, substitute, plain, has_look, 0);
+    if (colored) |filled| {
+        drawn = if (drawn) |inside| hull(inside, filled) else filled;
     }
     if (bare.gradient) |gradient| for (pieces) |piece| {
-        const run = if (tape.isStepped()) try contoured.openCell(scene, gpa, tape, segment, index, piece) else null;
-        defer if (run) |opened| contoured.closeRun(segment, opened);
         const stops: [2]style.Stop = .{ .{ .color = gradient.from }, .{ .color = gradient.to } };
         const layer: style.Background = .{ .image = .{ .linear = .{ .angle = gradient.angle, .stops = &stops } } };
-        _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
-        drawn = if (drawn) |inside| hull(inside, piece) else piece;
+        const under: contoured.Under = try .open(scene, gpa, tape, segment, index, piece);
+        _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, under.rect, under.radii);
+        under.close(segment);
+        drawn = if (drawn) |inside| hull(inside, under.rect) else under.rect;
     };
     var end = backgrounds.len;
     while (end > 0) {
@@ -2590,24 +2613,24 @@ noinline fn paintSubstituteDecor(
         if (layer.clip.isShape()) {
             var start = end - 1;
             while (start > 0 and isSameShape(backgrounds[start - 1].clip, layer.clip)) start -= 1;
-            var colored = look;
-            if (end != backgrounds.len) colored.background = .transparent;
+            var bottom = look;
+            if (end != backgrounds.len) bottom.background = .transparent;
             // The texts lie in the cells, so the layers need no piece each.
-            const painted = try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, .of(rect, .{}, .{}, .{}), backgrounds[start..end], rect, colored, .solid, null);
+            const painted = try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, .of(rect, .{}, .{}, .{}), backgrounds[start..end], rect, bottom, .solid, null);
             if (painted) |inked| drawn = if (drawn) |inside| hull(inside, inked) else inked;
             end = start;
             continue;
         }
         for (pieces) |piece| {
-            const run = if (tape.isStepped()) try contoured.openCell(scene, gpa, tape, segment, index, piece) else null;
-            defer if (run) |opened| contoured.closeRun(segment, opened);
+            const under: contoured.Under = try .open(scene, gpa, tape, segment, index, piece);
             if (layer.attachment == .fixed) {
                 // The window places it, so that a piece only cuts it.
-                _ = try attached_layers.appendLayer(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = .of(piece, .{}, .{}, .{}) }, layer);
+                _ = try attached_layers.appendLayer(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = .of(under.rect, under.radii, .{}, .{}) }, layer);
             } else {
-                _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
+                _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, under.rect, under.radii);
             }
-            drawn = if (drawn) |inside| hull(inside, piece) else piece;
+            under.close(segment);
+            drawn = if (drawn) |inside| hull(inside, under.rect) else under.rect;
         }
         end -= 1;
     }
@@ -3542,15 +3565,11 @@ noinline fn paintAnyOwn(
     if (substitute != null and (tape.decorOf(n) == null or !tape.decors.items[tape.decorOf(n).?].isGroup())) {
         if (tape.decorOf(n)) |found| {
             tape.decors.items[found].alpha = alpha;
-            drawn = try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, 0, n, substitute.?, tape.decors.items[found], has_look, 0);
+            drawn = try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, indexOf(scene, segment), n, substitute.?, tape.decors.items[found], has_look, 0);
             try reserveAll(gpa, tape, segment);
-        } else {
-            var look = nodes.items(.paint)[n];
-            const under = if (has_runs and !has_look) try paintUnderShapes(scene, gpa, tape, segment, substitute.?, look.background) else null;
-            if (under != null) look.background = .transparent;
-            drawn = try paintSubstitute(gpa, segment, substitutesOf(tape).?, substitute.?, look, has_look, nodes.len + tape.decors.items.len);
-            if (under) |cells| drawn = if (drawn) |inside| hull(inside, cells) else cells;
-        }
+        } else if (substitute.?.has_contour) {
+            drawn = try paintUnderContours(scene, gpa, tape, segment, indexOf(scene, segment), substitute.?, nodes.items(.paint)[n], has_look, nodes.len + tape.decors.items.len);
+        } else drawn = try paintSubstitute(gpa, segment, substitutesOf(tape).?, substitute.?, nodes.items(.paint)[n], has_look, nodes.len + tape.decors.items.len);
     } else if (tape.decorOf(n)) |found| {
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;

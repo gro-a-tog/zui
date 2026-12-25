@@ -174,7 +174,7 @@ test "a clip path lets the pointer through where it cuts an element and what is 
         const sheet, const id, const point = case;
         errdefer std.debug.print("{s}{s}\n", .{ sheet, position });
         var buffer: [600]u8 = undefined;
-        var window = try open(&covered, try std.fmt.bufPrint(&buffer, ".under, .cut {{ width: 100px; height: 100px }} .cut {{ margin-top: -100px }} .held {{ width: 60px; height: 60px }} {s}{s}", .{ sheet, position }));
+        var window = try open(&covered, try std.mem.print(&buffer, ".under, .cut {{ width: 100px; height: 100px }} .cut {{ margin-top: -100px }} .held {{ width: 60px; height: 60px }} {s}{s}", .{ sheet, position }));
         defer window.deinit();
         const targets = window.core.views.items(.tape)[Core.root].targets.items;
         const found = hit.find(&window.core, point, .{ .clickable = true }).?;

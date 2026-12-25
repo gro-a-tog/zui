@@ -350,6 +350,13 @@ pub const Edge = struct {
         return .{ .outer = outer, .inner = outer.movedIn(.all(width)), .widths = .all(width), .shaped = shaped };
     }
 
+    /// The edge of what a row or a column paints under a cell of these
+    /// edges: its outer edge, or the shape that its border is drawn along.
+    pub fn underCell(edge: *const Edge) Side {
+        const shaped = edge.shaped orelse return edge.outer;
+        return if (shaped.stroked) |figure| .of(figure, 0) else edge.outer;
+    }
+
     /// How wide the border is that a box draws between two edges, or null
     /// where they are not those of one box.
     fn widthsBetween(outer: *const Side, inner: *const Side) ?geometry.Edges {
