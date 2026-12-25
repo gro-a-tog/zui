@@ -165,6 +165,11 @@ inherits_inset: bool = false,
 /// property that CSS does not inherit, as `takesFromParent` says, so that a
 /// restyle of one element alone goes on to those inside that take from it.
 hands_down: bool = false,
+/// The properties that hold a color which a rule may inherit so.
+handed_colors: std.EnumSet(Style.Property) = .empty,
+/// Whether `hands_down` holds in a sheet with a value that reads the
+/// element's color, or a custom property that may.
+hands_own_color: bool = false,
 /// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
 /// which `Tape.LayoutScratch.may_overlap` tells paint of.
 may_overlap: bool = false,
@@ -178,6 +183,10 @@ has_stated_containment: bool = false,
 /// Whether a rule may set in a user action state what no look stands for: a
 /// custom property, or a property of `container_applications`.
 may_state_unlooked: bool = false,
+/// Whether a rule may change `color` in a user action state in a sheet
+/// where a box may draw in the color of an element around it, which no look
+/// of that element reaches.
+states_ink: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -879,10 +888,23 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     if (rules.container_applications.len != 0) rules.has_stated_containment = for (rules.index.entries, 0..) |entry, i| {
         if (entry.requires.count() != 0 and rules.containersOf(@intCast(i)).len != 0) break true;
     } else false;
+    rules.states_ink = statesColor(rules) and drawsInColor(rules);
     rules.may_state_unlooked = rules.custom_applications.len != 0 or rules.has_stated_containment;
     rules.inherits_inset = inheritsInset(rules);
-    rules.hands_down = for (rules.applications) |application| {
-        if (rules.takesFromParent(application)) break true;
+    for (rules.applications) |application| {
+        if (!rules.takesFromParent(application)) continue;
+        rules.hands_down = true;
+        switch (application.property) {
+            .background, .backgrounds, .gradient, .shadow, .more_shadows, .outline_color, .border_color => |property| rules.handed_colors.insert(property),
+            // A look sets the color of the four sides at once.
+            .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => |property| rules.handed_colors.setUnion(.initMany(&.{ property, .border_color })),
+            else => {},
+        }
+    }
+    if (rules.hands_down) rules.hands_own_color = for (rules.contextual) |contextual| {
+        if (contextual.needs.contains(.color) or contextual.needs.contains(.customs)) break true;
+    } else for (rules.applications) |application| {
+        if (takesOwnColor(application.property)) break true;
     } else false;
     rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
     rules.features = featuresOf(rules);
@@ -1401,11 +1423,23 @@ pub fn takesFromParent(rules: *const Rules, application: Application) bool {
 }
 
 /// Whether the application of a border's color of rank `rank` and value
-/// `value` says `currentcolor`, or its initial value, which is. A rule that
-/// sets `color` too holds the color itself, so its declaration tells.
+/// `value` says `currentcolor`, or its initial value, which is.
 pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    // A shorthand that names no color gives the initial one.
+    return rules.isInitial(value) or (rules.namesCurrent(rank, value) orelse true);
+}
+
+/// Whether the application of a background's color of rank `rank` and value
+/// `value` says `currentcolor`.
+pub fn isCurrentBackground(rules: *const Rules, rank: Rank, value: u32) bool {
+    return !rules.isInitial(value) and (rules.namesCurrent(rank, value) orelse false);
+}
+
+/// Whether the color that the application of rank `rank` and value `value`
+/// names is `currentcolor`, or null where it names none. A rule that sets
+/// `color` too holds the color itself, so its declaration tells.
+fn namesCurrent(rules: *const Rules, rank: Rank, value: u32) ?bool {
     if (value & contextual_value != 0) return rules.contextual[value & ~contextual_value].needs.eql(.initOne(.color));
-    if (rules.isInitial(value)) return true;
     const sheet = &rules.sheet;
     if (rank.band == .agent or rank.order >= sheet.declarations.len) return false;
     const range = sheet.declarations[rank.order].value;
@@ -1415,8 +1449,7 @@ pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
         if (css_color.parse(&reader, .{})) |color| return color == .current;
         reader.index = start + 1;
     }
-    // A shorthand that names no color gives the initial one.
-    return true;
+    return null;
 }
 
 /// Whether a rule of `rules` gives a border's side a style that may draw
@@ -1446,6 +1479,66 @@ fn leavesBorderWidth(rules: *const Rules) bool {
         if (!styled.subsetOf(sized)) return true;
     }
     return false;
+}
+
+/// Whether a rule of `rules` sets `color` in a user action state.
+fn statesColor(rules: *const Rules) bool {
+    if (!rules.sets.contains(.color)) return false;
+    for (rules.index.entries, 0..) |entry, i| {
+        if (entry.requires.count() == 0) continue;
+        for (rules.applicationsOf(@intCast(i))) |application| if (application.property == .color) return true;
+    }
+    return false;
+}
+
+/// Whether a rule of `rules` may draw an element in its `color`: one that
+/// names `currentcolor` in another property or in a custom one, or that
+/// gives a shadow, an outline, a column rule or a border no color.
+pub fn drawsInColor(rules: *const Rules) bool {
+    const sheet = &rules.sheet;
+    for (rules.contextual) |contextual| {
+        if (contextual.property != .color and contextual.needs.contains(.color)) return true;
+    }
+    for (rules.custom_applications) |custom| {
+        if (needsOf(sheet.tokens[custom.value.start..custom.value.end], sheet.source, .background).contains(.color)) return true;
+    }
+    for (rules.runs) |run| {
+        var is_drawn = false;
+        var has_width = false;
+        var has_none = false;
+        var is_colored = false;
+        var is_uncolored = false;
+        var has_outline = true;
+        var is_bare = false;
+        for (rules.applications[run.start..run.end]) |application| {
+            switch (application.property) {
+                // `border: none` sets the width too, which is `medium`.
+                .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => if (rules.isNoLine(application.value)) {
+                    has_none = true;
+                } else {
+                    is_drawn = true;
+                },
+                .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => has_width = true,
+                .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => if (rules.isInitial(application.value)) {
+                    is_uncolored = true;
+                } else {
+                    is_colored = true;
+                },
+                .outline_style => has_outline = !rules.isNoLine(application.value),
+                .outline_color => is_bare = application.value & (contextual_value | scaled_value) == 0 and rules.values[application.value] == .side_color and rules.values[application.value].side_color == null,
+                else => {},
+            }
+        }
+        if (is_bare and has_outline) return true;
+        if (is_drawn or (has_width and !has_none)) if (is_uncolored or !is_colored) return true;
+    }
+    return false;
+}
+
+/// Whether `value` of a border's or an outline's style draws no line.
+fn isNoLine(rules: *const Rules, value: u32) bool {
+    if (value & (contextual_value | scaled_value) != 0) return false;
+    return rules.values[value] == .border_style and rules.values[value].border_style.isNone();
 }
 
 /// Whether `value` of an application is `initial`, or `unset` of a

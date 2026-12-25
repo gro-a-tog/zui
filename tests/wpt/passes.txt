@@ -4998,6 +4998,7 @@ css/css-backgrounds/box-shadow-042.html
 css/css-backgrounds/box-shadow-body.html
 css/css-backgrounds/box-shadow-border-radius-001.html
 css/css-backgrounds/box-shadow-calc.html
+css/css-backgrounds/box-shadow-currentcolor.html
 css/css-backgrounds/box-shadow-inset-without-border-radius.html
 css/css-backgrounds/box-shadow-invalid-001.html
 css/css-backgrounds/box-shadow-outset-without-border-radius-001.html
@@ -6079,6 +6080,8 @@ css/css-color/border-top-color.xht
 css/css-color/color-001.html
 css/css-color/color-002.html
 css/css-color/color-003.html
+css/css-color/color-mix-currentcolor-001.html
+css/css-color/color-mix-currentcolor-002.html
 css/css-color/color-mix-currentcolor-003.html
 css/css-color/color-mix-currentcolor-nested-for-color-property.html
 css/css-color/color-mix-percents-01.html
@@ -6086,6 +6089,7 @@ css/css-color/color-mix-percents-02.html
 css/css-color/composited-filters-under-opacity.html
 css/css-color/contrast-color-001.html
 css/css-color/currentcolor-001.html
+css/css-color/currentcolor-002.html
 css/css-color/currentcolor-visited-fallback.html
 css/css-color/deprecated-sameas-001.html
 css/css-color/deprecated-sameas-002.html
@@ -6237,6 +6241,22 @@ css/css-color/rec2020-gamma-007.html
 css/css-color/rec2020-gamma-008.html
 css/css-color/rec2020-gamma-009.html
 css/css-color/rec2020-gamma-010.html
+css/css-color/relative-currentcolor-a98rgb-01.html
+css/css-color/relative-currentcolor-displayp3-01.html
+css/css-color/relative-currentcolor-hsl-01.html
+css/css-color/relative-currentcolor-hsl-02.html
+css/css-color/relative-currentcolor-hwb-01.html
+css/css-color/relative-currentcolor-lab-01.html
+css/css-color/relative-currentcolor-lch-01.html
+css/css-color/relative-currentcolor-oklab-01.html
+css/css-color/relative-currentcolor-oklch-01.html
+css/css-color/relative-currentcolor-prophoto-01.html
+css/css-color/relative-currentcolor-rec2020-01.html
+css/css-color/relative-currentcolor-rec2020-02.html
+css/css-color/relative-currentcolor-rgb-01.html
+css/css-color/relative-currentcolor-rgb-02.html
+css/css-color/relative-currentcolor-xyzd50-01.html
+css/css-color/relative-currentcolor-xyzd65-01.html
 css/css-color/rgb-001.html
 css/css-color/rgb-002.html
 css/css-color/rgb-003.html
@@ -6315,6 +6335,7 @@ css/css-color/t425-hsla-values-b.xht
 css/css-color/t43-svg-keywords-a.xht
 css/css-color/t44-currentcolor-background-b.xht
 css/css-color/t44-currentcolor-border-b.xht
+css/css-color/t44-currentcolor-inherited-c.xht
 css/css-color/xyz-001.html
 css/css-color/xyz-002.html
 css/css-color/xyz-003.html

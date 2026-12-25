@@ -41,9 +41,9 @@ pub const Styled = struct {
 
 /// What the entries `entries` of `rules`, which match an element that
 /// declared `declared`, give it, now that it is in `now`. `conditional` is
-/// every state an entry requires. `reaches_views` holds for an element
-/// with a view mounted inside it, whose texts a look's color does not
-/// reach. `scratch` holds the entries of each state.
+/// every state an entry requires. `is_short` holds for an element with
+/// something inside it that a look's color does not reach: a view, or a box
+/// that may draw in the color. `scratch` holds the entries of each state.
 pub fn resolve(
     gpa: Allocator,
     rules: *const Rules,
@@ -52,11 +52,11 @@ pub fn resolve(
     now: Input.States,
     declared: *const Style,
     parent: *Styles.Parent,
-    reaches_views: bool,
+    is_short: bool,
     scratch: *std.ArrayList(u32),
     styled: *Styled,
 ) Allocator.Error!void {
-    if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, reaches_views, scratch, styled)) return;
+    if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, is_short, scratch, styled)) return;
     styled.looks = null;
     styled.follows = conditional;
     try cascadeIn(gpa, rules, entries, now, declared, parent, scratch, &styled.computed);
@@ -71,7 +71,7 @@ fn resolveLooks(
     conditional: Input.States,
     declared: *const Style,
     parent: *Styles.Parent,
-    reaches_views: bool,
+    is_short: bool,
     scratch: *std.ArrayList(u32),
     styled: *Styled,
 ) Allocator.Error!bool {
@@ -85,7 +85,11 @@ fn resolveLooks(
     for (looked) |state| {
         if (!conditional.contains(state)) continue;
         try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch, &full);
-        lookPtr(&looks, state).* = lookAmong(base, &full, reaches_views, reachOf(rules, entries, state)) orelse return false;
+        const reach = reachOf(rules, entries, state);
+        // An element inside that inherits one of these by name takes it from
+        // the style and not from a look.
+        if (rules.hands_down and reach.intersectWith(rules.handed_colors).count() != 0) return false;
+        lookPtr(&looks, state).* = lookAmong(base, &full, is_short, reach) orelse return false;
     }
     // Both states at once: the looks over each other must give what the
     // cascade gives, which a later rule of the earlier state can break.
@@ -151,13 +155,13 @@ fn reachOf(rules: *const Rules, entries: []const u32, state: Input.State) std.En
 
 /// The look that turns `base` into `full`, or null when they differ in
 /// something a look cannot rewrite.
-pub fn lookOf(base: *const Style, full: *const Style, reaches_views: bool) ?style.Look {
-    return lookAmong(base, full, reaches_views, .full);
+pub fn lookOf(base: *const Style, full: *const Style, is_short: bool) ?style.Look {
+    return lookAmong(base, full, is_short, .full);
 }
 
 /// `lookOf`, comparing only `properties`, which hold every property in
 /// which `base` and `full` may differ.
-fn lookAmong(base: *const Style, full: *const Style, reaches_views: bool, properties: std.EnumSet(Style.Property)) ?style.Look {
+fn lookAmong(base: *const Style, full: *const Style, is_short: bool, properties: std.EnumSet(Style.Property)) ?style.Look {
     var look: style.Look = .{};
     var each = properties.iterator();
     while (each.next()) |property| {
@@ -165,7 +169,7 @@ fn lookAmong(base: *const Style, full: *const Style, reaches_views: bool, proper
         switch (property) {
             .background => look.background = full.background,
             .border_color => look.border_color = full.border_color,
-            .color => look.color = if (reaches_views) return null else full.color orelse return null,
+            .color => look.color = if (is_short) return null else full.color orelse return null,
             .shadow => {
                 const from = base.shadow orelse return null;
                 const to = full.shadow orelse return null;
