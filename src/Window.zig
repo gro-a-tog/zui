@@ -286,8 +286,8 @@ pub const FrameStats = struct {
     segments_painted: u32 = 0,
     /// Segments placed, which is what composing cost.
     placements: u32 = 0,
-    /// How many times a look rewrote a record, in this frame and in the
-    /// events before it.
+    /// How many times a look or a step of a motion rewrote an element's
+    /// records, in this frame and in the events before it.
     records_patched: u32 = 0,
     /// Event passes run since the frame before.
     event_passes: u32 = 0,
@@ -1048,7 +1048,8 @@ pub fn render(core: *Self) Allocator.Error!void {
         if (!core.views.items(.dirty)[root].render) break;
     }
     const animations = &core.scene.animations;
-    if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
+    if (core.styles == null and animations.entries.count() != 0) try animation.noteRuns(core);
+    if (animations.isNoted()) try animation.takeDeclared(core, false);
     if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
     if (core.element_states.entries.count() != 0) element_state.sweep(core);
     // A debug build keeps why each body ran, and any other only while an

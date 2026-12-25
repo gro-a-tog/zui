@@ -176,6 +176,7 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const tape = &views.items(.tape)[at.view];
     const target = tape.targets.items[at.target];
     const nodes = tape.nodes.slice();
+    if (target.flags.animates or animation.movesLook(&core.scene.animations, nodes.items(.key)[target.node])) return animation.restate(core, at, state);
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
     const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;

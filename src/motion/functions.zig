@@ -7,7 +7,6 @@
 const std = @import("std");
 const Timestamp = std.Io.Timestamp;
 const space = @import("../space.zig");
-const interpolate = @import("interpolate.zig");
 const transition = @import("transition.zig");
 const Mat4 = space.Mat4;
 const Vec3 = space.Vec3;
@@ -33,25 +32,6 @@ pub const Parts = struct {
             .times(.rotationY(parts.rotate.y * radians))
             .times(.rotationZ(parts.rotate.z * radians))
             .times(.scaling(parts.scale));
-    }
-};
-
-/// The way from the functions of one list to those of another that pairs
-/// up with it, with no time in it: each function by its numbers.
-pub const Between = struct {
-    from: Parts,
-    to: Parts,
-
-    /// The functions `fraction` of the way from `from` to `to`, which may
-    /// lie outside them, as a timing function that swings past its end
-    /// takes it.
-    pub fn partsAt(between: Between, fraction: f32) Parts {
-        return interpolate.lerp(Parts, between.from, between.to, fraction);
-    }
-
-    /// The matrix of the functions `fraction` of the way.
-    pub fn at(between: Between, fraction: f32) Mat4 {
-        return between.partsAt(fraction).matrix();
     }
 };
 
@@ -128,13 +108,6 @@ test "each function moves by its numbers, the translation applied last" {
     const moving: Transition = .init(from, to, ms(0), linear_second);
     const half = Mat4.translation(.{ .x = 50, .y = 0, .z = 0 }).times(.rotationZ(pi / 4.0)).times(.scaling(.{ .x = 2, .y = 2, .z = 1 }));
     try expectMatrix(half, moving.at(ms(500)));
-}
-
-test "the way between two lists turns each function by its numbers, past its ends too" {
-    const way: Between = .{ .from = .identity, .to = .{ .translate = .{ .x = 100, .y = 0, .z = 0 }, .rotate = .{ .x = 0, .y = 0, .z = 360 } } };
-    try expectMatrix(Mat4.translation(.{ .x = 50, .y = 0, .z = 0 }).times(.rotationZ(pi)), way.at(0.5));
-    try testing.expectApproxEqAbs(@as(f32, 396), way.partsAt(1.1).rotate.z, 1e-3);
-    try testing.expectApproxEqAbs(@as(f32, -36), way.partsAt(-0.1).rotate.z, 1e-3);
 }
 
 test "a retarget goes on from the functions shown, at their speed" {
