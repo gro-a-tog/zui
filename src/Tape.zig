@@ -627,6 +627,16 @@ pub const Text = struct {
         }
     }
 
+    /// Leaves the text no row until `unwrap`, as white space that all
+    /// collapses makes no line (css-inline-3 §2.1). A text that declares
+    /// `max_lines` keeps its rows. After `wrapAs`.
+    pub fn dropRows(run: *Text) void {
+        if (run.max_lines != null and !run.declared.is_clamped) return;
+        if (!run.declared.is_wrapped) run.declared = .{ .is_wrapped = true, .wrap = run.wrap, .overflow = run.overflow };
+        run.declared.is_clamped = true;
+        run.max_lines = 0;
+    }
+
     /// Gives the text back what it declared, where `wrapAs` put a
     /// wrapping over it.
     pub fn unwrap(run: *Text) void {
@@ -648,7 +658,7 @@ pub const Text = struct {
         /// Its `overflow`.
         overflow: style.Text.Overflow = .visible,
         /// It declared no `max_lines`, and `max_lines` holds the clamp of
-        /// the wrapping.
+        /// the wrapping, or 0 after `dropRows`.
         is_clamped: bool = false,
         _: u2 = 0,
     };

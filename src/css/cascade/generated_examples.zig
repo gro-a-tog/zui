@@ -536,6 +536,25 @@ test "a box whose `content` is an empty string has no line (css-inline-3 §2.1)"
     try testing.expect(rectOf(core, boxesOf(&window, .named("filled"))[0].?).h > 0);
 }
 
+test "a box whose `content` is white space that all collapses has no line (css-inline-3 §2.1)" {
+    const root: Element = .{ .children = &.{ plain("clear", &.{ "page", "clear" }), plain("kept", &.{ "page", "clear", "kept" }) } };
+    var window = try examples.open(&root,
+        \\.page { white-space: normal }
+        \\.clear::before { content: " "; display: table }
+        \\.clear::after { content: var(--text, " "); display: block; clear: both }
+        \\.kept::before { white-space: pre }
+        \\.kept { --text: " x" }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    for (0..2) |_| {
+        for (boxesOf(&window, .named("clear"))) |box| try testing.expectEqual(0, rectOf(core, box.?).h);
+        for (boxesOf(&window, .named("kept"))) |box| try testing.expect(rectOf(core, box.?).h > 0);
+        window.invalidate();
+        try window.frame();
+    }
+}
+
 /// A page whose element sets `--label` to a text of its own at each step.
 const Labels = struct {
     pub const Props = struct { step: *const u32 };

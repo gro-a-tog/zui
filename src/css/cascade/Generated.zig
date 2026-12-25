@@ -702,9 +702,11 @@ pub fn writeText(tape: *Tape, node: u32, text: []const u8, room: u32) bool {
     const len: u32 = @intCast(@min(text.len, room));
     const shown = tape.bytes.items[run.start..][0..len];
     // An empty text makes no line (css-inline-3 §2.1).
-    const max_lines: ?u32 = if (run.declared.is_clamped) run.max_lines else if (len == 0) 0 else null;
-    if (run.len == len and run.max_lines == max_lines and std.mem.eql(u8, shown, text[0..len])) return false;
+    const max_lines: ?u32 = if (len == 0) 0 else null;
+    const declared_lines = if (run.declared.is_clamped) null else run.max_lines;
+    if (run.len == len and declared_lines == max_lines and std.mem.eql(u8, shown, text[0..len])) return false;
     @memcpy(shown, text[0..len]);
+    run.unwrap();
     run.len = len;
     run.max_lines = max_lines;
     // The line the text was shaped into and its size are of other bytes.
