@@ -1642,8 +1642,13 @@ pub const Lines = struct {
             }
             height = strut;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
+            const is_unbounded = std.math.isInf(limit);
+            const beside = if (is_unbounded) lines.rightFloats(top, top + line.height) else 0;
+            widest = @max(widest, line.offset + line.width + beside);
             top += line.height;
-            widest = @max(widest, line.offset + line.width);
+            // A box that shrinks to fit makes room for a float beside the line
+            // that holds it alone, as the browsers do.
+            if (is_unbounded) lines.areas.shrinkRetainingCapacity(lines.around.items.len);
             // The floats left on the line go to the top of the next one.
             while (floats.peek()) |unit| {
                 if (unit.first >= end) break;
@@ -1681,6 +1686,22 @@ pub const Lines = struct {
     pub noinline fn settleHeight(lines: *Lines) void {
         const is_flow = lines.is_asked or lines.wrapping.clamp.is_container;
         lines.size.h = if (is_flow) lines.flow_height else @max(lines.flow_height, float.lowest(lines.own.items));
+    }
+
+    /// The width of the right floats on the line from `top` down to `bottom`
+    /// that stand beside it, which a box that shrinks to fit makes room for
+    /// (CSS 2.2 §10.3.5). `areas` holds no other float of the paragraph.
+    noinline fn rightFloats(lines: *const Lines, top: f32, bottom: f32) f32 {
+        const end = lines.own.items.len;
+        const first = end - (lines.areas.items.len - lines.around.items.len);
+        var width: f32 = 0;
+        for (lines.own.items[first..], lines.float_sizes.items[first..end]) |area, size| {
+            if (area.side != .right) continue;
+            // Both edges of the area are infinite.
+            const stood: float.Area = .{ .left = 0, .right = size.w, .top = area.top, .bottom = area.bottom, .side = .right };
+            if (stood.isBeside(top, bottom)) width += size.w;
+        }
+        return width;
     }
 
     /// The indent of the line that comes next, as `text-indent` gives the
@@ -3988,6 +4009,54 @@ pub const Kept = struct {
         }
     }
 
+    /// The index of the line at whose end box `b`, which holds no glyph, stands
+    /// though the glyph after it starts the next line. A line wraps right
+    /// before a word, as WebKit has it, and leaves a box before the word on the
+    /// line, unless an inline box that starts with the word holds the box or has
+    /// an edge there, or the line is too long to hold it. Null for a box that
+    /// stands anywhere else.
+    fn lineEndedBy(kept: *const Kept, b: u32) ?usize {
+        const content = kept.shaped.content();
+        const box = content.boxes[b];
+        const lines = kept.lines.lines.items;
+        if (box.first != box.end or box.first == content.glyphs.len) return null;
+        const next = std.sort.partitionPoint(Line, lines, box.first, startsBefore);
+        if (next == 0 or next == lines.len or lines[next].first != box.first) return null;
+        const line = lines[next - 1];
+        if (!line.is_soft or line.width > kept.exact_width + wrap.tolerance or Scratch.hasEdgeBefore(content.boxes, b)) return null;
+        // White space collapsed after the box keeps the boxes around it there.
+        const is_held = box.parent != 0 and content.boxes[box.parent].first == box.first;
+        if (is_held and !content.units[content.owners[box.first]].has_lost_space) return null;
+        return next - 1;
+    }
+
+    /// The pen at the end of line `index`, in device pixels from the corner of
+    /// the content box: where its content ends, on the left for a paragraph
+    /// that reads right to left where `is_reversed`.
+    fn penAtEnd(kept: *const Kept, index: usize, is_reversed: bool) f32 {
+        const line = kept.lines.lines.items[index];
+        return line.offset + if (is_reversed) 0 else line.stretchedWidth(kept.shaped.content());
+    }
+
+    /// The fragment of no width that inline box `b` starts with at the end of
+    /// a line, where a box with no glyph inside it stays there and the glyphs
+    /// of `b` start on the next line, or null for any other box.
+    pub fn startAtLineEnd(kept: *const Kept, b: u32, is_reversed: bool) ?Fragment {
+        const boxes = kept.shaped.boxes.items;
+        if (boxes[b].first == boxes[b].end) return null;
+        for (boxes[b + 1 ..], b + 1..) |box, at| {
+            if (box.first != boxes[b].first) return null;
+            if (box.first != box.end or !isAround(boxes, b, @intCast(at))) continue;
+            const index = kept.lineEndedBy(@intCast(at)) orelse return null;
+            const line = kept.lines.lines.items[index];
+            const next = kept.lines.lines.items[index + 1];
+            const rect = kept.lines.box_rects.items[b];
+            const y = rect.y - next.top - next.baseline + line.top + line.baseline;
+            return .{ .box = b, .rect = .{ .x = kept.penAtEnd(index, is_reversed), .y = y, .w = 0, .h = rect.h } };
+        }
+        return null;
+    }
+
     /// Whether `box` holds more than white space past the end of the last line.
     pub fn isOpen(kept: *const Kept, box: Box) bool {
         const last = kept.lines.lines.getLastOrNull() orelse return false;
@@ -4373,6 +4442,10 @@ pub const Scratch = struct {
             return .{ .x = line.offset + if (is_first == is_reversed) line.width else 0, .y = line.top, .height = line.height };
         }
         if (rect.w < 0) return null;
+        if (!is_block) if (kept.lineEndedBy(standing.box)) |index| {
+            const line = lines.lines.items[index];
+            return .{ .x = kept.penAtEnd(index, is_reversed), .y = line.top, .height = line.height };
+        };
         const middle = rect.y + rect.h / 2;
         for (lines.lines.items) |line| {
             if (middle >= line.top + line.height) continue;

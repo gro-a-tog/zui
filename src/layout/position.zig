@@ -622,6 +622,7 @@ fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Sl
 noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
     const nodes = tape.nodes.slice();
     if (containerPastSpans(scratch, tape, n, position)) |at| {
+        if (blockOverLines(tape, at, space.scale)) |block| return block;
         const rect = exactRect(scratch, nodes, at);
         const padding_box = inside(rect, nodes.items(.paint)[at].border_widths);
         if (tape.grids.items.len == 0) return padding_box;
@@ -630,6 +631,69 @@ noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, p
     if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
     return initialBlock(space, nodes.items(.rect)[0]);
 }
+
+/// The containing block that element `n` of `tape` makes as an inline box in
+/// several fragments, or in one after the line it starts at the end of (CSS
+/// 2.2 §10.1): from the start and the top of its padding box in the first to
+/// the end and the bottom of it in the last, with no width where the end
+/// stands before the start. Null for any other element, which its rectangle
+/// holds whole.
+noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const own = paragraphs.fragmentsOf(tape, n) orelse return null;
+    const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(own.paragraph).?];
+    const before = kept.startAtLineEnd(own.box, tape.isRightToLeft(own.paragraph));
+    if (before == null and own.count() < 2) return null;
+    const origin = lineOrigin(tape, own.paragraph, own.inset, n);
+    const borders = tape.nodes.items(.paint)[n].border_widths;
+    var start: ?Rect = null;
+    if (before) |fragment| start = inside(inline_layout.Fragments.rectOf(fragment, origin, own.at, scale), borders);
+    var end: Rect = undefined;
+    // The parts of one line come from the end of the box to its start, which
+    // has the index 0.
+    var is_line_done = true;
+    for (own.all) |fragment| {
+        if (fragment.box != own.box) continue;
+        const rect = inside(inline_layout.Fragments.rectOf(fragment, origin, own.at, scale), borders);
+        if (is_line_done) end = rect;
+        is_line_done = fragment.index == 0;
+        if (is_line_done and start == null) start = rect;
+    }
+    const top = start.?.y;
+    const height = @max(end.y + end.h - top, 0);
+    switch (own.direction) {
+        .left_to_right => {
+            const left = start.?.x;
+            return .{ .x = left, .y = top, .w = @max(end.x + end.w - left, 0), .h = height };
+        },
+        .right_to_left => {
+            const right = start.?.x + start.?.w;
+            const width = @max(right - end.x, 0);
+            return .{ .x = right - width, .y = top, .w = width, .h = height };
+        },
+    }
+}
+
+/// Whether an element out of flow of `tape` has for its containing block an
+/// element among the runs of a paragraph, whose lines may break it.
+noinline fn hasBlockInLines(scratch: *const Scratch, tape: *const Tape) bool {
+    if (tape.declaredParagraphs().len == 0) return false;
+    for (scratch.outs.items) |n| {
+        const at = containerAround(scratch, tape, n, scratch.positionOf(n)) orelse continue;
+        if (paragraphEndAround(tape, 0, at) != 0) return true;
+    }
+    return false;
+}
+
+/// Makes the block of `blockOverLines` the one that `containingBlock` found
+/// last, where it is the containing block of element `n`, out of flow.
+noinline fn holdBlockOverLines(scratch: *Scratch, tape: *const Tape, n: u32, scale: f32) void {
+    const at = containerAround(scratch, tape, n, scratch.positionOf(n)) orelse return;
+    if (at == scratch.around) return;
+    scratch.around_box = blockOverLines(tape, at, scale) orelse return;
+    scratch.around = at;
+}
+
 /// The containing block of an element of the top layer that stands against
 /// the window, whatever stands around it (css-position-4 §2): the window's
 /// viewport, as `containingBlock` gives a nested view's `fixed` element,
@@ -816,14 +880,14 @@ pub fn run(
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
-        const has_grid = tape.grids.items.len != 0;
-        if (has_grid) try grid_area.gather(scratch, tape);
+        const has_areas = tape.grids.items.len != 0 or hasBlockInLines(scratch, tape);
+        if (has_areas) try grid_area.gather(scratch, tape);
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        if (has_grid) {
+        if (has_areas) {
             @branchHint(.unlikely);
-            try placeInGrids(Error, scratch, tape, space, context, leafSize);
+            try placeInAreas(Error, scratch, tape, space, context, leafSize);
         } else {
             const outs = scratch.outs.items;
             var at = placeLeaves(scratch, tape, outs, space);
@@ -1418,8 +1482,9 @@ const Against = enum {
 };
 
 /// Places the elements out of flow of a tape with a grid, whose areas `gather`
-/// has listed. Out of line, so that a tape with none runs its loop alone.
-noinline fn placeInGrids(
+/// has listed, or with a containing block among the runs of a paragraph. Out
+/// of line, so that a tape with neither runs its loop alone.
+noinline fn placeInAreas(
     comptime Error: type,
     scratch: *Scratch,
     tape: *Tape,
@@ -1430,6 +1495,7 @@ noinline fn placeInGrids(
     const nodes = tape.nodes.slice();
     for (scratch.outs.items) |n| {
         try grid_area.markEmpty(scratch, tape, n);
+        holdBlockOverLines(scratch, tape, n, space.scale);
         // A call of `placeOut` costs a box with nothing inside more than its
         // place does.
         if (isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
@@ -4447,6 +4513,116 @@ test "a relative inline box moves its text, its lines and the static positions i
     // Six letters, two pieces of the background, two of the underline, and
     // the absolute box.
     try testing.expectEqual(11, count);
+}
+
+/// A paragraph 96 wide with a box 30 wide and a relative inline box around
+/// `count` more, which holds an absolute box that fills it and one in its last
+/// corner.
+const BrokenAround = struct {
+    pub const Props = struct { count: u32, is_reversed: bool };
+
+    pub fn render(_: *BrokenAround, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        if (props.is_reversed) ui.styleDirection(.right_to_left);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 96 } }, .{});
+        defer ui.closeParagraph(p);
+        declare(ui, sized(30, 20, .transparent, .{ .display = .inline_block }));
+        const span = ui.open(.{ .display = .@"inline", .position = .relative, .border = .{ .widths = .all(1) }, .background = yellow });
+        defer ui.close(span);
+        for (0..props.count) |_| declare(ui, sized(30, 20, .transparent, .{ .display = .inline_block }));
+        const filled: style.Inset = .{ .top = fixed(0), .right = fixed(0), .bottom = fixed(0), .left = fixed(0) };
+        declare(ui, .{ .position = .absolute, .inset = &filled, .width = .fill, .height = .fill, .background = green });
+        declare(ui, sized(10, 10, red, .{ .position = .absolute, .inset = &.{ .right = fixed(0), .bottom = fixed(0) } }));
+    }
+};
+
+test "an inline box on two lines is the containing block from its start on the first to its end on the second (CSS 2.2 10.1)" {
+    // The start and the end of the padding box, and the direction.
+    const Case = struct { u32, bool, f32, f32 };
+    for ([_]Case{ .{ 4, false, 31, 60 }, .{ 5, false, 31, 90 }, .{ 4, true, 36, 65 }, .{ 5, true, 6, 65 } }) |case| {
+        const count, const is_reversed, const left, const right = case;
+        var window: TestWindow = try .init(testing.allocator, testing.io, BrokenAround, .{ .count = count, .is_reversed = is_reversed }, small);
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var top: f32 = std.math.inf(f32);
+        var bottom: f32 = 0;
+        for (records) |record| {
+            if (!std.meta.eql(record.color, yellow)) continue;
+            top = @min(top, record.rect.y + 1);
+            bottom = @max(bottom, record.rect.y + record.rect.h - 1);
+        }
+        try testing.expect(bottom > top + 20);
+        var found: u32 = 0;
+        for (records) |record| {
+            if (std.meta.eql(record.color, green)) {
+                try testing.expectEqual(Rect{ .x = left, .y = top, .w = right - left, .h = bottom - top }, record.rect);
+            } else if (std.meta.eql(record.color, red)) {
+                try testing.expectEqual(Rect{ .x = right - 10, .y = bottom - 10, .w = 10, .h = 10 }, record.rect);
+            } else continue;
+            found += 1;
+        }
+        try testing.expectEqual(2, found);
+    }
+}
+
+test "an inline box that ends before it starts makes a containing block of no width at its start (CSS 2.2 10.1)" {
+    for ([_]bool{ false, true }, [_]f32{ 31 - 10, 65 - 10 }) |is_reversed, x| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, BrokenAround, .{ .count = 3, .is_reversed = is_reversed }, small);
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for (records) |record| {
+            if (std.meta.eql(record.color, red)) break try testing.expectEqual(x, record.rect.x);
+        } else return error.TestExpectedEqual;
+    }
+}
+
+/// Three words on three lines, with an absolute box before the second, one at
+/// the start of an inline box that starts with the third, and one there
+/// before a space. The last two stand in the corner of their inline box.
+const LineEnds = struct {
+    pub const Props = struct { is_reversed: bool };
+
+    pub fn render(_: *LineEnds, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16 });
+        if (props.is_reversed) ui.styleDirection(.right_to_left);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 40 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aaaa ", .{});
+        declare(ui, sized(4, 4, green, .{ .position = .absolute }));
+        for ([_][]const u8{ "bbbb ", " cccc" }) |word| {
+            const span = ui.open(.{ .display = .@"inline", .position = .relative });
+            defer ui.close(span);
+            declare(ui, sized(4, 4, red, .{ .position = .absolute, .inset = &.{ .top = fixed(0), .left = fixed(0) } }));
+            ui.write(word, .{});
+        }
+    }
+};
+
+test "a box out of flow where a line wraps stands at its end, unless an inline box holds it with the next word (CSS 2.2 10.3.7)" {
+    for ([_]bool{ false, true }, [_][3]f32{ .{ 32, 0, 32 }, .{ 4, 8, 8 } }) |is_reversed, xs| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, LineEnds, .{ .is_reversed = is_reversed }, small);
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var found: [3]Point = undefined;
+        var count: usize = 0;
+        for (records) |record| {
+            if (!std.meta.eql(record.color, green) and !std.meta.eql(record.color, red)) continue;
+            found[count] = .{ .x = record.rect.x, .y = record.rect.y };
+            count += 1;
+        }
+        // The first is beside "aaaa". The inline box that starts with "bbbb"
+        // starts on its line, and the one that starts with a space after it.
+        try testing.expectEqualSlices(Point, &.{ .{ .x = xs[0], .y = 0 }, .{ .x = xs[1], .y = 16 }, .{ .x = xs[2], .y = 16 } }, found[0..count]);
+    }
 }
 
 /// A paragraph with a `contents` element that would float and one that would

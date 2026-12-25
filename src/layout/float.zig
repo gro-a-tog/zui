@@ -679,6 +679,29 @@ test "a float among a paragraph's runs shrinks to fit the paragraph's width, and
     try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rectsOf(&window)[4]);
 }
 
+fn declareFloatsInFloat(ui: *Ui) void {
+    const p = ui.openParagraph(.{ .float = .left }, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(box(20, 10, .{ .float = .right })));
+    ui.close(ui.open(box(10, 10, .{ .float = .right })));
+    ui.close(ui.open(box(15, 20, .{ .float = .left })));
+    ui.write("bbb\ncccccccc", .{});
+}
+
+test "a paragraph that shrinks to fit holds its lines beside its floats on both sides (CSS 2.2 10.3.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareFloatsInFloat), .{}, .{});
+    defer window.deinit();
+    for (0..2) |_| {
+        try window.frame();
+        const rects = rectsOf(&window);
+        // The second line has no room beside the left float, and goes below it.
+        try testing.expectEqual(Rect{ .w = 15 + 24 + 10 + 20, .h = 20 + 16 }, rects[1]);
+        try testing.expectEqual(Rect{ .x = 49, .w = 20, .h = 10 }, rects[3]);
+        try testing.expectEqual(Rect{ .x = 39, .w = 10, .h = 10 }, rects[4]);
+        try testing.expectEqual(Rect{ .w = 15, .h = 20 }, rects[5]);
+    }
+}
+
 fn declareInlineBlockInFloat(ui: *Ui) void {
     const p = ui.openParagraph(.{ .float = .left }, .{});
     defer ui.closeParagraph(p);
