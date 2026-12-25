@@ -1860,6 +1860,11 @@ pub const Scene = struct {
     /// What stands in the items for each 3D context that holds an effect
     /// group.
     plane_groups: PlaneGroups = .empty,
+    /// Moves on with each frame that may have changed more than what records
+    /// hold, their marks of groups left out. A renderer keeps what it worked
+    /// out of the rest while this stands, and never at 0, where a scene made
+    /// by hand leaves it.
+    arrangement: u32 = 0,
 
     pub const empty: Scene = .{};
 
