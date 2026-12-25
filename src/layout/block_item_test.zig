@@ -1,0 +1,294 @@
+//! Tests of the block-level boxes among a paragraph's runs.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const Core = @import("../Window.zig");
+const Rect = geometry.Rect;
+const style = @import("../style.zig");
+const TestWindow = @import("../testing.zig").Window;
+const Ui = @import("../Ui.zig");
+
+/// Draws what `declare` writes in a block 100 logical pixels wide, in a 16
+/// pixel font, whose glyphs the testing stack makes 8 wide on lines 16 apart.
+fn Page(comptime declare: fn (ui: *Ui) void) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+            defer ui.close(page);
+            ui.styleText(.{ .size = 16 });
+            declare(ui);
+        }
+    };
+}
+
+/// Draws two frames of `declare` and compares the rectangle of each element
+/// inside the page with `expected`, after the anchor of each paragraph, which
+/// `null` passes over.
+fn expectRects(comptime declare: fn (ui: *Ui) void, expected: []const ?Rect) !void {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page(declare), .{}, .{});
+    defer window.deinit();
+    for (0..2) |_| {
+        window.invalidate();
+        try window.frame();
+        const rects = window.core.tapeOf(Core.root).nodes.items(.rect)[1..];
+        errdefer for (rects, 1..) |rect, n| std.debug.print("{d}: {d} {d} {d} {d}\n", .{ n, rect.x, rect.y, rect.w, rect.h });
+        try testing.expectEqual(expected.len, rects.len);
+        for (expected, rects, 1..) |wanted, rect, n| {
+            errdefer std.debug.print("element {d}\n", .{n});
+            try testing.expectEqual(wanted orelse continue, rect);
+        }
+    }
+}
+
+fn block(height: f32, extra: style.Box) style.Box {
+    var declared = extra;
+    declared.display = .block;
+    declared.height = .{ .fixed = height };
+    return declared;
+}
+
+fn declareInInline(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa ", .{});
+    const span = ui.open(.{ .display = .@"inline" });
+    defer ui.close(span);
+    ui.write("bb", .{});
+    ui.close(ui.open(block(20, .{})));
+    ui.write("cc", .{});
+}
+
+test "a block inside an inline box breaks the lines around it and fills the paragraph (CSS 2.2 9.2.1.1)" {
+    try expectRects(declareInInline, &.{
+        .{ .w = 100, .h = 16 + 20 + 16 },
+        null,
+        .{ .w = 24, .h = 16 },
+        // The inline box has a fragment on each side of the block.
+        .{ .x = 24, .w = 16, .h = 16 },
+        .{ .x = 24, .w = 16, .h = 16 },
+        .{ .y = 16, .w = 100, .h = 20 },
+        .{ .y = 36, .w = 16, .h = 16 },
+    });
+}
+
+fn declareAlone(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{ .text_align = .center });
+    defer ui.closeParagraph(p);
+    const link = ui.open(.{ .display = .@"inline" });
+    defer ui.close(link);
+    const inner = ui.openParagraph(.{ .display = .block, .padding = .all(4) }, .{});
+    defer ui.closeParagraph(inner);
+    ui.write("aaaaaaaa bbbbbb", .{});
+}
+
+test "a block alone in an inline box makes no empty line, and the inline box has its rectangle" {
+    const inner: Rect = .{ .w = 100, .h = 4 + 32 + 4 };
+    try expectRects(declareAlone, &.{ .{ .w = 100, .h = 40 }, null, inner, inner, null, .{ .x = 4, .y = 4, .w = 72, .h = 32 } });
+}
+
+fn declareMargins(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    const margin: style.Margin = .{ .top = .{ .fixed = 10 }, .bottom = .{ .fixed = 6 } };
+    ui.write("a", .{});
+    ui.close(ui.open(block(20, .{ .margin = margin })));
+    ui.close(ui.open(block(20, .{ .margin = margin })));
+    ui.write("b", .{});
+    ui.close(ui.open(block(20, .{ .margin = .{ .left = .auto, .right = .auto }, .width = .{ .fixed = 40 } })));
+}
+
+test "the margins of two blocks in a row collapse, those beside a line do not, and auto margins center one" {
+    try expectRects(declareMargins, &.{
+        .{ .w = 100, .h = 16 + 10 + 20 + 10 + 20 + 6 + 16 + 20 },
+        null,
+        .{ .w = 8, .h = 16 },
+        .{ .y = 26, .w = 100, .h = 20 },
+        .{ .y = 56, .w = 100, .h = 20 },
+        .{ .y = 82, .w = 8, .h = 16 },
+        .{ .x = 30, .y = 98, .w = 40, .h = 20 },
+    });
+}
+
+fn declareFitting(ui: *Ui) void {
+    const p = ui.openParagraph(.{ .float = .left }, .{});
+    defer ui.closeParagraph(p);
+    ui.write("a", .{});
+    const inner = ui.openParagraph(.{ .display = .block }, .{});
+    ui.write("bbbb", .{});
+    ui.closeParagraph(inner);
+    ui.close(ui.open(block(4, .{})));
+}
+
+test "a paragraph that shrinks to fit is as wide as the text of its widest block, which the others fill" {
+    try expectRects(declareFitting, &.{
+        .{ .w = 32, .h = 16 + 16 + 4 },
+        null,
+        .{ .w = 8, .h = 16 },
+        .{ .y = 16, .w = 32, .h = 16 },
+        null,
+        .{ .y = 16, .w = 32, .h = 16 },
+        .{ .y = 32, .w = 32, .h = 4 },
+    });
+}
+
+fn declareEdges(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    const span = ui.open(.{ .display = .@"inline", .padding = .{ .left = 5, .right = 5 } });
+    defer ui.close(span);
+    ui.close(ui.open(block(20, .{})));
+    ui.write("aa", .{});
+}
+
+test "the start edge of an inline box stays on a line of its own before a block that comes first in it" {
+    try expectRects(declareEdges, &.{
+        .{ .w = 100, .h = 16 + 20 + 16 },
+        null,
+        .{ .w = 5, .h = 16 },
+        .{ .y = 16, .w = 100, .h = 20 },
+        .{ .y = 36, .w = 16, .h = 16 },
+    });
+}
+
+/// A view that writes `words` in a block of a paragraph that shrinks to fit,
+/// or in an inline box of it.
+const Changing = struct {
+    pub const Props = struct { words: *const []const u8, display: *const style.Display };
+
+    pub fn render(_: *Changing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .direction = .row, .width = .{ .fixed = 100 } });
+        defer ui.close(page);
+        ui.styleText(.{ .size = 16 });
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aa", .{});
+        const inner = ui.openParagraph(.{ .display = props.display.* }, .{});
+        defer ui.closeParagraph(inner);
+        ui.write(props.words.*, .{});
+    }
+};
+
+test "a paragraph follows a block in it that shrinks, wraps or becomes an inline box" {
+    var words: []const u8 = "bbbbbbbb";
+    var display: style.Display = .block;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Changing, .{ .words = &words, .display = &display }, .{});
+    defer window.deinit();
+    for ([_]struct { []const u8, style.Display, geometry.Size }{
+        .{ "bbbbbbbb", .block, .{ .w = 64, .h = 32 } },
+        .{ "bbb", .block, .{ .w = 24, .h = 32 } },
+        .{ "bbbbbbbb bbbbbbbb", .block, .{ .w = 100, .h = 48 } },
+        .{ "bbb", .@"inline", .{ .w = 40, .h = 16 } },
+        .{ "bbb", .flow_root, .{ .w = 24, .h = 32 } },
+    }) |case| {
+        words, display, const size = case;
+        window.invalidate();
+        try window.frame();
+        errdefer std.debug.print("{s} {t}\n", .{ words, display });
+        const rect = window.core.tapeOf(Core.root).nodes.items(.rect)[1];
+        try testing.expectEqual(size, geometry.Size{ .w = rect.w, .h = rect.h });
+    }
+}
+
+test "a warm frame of a block inside an inline box allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Page(declareInInline), .{}, .{});
+    defer window.deinit();
+    // The second frame is the first to fill the second of the tape's two
+    // lists of texts, so the third is the first steady one.
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+fn declareIndented(ui: *Ui) void {
+    ui.styleText(.{ .size = 16, .spacing = &.{ .text_indent = .{ .length = .pixels(8) } } });
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(block(20, .{})));
+    ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 10 } }));
+    ui.close(ui.open(block(20, .{})));
+    ui.write("aa", .{});
+}
+
+test "an indent moves no block, and a block beside a float goes below it" {
+    try expectRects(declareIndented, &.{
+        .{ .w = 100, .h = 20 + 10 + 20 + 16 },
+        null,
+        .{ .w = 100, .h = 20 },
+        .{ .y = 20, .w = 30, .h = 10 },
+        .{ .y = 30, .w = 100, .h = 20 },
+        .{ .y = 50, .w = 16, .h = 16 },
+    });
+}
+
+fn declareLayers(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    {
+        const link = ui.open(.{ .display = .@"inline", .padding = .all(4) });
+        defer ui.close(link);
+        ui.write("aa", .{});
+        const inner = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("bb", .{});
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 8 }, .height = .{ .fixed = 8 } }));
+    }
+    const lifted = ui.open(.{ .display = .@"inline", .position = .relative });
+    defer ui.close(lifted);
+    ui.write("cc", .{});
+    {
+        const inner = ui.open(.{ .display = .@"inline" });
+        defer ui.close(inner);
+        ui.write("dd", .{});
+    }
+    ui.close(ui.open(block(20, .{})));
+}
+
+test "the background of a block paints under the lines around it, and its content in their order (CSS 2.2 Appendix E)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page(declareLayers), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const tape = window.core.tapeOf(Core.root);
+    const rank = tape.positionScratch().?.rank.items;
+    // The paragraph, its anchor, the link, "aa", the block, its anchor, "bb",
+    // the float, the lifted box, "cc", the inline box around "dd", "dd" and the
+    // block in the lifted box.
+    const order: []const u32 = &.{ 1, 5, 8, 2, 3, 4, 6, 7, 9, 13, 10, 11, 12 };
+    errdefer std.debug.print("{any}\n", .{rank});
+    try testing.expectEqual(14, rank.len);
+    for (order[0 .. order.len - 1], order[1..]) |under, over| try testing.expect(rank[under] < rank[over]);
+}
+
+fn declareAround(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa", .{});
+    const lifted = ui.open(.{ .display = .@"inline", .position = .relative });
+    defer ui.close(lifted);
+    ui.close(ui.open(block(20, .{})));
+    ui.write("bbb", .{});
+    ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .top = .zero, .left = .zero }, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 } }));
+    ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .bottom = .zero, .right = .zero }, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 } }));
+}
+
+test "an inline box with a block first in it is a containing block from the line before the block (CSS 2.2 10.1)" {
+    try expectRects(declareAround, &.{
+        .{ .w = 100, .h = 16 + 20 + 16 },
+        null,
+        .{ .w = 16, .h = 16 },
+        .{ .y = 36, .w = 24, .h = 16 },
+        .{ .y = 16, .w = 100, .h = 20 },
+        .{ .y = 36, .w = 24, .h = 16 },
+        .{ .x = 16, .w = 4, .h = 4 },
+        // The end of the box is 24 from the left, and its start 16.
+        .{ .x = 20, .y = 48, .w = 4, .h = 4 },
+    });
+}

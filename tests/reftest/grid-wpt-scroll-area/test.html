@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each scroll container is scrolled as far as it goes both ways: to the
+   padding past the margins of its child in flow, to where a transform draws
+   the child, and nowhere for a child out of flow that covers the container or
+   that stands above it, where no scrolling reaches (css-overflow-3
+   section 2.2). WebKit scrolls to no margin to the right of a float, so this
+   one has none. */
+.page { flex-direction: row; flex-wrap: wrap; gap: 12px; padding: 12px; width: 400px }
+.scroller { position: relative; display: block; width: 80px; height: 80px; padding: 6px 8px 10px 4px; overflow: scroll; scrollbar-width: none; background-color: #e2e8f0 }
+.box { display: block; width: 90px; height: 84px; border: 6px solid #0f766e; background-color: #5eead4 }
+.block .box, .flex .box, .grid .box { margin: 4px 14px 18px 2px }
+.float { padding-right: 0 }
+.float .box { float: left; margin: 4px 0 18px 2px }
+.flex { display: flex }
+.grid { display: grid }
+.moved .box { width: 60px; height: 60px; transform: translate(50px, 30px) }
+.turned .box { width: 120px; height: 40px; transform: rotate(90deg); transform-origin: 60px 60px }
+.cover .box { position: absolute; inset: 0; width: auto; height: auto }
+.away .box { width: 60px; height: 60px; transform: translate(200px, -200px) }
+</style>
+<div class="page">
+  <div class="scroller block">
+    <div class="box"></div>
+  </div>
+  <div class="scroller float">
+    <div class="box"></div>
+  </div>
+  <div class="scroller flex">
+    <div class="box"></div>
+  </div>
+  <div class="scroller grid">
+    <div class="box"></div>
+  </div>
+  <div class="scroller moved">
+    <div class="box"></div>
+  </div>
+  <div class="scroller turned">
+    <div class="box"></div>
+  </div>
+  <div class="scroller cover">
+    <div class="box"></div>
+  </div>
+  <div class="scroller away">
+    <div class="box"></div>
+  </div>
+</div>
+<script>
+for (const scroller of document.querySelectorAll(".scroller")) scroller.scrollTo(1000, 1000);
+</script>

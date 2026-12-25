@@ -103,13 +103,13 @@ pub const Iterator = struct {
     }
 };
 
-/// The fragments of element `n` of `tape`, at `scale`, or null when it is
-/// no inline box that lines cut or end before.
+/// The fragments of element `n` of `tape`, at `scale`, or null when it is no
+/// inline box or stands whole on one line. One that holds only blocks has none.
 pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     const scratch = tape.paragraphScratch() orelse return null;
     if (tape.nodes.items(.kind)[n] != .box) return null;
     const fragments = scratch.fragmentsOf(tape, n) orelse return null;
-    if (fragments.count() < 2 and !fragments.is_open) return null;
+    if (fragments.count() == 1 and !fragments.is_open) return null;
     var it: Iterator = .{
         .fragments = fragments,
         .origin = position.lineOrigin(tape, fragments.paragraph, fragments.inset, n),

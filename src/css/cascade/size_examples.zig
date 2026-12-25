@@ -120,11 +120,42 @@ test "a size that stretches is its containing block's less its margins (css-sizi
     try expectSize(&window, "limited", 300, 5);
 }
 
+test "a box that is laid out as a root adds its padding once to a size that stretches, a share and a basis (css-sizing-3 §3.3, css-sizing-4 §6.1)" {
+    const items = [_]Element{ leaf("stretched", &.{ "inline", "stretched" }), leaf("half", &.{ "inline", "half" }), leaf("least", &.{ "inline", "least" }) };
+    const root: Element = .{ .box = .{ .id = .named("root"), .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"line"}) }, .children = &items },
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px; height: 10px; padding: 5px 0; flex: none }
+        \\.line { display: block; width: 100px }
+        \\.inline { display: inline-block; height: 10px; margin: 0 5px; padding: 0 3px }
+        \\.stretched { width: stretch }
+        \\.half { width: min(50%, 1000px) }
+        \\.least { width: 0; min-width: stretch }
+        \\
+    ;
+    inline for (.{
+        .{ "* { box-sizing: border-box } .page { flex-basis: 60px }", 50, 60 },
+        .{ "* { box-sizing: content-box } .page { flex-basis: 60px }", 56, 70 },
+        .{ "* { box-sizing: content-box } .page { flex-basis: min(50%, 60px) }", 56, 70 },
+        .{ "* { box-sizing: content-box } .page { flex-basis: stretch }", 56, 600 },
+    }) |case| {
+        errdefer std.debug.print("under {s}\n", .{case[0]});
+        var window = try examples.open(&root, sheet ++ case[0]);
+        defer window.deinit();
+        try expectSize(&window, "stretched", 90, 10);
+        try expectSize(&window, "half", case[1], 10);
+        try expectSize(&window, "least", 90, 10);
+        try testing.expectEqual(case[2], examples.rect(&window, .named("root")).h);
+    }
+}
+
 test "a height that stretches counts no margin that could collapse with its containing block's (css-sizing-4 §6.1)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
         .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("both", &.{"tall"})} },
         .{ .box = .{ .classes = classes(&.{ "high", "padded" }) }, .children = &.{leaf("below", &.{"tall"})} },
         .{ .box = .{ .classes = classes(&.{ "high", "root" }) }, .children = &.{leaf("neither", &.{"tall"})} },
+        .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("floated", &.{ "tall", "floated" })} },
         .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("least", &.{"least"})} },
         .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("most", &.{"most"})} },
         leaf("after", &.{"after"}),
@@ -136,6 +167,7 @@ test "a height that stretches counts no margin that could collapse with its cont
         \\.padded { box-sizing: content-box; padding-top: 1px }
         \\.root { display: flow-root }
         \\.tall { height: stretch }
+        \\.floated { float: left; width: 10px }
         \\.least { min-height: stretch }
         \\.most { height: 500px; max-height: stretch }
         \\.after { height: 10px }
@@ -145,11 +177,12 @@ test "a height that stretches counts no margin that could collapse with its cont
     try expectSize(&window, "both", 400, 100);
     try expectSize(&window, "below", 400, 80);
     try expectSize(&window, "neither", 400, 50);
+    try expectSize(&window, "floated", 10, 50);
     try expectSize(&window, "least", 400, 100);
     try expectSize(&window, "most", 400, 100);
     // No margin collapses through a box with a least height, though it is
     // empty: 20 stand above it and not 30.
-    try testing.expectEqual(20, examples.rect(&window, .named("least")).y - examples.rect(&window, .named("neither")).y - 50 - 30);
+    try testing.expectEqual(20, examples.rect(&window, .named("least")).y - examples.rect(&window, .named("floated")).y - 50 - 30);
 }
 
 test "a box that stretches beside a float takes the room that the float leaves" {
@@ -327,4 +360,168 @@ test "a size that only layout works out moves as the sum of its two ends (css-va
     try expectSize(&window, "to", 350, 10);
     try expectSize(&window, "limit", 163, 10);
     try expectSize(&window, "framed", 90, 10);
+}
+
+/// An element named `name` of the classes `list` that holds two words, each
+/// 40 pixels wide, which break after the first where there is no room: its
+/// min-content width is 40 and its max-content width 80.
+fn words(comptime name: []const u8, comptime list: []const []const u8) Element {
+    return comptime .{ .box = .{ .id = .named(name), .classes = classes(list) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"words"}) }, .children = &.{ leaf(name ++ " one", &.{"word"}), leaf(name ++ " two", &.{"word"}) } },
+    } };
+}
+
+const word_sheet =
+    \\.words { display: flex; flex-flow: wrap }
+    \\.word { width: 40px; height: 10px }
+    \\
+;
+
+test "a flex item whose size across stretches is as large as its line, and as its content while the line sizes to it (css-sizing-4 §6.1, css-flexbox-1 §9.4)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"lines"}) }, .children = &.{ leaf("beside", &.{"down"}), leaf("tall", &.{"tall"}), leaf("alone", &.{"down"}), leaf("held", &.{ "down", "held" }) } },
+        .{ .box = .{ .classes = classes(&.{"columns"}) }, .children = &.{ leaf("above", &.{"across"}), leaf("wide", &.{"wide"}), leaf("next", &.{"across"}) } },
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px }
+        \\.page > * { display: flex; align-items: start }
+        \\.lines { flex-flow: wrap; width: 100px }
+        \\.down { width: 40px; height: stretch; padding: 2px; margin: 3px 0 4px; box-sizing: border-box }
+        \\.tall { width: 60px; height: 50px }
+        \\.held { max-height: 30px }
+        \\.columns { flex-flow: column wrap; align-content: start; width: 100px; height: 60px }
+        \\.across { width: stretch; height: 30px; margin: 0 5px }
+        \\.wide { width: 150px; height: 30px }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "beside", 40, 43);
+    // Its line holds nothing higher than its padding.
+    try expectSize(&window, "alone", 40, 4);
+    try expectSize(&window, "held", 40, 4);
+    // The first line of the column is as wide as its widest item, and the
+    // second as its container.
+    try expectSize(&window, "above", 140, 30);
+    try expectSize(&window, "next", 90, 30);
+}
+
+test "a share of a height that nothing makes definite is no minimum and no maximum of a flex item (CSS 2.2 §10.7, css-sizing-4 §6.1)" {
+    const items = [_]Element{ leaf("least", &.{ "low", "least" }), leaf("most", &.{ "high", "most" }), leaf("stretched", &.{ "low", "stretched" }), leaf("capped", &.{ "high", "capped" }) };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"column"}) }, .children = &items },
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px }
+        \\.column { display: flex; flex-flow: column; align-items: stretch }
+        \\.column > * { flex-shrink: 0 }
+        \\.low { height: 10px }
+        \\.high { height: 90px }
+        \\.least { min-height: 50% }
+        \\.most { max-height: 25% }
+        \\.stretched { min-height: stretch }
+        \\.capped { max-height: stretch }
+        \\
+    ;
+    inline for (.{
+        .{ "", 10, 90, 10, 90 },
+        // A limit cuts the column and makes no height definite.
+        .{ ".column { max-height: 60px }", 10, 90, 10, 90 },
+        .{ ".column { height: 60px }", 30, 15, 60, 60 },
+    }) |case| {
+        errdefer std.debug.print("under {s}\n", .{case[0]});
+        var window = try examples.open(&root, sheet ++ case[0]);
+        defer window.deinit();
+        try expectSize(&window, "least", 400, case[1]);
+        try expectSize(&window, "most", 400, case[2]);
+        try expectSize(&window, "stretched", 400, case[3]);
+        try expectSize(&window, "capped", 400, case[4]);
+    }
+}
+
+test "a fit-content limit fits the content in what its margins leave, over a length and a share (css-sizing-3 §3.2, §5.1)" {
+    const items = [_]Element{
+        words("least", &.{ "none", "least" }),
+        words("most", &.{ "large", "most" }),
+        words("half", &.{ "half", "least" }),
+        words("double", &.{ "double", "most" }),
+    };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &items },
+    } };
+    const sheet = word_sheet ++
+        \\.page { display: block; width: 400px }
+        \\.around { width: 70px }
+        \\.around > * { margin: 0 5px }
+        \\.none { width: 0 }
+        \\.large { width: 300px }
+        \\.half { width: 10% }
+        \\.double { width: 200% }
+        \\.least { min-width: fit-content }
+        \\.most { max-width: fit-content }
+        \\
+    ;
+    inline for (.{
+        ".around { display: flex; flex-direction: column }",
+        ".around { display: flex; flex-direction: column; align-items: stretch }",
+        ".around { display: flex; flex-flow: column wrap }",
+        ".around { display: flex; flex-flow: column wrap; align-items: stretch }",
+        ".around { display: block }",
+        ".around { display: block } .around > * { float: left }",
+        ".around { display: grid }",
+        ".around { display: block } .around > * { display: inline-block }",
+    }) |display| {
+        errdefer std.debug.print("under {s}\n", .{display});
+        var window = try examples.open(&root, sheet ++ display);
+        defer window.deinit();
+        inline for (.{ "least", "most", "half", "double" }) |name| try expectSize(&window, name, 60, 20);
+    }
+}
+
+test "a paragraph with a width contributes the size of its content where a limit of it says so (css-sizing-3 §5.2)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = classes(&.{"page"}) });
+            defer ui.close(root);
+            inline for (.{ "least", "raised", "cut", "plain" }) |name| {
+                const float = ui.open(.{ .id = .named(name), .classes = classes(&.{"float"}) });
+                defer ui.close(float);
+                const p = ui.openParagraph(.{ .classes = classes(&.{name}) }, .{});
+                defer ui.closeParagraph(p);
+                ui.write("some words", .{});
+            }
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet =
+        \\.page { display: block; width: 0; font-size: 10px; line-height: 10px }
+        \\.float { display: block; float: left; clear: both }
+        \\.float > * { display: block }
+        \\.least { width: min-content }
+        \\.raised { width: 0; min-width: min-content }
+        \\.cut { width: 300px; max-width: min-content }
+        \\.plain { width: 0 }
+    });
+    defer window.deinit();
+    try window.frame();
+    // The longer word has five letters, each half as wide as the font is high.
+    inline for (.{ "least", "raised", "cut" }) |name| try expectSize(&window, name, 25, 20);
+    try expectSize(&window, "plain", 0, 20);
+}
+
+test "a fit-content grid item contributes its min-content size, whatever its track is held to (css-grid-2 §12.5)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .id = .named("grid"), .classes = classes(&.{"grid"}) }, .children = &.{words("item", &.{"item"})} },
+    } };
+    const sheet = word_sheet ++
+        \\.page { display: block; width: 400px }
+        \\.grid { display: grid; width: max-content; grid-template-columns: minmax(auto, 25px) }
+        \\
+    ;
+    inline for (.{ .{ "auto", 25 }, .{ "fit-content", 40 }, .{ "min-content", 40 }, .{ "fit-content(50%)", 25 } }) |case| {
+        errdefer std.debug.print("width: {s}\n", .{case[0]});
+        var window = try examples.open(&root, sheet ++ ".item { width: " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("grid")).w);
+    }
 }
