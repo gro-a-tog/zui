@@ -49,13 +49,13 @@ pub const Space = struct {
 /// with its margins.
 ///
 /// `leafSize` sizes a leaf, which is a slot or a text. A leaf whose width is
-/// `fit` is asked for its content size, with a null `width`. Every leaf is
-/// then asked once more, when its width is final, with the width of its
-/// content box, and only the height of that answer is read. A text whose
-/// least width a shrinking flex child needs is asked with a width of 0, and
-/// only the width is read. A leaf inside a column that wraps is asked again
-/// once its line gives it a new width. When `leafSize` fails with one of
-/// `Error`, the rectangles are left half written.
+/// `fit` or a percent is asked for its content size, with a null `width`.
+/// Every leaf is then asked once more, when its width is final, with the
+/// width of its content box, and only the height of that answer is read. A
+/// text whose least width a shrinking flex child needs is asked with a width
+/// of 0, and only the width is read. A leaf inside a column that wraps is
+/// asked again once its line gives it a new width. When `leafSize` fails with
+/// one of `Error`, the rectangles are left half written.
 ///
 /// A `context` with a `baseline` method, as std's hash map contexts have
 /// `hash` and `eql`, tells where a leaf's baselines lie when an element
@@ -1663,6 +1663,8 @@ fn Pass(
             // has no bound.
             const root = &columns.layout[begin];
             if (axis.scrolls(root.scroll) and axis.sizing(root) != .fit) return axis.leading(root.padding) + axis.trailing(root.padding);
+            // `extentOf` alone counts the content of a leaf of a percent width.
+            if (!flexible and axis == .horizontal and root.width == .percent) return axis.extent(&columns.rect[begin]).*;
             return padded;
         }
 
@@ -1679,7 +1681,14 @@ fn Pass(
                 // A share of what the content decides counts as `auto`
                 // (css-sizing-3 §5.2.1). A table takes the least of its
                 // columns, which `tableExtent` gives it.
-                .percent => @max(padded, 0),
+                .percent => if (flexible or axis == .vertical) @max(padded, 0) else switch (pass.columns.kind[i]) {
+                    .box, .icon => @max(padded, 0),
+                    // `leafContent` left the content out of `padded`.
+                    .text, .slot => share: {
+                        @branchHint(.unlikely);
+                        break :share @max(padded + try leafWidth(pass.context, @fromBackingInt(@intCast(i))), 0);
+                    },
+                },
                 // Only an element with a rare layout record sizes to its
                 // content so.
                 .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
@@ -1729,16 +1738,24 @@ fn Pass(
             return try pass.clampContent(axis, i, null, if (is_unmeasured) null else padded, extent);
         }
 
+        /// The width of what leaf `node` holds. Out of line, for a percent
+        /// width in passes of rows and columns, which few tapes have.
+        noinline fn leafWidth(context: Context, node: Tape.Node) Error!f32 {
+            return (try leafSize(context, node, null)).w;
+        }
+
         /// What a leaf needs along `axis` inside its padding.
         inline fn leafContent(pass: Self, comptime axis: Axis, i: usize, context: Context) Error!f32 {
             const layout = &pass.columns.layout[i];
             const node: Tape.Node = @fromBackingInt(@intCast(i));
             return switch (axis) {
                 .horizontal => switch (layout.width) {
-                    .fit, .percent => (try leafSize(context, node, null)).w,
-                    // Only an element with a rare layout record has a size
-                    // of content, and passes of rows and columns lay out
-                    // none.
+                    .fit => (try leafSize(context, node, null)).w,
+                    // Passes of plain rows and columns ask a leaf of a
+                    // percent width in `extentOf`, and only an element with
+                    // a rare layout record has a size of content, so that
+                    // their switch tests one tag.
+                    .percent => if (flexible) (try leafSize(context, node, null)).w else 0,
                     .min_content, .max_content, .fit_content => if (flexible) (try leafSize(context, node, null)).w else unreachable,
                     .grow, .fixed => 0,
                 },
@@ -8184,6 +8201,20 @@ test "a slot of a percent width counts as its content in a row that fits it, wit
         // root's 70, where the line breaks once.
         try std.testing.expectEqual(geometry.Size{ .w = 70, .h = 20 }, size);
         try std.testing.expectEqual(geometry.Rect{ .x = 30, .w = 35, .h = 10 }, tape.nodes.items(.rect)[@backingInt(share)]);
+    }
+}
+
+test "a leaf of a percent width alone in an endless space is as wide as its content, with a flexbox and without" {
+    for ([_]style.Flex{ .{}, .{ .shrink = 1 } }) |flex| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        _ = try append(&tape, .slot, null, .{ .width = .{ .percent = 0.5 }, .padding = .all(3), .flex = flex });
+        var calls: [2]Paragraph.Call = undefined;
+        var paragraph: Paragraph = .{ .line = .{ .w = 40, .h = 5 }, .calls = .initBuffer(&calls) };
+
+        const size = try run(Allocator.Error, &tape, .{ .width = std.math.inf(f32), .height = 600 }, &paragraph, Paragraph.leafSize);
+
+        try std.testing.expectEqual(geometry.Size{ .w = 46, .h = 11 }, size);
     }
 }
 
