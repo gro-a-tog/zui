@@ -17,7 +17,9 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    the rows it stands in, a column that wraps that of its first or last line
    (css-flexbox-1 section 8.5), a table that of its first or last row, and a
    scroll container none past its border edges. The column has a width, since
-   WebKit makes one that wraps as wide as one line. */
+   WebKit makes one that wraps as wide as one line, and the subgrid of the
+   last row shares no baseline, since WebKit takes the last of its own then
+   and not the one it shares. */
 .page { padding: 12px 20px; gap: 12px; width: 400px }
 .text { width: 360px; background: #f1f5f9 }
 .row { flex-direction: row; gap: 8px; align-items: baseline; background: #f1f5f9 }
@@ -29,6 +31,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .grid { display: grid; grid-template-columns: 20px 20px; row-gap: 4px; align-items: start; background: #bae6fd }
 .inline { display: inline-grid }
 .nested { display: grid; grid-template-columns: 20px 20px 20px; align-items: baseline; background: #bae6fd }
+.last .nested { align-items: start }
 .subgrid { display: grid; grid-column: span 2; grid-template-columns: subgrid; align-items: start; padding: 2px 0; background: #7dd3fc }
 .wrapped { flex-flow: column wrap; width: 40px; height: 46px; background: #bae6fd }
 .back { flex-flow: wrap-reverse; align-items: stretch; width: 40px; background: #bae6fd }

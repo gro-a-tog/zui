@@ -2427,6 +2427,19 @@ pub const Layout = struct {
         return if (open > 0) open - 1 else 0;
     }
 
+    /// The least and the most that `item` takes along `axis` while its area
+    /// is still being found, where a limit of `fit-content` is of `room`: its
+    /// min-content size under a min-content constraint and its max-content
+    /// size under the other (css-sizing-3 §5.1).
+    fn contentLimits(axis: Axis, item: *const Item, content: [2]f32, room: f32) [2]f32 {
+        const minimum = item.minimum(axis);
+        const maximum = item.maximum(axis);
+        return .{
+            @max(minimum.resolve(0) orelse minimum.ofContent(content, null, room) orelse 0, item.padding[@backingInt(axis)]),
+            maximum.resolve(null) orelse maximum.ofContent(content, null, room) orelse inf,
+        };
+    }
+
     /// What item `index` contributes to the tracks of `axis`. A percent of
     /// the item's area is of a size still being found, so as a size it is
     /// `auto`, as a minimum 0 and as a maximum none, and a margin's percent
@@ -2444,11 +2457,18 @@ pub const Layout = struct {
             .fit_content => |limit| if (std.math.isFinite(limit.px) and limit.percent == 0) @min(content[1], @max(content[0], limit.px)) else null,
             else => null,
         };
-        const least = @max(item.minimum(axis).resolve(0) orelse item.minimum(axis).ofContent(content, null, content[1]) orelse 0, item.padding[index]);
-        const most = item.maximum(axis).resolve(null) orelse item.maximum(axis).ofContent(content, null, content[1]) orelse inf;
+        const least, const most = contentLimits(axis, item, content, content[0]);
+        const least_wide, const most_wide = contentLimits(axis, item, content, content[1]);
         const min_content = clampSize(preferred orelse content[0], least, most) + margins;
-        const max_content = clampSize(preferred orelse content[1], least, most) + margins;
-        const minimum = if (preferred != null)
+        const max_content = clampSize(preferred orelse content[1], least_wide, most_wide) + margins;
+        // `fit-content` is neither `auto` nor a share of the area, so its
+        // minimum contribution is its min-content one
+        // (§min-size-contribution).
+        const is_fitted = switch (item.size(axis)) {
+            .fit_content => |limit| limit.percent == 0,
+            else => false,
+        };
+        const minimum = if (preferred != null or is_fitted)
             min_content
         else switch (item.minimum(axis)) {
             .fixed, .percent, .mixed, .min_content, .max_content, .fit_content => least + margins,
@@ -2676,13 +2696,19 @@ pub const Layout = struct {
     /// The content-based minimum of §min-size-auto: the specified size
     /// suggestion, else the content size suggestion, no more than fits in
     /// `fixed` when the tracks all have a fixed upper bound that adds up to
-    /// it, and no more than the item's maximum.
+    /// it, and no more than the item's maximum, a size of content among them,
+    /// which is as definite as the content by then.
     fn suggestedMinimum(axis: Axis, item: *const Item, placed: *const Placed, area: ?f32, fixed: ?f32) f32 {
         const index = @backingInt(axis);
         var suggestion = item.size(axis).resolve(area) orelse placed.content[index][0];
         const margins = marginSum(axis, item, placed, area == null) + placed.extra[index][0] + placed.extra[index][1];
         if (fixed) |room| suggestion = @min(suggestion, @max(room - margins - if (axis == .vertical) placed.shim else 0, 0));
-        if (item.maximum(axis).resolve(area)) |most| suggestion = @min(suggestion, most);
+        const maximum = item.maximum(axis);
+        if (maximum != .auto) {
+            const content = placed.content[index];
+            const room = if (area) |known| known - margins else content[0];
+            suggestion = @min(suggestion, maximum.resolve(area) orelse maximum.ofContent(content, area, room) orelse inf);
+        }
         return @max(suggestion, 0);
     }
 
