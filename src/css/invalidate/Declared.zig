@@ -30,7 +30,6 @@ pub const Stamp = struct { renders: u32, key: Tape.Key };
 /// What one element declared.
 pub const Element = struct {
     key: Tape.Key,
-    id: Tape.Id,
     tag: Tape.Tag,
     states: Tape.Selectable.States,
     classes: Tape.Selectable.Run,
@@ -84,36 +83,83 @@ pub fn take(
     // A view whose body did not run since, which a new sheet matches again
     // with every other, changed nothing, and its run is kept already.
     if (declared.is_kept and std.meta.eql(declared.stamp, stampOf(core, row))) return;
-    const tape = &core.views.items(.tape)[row];
-    try hashChildren(gpa, tape, sets, &declared.hashes);
-    if (declared.is_kept) {
-        keys.clearRetainingCapacity();
-        try keys.ensureTotalCapacity(gpa, @intCast(declared.elements.items.len));
-        for (declared.elements.items, 0..) |element, i| keys.putAssumeCapacity(element.key, @intCast(i));
-        const nodes = tape.nodes.slice();
-        for (0..nodes.len) |n| {
-            const node: u32 = @intCast(n);
-            if (nodes.items(.kind)[node] == .text) continue;
-            const element: tree.Element = .{ .view = row, .node = node };
-            const now = record(core, element, declared.hashes.items);
-            const was_at = keys.get(now.key) orelse {
-                try addEvery(gpa, core, sets, element, out);
-                continue;
-            };
-            const was = declared.elements.items[was_at];
-            if (was.siblings != now.siblings or was.children != now.children) {
-                try addEvery(gpa, core, sets, element, out);
-                continue;
-            }
-            try declared.addChanged(gpa, tape, sets, element, was, out);
-        }
-    }
+    try hashChildren(gpa, &core.views.items(.tape)[row], sets, &declared.hashes);
+    if (declared.is_kept) try declared.compare(gpa, core, row, sets, keys, out);
     try declared.keep(gpa, core, row);
 }
 
-/// Appends the features that `element`, which was `was`, gained or lost.
-fn addChanged(declared: *const Declared, gpa: Allocator, tape: *const Tape, sets: *const Sets, element: tree.Element, was: Element, out: *std.ArrayList(Change)) Allocator.Error!void {
-    const now = tape.declaredBy(element.node);
+/// Appends to `out` what `take` finds changed. Out of line, as `keep` is, so
+/// that neither loop takes a register from the other or from the restyle.
+noinline fn compare(
+    declared: *const Declared,
+    gpa: Allocator,
+    core: *const Core,
+    row: u32,
+    sets: *const Sets,
+    keys: *std.hash_map.Auto(Tape.Key, u32),
+    out: *std.ArrayList(Change),
+) Allocator.Error!void {
+    keys.clearRetainingCapacity();
+    const kept = declared.elements.items;
+    const tape = &core.views.items(.tape)[row];
+    const nodes = tape.nodes.slice();
+    const hashes = declared.hashes.items;
+    var reader: Reader = .{ .tape = tape };
+    // Where the record of the next element is while the elements keep their
+    // order, as those of most bodies do. Only one that is not there is looked
+    // up by its key.
+    var expected: u32 = 0;
+    for (nodes.items(.kind), nodes.items(.key), nodes.items(.parent), 0..) |kind, key, up, n| {
+        if (kind == .text) continue;
+        const element: tree.Element = .{ .view = row, .node = @intCast(n) };
+        const now = reader.declaredBy(element.node);
+        if (expected >= kept.len or kept[expected].key != key) {
+            if (keys.count() == 0) {
+                try keys.ensureTotalCapacity(gpa, @intCast(kept.len));
+                for (kept, 0..) |record, i| keys.putAssumeCapacity(record.key, @intCast(i));
+            }
+            expected = keys.get(key) orelse {
+                try addEvery(gpa, core, sets, element, now, out);
+                continue;
+            };
+        }
+        const was = kept[expected];
+        expected += 1;
+        if (was.siblings != siblingsOf(hashes, element.node, up) or was.children != hashes[element.node]) {
+            try addEvery(gpa, core, sets, element, now, out);
+            continue;
+        }
+        try declared.addChanged(gpa, sets, element, was, now, out);
+    }
+}
+
+/// Reads what the elements of a tape declare from its first to its last. The
+/// tape keeps their records in that order, so each is found with no search.
+const Reader = struct {
+    tape: *const Tape,
+    at: u32 = 0,
+
+    /// What the element at `node` declares, as `Tape.declaredBy` says it.
+    /// `node` stands after those of the calls before.
+    fn declaredBy(reader: *Reader, node: u32) Tape.Declared {
+        const tape = reader.tape;
+        const selectables = tape.selectables.items;
+        while (reader.at < selectables.len and selectables[reader.at].node < node) reader.at += 1;
+        if (reader.at == selectables.len or selectables[reader.at].node != node) return .{};
+        const selectable = &selectables[reader.at];
+        return .{
+            .tag = selectable.tag,
+            .classes = tape.classes.items[selectable.classes.start..selectable.classes.end],
+            .attributes = tape.attributes.items[selectable.attributes.start..selectable.attributes.end],
+            .states = selectable.states,
+            .values = tape.values.items,
+        };
+    }
+};
+
+/// Appends the features that `element`, which was `was` and declares `now`,
+/// gained or lost.
+fn addChanged(declared: *const Declared, gpa: Allocator, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
     if (now.tag != was.tag) {
         try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(was.tag) }, out);
         try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(now.tag) }, out);
@@ -147,9 +193,8 @@ fn hasAttribute(attributes: []const Attribute, attribute: Attribute) bool {
     return false;
 }
 
-/// Appends every feature `element` has.
-fn addEvery(gpa: Allocator, core: *const Core, sets: *const Sets, element: tree.Element, out: *std.ArrayList(Change)) Allocator.Error!void {
-    const now = tree.declaredBy(core, element);
+/// Appends every feature that `element`, which declares `now`, has.
+fn addEvery(gpa: Allocator, core: *const Core, sets: *const Sets, element: tree.Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
     try add(gpa, sets, element, .universal, out);
     const id = Sets.idOf(core, element);
     if (id != .none) try add(gpa, sets, element, .{ .kind = .id, .atom = @backingInt(id) }, out);
@@ -171,15 +216,17 @@ fn stampOf(core: *const Core, row: u32) Stamp {
 
 /// Keeps what the elements of view `row` declare now, with the hashes of
 /// their children that `hashes` holds.
-fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32) Allocator.Error!void {
+noinline fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32) Allocator.Error!void {
     declared.forget();
     declared.stamp = stampOf(core, row);
     const tape = &core.views.items(.tape)[row];
     const nodes = tape.nodes.slice();
-    for (0..nodes.len) |n| {
+    const hashes = declared.hashes.items;
+    var reader: Reader = .{ .tape = tape };
+    for (nodes.items(.kind), nodes.items(.key), nodes.items(.parent), 0..) |kind, key, up, n| {
+        if (kind == .text) continue;
         const node: u32 = @intCast(n);
-        if (nodes.items(.kind)[node] == .text) continue;
-        const now = tape.declaredBy(node);
+        const now = reader.declaredBy(node);
         const classes_start: u32 = @intCast(declared.classes.items.len);
         try declared.classes.appendSlice(gpa, now.classes);
         const attributes_start: u32 = @intCast(declared.attributes.items.len);
@@ -187,32 +234,23 @@ fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32) Alloca
             .name = attribute.name,
             .value = std.hash.Wyhash.hash(0, now.values[attribute.start..][0..attribute.len]),
         });
-        var element = record(core, .{ .view = row, .node = node }, declared.hashes.items);
-        element.classes = .{ .start = classes_start, .end = @intCast(declared.classes.items.len) };
-        element.attributes = .{ .start = attributes_start, .end = @intCast(declared.attributes.items.len) };
-        try declared.elements.append(gpa, element);
+        try declared.elements.append(gpa, .{
+            .key = key,
+            .tag = now.tag,
+            .states = now.states,
+            .classes = .{ .start = classes_start, .end = @intCast(declared.classes.items.len) },
+            .attributes = .{ .start = attributes_start, .end = @intCast(declared.attributes.items.len) },
+            .children = hashes[node],
+            .siblings = siblingsOf(hashes, node, up),
+        });
     }
     declared.is_kept = true;
 }
 
-/// The record of `element`, with no classes or attributes, from the hashes
-/// of children `hashes` holds for its view.
-fn record(core: *const Core, element: tree.Element, hashes: []const u64) Element {
-    const tape = &core.views.items(.tape)[element.view];
-    const nodes = tape.nodes.slice();
-    const now = tape.declaredBy(element.node);
-    const up = nodes.items(.parent)[element.node];
-    return .{
-        .key = nodes.items(.key)[element.node],
-        .id = Sets.idOf(core, element),
-        .tag = now.tag,
-        .states = now.states,
-        .classes = .{ .start = 0, .end = 0 },
-        .attributes = .{ .start = 0, .end = 0 },
-        .children = hashes[element.node],
-        // The first element of a view is its slot's only child.
-        .siblings = if (up == element.node) 0 else hashes[up],
-    };
+/// The hash of the children of `up`, the parent of element `node`, or 0 for
+/// the first element of a view, which is its slot's only child.
+fn siblingsOf(hashes: []const u64, node: u32, up: u32) u64 {
+    return if (up == node) 0 else hashes[up];
 }
 
 /// The hash of an element with no child.
