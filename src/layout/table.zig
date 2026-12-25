@@ -138,6 +138,9 @@ pub const Row = struct {
     /// The height it declares, a fixed one, or null. `sizeRows` raises it to
     /// what its cells declare.
     height: ?f32 = null,
+    /// The largest part of the table's height that it or a cell of one row in
+    /// it declares, or null.
+    share: ?f32 = null,
     /// Written by `startRow`: whether it declares a height itself.
     declares_height: bool = false,
     border: Border = .{},
@@ -149,6 +152,12 @@ pub const Row = struct {
     offset: f32 = 0,
     size: f32 = 0,
     baseline: f32 = 0,
+
+    /// Whether it shows and declares no height, so that it takes the extra
+    /// height of its table before the rows that declare one.
+    fn takesExtra(row: Row) bool {
+        return !row.is_collapsed and row.height == null and row.share == null;
+    }
 };
 
 pub const Cell = struct {
@@ -264,6 +273,9 @@ pub const Table = struct {
     /// Filled in by the caller before it places the cells: whether the table
     /// has a definite height.
     is_height_definite: bool = false,
+    /// Whether a row declares a part of the table's height, which only a table
+    /// with such a row pays for.
+    has_row_shares: bool = false,
     /// Filled in by the caller before `measure`: the least width of its
     /// widest caption, with the caption's margins.
     caption_min: f32 = 0,
@@ -304,6 +316,7 @@ pub const Table = struct {
         table.down.clearRetainingCapacity();
         table.used = .{};
         table.is_height_definite = false;
+        table.has_row_shares = false;
         table.has_late_columns = false;
         table.min = 0;
         table.max = 0;
@@ -376,6 +389,15 @@ pub const Table = struct {
         try table.rows.append(gpa, added);
         table.row_groups.items[added.group].count += 1;
         table.collapsed_rows += @intFromBool(added.is_collapsed);
+        if (added.share != null) table.has_row_shares = true;
+    }
+
+    /// Has the last row started declare at least `share` of the table's
+    /// height, as a cell in it does.
+    fn raiseShare(table: *Table, share: f32) void {
+        const row = &table.rows.items[table.rows.items.len - 1];
+        row.share = @max(row.share orelse 0, share);
+        table.has_row_shares = true;
     }
 
     /// Adds a cell to the last row started, at the first slot that no cell
@@ -1369,37 +1391,37 @@ pub const Table = struct {
         table.height = top;
     }
 
-    /// Gives a grid that must be `height` tall the room it lacks: first in
-    /// equal parts to the rows that declare no height, then to every row in
-    /// proportion to its height, as WebKit's
-    /// `distributeExtraLogicalHeightToRows` does.
+    /// Gives a grid that must be `height` tall the room it lacks. A row that
+    /// declares a percent grows up to that part of `height`, and what is left
+    /// goes to the rows that declare no height, or to every row where each
+    /// declares one (css-tables-3 §height-distribution-algorithm). They take it
+    /// in proportion to their heights, as Blink and Gecko have it, where the
+    /// specification has equal parts.
     pub fn stretchRows(table: *Table, height: f32) void {
         var extra = height - table.height;
-        if (extra <= 0) return;
         const rows = table.rows.items;
-        if (rows.len == 0) return;
-        var auto_count: u32 = 0;
-        for (rows) |row| {
-            if (row.height == null and !row.is_collapsed) auto_count += 1;
-        }
-        if (auto_count != 0) {
-            for (rows) |*row| {
-                if (row.height != null or row.is_collapsed) continue;
-                const share = extra / @as(f32, @floatFromInt(auto_count));
-                row.size += share;
-                extra -= share;
-                auto_count -= 1;
-            }
-        }
-        if (extra > 0) {
-            var total: f32 = 0;
-            for (rows) |row| total += row.size;
-            const shown: f32 = @floatFromInt(rows.len - table.collapsed_rows);
+        if (extra <= 0 or rows.len == 0) return;
+        if (table.has_row_shares) {
             for (rows) |*row| {
                 if (row.is_collapsed) continue;
-                const share = if (total > 0) extra * row.size / total else extra / shown;
-                row.size += share;
+                const share = row.share orelse continue;
+                const added = @min(@max(share * height - row.size, 0), extra);
+                row.size += added;
+                extra -= added;
             }
+        }
+        var is_auto = false;
+        for (rows) |row| is_auto = is_auto or row.takesExtra();
+        var total: f32 = 0;
+        var count: f32 = 0;
+        for (rows) |row| {
+            if (row.is_collapsed or (is_auto and !row.takesExtra())) continue;
+            total += row.size;
+            count += 1;
+        }
+        for (rows) |*row| {
+            if (row.is_collapsed or (is_auto and !row.takesExtra())) continue;
+            row.size += if (total > 0) extra * row.size / total else extra / count;
         }
         table.placeRows();
     }
@@ -2561,6 +2583,15 @@ pub const Source = struct {
         return &scratch.lengths.items[record.lengths];
     }
 
+    /// The part of the table's height that row or cell `n` declares, or null.
+    /// One that adds a length to it is `auto`, as in `columnWidthOf`.
+    fn shareOf(source: Source, n: usize) ?f32 {
+        const height = source.layouts[n].height;
+        if (height != .percent) return null;
+        if (source.lengthsOf(n)) |lengths| if (lengths.height != 0) return null;
+        return height.percent;
+    }
+
     /// The height row or cell `n` declares, as `widthOf`.
     fn heightOf(source: Source, n: usize) ?f32 {
         return switch (source.layouts[n].height) {
@@ -2929,7 +2960,7 @@ fn addGroup(gpa: Allocator, table: *Table, places: []Place, handed: []const inhe
 /// Adds row element `r`, which collapses when it or its group does.
 fn addRow(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, r: u32, is_group_collapsed: bool) Allocator.Error!void {
     places[r] = .{ .role = .row, .table = index, .index = @intCast(table.rows.items.len) };
-    try table.startRow(gpa, .{ .node = r, .height = source.heightOf(r), .border = source.borderOf(r), .is_collapsed = is_group_collapsed or source.isCollapsed(r) });
+    try table.startRow(gpa, .{ .node = r, .height = source.heightOf(r), .share = source.shareOf(r), .border = source.borderOf(r), .is_collapsed = is_group_collapsed or source.isCollapsed(r) });
     var children: Children = .init(&source, r);
     while (children.next(&source)) |c| try addCell(gpa, table, places, handed, index, source, c, &children, .row);
 }
@@ -2941,6 +2972,7 @@ fn addCell(gpa: Allocator, table: *Table, places: []Place, handed: []const inher
     if (source.displayOf(c) == .table_cell) {
         const cell = cellOf(source, c, handed[c]);
         places[c] = .{ .role = .cell, .table = index, .index = try table.addCell(gpa, cell) };
+        if (cell.rows == 1) if (source.shareOf(c)) |share| table.raiseShare(share);
         return;
     }
     _ = children.run(&source, c, level, false);
@@ -3185,6 +3217,39 @@ test "rows are as tall as their cells, a span adds to its last row, and baseline
     try testing.expectEqual(38, rows[0].size);
     try testing.expectEqual(40, rows[1].size);
     try testing.expectEqual(42, rows[1].offset);
+}
+
+test "the extra height of a table goes to percents first, then in proportion to the rows that declare no height (css-tables-3 §height-distribution-algorithm)" {
+    const gpa = testing.allocator;
+    const fixed: Row = .{ .height = 10 };
+    const cases = [_]struct { rows: [3]Row, content: [3]f32, sizes: [3]f32 }{
+        .{ .rows = @splat(.{}), .content = .{ 10, 30, 0 }, .sizes = .{ 25, 75, 0 } },
+        .{ .rows = @splat(.{}), .content = .{ 0, 0, 0 }, .sizes = .{ 100.0 / 3.0, 100.0 / 3.0, 100.0 / 3.0 } },
+        .{ .rows = .{ fixed, .{}, .{} }, .content = .{ 10, 10, 30 }, .sizes = .{ 10, 22.5, 67.5 } },
+        // A row with no content takes it all beside rows that declare a height.
+        .{ .rows = .{ fixed, fixed, .{} }, .content = .{ 10, 10, 0 }, .sizes = .{ 10, 10, 80 } },
+        .{ .rows = @splat(fixed), .content = .{ 10, 20, 20 }, .sizes = .{ 20, 40, 40 } },
+        .{ .rows = .{ .{ .share = 0.25 }, .{}, .{} }, .content = .{ 10, 10, 30 }, .sizes = .{ 25, 18.75, 56.25 } },
+        .{ .rows = .{ .{ .share = 0.25 }, .{}, .{} }, .content = .{ 40, 10, 10 }, .sizes = .{ 40, 30, 30 } },
+        // The first percent takes what it asks for before the next.
+        .{ .rows = .{ .{ .share = 0.6 }, .{ .share = 0.6 }, .{} }, .content = .{ 10, 10, 10 }, .sizes = .{ 60, 30, 10 } },
+        // A collapsed row takes none.
+        .{ .rows = .{ .{}, .{ .is_collapsed = true }, .{} }, .content = .{ 10, 10, 30 }, .sizes = .{ 25, 0, 75 } },
+    };
+    for (cases) |case| {
+        var table = testTable(.{});
+        defer table.deinit(gpa);
+        try table.startGroup(gpa, .{ .node = none, .first = 0 });
+        for (case.rows, case.content) |row, content| {
+            try table.startRow(gpa, row);
+            _ = try table.addCell(gpa, .{ .content = content });
+        }
+        try table.finish(gpa);
+        table.sizeRows();
+        table.stretchRows(100);
+        for (case.sizes, table.rows.items) |expected, row| try testing.expectApproxEqAbs(expected, row.size, 0.001);
+        try testing.expectApproxEqAbs(100, table.height, 0.001);
+    }
 }
 
 test "the collapsed borders of the example in CSS 2.2 §17.6.2.1" {
@@ -4153,6 +4218,11 @@ test "a row group inside another makes a table of its own in the cell that CSS m
 const cell_box: style.Box = .{ .display = .table_cell, .vertical_align = .top };
 const row_box: style.Box = .{ .display = .table_row };
 
+/// A row of one cell that holds `inside`.
+fn rowIn(comptime inside: []const Node) Node {
+    return .{ .box = row_box, .inside = &.{.{ .box = cell_box, .inside = inside }} };
+}
+
 fn blockOf(comptime id: []const u8, w: f32, h: f32) Node {
     return .{ .box = .{ .id = .named(id), .display = .block, .width = .{ .fixed = w }, .height = .{ .fixed = h } } };
 }
@@ -4608,6 +4678,35 @@ test "a gradient of a row is as large as the row and shows under its cells alone
     const painted = try paintedOf(driver, .gradient);
     defer testing.allocator.free(painted);
     try testing.expectEqualSlices(geometry.Rect, &.{ .{ .x = 4, .y = 4, .w = 20, .h = 10 }, .{ .x = 28, .y = 4, .w = 30, .h = 10 } }, painted);
+}
+
+test "a row, and a cell of one row, take the part of their table's height that they declare (css-tables-3 §height-distribution-algorithm)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const quarter: style.Box = comptime .{ .display = .table_row, .height = .{ .percent = 0.25 } };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = .{ .display = .table, .height = .{ .fixed = 100 } }, .inside = &.{
+            .{ .box = quarter, .inside = &.{.{ .box = .{ .id = .named("row"), .display = .table_cell }, .inside = &.{comptime blockOf("a", 20, 10)} }} },
+            rowIn(&.{comptime blockOf("b", 20, 10)}),
+        } },
+        .{ .box = .{ .display = .table, .height = .{ .fixed = 100 } }, .inside = &.{
+            .{ .box = row_box, .inside = &.{.{ .box = .{ .id = .named("cell"), .display = .table_cell, .height = .{ .percent = 0.25 } }, .inside = &.{comptime blockOf("c", 20, 10)} }} },
+            rowIn(&.{comptime blockOf("d", 20, 10)}),
+        } },
+        // It is no part of a height that the table does not have.
+        .{ .box = .{ .display = .table }, .inside = &.{
+            .{ .box = quarter, .inside = &.{.{ .box = .{ .id = .named("alone"), .display = .table_cell }, .inside = &.{comptime blockOf("e", 20, 10)} }} },
+        } },
+        // With a length added to it, it is `auto`.
+        .{ .box = .{ .display = .table, .height = .{ .fixed = 60 } }, .inside = &.{
+            .{ .box = .{ .display = .table_row, .height = .{ .percent = 0.25 }, .lengths = &.{ .height = 5 } }, .inside = &.{.{ .box = .{ .id = .named("sum"), .display = .table_cell }, .inside = &.{comptime blockOf("f", 20, 10)} }} },
+            rowIn(&.{comptime blockOf("g", 20, 10)}),
+        } },
+    }), .{}, .{ .size = .{ .w = 100, .h = 300 } });
+    try expectRect(driver, .named("row"), .{ .x = 0, .y = 0, .w = 20, .h = 25 });
+    try expectRect(driver, .named("cell"), .{ .x = 0, .y = 100, .w = 20, .h = 25 });
+    try expectRect(driver, .named("alone"), .{ .x = 0, .y = 200, .w = 20, .h = 10 });
+    try expectRect(driver, .named("sum"), .{ .x = 0, .y = 210, .w = 20, .h = 30 });
 }
 
 test "a column has no outline, and a row has one (CSS 2.2 §17.2, css-ui-4 §outline-props)" {
