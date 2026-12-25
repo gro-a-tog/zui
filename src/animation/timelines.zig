@@ -287,7 +287,7 @@ fn read(core: *Core, keyframed: *animation.Keyframed) bool {
     const follower = &keyframed.timeline.?;
     if (core.pointer.position) |point| {
         store.pointer = point;
-    } else if (follower.progress != null) return false;
+    } else if (follower.progress != null and follower.box != null) return false;
     if (follower.is_paused and follower.progress != null) return false;
     const progress = if (follower.box) |*box| if (store.pointer) |point| box.progressAt(core, point) else null else null;
     if (std.meta.eql(progress, follower.progress)) return false;
@@ -813,16 +813,21 @@ test "a timeline follows the element that names it as that element is laid out a
     window.invalidate();
     try window.frame();
     try expectProgress(0.25, &window, .named("card"));
+    // While the pointer is outside the window, nothing moves the timeline.
+    try window.dispatch(.pointer_leave);
+    width = 200;
+    window.invalidate();
+    try window.frame();
+    try expectProgress(0.25, &window, .named("card"));
     has_panel = false;
     window.invalidate();
     try window.frame();
     try expectProgress(null, &window, .named("card"));
-    _ = try movePointer(&window, .{ .x = 120, .y = 10 });
-    try expectProgress(null, &window, .named("card"));
+    try testing.expect(!try movePointer(&window, .{ .x = 120, .y = 10 }));
     has_panel = true;
     window.invalidate();
     try window.frame();
-    try expectProgress(0.3, &window, .named("card"));
+    try expectProgress(0.6, &window, .named("card"));
     // A sheet that names none leaves the animation without one.
     try window.setSheet("@keyframes fade { from { opacity: 0 } to { opacity: 0.8 } } .card { width: 100px; height: 100px; animation: fade linear; animation-timeline: --panel }", null);
     try window.frame();

@@ -2528,7 +2528,8 @@ pub const Event = struct {
     motion: Motion,
     /// How long the motion had moved, its delay left out. At its start that
     /// is nothing, or what a negative delay skipped. At its end it is all
-    /// its time, and at a cancel as far as the last frame showed it.
+    /// its time, and at a cancel as far as the last frame showed it. It is
+    /// always nothing for an animation that follows a timeline.
     elapsed: Io.Duration,
 
     pub const Kind = enum {
@@ -2678,7 +2679,8 @@ fn liveOf(entry: *const Entry, now: Io.Timestamp) ?Live {
             const phase = timing.phaseOf(elapsed);
             if (phase == .after) return null;
             const active = timing.activeSeconds();
-            const length: Io.Duration = if (std.math.isInf(active)) .max else .fromNanoseconds(std.math.lossyCast(i96, @round(active * std.time.ns_per_s)));
+            // A timeline has no time to tell of.
+            const length: Io.Duration = if (keyframed.timeline != null) .zero else if (std.math.isInf(active)) .max else .fromNanoseconds(std.math.lossyCast(i96, @round(active * std.time.ns_per_s)));
             return .{
                 .id = keyframed.name,
                 .is_moving = phase == .active,
@@ -2774,6 +2776,10 @@ pub noinline fn tell(core: *Core) Allocator.Error!void {
                 if (!known.is_started and found.is_moving) {
                     known.is_started = true;
                     try hearing.queue(gpa, key, known.name, .start, known.skipped);
+                } else if (known.is_started and !found.is_moving) {
+                    // It is before its start again (css-animations-2 §event-dispatch).
+                    known.is_started = false;
+                    try hearing.queue(gpa, key, known.name, .end, known.ran);
                 }
                 continue;
             };
@@ -6235,6 +6241,29 @@ test "a view hears an animation start, be cancelled when its element stops decla
     try testing.expectEqual(4, log.len);
     try expectTold(&log, 3, .end, null, "pulse", 1000);
     try testing.expectEqual(4, log.passes);
+}
+
+test "a view hears an animation start and end each time the pointer goes into its range and out of it at either side" {
+    var on = true;
+    var log: Hearer.Log = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hearer, .{ .on = &on, .log = &log }, .{ .sheet =
+        \\.swatch { width: 100px; height: 50px; animation: pulse linear; animation-timeline: pointer(x); }
+        \\@keyframes pulse { to { opacity: 0; } }
+    });
+    defer window.deinit();
+    var now: Io.Timestamp = .zero;
+    try turnHearer(&window, &now, 0);
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(0, log.len);
+    for ([_]f32{ 50, 60, 150, 40, -10, 20 }, [_]usize{ 1, 1, 2, 3, 4, 5 }, [_]Event.Kind{ .start, .start, .end, .start, .end, .start }) |x, len, kind| {
+        try window.dispatch(.{ .pointer_move = .{ .x = x, .y = 10 } });
+        // The first frame moves it, the second tells of it, and the render
+        // that follows asks for one more.
+        for (0..3) |_| try turnHearer(&window, &now, 125);
+        try testing.expectEqual(len, log.len);
+        try expectTold(&log, len - 1, kind, null, "pulse", 0);
+        try testing.expect(!window.hasFrameTimers());
+    }
 }
 
 test "a frame in the middle of a transition that a view listens to allocates nothing" {

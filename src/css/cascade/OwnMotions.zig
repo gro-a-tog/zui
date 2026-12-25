@@ -79,11 +79,12 @@ pub fn read(gpa: Allocator, core: *const Core, element: tree.Element, waiting: u
 /// until the next call. Notes in `counts_siblings` whether it counts them.
 pub fn writtenFor(gpa: Allocator, core: *const Core, element: tree.Element, declaration: u32, needs: Rules.Needs, counts_siblings: *bool) Allocator.Error!?[:0]const u8 {
     const styles = core.styles.?;
+    const customs = styles.customsOf(element);
     const text = &styles.own_motions.text;
     const sheet = &styles.rules.sheet;
     const declared_value = sheet.declarations[declaration].value;
     var value: []const Token = sheet.tokens[declared_value.start..declared_value.end];
-    if (needs.contains(.customs)) value = try styles.substituteFor(core, element, try untainted(gpa, styles, styles.customsOf(element)), value) orelse return null;
+    if (needs.contains(.customs)) value = try styles.substituteFor(core, element, try untainted(gpa, styles, customs), value) orelse return null;
     text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, text);
     defer text.* = out.toArrayList();
