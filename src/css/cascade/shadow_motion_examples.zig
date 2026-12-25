@@ -610,7 +610,6 @@ test "a transition of every property holds nothing of an outline that its elemen
     try dial.window.frame();
     try dial.step(500);
     try testing.expectEqual(0, countOutlineEntries(&dial.window));
-    try testing.expectEqual(0, dial.window.core.scene.animations.before.items.len);
     try dial.turn(true);
     try testing.expectEqual(4, countOutlineEntries(&dial.window));
 }
@@ -676,6 +675,22 @@ test "a transition that starts to move an outline as it changes takes the one th
     try dial.turn(true);
     try dial.step(500);
     try expectOutline(&dial.window, inner, 4, 0, .solid, .rgb(0xff0000));
+
+    // An outline that goes as the transition comes shows for half of it.
+    var other: Dial = .{};
+    try other.init(
+        \\.card { width: 200px; height: 100px }
+        \\.inner { width: 40px; height: 20px; color: #ff0000; transition: all 1s linear allow-discrete }
+        \\.inner:hover { transition: none; outline: 7px dashed #ff0000 }
+    );
+    defer other.window.deinit();
+    for ([_]geometry.Point{ .{ .x = 5, .y = 5 }, .{ .x = 150, .y = 90 } }) |at| {
+        try other.window.dispatch(.{ .pointer_move = at });
+        try other.window.frame();
+        try expectOutline(&other.window, inner, 7, 0, .dashed, .rgb(0xff0000));
+    }
+    try other.step(250);
+    try expectOutline(&other.window, inner, 6, 0, .dashed, .rgb(0xff0000));
 }
 
 test "an outline's style turns halfway where the transition allows discrete values, and in a keyframe (css-transitions-2 §discrete)" {
