@@ -420,6 +420,7 @@ css/CSS2/borders/border-right-width-091.xht
 css/CSS2/borders/border-right-width-095.xht
 css/CSS2/borders/border-shorthands-001.xht
 css/CSS2/borders/border-shorthands-002.xht
+css/CSS2/borders/border-shorthands-003.xht
 css/CSS2/borders/border-style-applies-to-016.xht
 css/CSS2/borders/border-style-applies-to-017.xht
 css/CSS2/borders/border-style-applies-to-018.xht
@@ -601,6 +602,7 @@ css/CSS2/box/rtl-ib.xht
 css/CSS2/box/rtl-linebreak.xht
 css/CSS2/box/rtl-span-only-ib.xht
 css/CSS2/box/rtl-span-only.xht
+css/CSS2/cascade-import/cascade-import-001.xht
 css/CSS2/cascade/at-import-002.xht
 css/CSS2/cascade/at-import-003.xht
 css/CSS2/cascade/at-import-004.xht
@@ -646,7 +648,9 @@ css/CSS2/css1/c12-grouping-000.xht
 css/CSS2/css1/c13-inheritance-000.xht
 css/CSS2/css1/c14-classes-000.xht
 css/CSS2/css1/c15-ids-000.xht
+css/CSS2/css1/c15-ids-001.xht
 css/CSS2/css1/c16-descendant-000.xht
+css/CSS2/css1/c16-descendant-001.xht
 css/CSS2/css1/c16-descendant-002.xht
 css/CSS2/css1/c17-comments-000.xht
 css/CSS2/css1/c17-comments-001.xht
@@ -747,6 +751,7 @@ css/CSS2/css1/c62-percent-000.xht
 css/CSS2/css1/c64-uri-000.xht
 css/CSS2/css1/c71-fwd-parsing-000.xht
 css/CSS2/css1/c71-fwd-parsing-001.xht
+css/CSS2/css1/c71-fwd-parsing-002.xht
 css/CSS2/css1/c71-fwd-parsing-003.xht
 css/CSS2/css1/c71-fwd-parsing-004.xht
 css/CSS2/css21-errata/s-11-1-1b-001.html
@@ -8993,6 +8998,8 @@ css/css-lists/li-value-reversed-029.html
 css/css-lists/li-value-reversed-030.html
 css/css-lists/list-and-block-in-inline.html
 css/css-lists/list-and-flex-001.html
+css/css-lists/list-and-grid-001.html
+css/css-lists/list-marker-alignment.html
 css/css-lists/list-marker-counter-style-fallback-rtl.html
 css/css-lists/list-marker-rtl-string-width.html
 css/css-lists/list-marker-with-lineheight-and-overflow-hidden-001.html
