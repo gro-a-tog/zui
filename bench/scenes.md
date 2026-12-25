@@ -388,19 +388,22 @@ counts zui's as `blocks resize`.
 
 ## The damage scene
 
-One view of text in a window that works out what each frame changed, which
-is the damage a renderer draws. The windows of the other scenes work out no
-damage, and those of every renderer do, so only this scene counts what it
-costs a frame: comparing what a view painted with what it was drawn with,
-and knowing how far its texts draw.
+A page of another scene in a window that works out what each frame changed,
+which is the damage a renderer draws. The windows of the other scenes work
+out no damage, and those of every renderer do, so only this scene counts
+what it costs a frame: comparing what a view painted with what it was drawn
+with, and knowing how far its texts draw.
 
-The view's body runs again at every frame, and one text differs from the
-frame before. The window is 800 by 1200, and every text is 14 pixels high.
+The view's body runs again at every frame. The window is 800 by 1200.
 
 | Variant | What the view holds | What changes between frames | What the damage is |
 |---|---|---|---|
-| `rows` | A column of 60 texts of 32 letters. | A digit of one text. | That digit, since no other glyph differs. |
-| `paragraph` | A paragraph 600 wide, of 1,500 words in 50 runs. | The color of one run. | The whole view, since more glyphs differ than damage names one by one. |
+| `rows` | The grid of `text`, with 10 rows of 6 labelled cells, `plain`. | The color of one cell, a different cell each frame. | That cell. |
+| `paragraph` | The paragraph of the paragraph scene. | Its width, 600 or 640, as in `warm`. | The whole view, since more glyphs differ than damage names one by one. |
+
+The pages are the other scenes' own. A second page that opened a paragraph
+would move the count of the paragraph scene, since the compiler inlines a
+function of zui into its one caller and not into two.
 
 gpui keeps no damage and draws the whole window at every frame, so the scene
 has no gpui side, and `run.sh` does not run it. After each frame zui's side,
