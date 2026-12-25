@@ -557,8 +557,7 @@ const Painter = struct {
                 }
             }
             const box = nodes.items(.rect)[paragraph];
-            const padding = nodes.items(.layout)[paragraph].padding;
-            const origin: geometry.Point = .{ .x = (box.x + padding.left) * painter.scale, .y = (box.y + padding.top) * painter.scale };
+            const origin: geometry.Point = .{ .x = (box.x + kept.inset.x) * painter.scale, .y = (box.y + kept.inset.y) * painter.scale };
             // The lines stand where the glyphs do, which round from where
             // the paragraph stood before layout put it on a device pixel.
             const at = kept.corner.offset();

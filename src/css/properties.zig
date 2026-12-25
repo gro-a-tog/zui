@@ -100,6 +100,8 @@ const prefixed: std.StaticStringMap(Name) = .initComptime(prefixes: {
         // clamp with them.
         .{ "-webkit-line-clamp", "-webkit-line-clamp" },
         .{ "-webkit-box-orient", "-webkit-box-orient" },
+        // The Compatibility Standard §3.6.
+        .{ "-webkit-text-fill-color", "-webkit-text-fill-color" },
         // The mappings of the Compatibility Standard §3.4.4.
         .{ "-webkit-box-align", "align-items" },
         .{ "-webkit-box-flex", "flex-grow" },
@@ -357,6 +359,10 @@ pub const mapped = [_]Mapping{
     .{ .property = "font-stretch", .target = .box, .fields = &.{} },
     .{ .property = "font-style", .target = .box, .fields = &.{} },
     .{ .property = "font-synthesis", .target = .box, .fields = &.{} },
+    .{ .property = "font-synthesis-position", .target = .box, .fields = &.{} },
+    .{ .property = "font-synthesis-small-caps", .target = .box, .fields = &.{} },
+    .{ .property = "font-synthesis-style", .target = .box, .fields = &.{} },
+    .{ .property = "font-synthesis-weight", .target = .box, .fields = &.{} },
     .{ .property = "font-variant", .target = .box, .fields = &.{} },
     .{ .property = "font-variant-alternates", .target = .box, .fields = &.{} },
     .{ .property = "font-variant-caps", .target = .box, .fields = &.{} },
@@ -569,6 +575,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-thickness", .target = .box, .fields = &.{} },
+    .{ .property = "-webkit-text-fill-color", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-color", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-position", .target = .box, .fields = &.{} },

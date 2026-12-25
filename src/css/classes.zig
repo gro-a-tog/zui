@@ -431,6 +431,12 @@ pub const Display = enum(u5) {
         return @backingInt(display) >= @backingInt(Display.table) and @backingInt(display) <= @backingInt(Display.table_column);
     }
 
+    /// Whether it is a row, a column or a group of either, which take no
+    /// `overflow` (css-overflow-3 §overflow-control).
+    pub fn isTableTrack(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.table_row_group) and @backingInt(display) <= @backingInt(Display.table_column);
+    }
+
     /// The display a box of `display` takes once it holds a grid template.
     pub fn withGrid(display: Display) Display {
         return switch (display) {
@@ -669,7 +675,10 @@ pub const Longhands = struct {
     font_variant_east_asian: ?fonts.EastAsian = null,
     font_variant_position: ?text.Features.Position = null,
     font_kerning: ?text.Features.Kerning = null,
-    font_synthesis: ?text.Synthesis = null,
+    font_synthesis_weight: ?fonts.Synthesis = null,
+    font_synthesis_style: ?fonts.Synthesis = null,
+    font_synthesis_small_caps: ?fonts.Synthesis = null,
+    font_synthesis_position: ?fonts.Synthesis = null,
     font_variant_alternates: ?fonts.Alternates = null,
     font_variant_emoji: ?text.Features.Emoji = null,
     font_language_override: ?text.LanguageSystem = null,
@@ -705,6 +714,7 @@ pub const Longhands = struct {
     text_emphasis_color: ?EmphasisTint = null,
     text_emphasis_position: ?text.emphasis.Position = null,
     text_emphasis_skip: ?text.emphasis.Skip = null,
+    text_fill_color: ?EmphasisTint = null,
     box_orient: ?BoxOrient = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
@@ -799,16 +809,17 @@ pub const Longhands = struct {
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
     pub const of_spacing = [_]Name{
-        .letter_spacing,      .word_spacing,            .text_indent,             .tab_size,              .text_transform,
-        .font_family,         .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
-        .font_variant_caps,   .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,      .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
-        .text_wrap_style,     .overflow_wrap,           .word_break,              .line_break,            .hyphens,
-        .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
-        .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
-        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .ruby_position,
-        .ruby_align,          .wrap_inside,
+        .letter_spacing,        .word_spacing,          .text_indent,               .tab_size,                .text_transform,
+        .font_family,           .font_style,            .font_stretch,              .font_feature_settings,   .font_variant_ligatures,
+        .font_variant_caps,     .font_variant_numeric,  .font_variant_east_asian,   .font_variant_position,   .font_kerning,
+        .font_synthesis_weight, .font_synthesis_style,  .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates,
+        .font_variant_emoji,    .white_space_collapse,  .text_wrap_mode,            .text_wrap_style,         .overflow_wrap,
+        .word_break,            .line_break,            .hyphens,                   .text_align_last,         .text_justify,
+        .text_overflow,         .line_clamp,            .text_box_trim,             .text_box_edge,           .font_language_override,
+        .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
+        .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .box_orient,
+        .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
+        .wrap_inside,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2646,9 +2657,9 @@ const Builder = struct {
     }
 
     /// Reads `text-emphasis` and its longhands, `text-emphasis-position` and
-    /// `text-emphasis-skip` (css-text-decor-4 §3) into the longhands. Returns
-    /// null when `property` is none of them, and false when zui cannot read the
-    /// value.
+    /// `text-emphasis-skip` (css-text-decor-4 §3) and `-webkit-text-fill-color`
+    /// into the longhands. Returns null when `property` is none of them, and
+    /// false when zui cannot read the value.
     fn applyEmphasis(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
         const at = values.declaration;
@@ -2676,6 +2687,10 @@ const Builder = struct {
             const tint = values.emphasisTint() orelse return false;
             if (!values.isEnd()) return false;
             setLonghand(entry, .text_emphasis_color, tint, at);
+        } else if (eql(u8, property, "-webkit-text-fill-color")) {
+            const tint = values.emphasisTint() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_fill_color, tint, at);
         } else if (eql(u8, property, "text-emphasis-position")) {
             const position = values.emphasisPosition() orelse return false;
             if (!values.isEnd()) return false;
@@ -3067,7 +3082,19 @@ const Builder = struct {
         } else if (eql(u8, property, "font-kerning")) {
             setLonghand(entry, .font_kerning, fonts.readKerning(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis")) {
-            setLonghand(entry, .font_synthesis, fonts.readSynthesis(&r) orelse return false, at);
+            const synthesis = fonts.readSynthesis(&r) orelse return false;
+            setLonghand(entry, .font_synthesis_weight, .of(synthesis.no_weight), at);
+            setLonghand(entry, .font_synthesis_style, .of(synthesis.no_style), at);
+            setLonghand(entry, .font_synthesis_small_caps, .of(synthesis.no_small_caps), at);
+            setLonghand(entry, .font_synthesis_position, .of(synthesis.no_position), at);
+        } else if (eql(u8, property, "font-synthesis-weight")) {
+            setLonghand(entry, .font_synthesis_weight, fonts.Synthesis.read(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-synthesis-style")) {
+            setLonghand(entry, .font_synthesis_style, fonts.Synthesis.read(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-synthesis-small-caps")) {
+            setLonghand(entry, .font_synthesis_small_caps, fonts.Synthesis.read(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-synthesis-position")) {
+            setLonghand(entry, .font_synthesis_position, fonts.Synthesis.read(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant-alternates")) {
             setLonghand(entry, .font_variant_alternates, fonts.readAlternates(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant-emoji")) {
@@ -4326,7 +4353,11 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-variant-east-asian", &[_]Longhands.Name{.font_variant_east_asian} },
     .{ "font-variant-position", &[_]Longhands.Name{.font_variant_position} },
     .{ "font-kerning", &[_]Longhands.Name{.font_kerning} },
-    .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
+    .{ "font-synthesis", &[_]Longhands.Name{ .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position } },
+    .{ "font-synthesis-weight", &[_]Longhands.Name{.font_synthesis_weight} },
+    .{ "font-synthesis-style", &[_]Longhands.Name{.font_synthesis_style} },
+    .{ "font-synthesis-small-caps", &[_]Longhands.Name{.font_synthesis_small_caps} },
+    .{ "font-synthesis-position", &[_]Longhands.Name{.font_synthesis_position} },
     .{ "font-variant-alternates", &[_]Longhands.Name{.font_variant_alternates} },
     .{ "font-variant-emoji", &[_]Longhands.Name{.font_variant_emoji} },
     .{ "font-language-override", &[_]Longhands.Name{.font_language_override} },
@@ -4353,6 +4384,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-emphasis-color", &[_]Longhands.Name{.text_emphasis_color} },
     .{ "text-emphasis-position", &[_]Longhands.Name{.text_emphasis_position} },
     .{ "text-emphasis-skip", &[_]Longhands.Name{.text_emphasis_skip} },
+    .{ "-webkit-text-fill-color", &[_]Longhands.Name{.text_fill_color} },
     .{ "line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
     .{ "-webkit-line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
     .{ "block-ellipsis", &[_]Longhands.Name{.block_ellipsis} },

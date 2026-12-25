@@ -16,13 +16,16 @@ const text = @import("../text.zig");
 const typographic = @import("typographic.zig");
 
 /// The marks of a text: the four longhands of CSS's `text-emphasis` and
-/// `text-emphasis-position`.
+/// `text-emphasis-position`. The color that fills the letters is here too,
+/// since few texts set either.
 pub const Emphasis = struct {
     mark: Mark = .none,
     /// Null is the color of the text.
     color: ?Color = null,
     position: Position = .{},
     skip: Skip = .{},
+    /// CSS's `-webkit-text-fill-color`. Null is the color of the text.
+    fill: ?Color = null,
 };
 
 /// What a mark shows: CSS's `text-emphasis-style`. Bytes with no padding, so

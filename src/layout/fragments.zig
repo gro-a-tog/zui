@@ -3363,11 +3363,10 @@ pub noinline fn isOn(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     }
     const paragraphs = tape.paragraphScratch() orelse return holds(rects[n], point);
     const lines = paragraphs.fragmentsOf(tape, n) orelse return holds(rects[n], point);
-    const padding = tape.nodes.items(.layout)[lines.paragraph].padding;
-    const origin = position.lineOrigin(tape, lines.paragraph, n);
+    const origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
-        const by: Point = if (pieceAround(tape, lines.paragraph, padding.top + (fragment.rect.y + fragment.rect.h / 2) / scale, scale)) |piece| piece.by else .{};
+        const by: Point = if (pieceAround(tape, lines.paragraph, lines.inset.y + (fragment.rect.y + fragment.rect.h / 2) / scale, scale)) |piece| piece.by else .{};
         const corner: Point = .{ .x = origin.x + by.x, .y = origin.y + by.y };
         if (holds(@TypeOf(lines).rectOf(fragment, corner, lines.at, scale), point)) return true;
     }

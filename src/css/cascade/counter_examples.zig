@@ -288,6 +288,58 @@ test "an element that makes no box, and every element inside it, changes no coun
     try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
 }
 
+test "an increment that passes the range of a counter leaves it as it was (css-lists-3 §4.2)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("high"), .classes = examples.classes(&.{"high"}) } },
+        .{ .box = .{ .id = .named("low"), .classes = examples.classes(&.{"low"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.high { counter-set: c 2147483600; counter-increment: d -2147483600 }
+        \\.high::before { counter-increment: c 47; content: counter(c) }
+        \\.low::before { counter-increment: c 1; content: counter(c) }
+        \\.high::after { counter-increment: d -49; content: counter(d) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("2147483647", shown(&window, .named("high"), .before));
+    try testing.expectEqualStrings("2147483647", shown(&window, .named("low"), .before));
+    try testing.expectEqualStrings("-2147483600", shown(&window, .named("high"), .after));
+}
+
+test "an element whose display is contents changes no counter, and the elements inside it count beside those around it (css-lists-3 §4.5)" {
+    const root: Element = .{
+        .children = &.{
+            .{ .box = .{ .id = .named("p1"), .classes = examples.classes(&.{"par"}) } },
+            .{ .box = .{ .id = .named("around"), .classes = examples.classes(&.{ "par", "out" }) }, .children = &.{
+                .{ .box = .{ .id = .named("p2"), .classes = examples.classes(&.{"par"}) } },
+            } },
+            .{ .box = .{ .classes = examples.classes(&.{"out"}) }, .children = &.{
+                .{ .box = .{ .id = .named("p3"), .classes = examples.classes(&.{"par"}) } },
+            } },
+            .{ .box = .{ .id = .named("p4"), .classes = examples.classes(&.{"par"}) } },
+            // The first `d` stands inside an element with no box, and reaches the
+            // elements after that one.
+            .{ .box = .{ .classes = examples.classes(&.{"out"}) }, .children = &.{
+                .{ .box = .{ .id = .named("d1"), .classes = examples.classes(&.{"d"}) } },
+            } },
+            .{ .box = .{ .id = .named("d2"), .classes = examples.classes(&.{"d"}) } },
+        },
+    };
+    var window = try examples.open(&root,
+        \\.par { counter-increment: c }
+        \\.par::before { content: counter(c) }
+        \\.out { display: contents; counter-reset: c 9; counter-set: c 7 }
+        \\.d { counter-increment: d }
+        \\.d::before { content: counter(d) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1", shown(&window, .named("p1"), .before));
+    try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
+    try testing.expectEqualStrings("3", shown(&window, .named("p3"), .before));
+    try testing.expectEqualStrings("4", shown(&window, .named("p4"), .before));
+    try testing.expectEqualStrings("1", shown(&window, .named("d1"), .before));
+    try testing.expectEqualStrings("2", shown(&window, .named("d2"), .before));
+}
+
 test "attr() shows each element's own attribute, and its fallback where the element has none (css-values-5 §7.7)" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("named"), .classes = examples.classes(&.{"tip"}), .attributes = &.{.{ .name = .named("data-label"), .value = "Save" }} } },
@@ -592,6 +644,37 @@ test "an outside marker stands as far before an item that is a paragraph as befo
     try testing.expectEqual(starts[0], starts[1]);
 }
 
+/// A list item that is no paragraph, whose content a negative margin pulls
+/// over its marker.
+const Covered = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Covered, ui: *Ui, _: Props) !void {
+        const item_box = ui.open(.{ .classes = &.{.named("li")}, .width = .fill });
+        defer ui.close(item_box);
+        const line = ui.openParagraph(.{ .display = .block, .width = .fill }, .{});
+        defer ui.closeParagraph(line);
+        ui.close(ui.open(.{ .id = .named("cover"), .display = .inline_block, .margin = .{ .left = .{ .fixed = -40 } }, .width = .{ .fixed = 80 }, .height = .{ .fixed = 20 }, .background = .rgb(0x102030) }));
+    }
+};
+
+test "an outside marker paints with its item's content, under what comes after it there (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Covered, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.li { display: list-item; list-style-type: decimal; margin-left: 40px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var marker: ?usize = null;
+    var cover: ?usize = null;
+    for (records, 0..) |record, i| {
+        if (record.kind == .glyph and marker == null) marker = i;
+        if (record.kind == .quad and std.meta.eql(record.rect, examples.rect(&window, .named("cover")))) cover = i;
+    }
+    try testing.expect(marker.? < cover.?);
+}
+
 /// A paragraph with an inline block of text in it, beside an element out
 /// of flow.
 const Beside = struct {
@@ -742,4 +825,38 @@ test "a marker takes the counter style of the sheet that replaced the one before
     try driver.moveTo(.{ .x = 60, .y = 10 });
     try harness.advance(.zero);
     try testing.expectEqualStrings("+ ", textAt(core, Core.root, boxOf(core, Core.root, li, .marker).?));
+}
+
+test "the properties that number and mark take a `var()`, and what it makes invalid leaves them unset (css-variables-1 §invalid-variables)" {
+    const list = examples.classes(&.{"list"});
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = list }, .children = &.{
+            item("s1", &.{ "li", "dash" }), item("s2", &.{ "li", "roman" }), item("s3", &.{"li"}), item("s4", &.{ "li", "bad" }), item("s5", &.{ "li", "back" }), item("s6", &.{ "li", "again" }),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "short" }) }, .children = &.{item("t1", &.{"li"})} },
+        item("n", &.{"number"}),
+    } };
+    var window = try examples.open(&root,
+        \\.list { counter-reset: list-item var(--from, 4); --type: square; list-style-type: var(--type) }
+        \\.short { --all: inside "+ "; list-style: var(--all) }
+        \\.li { display: list-item }
+        \\.dash { --mark: "- "; list-style-type: var(--mark) }
+        \\.roman { --mark: lower-roman; list-style-type: var(--mark) }
+        \\.bad { --mark: 3px; list-style-type: var(--mark) }
+        \\.back { list-style-type: disc }
+        \\.li.back { list-style-type: unset }
+        \\.again::marker { content: "x" }
+        \\.li.again::marker { content: initial }
+        \\.number { --step: 7; counter-set: n var(--step) }
+        \\.number::after { content: counter(n) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("- ", shown(&window, .named("s1"), .marker));
+    try testing.expectEqualStrings("vi. ", shown(&window, .named("s2"), .marker));
+    // Each of the rest takes the square of the list around it.
+    for ([_]Tape.Id{ .named("s3"), .named("s4"), .named("s5"), .named("s6") }) |id| try testing.expectEqualStrings("\u{25AA} ", shown(&window, id, .marker));
+    try testing.expectEqualStrings("+ ", shown(&window, .named("t1"), .marker));
+    const core = &window.core;
+    try testing.expectEqual(.@"inline", styleAt(core, Core.root, boxOf(core, Core.root, examples.find(&window, .named("t1")), .marker).?).display);
+    try testing.expectEqualStrings("7", shown(&window, .named("n"), .after));
 }

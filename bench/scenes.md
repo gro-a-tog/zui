@@ -226,6 +226,32 @@ hovered. gpui has no style sheets, so the scene has no gpui side, and
 <hover|accent|typing> <frames> <warmup>` runs it, and `zig build
 bench-check` counts each variant.
 
+## The sizes scene
+
+A card of 12 lines of text, whose paddings, gaps and marks the sheet sizes
+in `em`, under a transition of its width or of its font size.
+
+| Element | Count | What it is |
+|---|---|---|
+| Page | 1 | A column that fills the window. |
+| Card | 1 | A column with a background, padding of 1 em and a gap of half an em. |
+| Line | 12 | A row with padding of a quarter and half an em. |
+| Mark | 1 in each line | A box of 1.25 em with a color and round corners. |
+| Text | 1 in each line | Eight words. |
+
+| Variant | What changes between frames | What it shows |
+|---|---|---|
+| `width` | The card's width, from 480 to 960 over 1000 seconds of the window's clock. | What a frame of a transition costs that lays out a view. |
+| `font` | The card's font size, from 10 to 20 over the same time, and with it the card's width, which is 48 em. | What it costs on top that the sheet gives every element inside its values again and every text is shaped at another size. |
+
+Each frame moves the clock by a second, and a sample is what the platform
+does at a frame: the clock moved, the window's frame timers, and the frame.
+No body runs. The scene checks the size that the last frame shows.
+
+gpui has no style sheets and no transitions, so the scene has no gpui side,
+and `run.sh` does not run it. `zig-out/bin/zui-bench sizes <width|font>
+<frames> <warmup>` runs it, and `zig build bench-check` counts each variant.
+
 ## The gradients scene
 
 A hundred dots whose backgrounds are gradients sized by a radius that moves

@@ -193,6 +193,61 @@ test "hyphenate-character sets the string a row shows where a word breaks" {
     }
 }
 
+test "a hyphen stands after the word it breaks where that reads against its line, spaced as the letters of the word (css-text-4 §5.3)" {
+    if (!hasEnglish()) return error.SkipZigTest;
+    // Each glyph is 8 wide, so "hyphen" ends at 48, or at 60 with its spacing.
+    inline for (.{
+        .{ ".p { width: 64px }", 48 },
+        .{ ".p { width: 64px; direction: rtl }", 48 },
+        .{ ".p { width: 80px; letter-spacing: 2px }", 60 },
+        .{ ".p { width: 80px; letter-spacing: 2px; direction: rtl }", 60 },
+    }, .{ 8, 8, 10, 10 }) |case, advance| {
+        for ([_]bool{ false, true }) |is_paragraph| {
+            const page: Page.Props = .{ .words = "hyphenation", .is_paragraph = is_paragraph };
+            var window: TestWindow = try .init(testing.allocator, testing.io, Page, page, .{ .sheet = block ++ ".p { hyphens: auto; hyphenate-character: \"==\" }" ++ case[0] });
+            defer window.deinit();
+            try window.frame();
+            const records = try window.renderer.records(testing.allocator);
+            defer testing.allocator.free(records);
+            // The records of a line's hyphen follow those of its letters.
+            var first: ?f32 = null;
+            var xs: [8]f32 = undefined;
+            var count: usize = 0;
+            for (records) |record| {
+                if (record.kind != .glyph) continue;
+                if (first == null) first = record.rect.y;
+                if (record.rect.y != first.?) continue;
+                xs[count] = record.rect.x;
+                count += 1;
+            }
+            try testing.expectEqual(8, count);
+            std.mem.sort(f32, &xs, {}, std.sort.asc(f32));
+            try testing.expectEqualSlices(f32, &.{ 0, case[1], case[1] + advance }, &.{ xs[0], xs[6], xs[7] });
+        }
+    }
+}
+
+test "the hyphen of a Hebrew word stands left of it, before the soft hyphen, in a line that reads left to right" {
+    for ([_]bool{ false, true }) |is_paragraph| {
+        const page: Page.Props = .{ .words = "\u{5d0}\u{5d1}\u{5d2}\u{ad}\u{5d3}\u{5d4}", .is_paragraph = is_paragraph };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, page, .{ .sheet = block ++ ".p { hyphens: manual; width: 50px; letter-spacing: 2px }" });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var xs: [7]f32 = undefined;
+        var count: usize = 0;
+        for (records) |record| {
+            if (record.kind != .glyph) continue;
+            xs[count] = record.rect.x;
+            count += 1;
+        }
+        // The three letters, the soft hyphen, which the stack of the tests
+        // draws, the hyphen, and the two letters of the second line.
+        try testing.expectEqualSlices(f32, &.{ 30, 20, 10, 40, 0, 10, 0 }, xs[0..count]);
+    }
+}
+
 test "a hyphen counts in the width of its row, and a word that an inline box cuts breaks as one word" {
     if (!hasEnglish()) return error.SkipZigTest;
     var buffer: [16]f32 = undefined;

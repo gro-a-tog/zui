@@ -294,10 +294,10 @@ const Moving = struct {
     }
 };
 
-test "a size that only layout works out moves to no other, and a motion over one shows its own value" {
+test "a size that only layout works out moves as the sum of its two ends (css-values-4 §combine-math)" {
     const sheet =
         \\.page { display: block; width: 400px; height: 300px }
-        \\.page > * { height: 10px; transition: width 1s linear allow-discrete, min-width 1s linear allow-discrete }
+        \\.page > * { height: 10px; transition: width 1s linear, min-width 1s linear }
         \\.from { width: min(100%, 200px) }
         \\.from.on { width: 100% }
         \\.to { width: 100% }
@@ -306,7 +306,7 @@ test "a size that only layout works out moves to no other, and a motion over one
         \\.limit.on { min-width: 50px }
         \\.framed { width: min(100%, 200px) }
         \\.framed.on { animation: grow 1s linear }
-        \\@keyframes grow { from { width: 0%; min-width: min(10%, 7px) } to { width: 100% } }
+        \\@keyframes grow { from { width: max(5%, 40px); min-width: min(10%, 7px) } to { width: min(100%, 240px) } }
     ;
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Moving, .{ .is_on = &is_on }, .{ .sheet = sheet });
@@ -318,12 +318,13 @@ test "a size that only layout works out moves to no other, and a motion over one
     is_on = true;
     window.invalidate();
     try window.frame();
-    try expectSize(&window, "framed", 0, 10);
+    try expectSize(&window, "from", 200, 10);
+    try expectSize(&window, "framed", 40, 10);
     try window.runTimers(.fromNanoseconds(std.time.ns_per_s / 4));
     try window.runFrameTimers();
     try window.frame();
-    try expectSize(&window, "from", 400, 10);
-    try expectSize(&window, "to", 200, 10);
-    try expectSize(&window, "limit", 50, 10);
-    try expectSize(&window, "framed", 100, 10);
+    try expectSize(&window, "from", 250, 10);
+    try expectSize(&window, "to", 350, 10);
+    try expectSize(&window, "limit", 163, 10);
+    try expectSize(&window, "framed", 90, 10);
 }

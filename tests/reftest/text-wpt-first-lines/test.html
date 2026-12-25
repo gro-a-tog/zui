@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The first line of a paragraph alone takes the looks of its first line,
+   empty or not. White space collapses before the case of the first letter
+   changes (css-pseudo-4 section 2.1, css-text-3 section 2.1). */
+.column { padding: 12px }
+.line { display: block; width: 180px; margin-bottom: 8px; background-color: #f1f5f9 }
+.lines { white-space: pre-line }
+.spaces { white-space: normal }
+.tall::first-line { font-size: 28px }
+.capital::first-letter { text-transform: uppercase; color: #dc2626 }
+</style>
+<div class="column">
+<p class="line lines tall">
+second</p>
+<p class="line lines tall">first
+second</p>
+<p class="line spaces capital">
+  the   first   letter</p>
+<p class="line spaces capital">  <span>  the  </span>  first
+ letter   of   <span>  a   run  </span>  </p>
+</div>
