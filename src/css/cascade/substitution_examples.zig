@@ -93,18 +93,23 @@ test "a value takes a custom property that changed on the element around, and on
     try testing.expectEqual(fixed(1), widthOf(&window, 1));
 }
 
-test "a sheet read again gives its own values, and a registered property the initial value it names now" {
+test "a sheet read again gives a value its custom property, and a registered one the initial value it names now" {
     const state: State = .{};
-    var window = try open(&state, "@property --w { syntax: \"<length>\"; inherits: true; initial-value: 5px } .page { --pad: 2px } .box { width: var(--w); padding: var(--pad) }");
+    // No custom property gives the width yet, so it is invalid at
+    // computed-value time.
+    var window = try open(&state, ".page { --pad: 2px } .box { width: var(--w); padding: var(--pad) }");
     defer window.deinit();
-    try testing.expectEqual(fixed(5), widthOf(&window, 0));
-    try window.setSheet("@property --w { syntax: \"<length>\"; inherits: true; initial-value: 6px } .page { --pad: 2px } .box { width: var(--w); padding: var(--pad) }", null);
+    try testing.expectEqual(style.Sizing.auto, widthOf(&window, 0));
+    try window.setSheet(".page { --w: 8px } .box { width: var(--w); padding: var(--pad) }", null);
     try window.frame();
-    try testing.expectEqual(fixed(6), widthOf(&window, 0));
-    try testing.expectEqual(Edges.all(2), computed(&window, .index(0)).padding);
-    try window.setSheet("@property --w { syntax: \"<length>\"; inherits: true; initial-value: 6px } .page { --pad: 8px } .box { width: var(--w); padding: var(--pad) }", null);
-    try window.frame();
-    try testing.expectEqual(Edges.all(8), computed(&window, .index(0)).padding);
+    try testing.expectEqual(fixed(8), widthOf(&window, 0));
+    try testing.expectEqual(Edges{}, computed(&window, .index(0)).padding);
+    inline for (.{ "5px", "6px" }) |initial| {
+        try window.setSheet("@property --w { syntax: \"<length>\"; inherits: true; initial-value: " ++ initial ++ " } .page { --pad: 2px } .box { width: var(--w); padding: var(--pad) }", null);
+        try window.frame();
+        try testing.expectEqual(fixed(if (initial[0] == '5') 5 else 6), widthOf(&window, 0));
+        try testing.expectEqual(Edges.all(2), computed(&window, .index(0)).padding);
+    }
 }
 
 test "a value takes the other branch of its if() when a media() test flips, in the sheet and in what a body declares" {

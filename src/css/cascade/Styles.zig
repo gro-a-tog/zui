@@ -1138,11 +1138,10 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
-    const is_flipped = styles.rules.evaluateTests(environment);
+    if (styles.rules.evaluateTests(environment)) styles.resolver.forgetSubstitutions();
     // A test that flipped in a value an app declared changes what every
     // element that reads it computes, which a restyle of every view finds.
     const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
-    if (is_flipped or declared != 0) styles.resolver.forgetSubstitutions();
     if (declared != 0) styles.is_reordered = true;
     if (!styles.rules.gates.has_media) return declared;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
