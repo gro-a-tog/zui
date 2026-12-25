@@ -877,6 +877,9 @@ pub const Property = enum(u16) {
     position_area,
     align_anchored,
     justify_anchored,
+    position_try_fallbacks,
+    position_try_order,
+    position_visibility,
     // The parts of a field that a longhand sets on its own, one side of the
     // padding or of a border's widths, after the fields. A part cascades on
     // its own, and goes over its field only where it ranks above the
@@ -1391,6 +1394,9 @@ pub const Value = union(enum) {
     position_anchor: style.anchor.Default,
     position_area: ?style.anchor.Area,
     anchored_alignment: style.anchor.Alignment,
+    position_try_fallbacks: []const style.anchor.Fallback,
+    position_try_order: style.anchor.Order,
+    position_visibility: style.anchor.Visibility,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -1554,6 +1560,8 @@ pub const Value = union(enum) {
             .{ ?style.text_spacing.Ruby.Align, .ruby_align },                   .{ style.WillChange, .will_change },
             .{ style.anchor.Scope, .anchor_scope },                             .{ style.anchor.Default, .position_anchor },
             .{ ?style.anchor.Area, .position_area },                            .{ style.anchor.Alignment, .anchored_alignment },
+            .{ []const style.anchor.Fallback, .position_try_fallbacks },        .{ style.anchor.Order, .position_try_order },
+            .{ style.anchor.Visibility, .position_visibility },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2955,9 +2963,9 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// What the rare layout record of an element of this style holds past its
 /// fields, with the insets of `placement`, written into `arena`, or null for
 /// none. Out of line, so that an element with neither keeps no room for it.
-noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
+pub noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
     const inset = placement.offsets();
-    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or std.meta.eql(s.containedSize(), style.IntrinsicSize{}))) return null;
+    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or (std.meta.eql(s.containedSize(), style.IntrinsicSize{}) and !s.hasFallbacks()))) return null;
     const result = try arena.create(style.Lengths);
     result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
@@ -2967,6 +2975,12 @@ noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const P
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
     }
     return result;
+}
+
+/// Whether the element tries more than one position, for which layout writes the
+/// lengths of each into its records.
+fn hasFallbacks(s: *const Style) bool {
+    return s.rare(.anchoring).position_try_fallbacks.len != 0;
 }
 
 /// The size of content that a box whose size is contained takes. Out of

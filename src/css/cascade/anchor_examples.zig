@@ -256,3 +256,185 @@ test "a state that changes what a box takes from its anchor, or where that stand
     }
     try testing.expectEqual(1, renders);
 }
+
+test "a box that does not fit takes the first of its fallbacks that does (css-anchor-position-1 §6.1 and §6.5)" {
+    const root = pageOf(&.{
+        leaf("fits", &.{ "box", "above" }),
+        leaf("flipped", &.{ "box", "above", "tall" }),
+        leaf("named", &.{ "box", "above", "tall", "named" }),
+        leaf("turned", &.{ "box", "above", "tall", "turned" }),
+        leaf("area", &.{ "box", "above", "tall", "area" }),
+        leaf("insets", &.{ "box", "insets" }),
+        leaf("diagonal", &.{ "box", "diagonal" }),
+        leaf("shares", &.{ "box", "shares" }),
+        leaf("aligned", &.{ "box", "aligned" }),
+        leaf("none", &.{ "box", "above", "huge" }),
+        leaf("order", &.{ "box", "above", "order" }),
+    });
+    var window = try examples.open(&root, page ++
+        \\.above { position-area: top; position-try-fallbacks: flip-block }
+        \\.tall { height: 100px }
+        \\.huge { height: 290px }
+        \\.named { position-try-fallbacks: --none, --side }
+        \\.turned { position-try: --side flip-x }
+        \\.area { position-try: flip-inline, bottom right }
+        \\.insets { bottom: anchor(top); left: anchor(25%); height: 77px; margin-bottom: 4px; position-try: flip-y flip-x }
+        \\.diagonal { right: anchor(left); top: anchor(top); width: 110px; position-try: flip-start flip-y }
+        \\.shares { top: 90%; left: 10%; height: 35px; position-try: flip-start }
+        \\.aligned { left: 1000px; position-try: --middle }
+        \\.order { position-try: most-height flip-block }
+        \\@position-try --side { position-area: left; width: 30px }
+        \\@position-try --side { position-area: right; width: 30px; height: 60px !important; color: red }
+        \\@position-try --middle { inset: 0; place-self: end center }
+    );
+    defer window.deinit();
+    try expectRect(&window, "fits", .{ 120, 70, 20, 10 });
+    try expectRect(&window, "flipped", .{ 120, 120, 20, 100 });
+    // The later of two rules of a name is the one, and it takes only what
+    // `@position-try` accepts.
+    try expectRect(&window, "named", .{ 160, 50, 30, 100 });
+    try expectRect(&window, "turned", .{ 70, 50, 30, 100 });
+    try expectRect(&window, "area", .{ 160, 120, 20, 100 });
+    // A flip takes the margin and the share of a side along.
+    try expectRect(&window, "insets", .{ 125, 124, 20, 77 });
+    try expectRect(&window, "diagonal", .{ 100, 120, 10, 110 });
+    try expectRect(&window, "shares", .{ 360, 30, 35, 20 });
+    try expectRect(&window, "aligned", .{ 190, 290, 20, 10 });
+    // One that fits nowhere stays as it declares.
+    try expectRect(&window, "none", .{ 120, 0, 20, 290 });
+    // One sorted by its space goes where that is largest.
+    try expectRect(&window, "order", .{ 120, 120, 20, 10 });
+}
+
+test "a fallback takes its size from an anchor where nothing else calculates one (css-anchor-position-1 §6.4)" {
+    const root = pageOf(&.{ leaf("sized", &.{"sized"}), leaf("content", &.{ "sized", "content" }) });
+    var window = try examples.open(&root, page ++
+        \\.sized { position: absolute; position-anchor: --a; left: 1000px; position-try: --sized }
+        \\@position-try --sized { top: anchor(bottom); left: anchor(left); width: anchor-size(width); height: calc(anchor-size(height) / 2) }
+        \\.content { position-try: --content }
+        \\@position-try --content { inset: 0; width: calc-size(auto, 30px); height: calc-size(max-content, size + 7px) }
+    );
+    defer window.deinit();
+    try expectRect(&window, "sized", .{ 100, 120, 60, 20 });
+    try expectRect(&window, "content", .{ 0, 0, 30, 7 });
+}
+
+test "a box keeps the position it took while it fits and declares the same (css-anchor-position-1 §6.5.1)" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Hovered, .{ .renders = &renders }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page ++
+        \\.box { position-area: top; height: 50px; position-try: flip-block; background: red }
+        \\.anchor:hover { top: 10px; height: 110px }
+        \\.page:hover .box { background: blue }
+    });
+    try expectRect(&driver.window, "tip", .{ 120, 30, 20, 50 });
+    try driver.moveTo(.{ .x = 110, .y = 90 });
+    try harness.advance(.zero);
+    try expectRect(&driver.window, "tip", .{ 120, 120, 20, 50 });
+    try driver.moveTo(.{ .x = 300, .y = 200 });
+    try harness.advance(.zero);
+    try expectRect(&driver.window, "tip", .{ 120, 120, 20, 50 });
+    try testing.expectEqual(1, renders);
+}
+
+test "a fallback follows the layers and the media of its rule, the size of the window and the direction of the page (css-anchor-position-1 §6.4)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        leaf("anchor", &.{"anchor"}),
+        leaf("layered", &.{ "box", "tried", "layered" }),
+        leaf("wide", &.{ "box", "tried", "wide" }),
+        leaf("sized", &.{ "box", "tried", "sized" }),
+        .{ .box = .{ .id = .named("mirrored"), .classes = classes(&.{"mirrored"}) }, .children = &.{leaf("turned", &.{ "box", "turned" })} },
+    } };
+    var window = try examples.open(&root, page ++
+        \\.page { width: 100%; height: 100% }
+        \\.tried { left: 5000px }
+        \\.layered { position-try: --layered }
+        \\.wide { position-try: --wide, --narrow }
+        \\.sized { position-try: --sized }
+        \\.mirrored { position: absolute; left: 0; top: 0; width: 100px; height: 300px; direction: rtl }
+        \\.turned { left: 90px; top: 10px; position-try: flip-start }
+        \\@layer low, high;
+        \\@layer high { @position-try --layered { left: 2px } }
+        \\@layer low { @position-try --layered { left: 1px } }
+        \\@media (min-width: 500px) { @position-try --wide { left: 3px } }
+        \\@position-try --narrow { left: 4px }
+        \\@position-try --sized { left: 10vw; width: calc(1vw + 1px) }
+    );
+    defer window.deinit();
+    try window.resize(.{ .w = 600, .h = 300 }, 1);
+    try window.frame();
+    try expectRect(&window, "layered", .{ 2, 0, 20, 10 });
+    try expectRect(&window, "wide", .{ 3, 0, 20, 10 });
+    try expectRect(&window, "sized", .{ 60, 0, 7, 10 });
+    // The lines both start at the top right, so what kept it from the left
+    // keeps it from the bottom.
+    try expectRect(&window, "turned", .{ 80, 190, 10, 20 });
+    try window.resize(.{ .w = 400, .h = 300 }, 1);
+    try window.frame();
+    try expectRect(&window, "wide", .{ 4, 0, 20, 10 });
+    try expectRect(&window, "sized", .{ 40, 0, 5, 10 });
+}
+
+test "a state that changes only the fallbacks of a box lays it out anew with no body (css-anchor-position-1 §6.5.1)" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Hovered, .{ .renders = &renders }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page ++
+        \\.box { position-area: top; height: 100px; position-try: flip-block }
+        \\.page:hover .box { position-try: --right }
+        \\@position-try --right { position-area: right }
+    });
+    for (0..2) |_| {
+        try driver.moveTo(.{ .x = 500, .y = 500 });
+        try harness.advance(.zero);
+        try expectRect(&driver.window, "tip", .{ 120, 120, 20, 100 });
+        try driver.moveTo(.{ .x = 300, .y = 200 });
+        try harness.advance(.zero);
+        try expectRect(&driver.window, "tip", .{ 160, 50, 20, 100 });
+    }
+    try testing.expectEqual(1, renders);
+}
+
+/// Whether paint passes over the element named `name` of `window`.
+fn isHidden(window: anytype, comptime name: []const u8) bool {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    return tape.positionScratch().?.isHidden(tape.nodes.items(.end), examples.find(window, .named(name)));
+}
+
+test "position-visibility hides a box whose anchor or position gives it no place (css-anchor-position-1 §6.6)" {
+    const root = pageOf(&.{
+        leaf("ghost", &.{ "anchor", "ghost" }),
+        leaf("above", &.{ "box", "above" }),
+        leaf("kept", &.{ "box", "above", "always" }),
+        leaf("flipped", &.{ "box", "above", "flipped" }),
+        leaf("overflowing", &.{ "box", "overflowing" }),
+        leaf("missing", &.{ "box", "missing" }),
+        leaf("unasked", &.{ "box", "missing", "unasked" }),
+        leaf("haunted", &.{ "box", "haunted" }),
+        leaf("chained", &.{ "box", "chained" }),
+        leaf("shown", &.{ "box", "haunted", "always" }),
+    });
+    var window = try examples.open(&root, page ++
+        \\.ghost { anchor-name: --ghost; visibility: hidden }
+        \\.above { position-area: top; height: 100px; position-visibility: no-overflow }
+        \\.always { position-visibility: always }
+        \\.flipped { position-try: flip-block }
+        \\.overflowing { position-anchor: none; left: 390px; position-visibility: no-overflow }
+        \\.missing { position-anchor: --none; top: anchor(bottom, 5px); position-visibility: anchor-valid }
+        \\.unasked { top: anchor(--a bottom) }
+        \\.haunted { position-anchor: --ghost; position-area: bottom; anchor-name: --haunted }
+        \\.chained { position-anchor: --haunted; position-area: bottom }
+    );
+    defer window.deinit();
+    try testing.expect(isHidden(&window, "above"));
+    try testing.expect(!isHidden(&window, "kept"));
+    try testing.expect(!isHidden(&window, "flipped"));
+    try testing.expect(isHidden(&window, "overflowing"));
+    try testing.expect(isHidden(&window, "missing"));
+    try testing.expect(!isHidden(&window, "unasked"));
+    try testing.expect(isHidden(&window, "haunted"));
+    // What stands against a hidden box is hidden too.
+    try testing.expect(isHidden(&window, "chained"));
+    try testing.expect(!isHidden(&window, "shown"));
+}

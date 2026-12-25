@@ -17,6 +17,7 @@ const scene = @import("../scene.zig");
 const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const visibility = @import("../visibility.zig");
 const values = @import("../css/values.zig");
 const Calculation = style.Calculation;
 const Properties = style.anchor.Properties;
@@ -29,6 +30,9 @@ pub const Declared = struct {
     /// The elements that name themselves or a scope, or take something from an
     /// anchor, in declaration order.
     entries: std.ArrayList(Entry) = .empty,
+    /// The positions that the elements try past the one they declare, of which
+    /// each entry names a run.
+    options: std.ArrayList(Option) = .empty,
     /// The entries of the restyle before, which `begin` keeps and
     /// `isUnchanged` compares.
     last: std.ArrayList(Entry) = .empty,
@@ -42,6 +46,7 @@ pub const Declared = struct {
     pub fn deinit(declared: *Declared) void {
         const gpa = declared.gpa;
         declared.entries.deinit(gpa);
+        declared.options.deinit(gpa);
         declared.last.deinit(gpa);
         declared.order.deinit(gpa);
         declared.listed.deinit(gpa);
@@ -53,11 +58,29 @@ pub const Declared = struct {
     pub fn begin(declared: *Declared) void {
         std.mem.swap(std.ArrayList(Entry), &declared.entries, &declared.last);
         declared.entries.clearRetainingCapacity();
+        declared.options.clearRetainingCapacity();
+    }
+
+    /// Adds `entry`, whose element comes after those before it, with the
+    /// positions `options`. An element that declares what it did before keeps
+    /// the position it took (§6.5.1).
+    pub fn append(declared: *Declared, entry: Entry, options: []const Option) Allocator.Error!void {
+        var added = entry;
+        added.first = @intCast(declared.options.items.len);
+        added.count = @intCast(options.len);
+        if (options.len != 0) for (declared.last.items) |*before| {
+            if (before.key != entry.key) continue;
+            if (before.hash == entry.hash) added.chosen = before.chosen;
+            break;
+        };
+        try declared.options.appendSlice(declared.gpa, options);
+        try declared.entries.append(declared.gpa, added);
     }
 
     /// Empties the entries, whose names point into a sheet that goes.
     pub fn forget(declared: *Declared) void {
         declared.entries.clearRetainingCapacity();
+        declared.options.clearRetainingCapacity();
         declared.last.clearRetainingCapacity();
     }
 
@@ -68,23 +91,43 @@ pub const Declared = struct {
         return true;
     }
 
-    /// Makes `entry` the one of its element, or takes that away when nothing
-    /// is in it. Returns whether that changed the entries.
-    pub fn put(declared: *Declared, entry: Entry) Allocator.Error!bool {
-        const items = declared.entries.items;
-        const at = std.sort.lowerBound(Entry, items, entry.node, Entry.order);
-        const is_held = at < items.len and items[at].node == entry.node;
+    /// Makes `entry` the one of its element, with the positions `options`, or
+    /// takes that away when nothing is in it. Returns whether that changed the
+    /// entries.
+    pub fn put(declared: *Declared, entry: Entry, options: []const Option) Allocator.Error!bool {
+        const at = std.sort.lowerBound(Entry, declared.entries.items, entry.node, Entry.order);
+        const is_held = at < declared.entries.items.len and declared.entries.items[at].node == entry.node;
         if (entry.isEmpty()) {
-            if (is_held) _ = declared.entries.orderedRemove(at);
+            if (is_held) {
+                try declared.replaceOptions(at, &.{});
+                _ = declared.entries.orderedRemove(at);
+            }
             return is_held;
         }
-        if (!is_held) {
-            try declared.entries.insert(declared.gpa, at, entry);
-            return true;
-        }
-        if (items[at].eql(&entry)) return false;
-        items[at] = entry;
+        if (is_held and declared.entries.items[at].eql(&entry)) return false;
+        if (!is_held) try declared.entries.insert(declared.gpa, at, .{ .node = entry.node, .key = entry.key, .properties = .{}, .first = @intCast(declared.options.items.len) });
+        try declared.replaceOptions(at, options);
+        const slot = &declared.entries.items[at];
+        const first = slot.first;
+        slot.* = entry;
+        slot.first = first;
+        slot.count = @intCast(options.len);
         return true;
+    }
+
+    /// Puts `options` in the place of those of the entry at `at`.
+    fn replaceOptions(declared: *Declared, at: usize, options: []const Option) Allocator.Error!void {
+        const own = &declared.entries.items[at];
+        try declared.options.replaceRange(declared.gpa, own.first, own.count, options);
+        for (declared.entries.items) |*entry| {
+            if (entry.first > own.first) entry.first = entry.first - own.count + @as(u32, @intCast(options.len));
+        }
+        own.count = @intCast(options.len);
+    }
+
+    /// The positions that `entry` tries past the one it declares.
+    pub fn optionsOf(declared: *const Declared, entry: *const Entry) []const Option {
+        return declared.options.items[entry.first..][0..entry.count];
     }
 
     /// The entry of element `node`, or null when it has none.
@@ -93,7 +136,13 @@ pub const Declared = struct {
         return &declared.entries.items[at];
     }
 
-    /// Whether an element takes something from an anchor.
+    fn findMutable(declared: *Declared, node: u32) ?*Entry {
+        const at = std.sort.binarySearch(Entry, declared.entries.items, node, Entry.order) orelse return null;
+        return &declared.entries.items[at];
+    }
+
+    /// Whether an element takes something from an anchor, or tries more than
+    /// one position.
     pub fn isTaking(declared: *const Declared) bool {
         for (declared.entries.items) |*entry| if (entry.takes) return true;
         return false;
@@ -103,9 +152,23 @@ pub const Declared = struct {
 /// What one element declares, whose names live as long as the sheet.
 pub const Entry = struct {
     node: u32,
-    /// Whether it asks something of an anchor.
+    /// What names its element across the runs of a body.
+    key: Tape.Key,
+    /// Whether it asks something of an anchor, or tries more than one
+    /// position.
     takes: bool = false,
     properties: Properties,
+    /// Its run of `Declared.options`.
+    first: u32 = 0,
+    count: u32 = 0,
+    /// A hash of all its positions, or 0 where it tries none.
+    hash: u64 = 0,
+    /// The position that the last layout gave it, 0 for the one it declares
+    /// and one more than its place among its options for another, or null
+    /// before the first layout.
+    chosen: ?u8 = null,
+    /// Whether `position-visibility` hides it, by the last layout.
+    is_hidden: bool = false,
 
     pub fn isEmpty(entry: *const Entry) bool {
         const properties = &entry.properties;
@@ -115,7 +178,8 @@ pub const Entry = struct {
     fn eql(a: *const Entry, b: *const Entry) bool {
         const x = &a.properties;
         const y = &b.properties;
-        return a.node == b.node and a.takes == b.takes and std.meta.eql(x.position_area, y.position_area) and
+        return a.node == b.node and a.key == b.key and a.takes == b.takes and a.hash == b.hash and std.meta.eql(x.position_area, y.position_area) and
+            std.meta.eql(x.position_visibility, y.position_visibility) and
             std.meta.eql(x.align_anchored, y.align_anchored) and std.meta.eql(x.justify_anchored, y.justify_anchored) and
             eqlNames(x.anchor_name, y.anchor_name) and eqlScope(x.anchor_scope, y.anchor_scope) and eqlDefault(x.position_anchor, y.position_anchor);
     }
@@ -141,6 +205,251 @@ pub const Entry = struct {
     }
 };
 
+/// A position that an element tries: that of its `@position-try` rule, or the
+/// one it declares, with an area of its own or turned by flips (§6.1).
+pub const Option = struct {
+    placement: ?Placement = null,
+    area: ?style.anchor.Area = null,
+    flips: style.anchor.Flips = .none,
+
+    /// The position over `own`, the one its element declares, in a containing
+    /// block that reads from right to left where `is_reversed`.
+    fn over(option: *const Option, own: *const Placement, is_reversed: bool) Placement {
+        var made = if (option.placement) |*found| found.* else own.*;
+        if (option.area) |area| made.position_area = area;
+        for (option.flips.items) |flip| made.mirror(.of(flip orelse break, is_reversed));
+        return made;
+    }
+};
+
+/// Where and how large an element asks to be: the properties that a
+/// `@position-try` rule may set (§6.4), as the records of a tape hold them.
+pub const Placement = struct {
+    inset: style.Inset = .{},
+    margin: style.Margin = .{},
+    width: style.Sizing = .auto,
+    height: style.Sizing = .auto,
+    min_width: style.Length = .auto,
+    max_width: style.Length = .auto,
+    min_height: style.Length = .auto,
+    max_height: style.Length = .auto,
+    lengths: style.Lengths = .{},
+    position_anchor: style.anchor.Default = .normal,
+    position_area: ?style.anchor.Area = null,
+    /// How it is aligned across and down.
+    alignments: [2]style.anchor.Alignment = @splat(.{}),
+    /// What turned it, in order, which the functions of its insets have still
+    /// to follow.
+    mirrors: [std.enums.values(style.anchor.Flip).len]?Mirror = @splat(null),
+
+    /// The one that element `n` of `tape` declares.
+    fn of(scratch: *const position.Scratch, tape: *const Tape, n: u32, properties: *const Properties) Placement {
+        const own = tape.nodes.items(.layout)[n];
+        var made: Placement = .{
+            .inset = scratch.records.items[scratch.index.items[n]].inset,
+            .width = own.width,
+            .height = own.height,
+            .position_anchor = properties.position_anchor,
+            .position_area = properties.position_area,
+            .alignments = .{ properties.justify_anchored, properties.align_anchored },
+        };
+        if (position.rareRecordOf(tape, n)) |i| {
+            const record = &tape.rare_layouts.items[i];
+            made.margin = record.margin;
+            inline for (limits) |name| @field(made, name) = @field(record, name);
+            if (tape.lengthsOf(record)) |lengths| made.lengths = lengths.*;
+        }
+        return made;
+    }
+
+    /// Writes it into the records of element `n` of `tape`.
+    fn write(placement: *const Placement, scratch: *position.Scratch, tape: *Tape, n: u32) void {
+        scratch.records.items[scratch.index.items[n]].inset = placement.inset;
+        const own = &tape.nodes.items(.layout)[n];
+        own.width = placement.width;
+        own.height = placement.height;
+        const record = &tape.rare_layouts.items[position.rareRecordOf(tape, n) orelse return];
+        record.margin = placement.margin;
+        inline for (limits) |name| @field(record, name) = @field(placement, name);
+        if (record.lengths == Tape.RareLayout.none) return;
+        const kept = tape.layout_scratch.?;
+        kept.lengths.items[record.lengths] = placement.lengths;
+        // What only a fallback calculates is to be looked for too.
+        if (placement.lengths.calculations.isAny()) kept.has_calculation = true;
+        const ratio = if (record.aspect_ratio == Tape.RareLayout.calculated_ratio) 0 else record.aspect_ratio;
+        record.aspect_ratio = placement.lengths.markRatio(ratio);
+    }
+
+    const limits = .{ "min_width", "max_width", "min_height", "max_height" };
+
+    /// Turns it as `way` says (§6.5.2).
+    fn mirror(placement: *Placement, way: Mirror) void {
+        switch (way) {
+            .across => placement.swapSides("left", "right"),
+            .down => placement.swapSides("top", "bottom"),
+            .diagonal => {
+                placement.swapSides("top", "left");
+                placement.swapSides("bottom", "right");
+            },
+            .antidiagonal => {
+                placement.swapSides("top", "right");
+                placement.swapSides("bottom", "left");
+            },
+        }
+        if (way.swapsAxes()) {
+            std.mem.swap(style.Sizing, &placement.width, &placement.height);
+            std.mem.swap(style.Length, &placement.min_width, &placement.min_height);
+            std.mem.swap(style.Length, &placement.max_width, &placement.max_height);
+            const lengths = &placement.lengths;
+            inline for (.{ .{ "width", "height" }, .{ "min_width", "min_height" }, .{ "max_width", "max_height" } }) |pair| {
+                std.mem.swap(f32, &@field(lengths, pair[0]), &@field(lengths, pair[1]));
+                std.mem.swap(?*const Calculation, &@field(lengths.calculations, pair[0]), &@field(lengths.calculations, pair[1]));
+            }
+            std.mem.swap(bool, &lengths.is_width_calc_size, &lengths.is_height_calc_size);
+            std.mem.swap(style.anchor.Alignment, &placement.alignments[0], &placement.alignments[1]);
+        }
+        for (&placement.alignments, 0..) |*alignment, axis| alignment.keyword = way.turnKeyword(alignment.keyword, axis == 0);
+        if (placement.position_area) |*area| {
+            if (way.swapsAxes()) std.mem.swap(style.anchor.Area.Tracks, &area.across, &area.down);
+            if (way == .across) area.across.span = area.across.span.opposite();
+            if (way == .down) area.down.span = area.down.span.opposite();
+            if (way == .antidiagonal) for ([_]*style.anchor.Area.Tracks{ &area.across, &area.down }) |tracks| {
+                if (tracks.by == .physical) tracks.span = tracks.span.opposite();
+            };
+        }
+        for (&placement.mirrors) |*slot| {
+            if (slot.* != null) continue;
+            slot.* = way;
+            break;
+        }
+    }
+
+    fn swapSides(placement: *Placement, comptime a: []const u8, comptime b: []const u8) void {
+        const lengths = &placement.lengths;
+        inline for (.{ &placement.inset, &placement.margin, &lengths.inset, &lengths.margin, &lengths.calculations.inset, &lengths.calculations.margin }) |sides| {
+            const first = &@field(sides, a);
+            std.mem.swap(@TypeOf(first.*), first, &@field(sides, b));
+        }
+    }
+
+    /// `side`, which a function of an inset along the axis `is_across` names, as
+    /// it stood before the placement was turned, on the axis where the inset
+    /// is now.
+    fn turnedSide(placement: *const Placement, side: style.anchor.Side, is_across: bool) style.anchor.Side {
+        var on_across = is_across;
+        for (placement.mirrors) |way| if ((way orelse break).swapsAxes()) {
+            on_across = !on_across;
+        };
+        var turned = side;
+        for (placement.mirrors) |way| {
+            turned = (way orelse break).turnSide(turned, on_across);
+            if (way.?.swapsAxes()) on_across = !on_across;
+        }
+        return turned;
+    }
+
+    /// `dimension`, which a function names, as `turnedSide` turns a side.
+    fn turnedDimension(placement: *const Placement, dimension: style.anchor.Dimension) style.anchor.Dimension {
+        var turned = dimension;
+        for (placement.mirrors) |way| if ((way orelse break).swapsAxes()) {
+            turned = switch (turned) {
+                .own => .own,
+                .width => .height,
+                .height => .width,
+                .block => .@"inline",
+                .@"inline" => .block,
+                .self_block => .self_inline,
+                .self_inline => .self_block,
+            };
+        };
+        return turned;
+    }
+};
+
+/// The line that a flip mirrors a box across (§6.1).
+const Mirror = enum {
+    /// Its left side becomes its right.
+    across,
+    /// Its top becomes its bottom.
+    down,
+    /// Its left side becomes its top.
+    diagonal,
+    /// Its right side becomes its top.
+    antidiagonal,
+
+    fn of(flip: style.anchor.Flip, is_reversed: bool) Mirror {
+        return switch (flip) {
+            .x, .@"inline" => .across,
+            .y, .block => .down,
+            // The start of the text becomes the start of the blocks.
+            .start => if (is_reversed) .antidiagonal else .diagonal,
+        };
+    }
+
+    fn swapsAxes(way: Mirror) bool {
+        return way == .diagonal or way == .antidiagonal;
+    }
+
+    fn turnSide(way: Mirror, side: style.anchor.Side, is_across: bool) style.anchor.Side {
+        return switch (way) {
+            .across, .down => if ((way == .across) != is_across) side else switch (side) {
+                .inside => .inside,
+                .outside => .outside,
+                .top => .bottom,
+                .bottom => .top,
+                .left => .right,
+                .right => .left,
+                .start => .end,
+                .end => .start,
+                .self_start => .self_end,
+                .self_end => .self_start,
+                .share => |share| .{ .share = 1 - share },
+            },
+            .diagonal => switch (side) {
+                .top => .left,
+                .left => .top,
+                .bottom => .right,
+                .right => .bottom,
+                else => side,
+            },
+            .antidiagonal => switch (side) {
+                .top => .right,
+                .right => .top,
+                .bottom => .left,
+                .left => .bottom,
+                else => side,
+            },
+        };
+    }
+
+    /// `keyword`, which aligns a box across where `is_across`, once the box is
+    /// turned and has it on that axis.
+    fn turnKeyword(way: Mirror, keyword: style.anchor.Alignment.Keyword, is_across: bool) style.anchor.Alignment.Keyword {
+        return switch (way) {
+            .across, .down => if ((way == .across) != is_across) keyword else switch (keyword) {
+                .start => .end,
+                .end => .start,
+                .self_start => .self_end,
+                .self_end => .self_start,
+                .left => .right,
+                .right => .left,
+                else => keyword,
+            },
+            // Down, no keyword names a side.
+            .diagonal => switch (keyword) {
+                .left => .self_start,
+                .right => .self_end,
+                else => keyword,
+            },
+            .antidiagonal => switch (keyword) {
+                .left => .self_end,
+                .right => .self_start,
+                else => keyword,
+            },
+        };
+    }
+};
+
 /// The sides of a box, as an inset names them.
 const Side = enum { top, right, bottom, left };
 
@@ -160,18 +469,20 @@ const Finder = struct {
         return .{ .declared = declared, .scratch = scratch, .tape = tape, .parents = nodes.items(.parent), .ends = nodes.items(.end), .scale = scale };
     }
 
-    /// The default anchor element of `n` (§2.4), or null for none.
-    fn defaultOf(finder: *const Finder, n: u32) ?u32 {
-        const entry = finder.declared.find(n) orelse return null;
+    /// The default anchor element of `n` (§2.4), whose `position-anchor` is
+    /// `default` and which has an area where `has_area`, or null for none.
+    fn defaultOf(finder: *const Finder, n: u32, default: style.anchor.Default, has_area: bool) ?u32 {
         const placed = finder.scratch.positionOf(n);
         if (placed != .absolute and placed != .fixed) return null;
-        return switch (entry.properties.position_anchor) {
+        return switch (default) {
             .none => null,
-            .normal => if (entry.properties.position_area != null) finder.implicitOf(n) else null,
+            .normal => if (has_area) finder.implicitOf(n) else null,
             .auto => finder.implicitOf(n),
             .match_parent => {
                 if (n == 0) return null;
-                const found = finder.defaultOf(finder.parents[n]) orelse return null;
+                const parent = finder.parents[n];
+                const properties = (finder.declared.find(parent) orelse return null).properties;
+                const found = finder.defaultOf(parent, properties.position_anchor, properties.position_area != null) orelse return null;
                 return if (finder.isAcceptable(found, n)) found else null;
             },
             .name => |name| finder.named(n, name),
@@ -281,17 +592,29 @@ fn list(declared: *Declared, finder: *const Finder, i: usize) void {
     const n = finder.scratch.outs.items[i];
     listAround(declared, finder, finder.parents[n]);
     if (declared.find(n)) |entry| if (entry.takes) {
-        const default = finder.defaultOf(n);
-        if (default) |found| listAround(declared, finder, found);
         const record = position.rareLayoutOf(finder.tape, n);
-        if (finder.tape.lengthsOf(&record)) |lengths| {
-            var taken: Taken.Iterator = .{ .calculations = &lengths.calculations };
-            while (taken.next()) |one| for (one.anchored.functions) |function| {
-                if (finder.of(function, n, default)) |found| listAround(declared, finder, found);
+        const properties = &entry.properties;
+        listAnchors(declared, finder, n, properties.position_anchor, properties.position_area != null, if (finder.tape.lengthsOf(&record)) |lengths| &lengths.calculations else null);
+        for (declared.optionsOf(entry)) |*option| {
+            const placement = if (option.placement) |*found| found else {
+                if (option.area != null) listAnchors(declared, finder, n, properties.position_anchor, true, null);
+                continue;
             };
+            listAnchors(declared, finder, n, placement.position_anchor, placement.position_area != null, &placement.lengths.calculations);
         }
     };
     declared.order.appendAssumeCapacity(n);
+}
+
+/// `listAround` for the default anchor of `n`, which `anchor` and `has_area`
+/// give, and for those that `calculations` take from.
+fn listAnchors(declared: *Declared, finder: *const Finder, n: u32, anchor: style.anchor.Default, has_area: bool, calculations: ?*const style.Calculations) void {
+    const default = finder.defaultOf(n, anchor, has_area);
+    if (default) |found| listAround(declared, finder, found);
+    var taken: Taken.Iterator = .{ .calculations = calculations orelse return };
+    while (taken.next()) |one| for (one.anchored.functions) |function| {
+        if (finder.of(function, n, default)) |found| listAround(declared, finder, found);
+    };
 }
 
 /// `list` for `n` and each element around it that is out of flow.
@@ -360,29 +683,52 @@ pub fn takesLength(calculations: *const style.Calculations) bool {
     return taken.next() != null;
 }
 
-/// What an element out of flow takes from its anchors while it lays out.
+/// What an element out of flow takes from its anchors while it lays out in one
+/// of its positions.
 pub const Held = struct {
     node: u32,
     /// Its containing block.
     block: Rect,
-    /// How it is aligned across and down, or null where its own alignment
-    /// says.
-    aligned: [2]?Aligned = .{ null, null },
+    /// How it is aligned across and down.
+    ways: [2]Way = .{ .own, .own },
+    /// The position, with what the anchors give in the place of what it takes
+    /// from them.
+    placement: Placement,
     /// What layout reads in the place of the sizes that take from anchors.
     sizes: [std.enums.values(style.Calculations.Name).len]values.Node = undefined,
     calculations: [std.enums.values(style.Calculations.Name).len]Calculation = undefined,
+    /// Its default anchor, or null for none, and whether it takes something
+    /// from that.
+    default: ?u32,
+    needs_default: bool = false,
     /// What the element declared, which `release` puts back.
-    inset: style.Inset,
-    margin: style.Margin = .{},
-    limits: [4]style.Length = @splat(.auto),
-    extents: [2]style.Sizing,
-    lengths: style.Lengths = .{},
+    declared: Placement,
+
+    const Way = union(enum) {
+        /// As its records say.
+        own,
+        /// It fills the space between its insets.
+        fills,
+        aligned: Aligned,
+    };
+
+    /// Whether the element fills the space between its insets along the axis
+    /// that `axis` names, 0 for the one across, where its records say `own`.
+    pub fn isFilling(held: *const Held, axis: u1, own: bool) bool {
+        return switch (held.ways[axis]) {
+            .own => own,
+            .fills => true,
+            .aligned => false,
+        };
+    }
 
     /// How far from the start of the containing block the border box goes
-    /// along the axis that `axis` names, 0 for the one across, or null where
-    /// its own alignment says.
+    /// along the axis that `axis` names, or null where its records say.
     pub fn offset(held: *const Held, axis: u1, insets: [2]?f32, extent: f32, margins: [2]?f32) ?f32 {
-        const aligned = held.aligned[axis] orelse return null;
+        const aligned = switch (held.ways[axis]) {
+            .aligned => |*aligned| aligned,
+            else => return null,
+        };
         const size = if (axis == 0) held.block.w else held.block.h;
         return aligned.place(size, .{ insets[0] orelse 0, insets[1] orelse 0 }, extent, .{ margins[0] orelse 0, margins[1] orelse 0 });
     }
@@ -442,37 +788,55 @@ test Aligned {
     try expectEqual(-150, (Aligned{ .at = .{ .share = 1 }, .is_unsafe = true, .limit = .{ 0, 0 } }).place(50, .{ 0, 0 }, 200, .{ 0, 0 }));
 }
 
-/// Gives element `n` of `tape`, which is out of flow and lays out next, what it
-/// takes from its anchors, and returns whether it takes anything, which
-/// `release` then puts back.
-pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space) bool {
+/// Whether element `n` of `tape` takes something from an anchor or tries more
+/// than one position, for which `hold` then has to be called.
+pub fn isHeld(declared: *const Declared, scratch: *const position.Scratch, n: u32) bool {
     const entry = declared.find(n) orelse return false;
-    if (!entry.takes) return false;
+    return entry.takes and switch (scratch.positionOf(n)) {
+        .absolute, .fixed => true,
+        else => false,
+    };
+}
+
+/// Gives element `n` of `tape`, of which `isHeld` holds and which lays out
+/// next, its position `option`, 0 for the one it declares and one more than its
+/// place among its options for another, with what that takes from its anchors.
+/// `release` puts back what it declared.
+pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space, option: u8) void {
+    const entry = declared.find(n).?;
     const placed = scratch.positionOf(n);
-    if (placed != .absolute and placed != .fixed) return false;
     const finder: Finder = .init(declared, scratch, tape, space.scale);
-    const nodes = tape.nodes.slice();
-    const default = finder.defaultOf(n);
     const container = position.containerAround(scratch, tape, n, placed);
+    const reversed: Reversed = .{
+        .container = tape.isRightToLeft(container orelse 0),
+        .self = position.rareLayoutOf(tape, n).is_rtl,
+    };
+    const own: Placement = .of(scratch, tape, n, &entry.properties);
+    // `areaBlockOf` gives the block of what is held where something is.
     var outer = position.areaBlockOf(scratch, tape, n, space);
+    declared.held = .{
+        .node = n,
+        .block = undefined,
+        .default = undefined,
+        .placement = if (option == 0) own else declared.optionsOf(entry)[option - 1].over(&own, reversed.container),
+        .declared = own,
+    };
+    const held = &declared.held.?;
+    const placement = &held.placement;
+    const default = finder.defaultOf(n, placement.position_anchor, placement.position_area != null);
+    held.default = default;
+    held.needs_default = placement.position_area != null or placement.alignments[0].keyword == .anchor_center or placement.alignments[1].keyword == .anchor_center;
     // A grid container that gives the box an area holds it too.
     var limit = if (container) |around| scene.hull(outer, position.paddingBoxOf(tape, around)) else outer;
     if (default != null) if (container) |around| if (scrolledBlockOf(tape, around, space.scale)) |whole| {
         outer = whole;
         limit = whole;
     };
-    const record = &scratch.records.items[scratch.index.items[n]];
-    const reversed: Reversed = .{
-        .container = tape.isRightToLeft(container orelse 0),
-        .self = position.rareLayoutOf(tape, n).is_rtl,
-    };
-    const properties = &entry.properties;
     const anchored: ?Rect = if (default) |found| finder.rectOf(found, container) else null;
-    declared.held = .{ .node = n, .block = outer, .inset = record.inset, .extents = .{ nodes.items(.layout)[n].width, nodes.items(.layout)[n].height } };
-    const held = &declared.held.?;
+    held.block = outer;
     const area: ?[2]style.anchor.Area.Span = spans: {
         const around = anchored orelse break :spans null;
-        const found = properties.position_area orelse break :spans null;
+        const found = placement.position_area orelse break :spans null;
         const across = found.across.physical(reversed.container, reversed.self);
         const down = found.down.physical(false, false);
         held.block.x, held.block.w = trackOf(across, .{ outer.x, outer.w }, .{ around.x, around.w });
@@ -480,40 +844,39 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         break :spans .{ across, down };
     };
 
-    const query: Query = .{ .finder = &finder, .n = n, .default = default, .container = container, .block = held.block, .reversed = reversed };
-    const flexbox = if (position.rareRecordOf(tape, n)) |i| &tape.rare_layouts.items[i] else null;
-    if (flexbox) |own| {
-        held.margin = own.margin;
-        held.limits = .{ own.min_width, own.max_width, own.min_height, own.max_height };
-        if (own.lengths != Tape.RareLayout.none) {
-            const lengths = &tape.layout_scratch.?.lengths.items[own.lengths];
-            held.lengths = lengths.*;
-            take(&query, held, lengths, record, own, &nodes.items(.layout)[n]);
-        }
-    }
-
-    const alignments: [2]style.anchor.Alignment = .{ properties.justify_anchored, properties.align_anchored };
-    for (0..2) |axis| {
-        const is_centered = anchored != null and alignments[axis].keyword == .anchor_center;
-        if (area == null and !is_centered) continue;
-        const insets: [2]*style.Length = if (axis == 0) .{ &record.inset.left, &record.inset.right } else .{ &record.inset.top, &record.inset.bottom };
+    take(&.{ .finder = &finder, .n = n, .default = default, .container = container, .block = held.block, .reversed = reversed, .placement = placement }, held);
+    defer placement.write(scratch, tape, n);
+    for (placement.alignments, 0..) |alignment, axis| {
+        const is_centered = anchored != null and alignment.keyword == .anchor_center;
+        const insets: [2]*style.Length = if (axis == 0) .{ &placement.inset.left, &placement.inset.right } else .{ &placement.inset.top, &placement.inset.bottom };
         const was_auto: [2]bool = .{ insets[0].* == .auto, insets[1].* == .auto };
-        // An `auto` inset is 0, and so is such a margin (§3.1 and §4.2).
-        for (insets) |inset| if (inset.* == .auto) {
-            inset.* = .zero;
-        };
-        if (flexbox) |own| {
-            const margins: [2]*style.Length = if (axis == 0) .{ &own.margin.left, &own.margin.right } else .{ &own.margin.top, &own.margin.bottom };
-            for (margins) |margin| if (margin.* == .auto) {
-                margin.* = .zero;
+        if (area == null and !is_centered) {
+            // The records align it as it declares, whichever position it takes.
+            if (entry.count == 0 or was_auto[0] or was_auto[1]) continue;
+            switch (alignment.keyword) {
+                .auto, .normal, .stretch, .anchor_center => {
+                    held.ways[axis] = .fills;
+                    continue;
+                },
+                else => {},
+            }
+        }
+        if (area != null or is_centered) {
+            // An `auto` inset is 0, and so is such a margin (§3.1 and §4.2).
+            const margins: [2]*style.Length = if (axis == 0) .{ &placement.margin.left, &placement.margin.right } else .{ &placement.margin.top, &placement.margin.bottom };
+            for (insets ++ margins) |side| if (side.* == .auto) {
+                side.* = .zero;
             };
         }
-        const around = anchored.?;
         const block_start = if (axis == 0) held.block.x else held.block.y;
-        var aligned = alignedBy(alignments[axis], if (area) |spans| spans[axis] else .all, was_auto, .{
+        const middle = if (anchored) |around| (if (axis == 0) around.x + around.w / 2 else around.y + around.h / 2) - block_start else 0;
+        var aligned = alignedBy(alignment, if (area) |spans| spans[axis] else .all, was_auto, .{
             .container = axis == 0 and reversed.container,
             .self = axis == 0 and reversed.self,
-        }, if (axis == 0) around.x + around.w / 2 - block_start else around.y + around.h / 2 - block_start) orelse continue;
+        }, middle) orelse {
+            held.ways[axis] = .fills;
+            continue;
+        };
         aligned.limit = if (axis == 0) .{ limit.x - block_start, limit.x + limit.w - block_start } else .{ limit.y - block_start, limit.y + limit.h - block_start };
         // A box that a scroll container holds may run past it where that
         // scrolls to, and a `fixed` one over all that scrolls (css-align-3
@@ -521,49 +884,138 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         if (if (container) |c| isScrollContainer(tape, c) else scratch.viewport == null) {
             if (placed == .absolute) {
                 if (axis == 0 and reversed.container) aligned.limit[0] = -std.math.inf(f32) else aligned.limit[1] = std.math.inf(f32);
-            } else if (alignments[axis].overflow == .auto and default != null and container == null) {
+            } else if (alignment.overflow == .auto and default != null and container == null) {
                 const reach = reachOf(tape);
                 const ends: [2]f32 = if (axis == 0) .{ reach.x - block_start, reach.x + reach.w - block_start } else .{ reach.y - block_start, reach.y + reach.h - block_start };
                 aligned.limit = .{ @min(aligned.limit[0], ends[0]), @max(aligned.limit[1], ends[1]) };
             }
         }
-        held.aligned[axis] = aligned;
+        held.ways[axis] = .{ .aligned = aligned };
     }
-    return true;
 }
 
 /// Puts back what `hold` changed of what element `n` declared.
 pub noinline fn release(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32) void {
     const held = &declared.held.?;
     assert(held.node == n);
-    scratch.records.items[scratch.index.items[n]].inset = held.inset;
-    const own = &tape.nodes.items(.layout)[n];
-    own.width, own.height = held.extents;
-    if (position.rareRecordOf(tape, n)) |i| {
-        const flexbox = &tape.rare_layouts.items[i];
-        flexbox.margin = held.margin;
-        flexbox.min_width, flexbox.max_width, flexbox.min_height, flexbox.max_height = held.limits;
-        if (flexbox.lengths != Tape.RareLayout.none) tape.layout_scratch.?.lengths.items[flexbox.lengths] = held.lengths;
-    }
+    held.declared.write(scratch, tape, n);
     declared.held = null;
+}
+
+/// The positions that an element tries, in order, each of which the caller
+/// lays it out in until one fits (§6.5).
+pub const Trials = struct {
+    entry: *Entry,
+    /// The position that the element took last, where it has one, and then the
+    /// others, sorted as it asks.
+    order: [style.anchor.max_fallbacks + 1]u8,
+    count: usize,
+    /// The one that it is in where it fits in none.
+    current: u8,
+    index: usize = 0,
+
+    /// The positions of element `n` of `tape`, of which `isHeld` holds.
+    pub fn init(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space) Trials {
+        const entry = declared.findMutable(n).?;
+        const last: ?u8 = if (entry.chosen) |chosen| (if (chosen <= entry.count) chosen else null) else null;
+        var trials: Trials = .{ .entry = entry, .order = undefined, .count = 0, .current = last orelse 0 };
+        if (last) |found| {
+            trials.order[0] = found;
+            trials.count = 1;
+        }
+        const from = trials.count;
+        for (0..@min(entry.count, style.anchor.max_fallbacks) + 1) |i| {
+            const option: u8 = @intCast(i);
+            if (option == last) continue;
+            trials.order[trials.count] = option;
+            trials.count += 1;
+        }
+        const order = entry.properties.position_try_order;
+        if (order == .normal or trials.count - from < 2) return trials;
+        // A stable sort by the size of the space each leaves (§6.2).
+        var sizes: [style.anchor.max_fallbacks + 1]f32 = undefined;
+        for (from..trials.count) |i| {
+            hold(declared, scratch, tape, n, space, trials.order[i]);
+            defer release(declared, scratch, tape, n);
+            const block = position.insetBlockOf(scratch, tape, n, declared.held.?.block);
+            const size = switch (order) {
+                .normal => unreachable,
+                .most_width, .most_inline_size => block.w,
+                .most_height, .most_block_size => block.h,
+            };
+            const option = trials.order[i];
+            var at = i;
+            while (at > from and sizes[at - 1] < size) : (at -= 1) {
+                sizes[at] = sizes[at - 1];
+                trials.order[at] = trials.order[at - 1];
+            }
+            sizes[at] = size;
+            trials.order[at] = option;
+        }
+        return trials;
+    }
+
+    /// The first position to lay the element out in.
+    pub fn first(trials: *const Trials) u8 {
+        return trials.order[0];
+    }
+
+    /// Whether the element stays in the position that it is tried in now,
+    /// fit or not.
+    pub fn isLast(trials: *const Trials) bool {
+        return trials.index == trials.count or (trials.index + 1 == trials.count and trials.order[trials.index] == trials.current);
+    }
+
+    /// The position to lay the element out in after the one it was tried in
+    /// last, in which it fits where `is_fitting`, or null where it stays in
+    /// that one.
+    pub fn after(trials: *Trials, declared: *const Declared, tape: *const Tape, is_fitting: bool) ?u8 {
+        const entry = trials.entry;
+        if (is_fitting or trials.isLast()) {
+            entry.chosen = if (trials.index == trials.count) trials.current else trials.order[trials.index];
+            entry.is_hidden = isHiding(declared, tape, entry.properties.position_visibility, is_fitting);
+            return null;
+        }
+        trials.index += 1;
+        return if (trials.index == trials.count) trials.current else trials.order[trials.index];
+    }
+};
+
+/// Whether `condition` hides the element that is held, whose last position fits
+/// where `is_fitting` (§6.6).
+fn isHiding(declared: *const Declared, tape: *const Tape, condition: style.anchor.Visibility, is_fitting: bool) bool {
+    if (condition.no_overflow and !is_fitting) return true;
+    const held = &declared.held.?;
+    const default = held.default orelse return condition.anchor_valid and held.needs_default;
+    if (!condition.anchor_visible) return false;
+    if (visibility.isHidden(tape, default)) return true;
+    // An anchor that is hidden so hides what stands against it.
+    const parents = tape.nodes.items(.parent);
+    var at = default;
+    while (true) : (at = parents[at]) {
+        if (declared.find(at)) |entry| if (entry.is_hidden) return true;
+        if (at == 0) return false;
+    }
 }
 
 /// Whether the text of the containing block and of the element runs from right
 /// to left.
 const Reversed = struct { container: bool, self: bool };
 
-/// Writes into the records of an element each length it takes from an anchor.
-/// One that finds no anchor and has no fallback leaves the property at its
-/// initial value (§3.2.1).
-fn take(query: *const Query, held: *Held, lengths: *style.Lengths, record: *Tape.Position, flexbox: *Tape.RareLayout, own: *Tape.Layout) void {
-    var taken: Taken.Iterator = .{ .calculations = &held.lengths.calculations };
+/// Writes into the position of `held` each length it takes from an anchor. One
+/// that finds no anchor and has no fallback leaves the property at its initial
+/// value (§3.2.1).
+fn take(query: *const Query, held: *Held) void {
+    const placement = &held.placement;
+    const lengths = &placement.lengths;
+    var taken: Taken.Iterator = .{ .calculations = &lengths.calculations };
     while (taken.next()) |one| {
+        for (one.anchored.functions) |function| held.needs_default = held.needs_default or function.name == null;
         const found = query.resolve(one);
         switch (one.of) {
             inline .margin, .inset => |side, tag| switch (side) {
                 inline else => |name| {
-                    const field = if (tag == .margin) &@field(flexbox.margin, @tagName(name)) else &@field(record.inset, @tagName(name));
-                    field.* = if (found) |length| .{ .fixed = length } else if (tag == .margin) .zero else .auto;
+                    @field(@field(placement, @tagName(tag)), @tagName(name)) = if (found) |length| .{ .fixed = length } else if (tag == .margin) .zero else .auto;
                     @field(@field(lengths, @tagName(tag)), @tagName(name)) = 0;
                     @field(@field(lengths.calculations, @tagName(tag)), @tagName(name)) = null;
                 },
@@ -580,8 +1032,7 @@ fn take(query: *const Query, held: *Held, lengths: *style.Lengths, record: *Tape
                     } else {
                         calculation.* = null;
                         @field(lengths, @tagName(tag)) = 0;
-                        const field = if (tag == .width or tag == .height) &@field(own, @tagName(tag)) else &@field(flexbox, @tagName(tag));
-                        field.* = .auto;
+                        @field(placement, @tagName(tag)) = .auto;
                     }
                 },
             },
@@ -599,6 +1050,7 @@ const Query = struct {
     container: ?u32,
     block: Rect,
     reversed: Reversed,
+    placement: *const Placement,
 
     /// The length that `taken` comes to, or null where it finds no anchor.
     fn resolve(query: *const Query, taken: Taken) ?f32 {
@@ -627,7 +1079,7 @@ const Query = struct {
         const rect = query.finder.rectOf(found, query.container);
         switch (function.takes) {
             .size => |dimension| {
-                const is_across = switch (dimension) {
+                const is_across = switch (query.placement.turnedDimension(dimension)) {
                     .width, .@"inline", .self_inline => true,
                     .height, .block, .self_block => false,
                     .own => switch (of) {
@@ -637,7 +1089,7 @@ const Query = struct {
                 };
                 return if (is_across) rect.w else rect.h;
             },
-            .side => |side| return query.sideOf(side, of.inset, rect),
+            .side => |side| return query.sideOf(query.placement.turnedSide(side, of.inset == .left or of.inset == .right), of.inset, rect),
         }
     }
 

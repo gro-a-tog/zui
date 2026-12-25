@@ -215,6 +215,8 @@ layer_order: LayerOrder = .{},
 /// The bits of the gates around the rules that style a pseudo-element of
 /// `match.Typographic`, which no element has among its entries.
 typographic_reach: u64 = 0,
+/// The chains of the gates around the `@position-try` rules.
+position_try_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
@@ -474,7 +476,7 @@ fn rankLayers(wide: *Wide, entries: []const Index.Entry, layers: []const u32, ra
 fn rankLooks(entries: []const Index.Entry, agent_start: u32, ranks: []Ranks) void {
     @branchHint(.cold);
     for (entries, ranks) |entry, *slot| {
-        if (entry.rule < agent_start) continue;
+        if (entry.rule < agent_start or entry.selector == Index.none) continue;
         slot.normal.band = .agent;
         slot.important = slot.normal;
     }
@@ -814,6 +816,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     builder.of_rule = &.{};
     errdefer rules.gates.deinit(gpa);
     for (rules.index.typographic.filings) |filing| rules.typographic_reach |= rules.gates.chainOf(rules.index.entries[filing.entry].rule);
+    for (rules.index.positionTries()) |entry| rules.position_try_reach |= rules.gates.chainOf(entry.rule);
     rules.one_class = builder.one_class;
     rules.ranks = builder.ranks;
     rules.layers = builder.layers;
@@ -2079,6 +2082,17 @@ pub fn gateOf(rules: *const Rules, entry: u32) u32 {
     return rules.gates.of_rule[rules.index.entries[entry].rule];
 }
 
+/// The chains of the gates that what entry `entry` applies depends on: its own,
+/// and where it names a `@position-try` rule, those of all such rules.
+pub fn reachOf(rules: *const Rules, entry: u32) u64 {
+    const own = rules.gates.chainOf(rules.index.entries[entry].rule);
+    if (rules.position_try_reach == 0) return own;
+    for (rules.applicationsOf(entry)) |application| {
+        if (application.property == .position_try_fallbacks) return own | rules.position_try_reach;
+    }
+    return own;
+}
+
 /// The specificity of a selector as `Rank` holds it.
 pub fn packSpecificity(specificity: css_selector.Specificity) u24 {
     const a: u24 = @min(specificity.a, 255);
@@ -2370,6 +2384,16 @@ const Builder = struct {
         }
         b.ranks = try b.gpa.alloc(Ranks, b.index.entries.len);
         for (b.index.entries, b.ranks) |entry, *ranks| {
+            // The position fallback origin is between the author's and that of
+            // animations (css-anchor-position-1 §6.4). It is over the fields an
+            // element sets itself, whose specificity is 0.
+            if (entry.selector == Index.none) {
+                ranks.* = .{
+                    .normal = .{ .band = .attached, .specificity = 1 },
+                    .important = .{ .band = .attached, .specificity = 1 },
+                };
+                continue;
+            }
             // The declarations straight inside `@scope` are of
             // `:where(:scope)`, whose specificity is zero.
             const is_scope = rules[entry.rule].kind == .at and rules[entry.rule].at == .scope;
@@ -2609,7 +2633,26 @@ const Builder = struct {
                 for (rule.declarations.start..rule.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .condition });
             }
         }
+        b.markPositionTries();
         std.mem.sort(Skipped, b.skipped.items, {}, skippedBefore);
+    }
+
+    /// Marks each rule that names `@position-try` rules as one that needs the
+    /// size of the window or of a container where one of those does, since a
+    /// change of that restyles only the elements whose own rules need it.
+    fn markPositionTries(b: *Builder) void {
+        var needs_viewport = false;
+        var needs_container = false;
+        for (b.index.positionTries()) |entry| {
+            needs_viewport = needs_viewport or b.viewport_rules.isSet(entry.rule);
+            needs_container = needs_container or b.scaled_rules.isSet(entry.rule);
+        }
+        if (!needs_viewport and !needs_container) return;
+        for (b.runs, 0..) |run, r| for (b.applications.items[run.start..run.end]) |application| {
+            if (application.property != .position_try_fallbacks) continue;
+            if (needs_viewport) b.viewport_rules.set(r);
+            if (needs_container) b.scaled_rules.set(r);
+        };
     }
 
     /// Why the cascade applies no `hyphenate-limit-chars` and no
@@ -2628,6 +2671,7 @@ const Builder = struct {
         // does.
         if (!b.is_live[r]) return .{ .skip = .condition };
         if (b.starting.isSet(r)) return .{ .skip = .starting };
+        if (b.sheet.rules[r].at == .position_try) if (anchors.skipOfPositionTry(d)) |reason| return .{ .skip = reason };
         if (d.property == .custom) return .{ .skip = .custom };
         if (isColorScheme(d)) {
             const value = b.sheet.tokens[d.value.start..d.value.end];

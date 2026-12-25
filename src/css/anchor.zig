@@ -234,6 +234,82 @@ pub fn readArea(reader: *Reader) ?Area {
     return if (is_across) .{ .across = first.tracks, .down = second.tracks } else .{ .across = second.tracks, .down = first.tracks };
 }
 
+/// `position-try-fallbacks` past `none` (§6.1), written into `buffer`, which
+/// keeps the first ones where it has no room for all of them, as the draft
+/// allows. Null when it does not read.
+pub fn readFallbacks(reader: *Reader, buffer: []style.anchor.Fallback) ?[]const style.anchor.Fallback {
+    var len: usize = 0;
+    while (true) {
+        const fallback = readFallback(reader) orelse return null;
+        if (len < buffer.len) {
+            buffer[len] = fallback;
+            len += 1;
+        }
+        if (!reader.isComma()) return buffer[0..len];
+    }
+}
+
+/// `[<dashed-ident> || <try-tactic>] | <position-area>`.
+fn readFallback(reader: *Reader) ?style.anchor.Fallback {
+    var name = readName(reader);
+    const flips = readFlips(reader) orelse return null;
+    if (name == null) name = readName(reader);
+    if (name != null or flips.items[0] != null) return .{ .option = .{ .name = name, .flips = flips } };
+    return .{ .area = readArea(reader) orelse return null };
+}
+
+/// The flips that come next, which may be none, or null where one comes twice.
+fn readFlips(reader: *Reader) ?style.anchor.Flips {
+    const words = .{
+        .{ "flip-block", .block }, .{ "flip-inline", .@"inline" }, .{ "flip-start", .start }, .{ "flip-x", .x }, .{ "flip-y", .y },
+    };
+    var flips: style.anchor.Flips = .none;
+    var len: usize = 0;
+    next: while (true) {
+        inline for (words) |word| if (reader.isKeyword(word[0])) {
+            const flip: style.anchor.Flip = word[1];
+            for (flips.items[0..len]) |before| if (before == flip) return null;
+            flips.items[len] = flip;
+            len += 1;
+            continue :next;
+        };
+        return flips;
+    }
+}
+
+/// `position-try-order` (§6.2).
+pub fn readOrder(reader: *Reader) ?style.anchor.Order {
+    const words = .{
+        .{ "normal", .normal },                   .{ "most-width", .most_width },             .{ "most-height", .most_height },
+        .{ "most-block-size", .most_block_size }, .{ "most-inline-size", .most_inline_size },
+    };
+    inline for (words) |word| if (reader.isKeyword(word[0])) return word[1];
+    return null;
+}
+
+/// `position-visibility` (§6.6), whose two first conditions also have an older
+/// name.
+pub fn readVisibility(reader: *Reader) ?style.anchor.Visibility {
+    if (reader.isKeyword("always")) return .{};
+    const words = .{
+        .{ "anchor-valid", "anchor_valid" },     .{ "anchors-valid", "anchor_valid" },
+        .{ "anchor-visible", "anchor_visible" }, .{ "anchors-visible", "anchor_visible" },
+        .{ "no-overflow", "no_overflow" },
+    };
+    var visibility: style.anchor.Visibility = .{};
+    var is_any = false;
+    next: while (true) {
+        inline for (words) |word| if (reader.isKeyword(word[0])) {
+            const condition = &@field(visibility, word[1]);
+            if (condition.*) return null;
+            condition.* = true;
+            is_any = true;
+            continue :next;
+        };
+        return if (is_any) visibility else null;
+    }
+}
+
 /// Reads `source` by `readFn` up to its end, for the tests.
 fn testRead(comptime T: type, comptime readFn: fn (*Reader) ?T, source: [:0]const u8, buffer: []Token) ?T {
     var it: tokenizer.Tokenizer = .init(source);
@@ -274,4 +350,46 @@ test readDefault {
     try std.testing.expectEqual(style.anchor.Default.auto, testRead(style.anchor.Default, readDefault, "auto", &buffer).?);
     try std.testing.expectEqualStrings("--a", testRead(style.anchor.Default, readDefault, "--a", &buffer).?.name);
     try std.testing.expectEqual(null, testRead(style.anchor.Default, readDefault, "a", &buffer));
+}
+
+test readFallbacks {
+    const Fallback = style.anchor.Fallback;
+    const Case = struct { [:0]const u8, ?[]const Fallback };
+    const top: Area = .{ .across = .all, .down = .{ .span = .start, .by = .physical } };
+    const cases = [_]Case{
+        .{ "--a", &.{.{ .option = .{ .name = "--a" } }} },
+        .{ "flip-block flip-x, top", &.{ .{ .option = .{ .flips = .{ .items = .{ .block, .x, null, null, null } } } }, .{ .area = top } } },
+        .{ "--a flip-start, flip-y --b", &.{
+            .{ .option = .{ .name = "--a", .flips = .{ .items = .{ .start, null, null, null, null } } } },
+            .{ .option = .{ .name = "--b", .flips = .{ .items = .{ .y, null, null, null, null } } } },
+        } },
+        // A list longer than there is room for keeps the first ones.
+        .{ "--a, --b, --c, --d", &.{ .{ .option = .{ .name = "--a" } }, .{ .option = .{ .name = "--b" } }, .{ .option = .{ .name = "--c" } } } },
+        .{ "flip-x flip-x", null },
+        .{ "flip-x top", null },
+        .{ "--a --b", null },
+        .{ "--a,", null },
+        .{ "none", null },
+    };
+    var tokens: [16]Token = undefined;
+    for (cases) |case| {
+        const read = struct {
+            var room: [3]Fallback = undefined;
+            fn all(reader: *Reader) ?[]const Fallback {
+                return readFallbacks(reader, &room);
+            }
+        }.all;
+        const found = testRead([]const Fallback, read, case[0], &tokens);
+        if (case[1]) |expected| try std.testing.expectEqualDeep(expected, found.?) else try std.testing.expectEqual(null, found);
+    }
+}
+
+test readVisibility {
+    const Visibility = style.anchor.Visibility;
+    var tokens: [16]Token = undefined;
+    try std.testing.expectEqual(Visibility{}, testRead(Visibility, readVisibility, "always", &tokens));
+    try std.testing.expectEqual(Visibility{ .anchor_valid = true, .no_overflow = true }, testRead(Visibility, readVisibility, "no-overflow anchors-valid", &tokens));
+    try std.testing.expectEqual(null, testRead(Visibility, readVisibility, "anchor-valid anchors-valid", &tokens));
+    try std.testing.expectEqual(null, testRead(Visibility, readVisibility, "always no-overflow", &tokens));
+    try std.testing.expectEqual(null, testRead(Visibility, readVisibility, "none", &tokens));
 }

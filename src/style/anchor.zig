@@ -22,6 +22,53 @@ pub const Properties = struct {
     /// fields of a box round to what a flex and a grid container do.
     align_anchored: Alignment = .{},
     justify_anchored: Alignment = .{},
+    /// The positions it tries, in this order, where the one it declares does
+    /// not fit (§6.1).
+    position_try_fallbacks: []const Fallback = &.{},
+    position_try_order: Order = .normal,
+    position_visibility: Visibility = .initial,
+};
+
+/// A position that an element tries where another does not fit: an item of
+/// CSS's `position-try-fallbacks` (§6.1).
+pub const Fallback = union(enum) {
+    /// The `@position-try` rule of this name over what the element declares,
+    /// or that alone for null, with `flips` applied to it.
+    option: struct { name: ?[]const u8 = null, flips: Flips = .none },
+    /// What the element declares, with this area for its own.
+    area: Area,
+};
+
+/// The most fallbacks an element tries. The draft allows a limit of five or
+/// more (§6.5).
+pub const max_fallbacks = 16;
+
+/// Which way a flip turns the position of a box: CSS's `<try-tactic>` (§6.1).
+pub const Flip = enum { block, @"inline", start, x, y };
+
+/// The flips of one fallback, in order, each once at most.
+pub const Flips = struct {
+    items: [std.enums.values(Flip).len]?Flip = @splat(null),
+
+    pub const none: Flips = .{};
+};
+
+/// By which size of the space it leaves an element sorts the positions it
+/// tries: CSS's `position-try-order` (§6.2). `normal` keeps their order.
+pub const Order = enum { normal, most_width, most_height, most_block_size, most_inline_size };
+
+/// What hides an element that its anchor or its position leaves without a
+/// place: CSS's `position-visibility` (§6.6), and none of them for `always`.
+pub const Visibility = struct {
+    /// It names a default anchor, and has none.
+    anchor_valid: bool = false,
+    /// Its default anchor is hidden, or cut away whole by what is between it
+    /// and the containing block of the element.
+    anchor_visible: bool = false,
+    /// It fits in none of its positions.
+    no_overflow: bool = false,
+
+    pub const initial: Visibility = .{ .anchor_visible = true };
 };
 
 /// The alignment of an element along one axis: `<self-position>` of

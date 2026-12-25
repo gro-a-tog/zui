@@ -1302,7 +1302,7 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
             }
             const element: tree.Element = .{ .view = row, .node = node };
             for (styles.matched.rulesOf(element)) |entry| {
-                if (styles.rules.gates.chainOf(styles.rules.index.entries[entry].rule) & flipped == 0) continue;
+                if (styles.rules.reachOf(entry) & flipped == 0) continue;
                 styles.stats.conditioned += 1;
                 try styles.restyleElement(core, element);
                 break;
@@ -1529,6 +1529,16 @@ pub fn keepOpen(styles: *const Styles, core: *const Core, element: tree.Element,
     }
     entries.shrinkRetainingCapacity(kept);
     return finder.has_asked;
+}
+
+/// Whether the gates around entry `entry` are open for `element`, whose view a
+/// change of one then restyles.
+pub fn isOpenFor(styles: *Styles, core: *const Core, element: tree.Element, entry: u32) bool {
+    const gate = styles.rules.gateOf(entry);
+    if (gate == query.Gates.none) return true;
+    styles.views.items[element.view].reach |= styles.rules.gates.gates[gate].chain;
+    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    return styles.rules.gates.isOpen(gate, styles.media_open, &finder);
 }
 
 /// Whether one of `entries` has a contextual value that may need the size
@@ -2141,7 +2151,20 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             }
             if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
-            if (writes_anchors) try anchors.note(tape, node, computed);
+            if (writes_anchors) {
+                var fields_own: Own = .init(fields, outer_align);
+                if (outer_direction) |direction| fields_own.direction = direction;
+                try anchors.note(&.{
+                    .styles = styles,
+                    .core = core,
+                    .element = element,
+                    .applicable = if (is_styled) shared.applicable.items else &.{},
+                    .declared = &shared.declared,
+                    .outer = outer,
+                    .customs = own_customs,
+                    .own = fields_own,
+                }, tape, computed);
+            }
             if (writes_scrollbars) try scrollbar.noteStyled(core, row, node, computed.rare(.scrollbars).scrollbar_color);
             if (writes_scrolling) try scroll.noteStyled(core, row, node, if (computed.hasRare(.scrolling)) computed.rare(.scrolling) else null);
             // A record the sheet's direction added for this element goes
@@ -3155,7 +3178,21 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
     if (has_new_shadows or has_new_visibility) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
-    if (has_new_container or has_new_records or (styles.rules.has_anchors and try anchors.noteAlone(gpa, tape, node, &styled.computed))) change = .layout;
+    const has_new_anchors = styles.rules.has_anchors and has_new: {
+        var fields_own: Own = .init(fields, outer_align);
+        if (view.directions.items.len > node) fields_own.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
+        break :has_new try anchors.noteAlone(&.{
+            .styles = styles,
+            .core = core,
+            .element = element,
+            .applicable = applicable,
+            .declared = &declared_style,
+            .outer = outer,
+            .customs = own_customs,
+            .own = fields_own,
+        }, tape, &styled.computed);
+    };
+    if (has_new_container or has_new_records or has_new_anchors) change = .layout;
     if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
@@ -3595,7 +3632,7 @@ pub const Own = struct {
 
     const Flowing = struct { is_rtl: bool, is_outer_rtl: bool };
 
-    fn init(fields: style.Box.Attached, text_align: inline_layout.TextAlign) Own {
+    pub fn init(fields: style.Box.Attached, text_align: inline_layout.TextAlign) Own {
         if (fields.eql(.empty)) return .{ .text_align = text_align };
         return .{
             .attached = attached_fields.propertiesOf(fields),

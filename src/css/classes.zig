@@ -767,6 +767,9 @@ pub const Longhands = struct {
     position_area: ??style.anchor.Area = null,
     align_anchored: ?style.anchor.Alignment = null,
     justify_anchored: ?style.anchor.Alignment = null,
+    position_try_fallbacks: ?[]const style.anchor.Fallback = null,
+    position_try_order: ?style.anchor.Order = null,
+    position_visibility: ?style.anchor.Visibility = null,
     /// css-display-3's `visibility` (§4), which CSS inherits. No field of
     /// the box holds it, since most elements never set it: the cascade
     /// writes it into the tape's inherited records, as `Ui.styleVisibility`
@@ -859,7 +862,7 @@ pub const Longhands = struct {
     /// which no class composes.
     pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands of anchors, which no class composes.
-    pub const of_anchors = [_]Name{ .anchor_name, .anchor_scope, .position_anchor, .position_area };
+    pub const of_anchors = [_]Name{ .anchor_name, .anchor_scope, .position_anchor, .position_area, .position_try_fallbacks, .position_try_order, .position_visibility };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
     pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
@@ -2824,6 +2827,22 @@ const Builder = struct {
                 setLonghand(entry, .position_area, css_anchor.readArea(&reader) orelse return false, at);
                 values.index = @intCast(reader.index);
             }
+        } else if (eql(u8, property, "position-try-fallbacks")) {
+            setLonghand(entry, .position_try_fallbacks, values.fallbacks(b) orelse return false, at);
+        } else if (eql(u8, property, "position-try-order")) {
+            var reader = values.readerAt(values.index);
+            setLonghand(entry, .position_try_order, css_anchor.readOrder(&reader) orelse return false, at);
+            values.index = @intCast(reader.index);
+        } else if (eql(u8, property, "position-try")) {
+            var reader = values.readerAt(values.index);
+            const order = css_anchor.readOrder(&reader) orelse .normal;
+            values.index = @intCast(reader.index);
+            setLonghand(entry, .position_try_order, order, at);
+            setLonghand(entry, .position_try_fallbacks, values.fallbacks(b) orelse return false, at);
+        } else if (eql(u8, property, "position-visibility")) {
+            var reader = values.readerAt(values.index);
+            setLonghand(entry, .position_visibility, css_anchor.readVisibility(&reader) orelse return false, at);
+            values.index = @intCast(reader.index);
         } else return null;
         return values.isEnd();
     }
@@ -4361,6 +4380,10 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
     .{ "anchor-scope", &[_]Longhands.Name{.anchor_scope} },
     .{ "position-anchor", &[_]Longhands.Name{.position_anchor} },
     .{ "position-area", &[_]Longhands.Name{.position_area} },
+    .{ "position-try", &[_]Longhands.Name{ .position_try_fallbacks, .position_try_order } },
+    .{ "position-try-fallbacks", &[_]Longhands.Name{.position_try_fallbacks} },
+    .{ "position-try-order", &[_]Longhands.Name{.position_try_order} },
+    .{ "position-visibility", &[_]Longhands.Name{.position_visibility} },
 });
 
 /// The longhands that the properties of the spacing and the case of text
@@ -5377,6 +5400,16 @@ const Values = struct {
         const found = css_anchor.readNames(&reader, &names) orelse return null;
         v.index = @intCast(reader.index);
         return b.keep([]const u8, found);
+    }
+
+    /// The value of `position-try-fallbacks`, kept past the build by `b`.
+    fn fallbacks(v: *Values, b: *Builder) ?[]const style.anchor.Fallback {
+        if (v.isKeyword("none")) return &.{};
+        var reader = v.readerAt(v.index);
+        var read: [style.anchor.max_fallbacks]style.anchor.Fallback = undefined;
+        const found = css_anchor.readFallbacks(&reader, &read) orelse return null;
+        v.index = @intCast(reader.index);
+        return b.keep(style.anchor.Fallback, found);
     }
 
     /// A distance as `lengthPercentage` reads one, whose sign is `sign`.

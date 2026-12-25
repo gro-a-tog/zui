@@ -1553,15 +1553,90 @@ noinline fn placeInAreas(
     for (if (anchors) |declared| try css_anchor.sequence(declared, scratch, tape, space.scale) else scratch.outs.items) |n| {
         try grid_area.markEmpty(scratch, tape, n);
         holdBlockOverLines(scratch, tape, n, space.scale);
-        const is_held = if (anchors) |declared| css_anchor.hold(declared, scratch, tape, n, space) else false;
-        defer if (is_held) css_anchor.release(anchors.?, scratch, tape, n);
+        if (anchors) |declared| if (css_anchor.isHeld(declared, scratch, n)) {
+            try placeFitting(Error, declared, scratch, tape, n, space, context, leafSize);
+            continue;
+        };
         // A call of `placeOut` costs a box with nothing inside more than its
         // place does.
-        if (!is_held and isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
+        if (isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
             placeLeaf(.grids, scratch, tape, nodes, n, space)
         else
             try placeOut(.grids, Error, scratch, tape, nodes, n, space, context, leafSize);
     }
+    if (anchors) |declared| for (declared.entries.items) |*entry| {
+        if (entry.is_hidden and css_anchor.isHeld(declared, scratch, entry.node)) try hide(scratch, tape, entry.node);
+    };
+}
+
+/// `placeOut` for an element that takes from an anchor or tries more than one
+/// position: in the first of its positions in which its margin box does not run
+/// past the space between its insets, or in the one it was in where it fits in
+/// none (css-anchor-position-1 §6.5).
+noinline fn placeFitting(
+    comptime Error: type,
+    declared: *css_anchor.Declared,
+    scratch: *Scratch,
+    tape: *Tape,
+    n: u32,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    var trials: css_anchor.Trials = .init(declared, scratch, tape, n, space);
+    var option: ?u8 = trials.first();
+    while (option) |tried| {
+        css_anchor.hold(declared, scratch, tape, n, space, tried);
+        defer css_anchor.release(declared, scratch, tape, n);
+        const room = insetBlockOf(scratch, tape, n, declared.held.?.block);
+        // Where the insets cross, nothing fits.
+        const has_room = room.w >= 0 and room.h >= 0;
+        const is_last = trials.isLast();
+        if (has_room or is_last) try placeOut(.grids, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize);
+        const is_fitting = has_room and isWithin(marginBoxOf(scratch, tape, n, declared.held.?.block), room, space.scale);
+        option = trials.after(declared, tape, is_fitting);
+    }
+}
+
+/// The space between the insets of element `n` in its containing block `cb`,
+/// in which an `auto` inset is 0 (css-anchor-position-1 §6.2). One of its sizes
+/// is negative where the insets cross.
+pub fn insetBlockOf(scratch: *const Scratch, tape: *const Tape, n: u32, cb: Rect) Rect {
+    const flexbox = rareLayoutOf(tape, n);
+    const inset = scratch.recordOf(n).?.inset;
+    const offsets = insetsIn(tape, &flexbox, .{ .w = cb.w, .h = cb.h });
+    const left = resolveLength(inset.left, offsets.left, cb.w) orelse 0;
+    const top = resolveLength(inset.top, offsets.top, cb.h) orelse 0;
+    return .{
+        .x = cb.x + left,
+        .y = cb.y + top,
+        .w = cb.w - left - (resolveLength(inset.right, offsets.right, cb.w) orelse 0),
+        .h = cb.h - top - (resolveLength(inset.bottom, offsets.bottom, cb.h) orelse 0),
+    };
+}
+
+/// The margin box of element `n`, placed last in its containing block `cb`,
+/// in which an `auto` margin is 0.
+fn marginBoxOf(scratch: *const Scratch, tape: *const Tape, n: u32, cb: Rect) Rect {
+    const flexbox = rareLayoutOf(tape, n);
+    const margins = marginsIn(tape, &flexbox, cb.w);
+    const left = resolveLength(flexbox.margin.left, margins.left, cb.w) orelse 0;
+    const top = resolveLength(flexbox.margin.top, margins.top, cb.w) orelse 0;
+    const rect = exactRectOf(scratch, tape, n);
+    return .{
+        .x = rect.x - left,
+        .y = rect.y - top,
+        .w = rect.w + left + (resolveLength(flexbox.margin.right, margins.right, cb.w) orelse 0),
+        .h = rect.h + top + (resolveLength(flexbox.margin.bottom, margins.bottom, cb.w) orelse 0),
+    };
+}
+
+/// Whether `inner` is within `outer`, give or take the half of a device pixel
+/// by which the edges of a box may have moved to the grid of them.
+fn isWithin(inner: Rect, outer: Rect, scale: f32) bool {
+    const slack = 0.51 / scale;
+    return inner.x >= outer.x - slack and inner.y >= outer.y - slack and
+        inner.x + inner.w <= outer.x + outer.w + slack and inner.y + inner.h <= outer.y + outer.h + slack;
 }
 
 /// Empties the rectangles that the last layout gave the elements out of flow,
@@ -1635,9 +1710,7 @@ fn placeOut(
         grid_area.justifySelf(tape, n);
     const held = if (against == .grids) heldOf(scratch) else null;
     var fills: [2]bool = .{ against != .grids or alignment.isFilling(justify), is_top or flexbox.align_self == .auto or alignment.isFilling(alignment.inGrid(flexbox.align_self)) };
-    if (held) |taken| for (&fills, taken.aligned) |*fill, aligned| {
-        if (aligned != null) fill.* = false;
-    };
+    if (held) |taken| fills = .{ taken.isFilling(0, fills[0]), taken.isFilling(1, fills[1]) };
 
     const root = &scratch.part.nodes.items(.layout)[0];
     keepRigid(scratch);
