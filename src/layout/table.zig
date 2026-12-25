@@ -595,7 +595,9 @@ pub const Table = struct {
         table.used = used;
     }
 
-    /// The widest border on column line `x` in any row.
+    /// The widest border on column line `x` in any row, as css-tables-3
+    /// §border-conflict-resolution-algorithm has the sides of a table, where
+    /// CSS 2.2 §17.6.2 reads the first row alone.
     fn outermost(table: *const Table, x: usize) Edge {
         var widest: Edge = .{};
         for (0..table.rows.items.len) |r| {
@@ -4887,6 +4889,19 @@ test "a group of rows is as tall as it declares, with the row that CSS makes in 
     try expectRect(driver, .named("b"), .{ .x = 0, .y = 60, .w = 20, .h = 10 });
     try expectRect(driver, .named("part"), .{ .x = 0, .y = 70, .w = 20, .h = 40 });
     try expectRect(driver, .named("d"), .{ .x = 0, .y = 110, .w = 20, .h = 10 });
+}
+
+test "the side borders of a collapsing table are the widest of any row, and not of the first alone (css-tables-3 §border-conflict-resolution-algorithm)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Boxes(&.{.{ .box = .{ .id = .named("table"), .display = .table, .border_collapse = .collapse }, .inside = &.{
+        .{ .box = row_box, .inside = &.{.{ .box = .{ .id = .named("first"), .display = .table_cell }, .inside = &.{comptime blockOf("a", 20, 10)} }} },
+        .{ .box = row_box, .inside = &.{.{ .box = .{ .id = .named("second"), .display = .table_cell, .border = .{ .widths = .all(10) } }, .inside = &.{comptime blockOf("b", 20, 10)} }} },
+    } }}), .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    try expectRect(driver, .named("table"), .{ .x = 0, .y = 0, .w = 40, .h = 40 });
+    try expectRect(driver, .named("first"), .{ .x = 5, .y = 0, .w = 30, .h = 15 });
+    try expectRect(driver, .named("a"), .{ .x = 5, .y = 0, .w = 20, .h = 10 });
+    try expectRect(driver, .named("b"), .{ .x = 10, .y = 20, .w = 20, .h = 10 });
 }
 
 test "a column has no outline, and a row has one (CSS 2.2 §17.2, css-ui-4 §outline-props)" {
