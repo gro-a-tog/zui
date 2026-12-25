@@ -7039,3 +7039,7 @@ test "a sheet read again in the frame of a body leaves that body's elements what
         try testing.expect(!isRunning(&driver.window.core.scene.animations));
     }
 }
+
+test {
+    _ = timelines;
+}
