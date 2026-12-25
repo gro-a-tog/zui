@@ -2629,6 +2629,14 @@ pub fn focus(ui: *Ui, node: Node) void {
     ui.core.focus_request = .{ .focus = .{ .view = ui.key, .element = ui.keyOf(node) } };
 }
 
+/// Asks for the keyboard's focus to go to the first element declared with
+/// `id`, in any view of the window, that takes it, as `focus` asks for a
+/// node of this body. When none does yet, the next frame looks once more.
+pub fn focusId(ui: *Ui, id: Tape.Id) void {
+    if (ui.mode != .event or ui.err != null) return;
+    ui.core.focus_request = .{ .id = id };
+}
+
 /// Asks for the keyboard's focus to go to no element, as `focus` asks for
 /// it to go to one.
 pub fn blur(ui: *Ui) void {

@@ -1,8 +1,8 @@
 //! The keyboard's focus: at most one focused element in a window, kept by
 //! key. `focus_next` and `focus_prev` move it in `tabindex` order, then
 //! declaration order, and a tab group, an open anchored element and a modal
-//! dialog keep it inside them. A body moves it with `Ui.focus` and `Ui.blur`,
-//! which `settle` carries out once the event pass ends.
+//! dialog keep it inside them. A body moves it with `Ui.focus`, `Ui.focusId`
+//! and `Ui.blur`, which `settle` carries out once the event pass ends.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -26,10 +26,13 @@ const Ref = Pointer.Ref;
 /// Which way `move` goes.
 pub const Direction = enum { next, prev };
 
-/// Where a body asked the focus to go, with `Ui.focus` or `Ui.blur`.
+/// Where a body asked the focus to go, with `Ui.focus`, `Ui.focusId` or
+/// `Ui.blur`.
 pub const Request = union(enum) {
     /// To the element, when it takes the focus.
     focus: Ref,
+    /// To the element that `findId` finds.
+    id: Tape.Id,
     /// To no element.
     blur,
 };
@@ -94,8 +97,13 @@ noinline fn takeRequest(core: *Core) void {
         return;
     }
     core.after_paint.has_focus_request = true;
+    // The key of an element known by its id comes with its declaration.
+    const ref = switch (request) {
+        .focus => |ref| ref,
+        .id, .blur => return,
+    };
     const is_modal = core.overlays.open.items.len != 0 and Layer.modalOf(core) != null;
-    if (!is_modal and !isDeclared(core, request.focus)) set(core, request.focus);
+    if (!is_modal and !isDeclared(core, ref)) set(core, ref);
 }
 
 /// Carries out the request that waited for the paint, or drops it when its
@@ -111,15 +119,15 @@ pub fn finishRequest(core: *Core) void {
 /// declared no element for it that takes the focus.
 fn isCarriedOut(core: *Core, request: Request) bool {
     const modal = if (core.overlays.open.items.len != 0) Layer.modalOf(core) else null;
-    const asked = switch (request) {
+    const ref = switch (request) {
         // A modal dialog keeps the focus.
         .blur => {
             if (modal == null) set(core, null);
             return true;
         },
-        .focus => |ref| ref,
+        .focus => |ref| delegateOf(core, ref) orelse ref,
+        .id => |id| findId(core, Core.root, id) orelse return false,
     };
-    const ref = delegateOf(core, asked) orelse asked;
     const at = Pointer.locate(core, ref) orelse return false;
     if (!targetAt(core, at).flags.focusable) return false;
     // Nothing outside a modal dialog takes the focus.
@@ -153,6 +161,30 @@ fn delegateOf(core: *const Core, ref: Ref) ?Ref {
     if (tape.targetOf(slot.node)) |target| if (tape.targets.items[target].flags.focusable) return null;
     if (core.focused) |focused| if (isInside(core, focused, slot)) return focused;
     return firstInside(core, slot.view, slot.node);
+}
+
+/// The first element declared with `id` that takes the focus or passes it on,
+/// in declaration order through view `index` and the views mounted in it, or
+/// null when none does. A hidden element takes none.
+fn findId(core: *const Core, index: u32, id: Tape.Id) ?Ref {
+    const views = core.views.slice();
+    const view_key = views.items(.key)[index];
+    const tape = &views.items(.tape)[index];
+    const nodes = tape.nodes.slice();
+    for (nodes.items(.key), nodes.items(.kind), nodes.items(.payload), 0..) |key, kind, child, n| {
+        if (tape.hasId(view_key, @intCast(n), id)) {
+            const asked: Ref = .{ .view = view_key, .element = key };
+            const ref = delegateOf(core, asked) orelse asked;
+            if (Pointer.locate(core, ref)) |at| {
+                if (targetAt(core, at).flags.focusable and !isHiddenAt(core, at)) return ref;
+            }
+        }
+        if (kind != .slot) continue;
+        // A body that failed in a mount leaves a slot that names no view.
+        if (child == Core.root or child >= views.len or views.items(.parent)[child] != index) continue;
+        if (findId(core, child, id)) |ref| return ref;
+    }
+    return null;
 }
 
 /// Whether the element `ref` names is in the view that `slot` holds, or in a
@@ -366,15 +398,16 @@ const Walk = struct {
         const payloads = nodes.items(.payload);
         const targets = tape.targets.items;
         var next_target: usize = 0;
-        while (next_target < targets.len and targets[next_target].node < first) next_target += 1;
         const inherited = walk.hiding.inheritedOf(views.items(.segment)[index]);
         const hides = !inherited.isShown() or visibility.hasHidden(tape);
-        for (first..end) |n| {
-            const is_hidden = hides and visibility.isHiddenUnder(tape, @intCast(n), inherited);
+        var displayed: Tape.DisplayedWalk = .init(tape);
+        var n = displayed.from(first);
+        while (n < end) : (n = displayed.from(n + 1)) {
+            while (next_target < targets.len and targets[next_target].node < n) next_target += 1;
             if (next_target < targets.len and targets[next_target].node == n) {
                 const target = targets[next_target];
+                const is_hidden = hides and visibility.isHiddenUnder(tape, n, inherited);
                 if (target.flags.focusable and !is_hidden) walk.see(.{ .view = views.items(.key)[index], .element = keys[n] }, target.tab_index);
-                next_target += 1;
             }
             // A view in a hidden slot takes the focus where its elements
             // show.
@@ -414,10 +447,25 @@ pub fn afterPaint(core: *Core) void {
     looks.refresh(core, ref);
 }
 
-/// Whether the element at `at` is hidden, by its tape or by the slot of its
-/// view, as `visibility` says, which takes it out of the focus.
+/// Whether the element at `at` is out of the focus: it is hidden, by its tape
+/// or by the slot of its view, as `visibility` says, or makes no box.
 fn isHiddenAt(core: *const Core, at: hit.Hit) bool {
-    return visibility.isHiddenIn(core, at.view, core.views.items(.tape)[at.view].targets.items[at.target].node);
+    const node = targetAt(core, at).node;
+    return visibility.isHiddenIn(core, at.view, node) or isUndisplayed(core, .{ .view = at.view, .node = node });
+}
+
+/// Whether an element at or around `element`, in its view or in one around
+/// that, has a `display` of `none`.
+fn isUndisplayed(core: *const Core, element: Layer.Holder) bool {
+    const views = core.views.slice();
+    var index = element.view;
+    var node = element.node;
+    while (!views.items(.tape)[index].isUndisplayed(node)) {
+        if (index == Core.root) return false;
+        node = views.items(.slot)[index];
+        index = views.items(.parent)[index];
+    }
+    return true;
 }
 
 /// A press of the pointer's left button: focuses the innermost focusable
@@ -1003,6 +1051,112 @@ const Changing = struct {
         return driver;
     }
 };
+
+/// A page whose actions ask for the focus to go to elements that other views
+/// declare: the field `draft` of a view after two with that id, one hidden and
+/// one that makes no box, the field `late` of a view the action mounts, and an
+/// id that no element has. An action takes the boxes of the third view too.
+const Naming = struct {
+    has_late: bool = false,
+    is_folded: bool = false,
+
+    /// Takes the first byte that the page's fields hear typed.
+    pub const Props = struct { typed: *u8 };
+
+    pub fn render(page: *Naming, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        ui.close(ui.open(spot(.named("other"), .{ .focusable = true })));
+        if (ui.wasAction(go.away)) page.is_folded = true;
+        for (0..3) |i| {
+            const part = ui.open(.{ .id = .index(i), .display = if (i == 1 or (i == 2 and page.is_folded)) .none else .flex });
+            defer ui.close(part);
+            if (i == 0) ui.styleVisibility(.hidden);
+            _ = ui.mount(Part, .{ .id = .named("draft"), .typed = props.typed }, .{});
+        }
+        if (ui.wasAction(go.field)) ui.focusId(.named("draft"));
+        if (ui.wasAction(go.plain)) ui.focusId(.named("missing"));
+        if (ui.wasAction(go.last)) {
+            page.has_late = true;
+            ui.focusId(.named("late"));
+        }
+        if (page.has_late) _ = ui.mount(Part, .{ .id = .named("late"), .typed = props.typed }, .{});
+        if (ui.mode == .render) ui.focusId(.named("other"));
+    }
+
+    const Part = struct {
+        pub const Props = struct { id: Tape.Id, typed: *u8 };
+
+        pub fn render(_: *Part, ui: *Ui, props: Part.Props) !void {
+            const row = ui.open(.{});
+            defer ui.close(row);
+            const node = ui.open(spot(props.id, .{ .focusable = true }));
+            ui.close(node);
+            ui.describe(node, .{ .role = .button, .name = "Draft" });
+            if (ui.typedText(node)) |text| props.typed.* = text[0];
+        }
+    };
+};
+
+test "a body gives the focus by id to an element of another view, which takes the text typed next" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &moving_keymap });
+    defer harness.deinit();
+    var typed: u8 = 0;
+    const page = try harness.openWindow(Naming, .{ .typed = &typed }, .{});
+    const other: Harness.Target = .{ .id = .named("other") };
+    const shown: Harness.Target = .{ .id = .named("draft"), .in = .index(2) };
+    try page.key("tab");
+    try testing.expect(try page.isFocused(other));
+
+    // An id that no element has moves nothing, and nor does the body's render.
+    try page.key("ctrl+p");
+    try testing.expect(try page.isFocused(other));
+    try testing.expectEqual(null, page.window.core.focus_request);
+
+    // A letter typed before the next frame goes where the action put the focus.
+    const ask = input.keymap(.{.{ "ctrl+f", go.field }})[0].keystroke;
+    const letter = input.keymap(.{.{ "a", go.field }})[0].keystroke;
+    try page.act(&.{
+        .{ .key = .{ .keystroke = ask, .pressed = true, .repeat = false } },
+        .{ .key = .{ .keystroke = letter, .pressed = true, .repeat = false } },
+        .{ .text = .init("a") },
+    });
+    try testing.expect(try page.isFocused(shown));
+    try testing.expectEqual('a', typed);
+
+    // The next frame declares the element.
+    try page.key("ctrl+l");
+    try testing.expect(try page.isFocused(.{ .id = .named("late") }));
+}
+
+test "an element that makes no box leaves the focus, the order of the keys and what a screen reader reads" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &moving_keymap });
+    defer harness.deinit();
+    var typed: u8 = 0;
+    const page = try harness.openWindow(Naming, .{ .typed = &typed }, .{ .size = .{ .w = 100, .h = 100 } });
+    try page.enableAccessibility();
+    const other: Harness.Target = .{ .id = .named("other") };
+    try page.key("tab");
+    try testing.expect(try page.isFocused(other));
+    try page.key("tab");
+    try testing.expect(try page.isFocused(.{ .id = .named("draft"), .in = .index(2) }));
+    try page.expectAccessible(
+        \\window '' [active] at 0,0 100x100
+        \\  generic '' [] at 0,40 40x20
+        \\    button 'Draft' [focusable,focused] at 0,40 40x20 actions=focus
+        \\
+    );
+
+    try page.key("ctrl+b");
+    try testing.expectEqual(null, page.window.core.focused);
+    try page.expectAccessible(
+        \\window '' [active] at 0,0 100x100
+        \\
+    );
+    try page.key("tab");
+    try page.key("tab");
+    try testing.expect(try page.isFocused(other));
+}
 
 test "an element that stands where one that takes no focus stood takes the focus in the pass that declares it" {
     inline for (.{ "ctrl+f", "ctrl+w" }) |keystroke| {
