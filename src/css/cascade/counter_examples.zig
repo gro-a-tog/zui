@@ -596,9 +596,9 @@ test "an outside marker hangs before its item's first line and takes no room on 
     try testing.expectApproxEqAbs(rects[block].y, rects[words].y, 1);
 }
 
-test "an outside marker stands as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
-    // The marker "1. " is 22.5 wide, so its text starts at 17.5, between two
-    // device pixels.
+test "an outside marker starts between two device pixels, as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
+    // The marker "1. " is 22.5 wide, so its pens stand at 17.5 and 25. From a
+    // whole pixel they would stand at 17 and 24.5 or at 18 and 25.5.
     var window: TestWindow = try .init(testing.allocator, testing.io, Items, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
         \\.list { padding-left: 40px }
         \\.li { display: list-item; list-style-type: decimal; font-size: 15px }
@@ -608,15 +608,15 @@ test "an outside marker stands as far before an item that is a paragraph as befo
     try window.frame();
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
-    var starts: [2]f32 = @splat(std.math.inf(f32));
+    // Only the three markers draw left of the items' content at 40.
+    var pens: [6]f32 = undefined;
+    var count: usize = 0;
     for (records) |record| {
-        if (record.kind != .glyph) continue;
-        for (&starts, [_]Tape.Id{ .named("outside"), .named("block") }) |*start, name| {
-            const area = examples.rect(&window, name);
-            if (record.rect.y >= area.y and record.rect.y < area.y + area.h) start.* = @min(start.*, record.rect.x);
-        }
+        if (record.kind != .glyph or record.rect.x >= 40) continue;
+        pens[count] = record.rect.x;
+        count += 1;
     }
-    try testing.expectEqual([2]f32{ 17, 17 }, starts);
+    try testing.expectEqual([6]f32{ 17, 25, 17, 25, 17, 25 }, pens);
 }
 
 /// A list item that is no paragraph, whose content a negative margin pulls
