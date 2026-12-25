@@ -414,8 +414,8 @@ const File = struct {
     wrapped: []const u8 = &.{},
     faces: []Described,
 
-    /// One face of a file: its family name, the stack's own copy, and
-    /// what it serves.
+    /// One face of a file: its family name, the stack's own copy, which is
+    /// empty where the file gives none, and what it serves.
     const Described = struct {
         index: u32,
         family: []const u8,
@@ -726,8 +726,8 @@ pub const AddFileError = Allocator.Error || error{
 };
 
 /// Gives the stack a copy of a font file the app holds. Each face serves the
-/// family its name table gives, and a sheet's `@font-face` finds the file by
-/// `file.name`. A WOFF or WOFF2 is unwrapped once here. A font asked for before
+/// family its name table gives, and one that names none serves a sheet's
+/// `@font-face` alone, which finds the file by `file.name`. A WOFF or WOFF2 is unwrapped once here. A font asked for before
 /// takes the file's faces only when asked anew, so add files before drawing.
 pub fn addFile(stack: *Text, file: text.File) AddFileError!void {
     const gpa = stack.gpa;
@@ -757,7 +757,6 @@ pub fn addFile(stack: *Text, file: text.File) AddFileError!void {
         defer font.deinit();
         var name_buffer: [256]u8 = undefined;
         const family = font.familyName(&name_buffer);
-        if (family.len == 0) continue;
         try described.ensureUnusedCapacity(gpa, 1);
         described.appendAssumeCapacity(.{ .index = index, .family = try gpa.dupe(u8, family), .serves = servesOf(font, bytes, index) });
     }
@@ -981,7 +980,7 @@ pub fn familyNames(stack: *Text, gpa: Allocator, out: *std.ArrayList([]const u8)
     stack.listed = null;
     try out.append(gpa, "Inter");
     for (stack.files.items) |file| {
-        for (file.faces) |face| try out.append(gpa, face.family);
+        for (file.faces) |face| if (face.family.len != 0) try out.append(gpa, face.family);
     }
     const config = stack.config orelse return;
     stack.listed = try config.families();
@@ -4595,6 +4594,25 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     try testing.expect(!stack.faces.items[@backingInt(bold)].made.bold);
     try testing.expectEqual(bold, try stack.matchFont(.{ .family = family, .weight = .black }));
     try testing.expectEqual(try stack.matchFont(.{ .family = family }), try stack.matchFont(.{ .family = family, .weight = .light }));
+}
+
+test "a file whose name table gives no family serves a @font-face rule, and no family of its own" {
+    const gpa = testing.allocator;
+    // HarfBuzz finds no name in a font whose table has another tag.
+    const bytes = try gpa.dupe(u8, roboto.bytes);
+    defer gpa.free(bytes);
+    @memcpy(bytes[std.mem.find(u8, bytes, "name").?..][0..4], "none");
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .files = &.{.{ .name = "Nameless.ttf", .bytes = bytes }} });
+    defer stack.deinit();
+    try testing.expect(try stack.addFaceRule(.{ .family = "Named Here", .sources = &.{.{ .url = .{ .name = "Nameless.ttf" } }} }));
+    const family: text.Family = .named("Named Here");
+    _ = try stack.addFamily(family, &.{.{ .name = "Named Here" }});
+    const id = try stack.matchFont(.{ .family = family });
+    try testing.expectEqual(Face.Source{ .app = .{ .file = 0, .index = 0 } }, stack.faces.items[@backingInt(stack.ownerOf(id))].source);
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    try stack.familyNames(gpa, &names);
+    for (names.items) |name| try testing.expect(name.len != 0);
 }
 
 test "the features of a @font-face rule shape its face, and each property of the text goes over them" {
