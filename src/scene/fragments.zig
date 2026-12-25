@@ -1306,6 +1306,41 @@ test "the borders around a header that stands again stand again with it, css-tab
     });
 }
 
+/// A table whose groups of rows hold a block each and no cell, with the footer
+/// before the others, in the columns of `Broken`.
+const GroupsAlone = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *GroupsAlone, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 } });
+        defer ui.close(table);
+        for ([_]style.Display{ .table_footer_group, .table_row_group, .table_row_group }, [_]f32{ 30, 40, 40 }) |display, height| {
+            const group = ui.open(.{ .display = display, .background = at_rest });
+            defer ui.close(group);
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = height } }));
+        }
+    }
+};
+
+test "a group of rows shows its background under cells that CSS makes, in the columns that they stand in, CSS 2.2 §17.5.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(GroupsAlone, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var shown: std.ArrayList(Rect) = .empty;
+    defer shown.deinit(testing.allocator);
+    for (records) |record| if (std.meta.eql(record.color, at_rest)) try shown.append(testing.allocator, record.rect);
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .x = 110, .y = 20, .w = 90, .h = 30 },
+        .{ .x = 0, .y = 0, .w = 90, .h = 40 },
+        .{ .x = 0, .y = 40, .w = 90, .h = 20 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 20 },
+    }, shown.items);
+}
+
 /// A column and a row around a cell 100 tall, in the columns of `Broken`.
 const PaintedParts = struct {
     pub const Props = struct {};

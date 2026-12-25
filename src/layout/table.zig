@@ -1490,6 +1490,15 @@ pub const Table = struct {
         };
     }
 
+    /// The row of `cell`, or its group where CSS made the row, or null where
+    /// it made both.
+    fn holderOf(table: *const Table, cell: Cell) ?u32 {
+        const row = &table.rows.items[cell.row];
+        if (row.node != none) return row.node;
+        const group = table.row_groups.items[row.group].node;
+        return if (group != none) group else null;
+    }
+
     fn firstOffset(table: *const Table) f32 {
         return if (table.columns.items.len != 0) table.columns.items[0].offset else 0;
     }
@@ -2051,7 +2060,9 @@ pub const Scratch = struct {
         if (!try gather(scratch, source, scratch.missing.items)) return false;
         const rects = nodes.items(.rect);
         for (scratch.tables.items[0..scratch.count], 0..) |*table, index| {
-            try scratch.placeCells(table, rects);
+            const found: ?css_fragments.Breaks = if (table.node != none) .of(tape, table.node, scale) else null;
+            const breaks: ?*const css_fragments.Breaks = if (found) |*columns| columns else null;
+            if (breaks) |columns| try scratch.placeInFlow(table, columns, nodes.len) else try scratch.placeCells(table, rects);
             if (table.collapsed_columns + table.collapsed_rows != 0) {
                 for (table.cells.items) |*cell| {
                     if (cell.node == none) continue;
@@ -2066,19 +2077,17 @@ pub const Scratch = struct {
             // either model: in the separated one it has none, and in the
             // collapsing one its border is a candidate of the grid's edges
             // (CSS 2.2 sections 17.6.1 and 17.6.2).
-            for (table.rows.items, 0..) |row, r| try scratch.underCells(tape, table, row.node, .{ .row = @intCast(r) });
-            for (table.row_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .row_group = @intCast(g) });
+            for (table.rows.items, 0..) |row, r| try scratch.underCells(tape, table, breaks, row.node, .{ .row = @intCast(r) });
+            for (table.row_groups.items, 0..) |group, g| try scratch.underCells(tape, table, breaks, group.node, .{ .row_group = @intCast(g) });
             const painted = scratch.substitutes.items.len;
-            for (table.column_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .column_group = @intCast(g) });
+            for (table.column_groups.items, 0..) |group, g| try scratch.underCells(tape, table, breaks, group.node, .{ .column_group = @intCast(g) });
             for (table.columns.items, 0..) |column, c| {
-                if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.underCells(tape, table, column.node, .{ .column = @intCast(c) });
+                if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.underCells(tape, table, breaks, column.node, .{ .column = @intCast(c) });
             }
             if (scratch.substitutes.items.len != painted) try scratch.findLate(&source, @intCast(index), scratch.substitutes.items[painted..]);
             if (table.options.is_collapsed) {
                 const first: u32 = @intCast(scratch.segments.items.len);
-                const breaks: ?css_fragments.Breaks = if (table.node != none) .of(tape, table.node, scale) else null;
-                if (breaks) |*columns| try scratch.placeInFlow(table, columns, nodes.len);
-                try scratch.collapsedSubstitutes(tape, table, rects, if (breaks) |*columns| columns else null);
+                try scratch.collapsedSubstitutes(tape, table, rects, breaks);
                 const end: u32 = @intCast(scratch.segments.items.len);
                 // The last cell paints the borders of a table CSS makes.
                 if (first == end or table.node == none) continue;
@@ -2228,7 +2237,7 @@ pub const Scratch = struct {
     /// in the spacing nor where no cell is (CSS 2.2 §17.5.1). A cell takes the
     /// column and the row it starts in, and an empty cell that hides in the
     /// separated model takes none.
-    fn underCells(scratch: *Scratch, tape: *const Tape, table: *const Table, n: u32, part: Part) Allocator.Error!void {
+    fn underCells(scratch: *Scratch, tape: *const Tape, table: *const Table, breaks: ?*const css_fragments.Breaks, n: u32, part: Part) Allocator.Error!void {
         if (n == none) return;
         const gpa = scratch.gpa;
         const nodes = tape.nodes.slice();
@@ -2244,6 +2253,12 @@ pub const Scratch = struct {
             if (!table.options.is_collapsed and cell.hides_empty and !cell.has_children) continue;
             // A cell that is broken across columns has a piece in each, and
             // one with no element where its part has.
+            if (cell.node == none) if (breaks) |columns| {
+                const rect = scratch.cell_rects.items[i] orelse continue;
+                var parts = columns.parts(rect, table.holderOf(cell));
+                while (parts.next()) |piece| try scratch.pieces.append(gpa, piece);
+                continue;
+            };
             const fragments = fragmentsOf(tape, if (cell.node != none) cell.node else n);
             for (fragments) |fragment| {
                 var piece = fragment.rect;
@@ -2254,7 +2269,7 @@ pub const Scratch = struct {
                 try scratch.pieces.append(gpa, piece);
             }
             if (fragments.len != 0) continue;
-            if (scratch.cell_rects.items[i]) |rect| try scratch.pieces.append(gpa, rect);
+            if (if (cell.node != none) rects[cell.node] else scratch.cell_rects.items[i]) |rect| try scratch.pieces.append(gpa, rect);
         }
         try scratch.substitutes.append(gpa, .{
             .node = n,
