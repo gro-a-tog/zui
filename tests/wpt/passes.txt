@@ -7892,6 +7892,7 @@ css/css-flexbox/percentage-heights-021.html
 css/css-flexbox/percentage-margins-001.html # positions
 css/css-flexbox/percentage-max-height-005.html
 css/css-flexbox/percentage-max-width-cross-axis.html # positions
+css/css-flexbox/percentage-padding-001.html # positions
 css/css-flexbox/percentage-padding-002.html
 css/css-flexbox/percentage-padding-005.html
 css/css-flexbox/percentage-size-quirks-003.html
@@ -10290,6 +10291,7 @@ css/css-position/position-absolute-center-004.html
 css/css-position/position-absolute-center-006.html
 css/css-position/position-absolute-center-007.html
 css/css-position/position-absolute-fit-content.html
+css/css-position/position-absolute-in-inline-003.html
 css/css-position/position-absolute-in-inline-004.html
 css/css-position/position-absolute-in-inline-005.html
 css/css-position/position-absolute-in-inline-006.html
@@ -10497,6 +10499,7 @@ css/css-ruby/ruby-inlinize-blocks-001.html
 css/css-ruby/ruby-inlinize-blocks-002.html
 css/css-ruby/ruby-inlinize-blocks-003.html
 css/css-ruby/ruby-inlinize-blocks-004.html
+css/css-ruby/ruby-inlinize-blocks-005.html
 css/css-ruby/ruby-intra-level-whitespace-001.html
 css/css-ruby/ruby-intra-level-whitespace-003.html
 css/css-ruby/ruby-intrinsic-isize-001.html
