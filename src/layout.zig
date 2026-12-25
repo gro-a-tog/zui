@@ -2872,8 +2872,40 @@ fn Pass(
             return pass.widthOfContent(n, @max(widest, lefts + rights), false);
         }
 
-        /// `blockArrange` for a block container whose children may float, or
-        /// that reads from right to left.
+        /// The width and the margins of child `c` of block container `n`
+        /// that `declared` gives it in `inner`, the width of the content box.
+        fn usedAcross(pass: *const Self, n: usize, c: usize, inner: f32, declared: block.Declared) Error!block.Used {
+            const entries = pass.scratch.block.entries.items;
+            const is_reversed = entries[n].is_right_to_left;
+            var aligned = declared;
+            if (gridded and entries[c].justify != .auto) try pass.justifyAcross(is_reversed, c, inner, &aligned);
+            return if (is_reversed) block.widthsReversed(inner, aligned) else block.widths(inner, aligned);
+        }
+
+        /// Moves child `c` of a block container by its `justify-self`, which
+        /// shares the space that its margins leave of `inner` between them
+        /// (css-align-3 §6.1). A width that is `auto` is then `fit-content`,
+        /// and margins that are `auto` take the space first.
+        noinline fn justifyAcross(pass: *const Self, is_reversed: bool, c: usize, inner: f32, declared: *block.Declared) Error!void {
+            const columns = pass.columns;
+            const left = declared.margin_left orelse 0;
+            const right = declared.margin_right orelse 0;
+            if (declared.width == null and columns.layout[c].width == .fit) {
+                declared.width = @min(columns.rect[c].w, @max(try pass.leastAcross(c), inner - left - right));
+            }
+            const free = inner - left - right - block.widths(inner, declared.*).width;
+            if (free >= 0 and (declared.margin_left == null or declared.margin_right == null)) return;
+            const before = css_alignment.ofItem(pass.scratch.block.entries.items[c].justify, .{
+                .is_reversed = is_reversed,
+                .is_leftward = false,
+                .is_self_reversed = columns.rareLayoutOf(c).is_rtl,
+            }).offset(free);
+            declared.margin_left = left + before;
+            declared.margin_right = right + free - before;
+        }
+
+        /// `blockArrange` for a block container whose children may float or
+        /// align themselves across, or that reads from right to left.
         /// Across, a float takes the width CSS 2.2 section 10.3.5 gives it
         /// and goes to its side of the content box, until the walk of its
         /// block formatting context moves it beside the floats before it.
@@ -2892,7 +2924,7 @@ fn Pass(
                             const within = if (span) |found| found.inner else room;
                             var declared = try pass.declaredAcross(c, within, flexible and pass.isTableBox(c));
                             if (is_reversed and columns.kind[c] == .text and declared.width == null) declared.width = try pass.ownTextWidth(n, c, within, floats);
-                            const used = if (is_reversed) block.widthsReversed(within, declared) else block.widths(within, declared);
+                            const used = try pass.usedAcross(n, c, within, declared);
                             columns.rect[c].x = (if (span) |found| found.start else start) + used.margin_left;
                             columns.rect[c].w = used.width;
                             pass.scratch.block.entries.items[c].width = used.width;
@@ -3187,10 +3219,11 @@ fn Pass(
             const right = left + width;
             const is_table = flexible and pass.isTableBox(c);
             const declared = try pass.declaredAcross(c, width, is_table);
+            const entries = pass.scratch.block.entries.items;
             const is_shrunk = pass.columns.layout[c].width == .fit_content or
-                (pass.columns.layout[c].width == .fit and pass.isTableBox(c));
-            const is_reversed = pass.scratch.block.entries.items[n].is_right_to_left;
-            const own = if (is_reversed) block.widthsReversed(width, declared) else block.widths(width, declared);
+                (pass.columns.layout[c].width == .fit and (entries[c].justify != .auto or is_table));
+            const is_reversed = entries[n].is_right_to_left;
+            const own = try pass.usedAcross(n, c, width, declared);
             var y = flow;
             var height: f32 = 0;
             while (true) {
@@ -3215,7 +3248,7 @@ fn Pass(
                     if (inside.margin_left != null) inside.margin_left = 0;
                     if (inside.margin_right != null) inside.margin_right = 0;
                     if (pass.stretchesAcross(c)) pass.stretchBeside(c, &inside, end - start);
-                    const used = if (is_reversed) block.widthsReversed(end - start, inside) else block.widths(end - start, inside);
+                    const used = try pass.usedAcross(n, c, end - start, inside);
                     // The margin on the side it does not start from keeps no
                     // room: only the border box stands clear of the floats.
                     const room = if (is_reversed)
@@ -5767,12 +5800,12 @@ fn Pass(
                         .baseline => offset = if (axis == .vertical)
                             line.ascent - before - (if (mirror) size - pass.whole.ascentOf(c) else pass.whole.ascentOf(c))
                         else
-                            crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
+                            pass.whole.edgeOffset(n, first, c, line_start + before, size, free, bounds, mirror),
                         .last_baseline => if (axis == .vertical) {
                             const descent = if (mirror) size - pass.whole.descentOf(c) else pass.whole.descentOf(c);
                             offset = line_size - line.last_descent - before - size + descent;
                         } else {
-                            offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free);
+                            offset = pass.whole.edgeOffset(n, first, c, line_start + before, size, free, bounds, mirror);
                         },
                         else => offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
                     }
@@ -5781,6 +5814,42 @@ fn Pass(
                 axis.extent(rect).* = size;
                 axis.position(rect).* = if (mirror) bounds.start + bounds.start + bounds.inner - at - size else at;
             }
+        }
+
+        /// How far item `c` of column `n`, `size` wide, goes across its line
+        /// from `start`, with `free` room beside it, for an alignment by
+        /// baseline. Across a column an item has its baseline at its left
+        /// edge (css-align-3 §9.1), so those of the line from `first` that
+        /// align as `c` does share one, as far from the edge they align to
+        /// as one of them has it (css-flexbox-1 §8.3). Moves the ones before
+        /// `c` when it is that one. Out of line, as few columns align so.
+        noinline fn edgeOffset(pass: *const Self, n: usize, first: Items, c: usize, start: f32, size: f32, free: f32, bounds: Bounds, mirror: bool) f32 {
+            const columns = pass.columns;
+            const alignment = columns.alignOf(n, c);
+            const own = crossOffset(.horizontal, alignment, columns.rareLayoutOf(n), columns.rareLayoutOf(c), free);
+            const x = if (mirror) bounds.start + bounds.start + bounds.inner - start - own - size else start + own;
+            var items = first;
+            const before = while (items.next()) |e| {
+                if (e == c) return own;
+                if (pass.sharesEdge(n, e, alignment)) break e;
+            } else return own;
+            const shared = columns.rect[before].x;
+            const edge = if ((alignment == .baseline) != mirror) @max(shared, x) else @min(shared, x);
+            if (edge != shared) {
+                columns.rect[before].x = edge;
+                while (items.next()) |e| {
+                    if (e == c) break;
+                    if (pass.sharesEdge(n, e, alignment)) columns.rect[e].x = edge;
+                }
+            }
+            return own + if (mirror) x - edge else edge - x;
+        }
+
+        /// Whether item `e` of column `n` aligns by `alignment`, which an auto
+        /// margin across keeps it from (css-flexbox-1 §8.1).
+        fn sharesEdge(pass: *const Self, n: usize, e: usize, alignment: style.AlignCross) bool {
+            const margin = pass.columns.rareLayoutOf(e).margin;
+            return pass.columns.alignOf(n, e) == alignment and margin.left != .auto and margin.right != .auto;
         }
 
         /// `value` within the limits of item `c` across a line, those that
@@ -6217,6 +6286,8 @@ fn sizeFloat(
 ) Error!void {
     kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, kept, kept.part_limit, scale, context, leafSize);
     for (paragraphs.float_part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+    // `Kept.placePart` rounds the box's edge once, from where it stands.
+    kept.float_rects.items[n - paragraph - 1].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
 }
 
 /// The least and the most width that atomic inline `n` of a paragraph takes,
@@ -6357,6 +6428,18 @@ fn sizePartIn(
     extent.h = size.h;
     if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, n);
     return extent;
+}
+
+/// The left margin of the root of `part`, whose lengths `scratch` holds,
+/// where a percent is of `width`.
+fn leadingMargin(part: *const Tape, scratch: *const Tape.LayoutScratch, width: f32) f32 {
+    const records = part.rare_layouts.items;
+    if (records.len == 0 or records[0].node != 0) return 0;
+    return switch (records[0].margin.left) {
+        .fixed => |length| length,
+        .percent => |fraction| fraction * width + if (records[0].lengths == Tape.RareLayout.none) 0 else scratch.lengths.items[records[0].lengths].margin.left,
+        .auto, .min_content, .max_content, .fit_content => 0,
+    };
 }
 
 /// `copyPadding` for `part`, which holds the elements of `tape` from
@@ -7069,11 +7152,13 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
         while (c < end) : (c = columns.end[c]) entries[c].is_in_flow = true;
     }
     const is_reversed = tape.hasRightToLeft();
+    const is_justified = tape.grids.items.len != 0 and markJustified(entries, tape.grids.items);
     if (scratch.paragraphs) |paragraphs| has_float = has_float or paragraphs.has_floats;
-    if (has_float or is_reversed or (scratch.columns != null and scratch.columns.?.is_running)) {
+    if (has_float or is_reversed or is_justified or (scratch.columns != null and scratch.columns.?.is_running)) {
         try prepareFloats(scratch, rare_layouts, columns, parents, tape.nodes.items(.key));
         scratch.floats.?.scale = scale;
         if (is_reversed) markReversed(scratch, tape, columns);
+        if (is_justified) scratch.floats.?.is_active = true;
         return;
     }
     if (scratch.floats) |floats| floats.is_active = false;
@@ -7169,6 +7254,19 @@ noinline fn placeFloats(gpa: Allocator, columns: Columns, floats: *css_float.Scr
         }
     }
     return has_between;
+}
+
+/// Marks each block-level box that its `justify-self` moves (css-align-3
+/// §6.1), and returns whether there is one.
+noinline fn markJustified(entries: []block.Entry, grids: []const Tape.Grid) bool {
+    var has_justified = false;
+    for (grids) |record| {
+        const entry = &entries[record.node];
+        if (css_alignment.isFilling(record.justify_self) or !entry.is_in_flow) continue;
+        entry.justify = record.justify_self;
+        has_justified = true;
+    }
+    return has_justified;
 }
 
 /// Marks each block container of `tape` that reads from right to left.
@@ -10077,6 +10175,37 @@ test "a baseline across a column is flex-start, and a last one flex-end (css-fle
 
     try std.testing.expectEqual(90, tape.nodes.items(.rect)[@backingInt(first)].x);
     try std.testing.expectEqual(0, tape.nodes.items(.rect)[@backingInt(last)].x);
+}
+
+test "items that align by baseline across a column share their left edges (css-flexbox-1 §8.3, css-align-3 §9.1)" {
+    // The left margin and the width of each of three items, the second of
+    // which does not align so, and where the first and the last stand.
+    const cases = [_]struct { is_rtl: bool = false, wrap: style.FlexWrap = .nowrap, align_self: style.AlignSelf = .baseline, items: [3][2]f32, first: f32, last: f32 }{
+        .{ .items = .{ .{ 5, 10 }, .{ 20, 10 }, .{ 8, 40 } }, .first = 8, .last = 8 },
+        .{ .items = .{ .{ 8, 10 }, .{ 20, 10 }, .{ 5, 40 } }, .first = 8, .last = 8 },
+        .{ .is_rtl = true, .items = .{ .{ 0, 10 }, .{ 0, 90 }, .{ 0, 40 } }, .first = 60, .last = 60 },
+        .{ .is_rtl = true, .items = .{ .{ 0, 40 }, .{ 0, 90 }, .{ 0, 10 } }, .first = 60, .last = 60 },
+        .{ .wrap = .wrap_reverse, .items = .{ .{ 0, 10 }, .{ 0, 20 }, .{ 0, 40 } }, .first = 60, .last = 60 },
+        .{ .align_self = .last_baseline, .items = .{ .{ 0, 10 }, .{ 0, 90 }, .{ 0, 40 } }, .first = 60, .last = 60 },
+        .{ .is_rtl = true, .align_self = .last_baseline, .items = .{ .{ 5, 10 }, .{ 20, 10 }, .{ 8, 40 } }, .first = 8, .last = 8 },
+    };
+    for (cases) |case| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const box: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .wrap = case.wrap, .align_cross = .center };
+        const root = try append(&tape, .box, null, box);
+        if (tape.rare_layouts.items.len == 0) try tape.appendRareLayout(std.testing.allocator, .init(0, box), null);
+        tape.rare_layouts.items[0].is_rtl = case.is_rtl;
+        var items: [3]Tape.Node = undefined;
+        for (&items, case.items, 0..) |*item, declared, i| {
+            item.* = try append(&tape, .box, root, boxOf(declared[1], 10, .{ .margin = .{ .left = .{ .fixed = declared[0] } }, .align_self = if (i == 1) .auto else case.align_self }));
+        }
+
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+        try std.testing.expectEqual(case.first, tape.nodes.items(.rect)[@backingInt(items[0])].x);
+        try std.testing.expectEqual(case.last, tape.nodes.items(.rect)[@backingInt(items[2])].x);
+    }
 }
 
 /// Texts, one for each leaf in declaration order, that each wrap to as

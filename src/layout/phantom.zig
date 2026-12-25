@@ -2,6 +2,7 @@
 //! text, no atomic inline and no inline box that takes room along the line,
 //! they have no height, and margins collapse through them.
 
+const std = @import("std");
 const block = @import("block.zig");
 const inline_layout = @import("inline.zig");
 const Tape = @import("../Tape.zig");
@@ -14,24 +15,31 @@ pub fn isPhantom(shaped: *const inline_layout.Shaped) bool {
         } else if (unit.text_start != unit.text_end) return false;
     }
     for (shaped.boxes.items[1..]) |box| {
-        if (box.padding.left != 0 or box.padding.right != 0 or box.margin_left != 0 or box.margin_right != 0) return false;
+        if (takesRoom(box)) return false;
     }
     return true;
 }
 
 /// Whether the last line of `shaped`, which holds floats, holds them alone
-/// after a forced break, and so has no height (CSS 2.2 §9.4.2).
+/// after a forced break, and so has no height (CSS 2.2 §9.4.2). A line that
+/// a forced break ends holds the break.
 pub noinline fn endsInFloats(shaped: *const inline_layout.Shaped) bool {
     const breaks = shaped.breaks.items;
     if (breaks.len < 2 or !breaks[breaks.len - 2].mandatory) return false;
+    if (std.mem.endsWith(u8, shaped.text.items, "\n")) return false;
     const first = breaks[breaks.len - 2].glyph;
     for (shaped.units.items) |unit| {
         if (unit.end > @max(unit.first, first) and unit.float == .none) return false;
     }
     for (shaped.boxes.items[1..]) |box| {
-        if (box.end > first or box.first >= first) return false;
+        if (takesRoom(box) and (box.end > first or box.first >= first)) return false;
     }
     return true;
+}
+
+/// Whether an edge of `box` takes room along its line.
+fn takesRoom(box: inline_layout.Box) bool {
+    return box.padding.left != 0 or box.padding.right != 0 or box.margin_left != 0 or box.margin_right != 0;
 }
 
 /// Notes in the entry of `scratch` for the paragraph at `node` of `copy`, all

@@ -693,13 +693,13 @@ fn cover(into: *geometry.Rect, rect: geometry.Rect) void {
 /// first line and first letter, as `text/element.zig`'s `visitInputs` hands
 /// it the rest: of each, the values that move a glyph, and where a first
 /// line whose look moves glyphs ends. Colors and backgrounds are left out.
-pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anytype) void {
+pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anytype) @TypeOf(sink.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return sinkValue(sink, @as(u8, 0));
     const no_size = std.math.nan(f32);
     const no_weight = std.math.maxInt(u8);
     const line: inline_layout.FirstLine = firsts.line orelse .{};
-    sinkValue(sink, [6]u32{
+    try sinkValue(sink, [6]u32{
         @intFromBool(firsts.line != null),
         @bitCast(line.look.size orelse no_size),
         if (line.look.weight) |weight| @backingInt(weight) else no_weight,
@@ -707,28 +707,28 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
         lineEnd(kept, firsts),
         @intFromBool(firsts.letter != null),
     });
-    visitSpacing(line.look, sink);
+    try visitSpacing(line.look, sink);
     const letter = firsts.letter orelse return;
-    sinkValue(sink, [4]u32{
+    try sinkValue(sink, [4]u32{
         @bitCast(letter.look.size orelse no_size),
         if (letter.look.weight) |weight| @backingInt(weight) else no_weight,
         @bitCast(letter.look.line_height orelse no_size),
         @backingInt(letter.float),
     });
-    visitSpacing(letter.look, sink);
+    try visitSpacing(letter.look, sink);
     const frame = [3]geometry.Edges{ letter.margin, letter.border_widths, letter.padding };
-    for (frame) |edges| sinkValue(sink, [4]f32{ edges.top, edges.right, edges.bottom, edges.left });
+    for (frame) |edges| try sinkValue(sink, [4]f32{ edges.top, edges.right, edges.bottom, edges.left });
 }
 
 /// Hands `sink` the family, the spacing and the case of `look`, which move
 /// glyphs too.
-fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
+fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) @TypeOf(sink.*).Error!void {
     const no_size = std.math.nan(f32);
     const none: style.Distance = .{ .px = no_size, .percent = no_size };
     const letter = look.letter_spacing orelse none;
     const word = look.word_spacing orelse none;
     const transform_of: style.text_spacing.Transform = look.text_transform orelse .{};
-    sinkValue(sink, [8]u32{
+    try sinkValue(sink, [8]u32{
         if (look.family) |family| @backingInt(family) else std.math.maxInt(u32),
         @bitCast(letter.px),
         @bitCast(letter.percent),
@@ -739,12 +739,12 @@ fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
             (@as(u32, @intFromBool(transform_of.full_size_kana)) << 9) | (@as(u32, @intFromBool(transform_of.math_auto)) << 10),
         @backingInt(transform_of.language),
     });
-    sinkValue(sink, look.variant orelse text.Variant.none);
-    sinkValue(sink, [2]u8{ @intFromBool(look.variant != null), if (look.italic) |italic| @intFromBool(italic) else 2 });
+    try sinkValue(sink, look.variant orelse text.Variant.none);
+    try sinkValue(sink, [2]u8{ @intFromBool(look.variant != null), if (look.italic) |italic| @intFromBool(italic) else 2 });
 }
 
-fn sinkValue(sink: anytype, value: anytype) void {
-    sink.update(std.mem.asBytes(&value));
+fn sinkValue(sink: anytype, value: anytype) @TypeOf(sink.*).Error!void {
+    return sink.update(std.mem.asBytes(&value));
 }
 
 /// Appends the records of a floating first letter to `made`, the records

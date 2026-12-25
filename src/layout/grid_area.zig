@@ -133,7 +133,7 @@ fn order(n: u32, area: Area) std.math.Order {
 /// (css-grid-2 §9.2).
 pub fn staticPosition(tape: *const Tape, n: u32, parent: u32, template: *const grid.Template, content_box: Rect, outer: geometry.Size) Point {
     const own = position.rareLayoutOf(tape, n);
-    const justify = if (find(tape, n)) |record| record.justify_self else .auto;
+    const justify = justifySelf(tape, n);
     const across = alignment.ofItem(if (justify == .auto) template.justify_items else justify, .{
         .is_reversed = position.rareLayoutOf(tape, parent).is_rtl,
         .is_leftward = false,
@@ -144,6 +144,20 @@ pub fn staticPosition(tape: *const Tape, n: u32, parent: u32, template: *const g
         .x = content_box.x + across.offset(content_box.w - outer.w),
         .y = content_box.y + down.offset(content_box.h - outer.h),
     };
+}
+
+/// The `justify-self` of element `n`.
+pub fn justifySelf(tape: *const Tape, n: u32) grid.SelfAlignment {
+    return (find(tape, n) orelse return .auto).justify_self;
+}
+
+/// The alignment across that element `n`, out of flow, has at its static
+/// position in block container `parent`: its own, or the `justify-items` of
+/// `parent` (css-align-3 §6.1).
+pub fn staticJustify(tape: *const Tape, n: u32, parent: u32) grid.SelfAlignment {
+    const own = justifySelf(tape, n);
+    if (own != .auto) return own;
+    return (find(tape, parent) orelse return .auto).justify_items;
 }
 
 /// The template of element `n` when it is a grid container.
