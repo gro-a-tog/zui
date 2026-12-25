@@ -432,6 +432,10 @@ pub const mapped = [_]Mapping{
     // The motion path, which no field of the box holds and the cascade
     // composes into the element's 3D record.
     .{ .property = "offset-anchor", .target = .box, .fields = &.{} },
+    .{ .property = "anchor-name", .target = .box, .fields = &.{} },
+    .{ .property = "anchor-scope", .target = .box, .fields = &.{} },
+    .{ .property = "position-anchor", .target = .box, .fields = &.{} },
+    .{ .property = "position-area", .target = .box, .fields = &.{} },
     .{ .property = "offset-distance", .target = .box, .fields = &.{} },
     .{ .property = "offset-path", .target = .box, .fields = &.{} },
     .{ .property = "offset-position", .target = .box, .fields = &.{} },

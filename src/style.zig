@@ -37,6 +37,7 @@ pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// How the content of a box breaks into columns, and how the box breaks.
 pub const columns = @import("style/columns.zig");
+pub const anchor = @import("style/anchor.zig");
 /// Whether an element shows, as CSS's `visibility` says.
 pub const Visibility = @import("visibility.zig").Visibility;
 /// What a scroll container asks of the bars over it, as CSS's

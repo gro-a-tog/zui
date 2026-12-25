@@ -41,6 +41,7 @@ const zooming = @import("zoom.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
+const anchors = @import("anchors.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
@@ -839,6 +840,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         if (styles.makesBoxes()) runAll(core, Core.root);
         styles.restoreAll(core);
         text_shadows.forgetAll(core);
+        anchors.forgetAll(core);
         styles.destroy(gpa);
         core.styles = null;
         core.component_looks.clear(gpa);
@@ -911,6 +913,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     // The custom properties and contextual values point into the sheet, and
     // so do the texts' shadows.
     text_shadows.forgetAll(core);
+    anchors.forgetAll(core);
     styles.customs.reset(gpa);
     styles.resolver.reset(gpa);
     for (styles.views.items) |*view| {
@@ -1975,6 +1978,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The shadows the elements give the texts.
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
+    const writes_anchors = features.contains(.anchors);
+    if (writes_anchors) try anchors.begin(gpa, core, row);
     const fills_texts = features.contains(.text_fill);
     const writes_scrollbars = features.contains(.scrollbar_colors);
     const writes_scrolling = features.contains(.scrolling);
@@ -2136,6 +2141,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             }
             if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
+            if (writes_anchors) try anchors.note(tape, node, computed);
             if (writes_scrollbars) try scrollbar.noteStyled(core, row, node, computed.rare(.scrollbars).scrollbar_color);
             if (writes_scrolling) try scroll.noteStyled(core, row, node, if (computed.hasRare(.scrolling)) computed.rare(.scrolling) else null);
             // A record the sheet's direction added for this element goes
@@ -2184,6 +2190,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         scratch.trims_margins = styles.rules.trims_margins;
     };
     if (writes_shadows) change = change.max(text_shadows.finish(tape));
+    if (writes_anchors) change = change.max(anchors.finish(tape));
     tape.spacings = core.groups.spacings;
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
@@ -3148,7 +3155,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
     if (has_new_shadows or has_new_visibility) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
-    if (has_new_container or has_new_records) change = .layout;
+    if (has_new_container or has_new_records or (styles.rules.has_anchors and try anchors.noteAlone(gpa, tape, node, &styled.computed))) change = .layout;
     if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
@@ -4636,6 +4643,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (is_rare and rules.has_zoom) try zooming.apply(rules, parent, computed);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
     if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
+    if (is_rare and rules.has_anchors) try anchors.settle(computed, parent.arena);
 }
 
 /// Gives an element that inherits a border whose color is `currentcolor`,

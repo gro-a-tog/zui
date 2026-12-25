@@ -21,6 +21,7 @@ const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
 const svg2tvg = @import("svg2tvg");
+const css_anchor = @import("anchor.zig");
 const css_values = @import("values.zig");
 const pictures = @import("../image.zig");
 const scrollbar = @import("../scrollbar.zig");
@@ -756,6 +757,16 @@ pub const Longhands = struct {
     offset_rotate: ?style.Offset.Rotation = null,
     offset_anchor: ??style.paint.Position = null,
     offset_position: ??style.paint.Position = null,
+    /// The properties of css-anchor-position-1, and what `align-self` and
+    /// `justify-self` say word for word, which `align_self` and
+    /// `justify_self` of the box round. No field of the box holds them, so
+    /// the cascade gives them to layout.
+    anchor_name: ?[]const []const u8 = null,
+    anchor_scope: ?style.anchor.Scope = null,
+    position_anchor: ?style.anchor.Default = null,
+    position_area: ??style.anchor.Area = null,
+    align_anchored: ?style.anchor.Alignment = null,
+    justify_anchored: ?style.anchor.Alignment = null,
     /// css-display-3's `visibility` (§4), which CSS inherits. No field of
     /// the box holds it, since most elements never set it: the cascade
     /// writes it into the tape's inherited records, as `Ui.styleVisibility`
@@ -847,6 +858,8 @@ pub const Longhands = struct {
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
     pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    /// The longhands of anchors, which no class composes.
+    pub const of_anchors = [_]Name{ .anchor_name, .anchor_scope, .position_anchor, .position_area };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
     pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
@@ -2249,6 +2262,8 @@ const Builder = struct {
             return done;
         } else if (applyMotion(entry, property, values)) |done| {
             return done;
+        } else if (applyAnchor(b, entry, property, values)) |done| {
+            return done;
         } else if (eql(u8, property, "visibility")) {
             // css-display-3 §4.
             setLonghand(entry, .visibility, values.keyword(style.Visibility, &.{
@@ -2787,6 +2802,32 @@ const Builder = struct {
         return values.isEnd();
     }
 
+    /// Reads a property of css-anchor-position-1 into the longhands. Returns
+    /// null when `property` is none of them, and false when zui cannot read
+    /// the value.
+    fn applyAnchor(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "anchor-name")) {
+            setLonghand(entry, .anchor_name, if (values.isKeyword("none")) &.{} else values.anchorNames(b) orelse return false, at);
+        } else if (eql(u8, property, "anchor-scope")) {
+            setLonghand(entry, .anchor_scope, if (values.isKeyword("none")) .none else if (values.isKeyword("all")) .all else .{ .names = values.anchorNames(b) orelse return false }, at);
+        } else if (eql(u8, property, "position-anchor")) {
+            var reader = values.readerAt(values.index);
+            setLonghand(entry, .position_anchor, css_anchor.readDefault(&reader) orelse return false, at);
+            values.index = @intCast(reader.index);
+        } else if (eql(u8, property, "position-area")) {
+            if (values.isKeyword("none")) {
+                setLonghand(entry, .position_area, @as(?style.anchor.Area, null), at);
+            } else {
+                var reader = values.readerAt(values.index);
+                setLonghand(entry, .position_area, css_anchor.readArea(&reader) orelse return false, at);
+                values.index = @intCast(reader.index);
+            }
+        } else return null;
+        return values.isEnd();
+    }
+
     /// Reads a property of scrolling into the longhands: css-overflow-3's
     /// `scroll-behavior`, css-overscroll-behavior-1's `overscroll-behavior`
     /// and its axes, and css-scroll-snap-1's `scroll-snap-type`,
@@ -3259,14 +3300,24 @@ const Builder = struct {
                 setLonghand(entry, .grid_align_items, items.grid, at);
                 setLonghand(entry, .justify_items, justify, at);
             },
-            .@"align-self" => box.align_self = alignSelf(values.alignment() orelse return false) orelse return false,
-            .@"justify-self" => box.justify_self = justifySelf(values.alignment() orelse return false) orelse return false,
+            .@"align-self" => {
+                const own = values.selfAlignment() orelse return false;
+                box.align_self = alignSelf(own) orelse return false;
+                setLonghand(entry, .align_anchored, own.anchored(), at);
+            },
+            .@"justify-self" => {
+                const own = values.selfAlignment() orelse return false;
+                box.justify_self = justifySelf(own) orelse return false;
+                setLonghand(entry, .justify_anchored, own.anchored(), at);
+            },
             .@"place-self" => {
-                const first = values.alignment() orelse return false;
-                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const first = values.selfAlignment() orelse return false;
+                const second = if (values.isEnd()) first else values.selfAlignment() orelse return false;
                 const self = alignSelf(first) orelse return false;
                 box.justify_self = justifySelf(second) orelse return false;
                 box.align_self = self;
+                setLonghand(entry, .align_anchored, first.anchored(), at);
+                setLonghand(entry, .justify_anchored, second.anchored(), at);
             },
             .@"justify-content" => {
                 const content = justifyContent(values.alignment() orelse return false) orelse return false;
@@ -3630,7 +3681,7 @@ const Builder = struct {
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_anchors) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
         // Nor a text's shadows.
@@ -4292,8 +4343,8 @@ const Columnar = enum {
     }
 };
 
-/// The longhands that the individual transforms and the motion path set,
-/// as `longhandsOf` reads them.
+/// The longhands that the individual transforms, the motion path and the
+/// anchors set, as `longhandsOf` reads them.
 const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
     .{ "translate", &[_]Longhands.Name{.translate} },
     .{ "rotate", &[_]Longhands.Name{.rotate} },
@@ -4306,6 +4357,10 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
     .{ "offset-rotate", &[_]Longhands.Name{.offset_rotate} },
     .{ "offset-anchor", &[_]Longhands.Name{.offset_anchor} },
     .{ "offset-position", &[_]Longhands.Name{.offset_position} },
+    .{ "anchor-name", &[_]Longhands.Name{.anchor_name} },
+    .{ "anchor-scope", &[_]Longhands.Name{.anchor_scope} },
+    .{ "position-anchor", &[_]Longhands.Name{.position_anchor} },
+    .{ "position-area", &[_]Longhands.Name{.position_area} },
 });
 
 /// The longhands that the properties of the spacing and the case of text
@@ -4531,6 +4586,22 @@ const Alignment = struct {
         return if (alignment.overflow == .safe) safe else unsafe;
     }
 
+    /// The alignment as a box against an anchor takes it. A baseline takes
+    /// its fallback (css-align-3 §4.2).
+    fn anchored(alignment: Alignment) style.anchor.Alignment {
+        return .{
+            .keyword = switch (alignment.keyword) {
+                .flex_start, .baseline => .start,
+                .flex_end, .last_baseline => .end,
+                .space_between, .space_around, .space_evenly => .normal,
+                inline else => |tag| @field(style.anchor.Alignment.Keyword, @tagName(tag)),
+            },
+            .overflow = switch (alignment.overflow) {
+                inline else => |tag| @field(style.anchor.Alignment.Overflow, @tagName(tag)),
+            },
+        };
+    }
+
     /// The `align-content` of lines and of blocks by the overflow keyword.
     fn pickContent(alignment: Alignment, safe: style.AlignContent, unsafe: style.AlignContent, auto: style.AlignContent) style.AlignContent {
         return switch (alignment.overflow) {
@@ -4580,8 +4651,7 @@ fn alignSelf(alignment: Alignment) ?style.AlignSelf {
         .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
         .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
         .flex_end => alignment.pick(style.AlignSelf, .end, .end_unsafe),
-        // zui has no anchor for CSS to name, and without one it is `center`
-        // (css-anchor-position-1 §anchor-center).
+        // Without an anchor it is `center` (css-anchor-position-1 §4.2).
         .center, .anchor_center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
         .self_start => alignment.pick(style.AlignSelf, .self_start, .self_start_unsafe),
         .self_end => alignment.pick(style.AlignSelf, .self_end, .self_end_unsafe),
@@ -5237,6 +5307,7 @@ const Values = struct {
     fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
         if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
         if (v.calculation()) |found| return .calculated(found);
+        if (v.anchored(.size)) |found| return .calculated(found orelse return null);
         return v.mixed(T, .non_negative);
     }
 
@@ -5257,6 +5328,55 @@ const Values = struct {
         const found = v.builder.keepOne(style.Calculation, .{ .nodes = lasting }) orelse return null;
         v.index = @intCast(reader.index);
         return found;
+    }
+
+    /// The calculation that the next token starts, where a function in it takes
+    /// a length from an anchor for a property of the kind `property`, or null,
+    /// with nothing read, for any other value. The inner null is one that does
+    /// not read, or that waits for what only the element knows.
+    fn anchored(v: *Values, property: css_anchor.Functions.Property) ??*const style.Calculation {
+        const token = v.peek() orelse return null;
+        if (token.tag != .function or !css_anchor.holdsFunction(v.all()[v.index..v.end], v.sheet.source)) return null;
+        var functions: css_anchor.Functions = .{ .property = property };
+        var reader = v.readerAt(v.index);
+        reader.anchors = &functions;
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const is_bare = css_anchor.holdsFunction((&token)[0..1], v.sheet.source);
+        const none: ?*const style.Calculation = null;
+        const value = (if (is_bare) css_values.parseAnchor(&reader, .length_percentage, &table) else css_values.parse(&reader, .length_percentage, &table)) orelse return if (is_bare) none else null;
+        if (functions.len == 0) return null;
+        // A class finds no anchor, so that one of a program's waits for the
+        // cascade.
+        if (@inComptime()) {
+            v.context = true;
+            return none;
+        }
+        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse {
+            v.context = true;
+            return none;
+        };
+        const missing: [css_anchor.Functions.max]?f32 = @splat(null);
+        var buffer: [css_values.max_nodes]css_values.Node = undefined;
+        const without = css_values.withAnchors(lasting, missing[0..functions.len], &buffer);
+        const b = v.builder;
+        const found = b.keepOne(style.Calculation, .{ .anchored = .{
+            .nodes = lasting,
+            .functions = b.keep(style.anchor.Function, functions.items()) orelse return none,
+            .without = if (without) |tree| b.keep(css_values.Node, tree) orelse return none else null,
+        } }) orelse return none;
+        v.index = @intCast(reader.index);
+        return found;
+    }
+
+    /// The names of `anchor-name` or `anchor-scope`, kept past the build by
+    /// `b`.
+    fn anchorNames(v: *Values, b: *Builder) ?[]const []const u8 {
+        var reader = v.readerAt(v.index);
+        var names: [32][]const u8 = undefined;
+        const found = css_anchor.readNames(&reader, &names) orelse return null;
+        v.index = @intCast(reader.index);
+        return b.keep([]const u8, found);
     }
 
     /// A distance as `lengthPercentage` reads one, whose sign is `sign`.
@@ -7800,14 +7920,30 @@ const Values = struct {
         if (token.tag != .ident) return null;
         const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
         return switch (found) {
-            .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
-            .auto, .normal, .stretch, .anchor_center, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+            .start, .end, .center, .anchor_center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
+            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
         };
+    }
+
+    /// The alignment of one box, whose `normal` takes an overflow position too
+    /// (css-align-3 §6.1).
+    fn selfAlignment(v: *Values) ?Alignment {
+        const start = v.index;
+        const is_safe = v.isKeyword("safe");
+        if ((is_safe or v.isKeyword("unsafe")) and v.isKeyword("normal")) return .{ .keyword = .normal, .overflow = if (is_safe) .safe else .unsafe };
+        v.index = start;
+        return v.alignment();
     }
 
     /// A margin: `auto`, or a length or a percentage of either sign, or a
     /// calculation of both.
     fn margin(v: *Values) ?style.Mixed(style.Length) {
+        if (v.anchored(.size)) |found| return .calculatedSide(found orelse return null);
+        return v.sideLength();
+    }
+
+    /// A side of a margin or an inset that takes nothing from an anchor.
+    fn sideLength(v: *Values) ?style.Mixed(style.Length) {
         if (v.isKeyword("auto")) return .{ .length = .auto };
         if (v.calculation()) |found| return .calculatedSide(found);
         return v.mixed(style.Length, .any);
@@ -7816,7 +7952,8 @@ const Values = struct {
     /// An inset: `auto`, or a length or a percentage of either sign, or a
     /// calculation of both.
     fn insetLength(v: *Values) ?style.Mixed(style.Length) {
-        return v.margin();
+        if (v.anchored(.inset)) |found| return .calculatedSide(found orelse return null);
+        return v.sideLength();
     }
 
     /// 1 to 4 margins, spread over the four sides as `lengths` spreads them.

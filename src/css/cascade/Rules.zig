@@ -25,6 +25,7 @@ const query = @import("../query.zig");
 const css_selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const anchors = @import("anchors.zig");
 const attributes = @import("attributes.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -156,6 +157,9 @@ sets_border_style: bool = false,
 /// border or a `-webkit-box`, so that a sheet with none of them takes a
 /// cascade with no test for each (`Styles.cascade`).
 has_rare_cascade: bool = false,
+/// Whether a declaration sets a property or a value of
+/// css-anchor-position-1, which `anchors.settle` computes.
+has_anchors: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
 /// asks for one, which `Style.settleBox` computes.
 has_legacy_box: bool = false,
@@ -884,6 +888,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
+    rules.has_anchors = builder.is_anchoring;
     rules.may_overlap = mayOverlap(rules);
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;
@@ -909,7 +914,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     } else for (rules.applications) |application| {
         if (takesOwnColor(application.property)) break true;
     } else false;
-    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
+    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.has_anchors;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
@@ -1104,6 +1109,9 @@ pub const Feature = enum {
     /// A rule gives a corner a radius that takes a share of the box, or may
     /// once its value is known, which `Style.nextDecor` puts in a contour.
     corner_radii,
+    /// A rule sets a property or a value of css-anchor-position-1, which
+    /// layout reads from `layout/anchor.zig`.
+    anchors,
     /// A transition or keyframes may move `font-size`, as
     /// `Motions.movesFontSize` says. `Styles` adds it, since `Motions` reads
     /// the rules.
@@ -1138,6 +1146,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (attributes.holdsAttr(rules.sheet.tokens[custom.value.start..custom.value.end], rules.sheet.source)) break true;
         } else false,
         .corner_radii => rules.setsRadii(),
+        .anchors => rules.has_anchors,
         .font_sizes => false,
     });
     return features;
@@ -2128,6 +2137,9 @@ const Builder = struct {
     /// Whether a declaration names a trim of `white-space-trim`. Where none
     /// does, the `none` that `white-space` resets it to applies nothing.
     is_trimming: bool = false,
+    /// Whether the sheet names an anchor, without which no element's own
+    /// alignment reads word for word.
+    is_anchoring: bool = false,
     /// Whether a declaration aligns the last line of a block by itself. Where
     /// none does, the `auto` that `text-align` resets it to applies nothing.
     aligns_last: bool = false,
@@ -2541,6 +2553,7 @@ const Builder = struct {
         b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.declarations) |d| {
             if (isTrimming(sheet, d)) b.is_trimming = true;
+            if (!b.is_anchoring and anchors.isAnchoring(sheet, d)) b.is_anchoring = true;
             if (isAligningLast(sheet, d)) b.aligns_last = true;
             if (d.property != .custom) continue;
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
@@ -2947,6 +2960,7 @@ const Builder = struct {
         return switch (property) {
             .white_space_trim => !b.is_trimming,
             .text_align_last => !b.aligns_last,
+            .align_anchored, .justify_anchored => !b.is_anchoring,
             else => false,
         };
     }
