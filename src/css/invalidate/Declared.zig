@@ -84,12 +84,12 @@ pub fn take(
     // A view whose body did not run since, which a new sheet matches again
     // with every other, changed nothing, and its run is kept already.
     if (declared.is_kept and std.meta.eql(declared.stamp, stampOf(core, row))) return;
+    const tape = &core.views.items(.tape)[row];
+    try hashChildren(gpa, tape, sets, &declared.hashes);
     if (declared.is_kept) {
         keys.clearRetainingCapacity();
         try keys.ensureTotalCapacity(gpa, @intCast(declared.elements.items.len));
         for (declared.elements.items, 0..) |element, i| keys.putAssumeCapacity(element.key, @intCast(i));
-        const tape = &core.views.items(.tape)[row];
-        try hashChildren(gpa, tape, sets, &declared.hashes);
         const nodes = tape.nodes.slice();
         for (0..nodes.len) |n| {
             const node: u32 = @intCast(n);
@@ -108,7 +108,7 @@ pub fn take(
             try declared.addChanged(gpa, tape, sets, element, was, out);
         }
     }
-    try declared.keep(gpa, core, row, sets);
+    try declared.keep(gpa, core, row);
 }
 
 /// Appends the features that `element`, which was `was`, gained or lost.
@@ -169,12 +169,12 @@ fn stampOf(core: *const Core, row: u32) Stamp {
     return .{ .renders = core.views.items(.renders)[row], .key = core.views.items(.key)[row] };
 }
 
-/// Keeps what the elements of view `row` declare now that `sets` reads.
-fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32, sets: *const Sets) Allocator.Error!void {
+/// Keeps what the elements of view `row` declare now, with the hashes of
+/// their children that `hashes` holds.
+fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32) Allocator.Error!void {
     declared.forget();
     declared.stamp = stampOf(core, row);
     const tape = &core.views.items(.tape)[row];
-    try hashChildren(gpa, tape, sets, &declared.hashes);
     const nodes = tape.nodes.slice();
     for (0..nodes.len) |n| {
         const node: u32 = @intCast(n);
@@ -221,8 +221,9 @@ const no_children = std.hash.Wyhash.hash(0, "");
 /// Puts in `hashes`, for each element of `tape`, a hash of the keys of its
 /// children in their order, texts aside but for whether one has bytes, where
 /// `sets` reads it. Each element is a child of one parent, so this reads
-/// each once.
-fn hashChildren(gpa: Allocator, tape: *const Tape, sets: *const Sets, hashes: *std.ArrayList(u64)) Allocator.Error!void {
+/// each once. Out of line, so that the loops over the elements around it keep
+/// their registers.
+noinline fn hashChildren(gpa: Allocator, tape: *const Tape, sets: *const Sets, hashes: *std.ArrayList(u64)) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     try hashes.resize(gpa, nodes.len);
     const ends = nodes.items(.end);
