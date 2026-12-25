@@ -687,14 +687,14 @@ test "a scroll that coasts moves an animation of a view it scrolls in each frame
     }
     try driver.act(&.{.{ .scroll_from = .{ .position = at, .source = .finger, .has_ended = true, .time = 1095 } }});
     var frames: u32 = 0;
-    while (driver.window.hasFrameTimers()) : (frames += 1) {
+    while (driver.window.hasFrameTimers() and frames < 1000) : (frames += 1) {
         try harness.advance(.fromMilliseconds(16));
         const offset = (try driver.scrollOffset(.{ .id = .named("port") })).y;
         const shown, const expected = Mounted.opacities(&driver.window.core, offset);
         try testing.expectApproxEqAbs(expected, shown, 0.0005);
         try testing.expectEqual(0, driver.lastFrame().stats.layouts);
     }
-    try testing.expect(frames > 20);
+    try testing.expect(frames > 20 and frames < 1000);
     try testing.expect((try driver.scrollOffset(.{ .id = .named("port") })).y > 700);
     try testing.expectEqual(2, renders);
     try harness.advance(.fromSeconds(1));

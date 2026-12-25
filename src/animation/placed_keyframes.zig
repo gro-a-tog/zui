@@ -1,7 +1,7 @@
 //! The keyframes that stand at a point of a named range of their animation's
 //! timeline, as `entry 0%` of CSS's `@keyframes` does (scroll-animations-1,
-//! appendix A), put where the range is once a layout found it. The sort is that of
-//! `std.sort.insertion`, which keeps the order of keyframes at one offset.
+//! appendix A), put where the range is once a layout found it.
+//! `std.sort.insertion` keeps the order of keyframes at one offset.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -42,8 +42,9 @@ pub const Store = struct {
         return &placed.placement;
     }
 
-    /// Puts the keyframes of `keyframed`, the animation `key`, where
-    /// `placement` has them. Returns whether they stand elsewhere than they
+    /// Puts the keyframes of `keyframed`, the animation `key`, where the
+    /// ranges `spans` of its timeline are beside its `extent`, of which a delay
+    /// takes the share `delay`. Returns whether they stand elsewhere than they
     /// did.
     pub fn place(store: *Store, gpa: Allocator, key: animation.Key, keyframed: *animation.Keyframed, spans: *const ranges.Spans, extent: *const ranges.Extent, delay: f64) Allocator.Error!bool {
         const found = store.map.get(key);

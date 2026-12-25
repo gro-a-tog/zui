@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A list of 440 in a port of 140, scrolled by 120 of 300, and a strip of
+   500 in a port of 200, scrolled by 75 of 300. A bar that sticks to the top
+   of the list shows how far that is, by the nearest container and by the
+   name it gives, and the bars at its left over parts of the way
+   (scroll-animations-1 §2). Each box of the strip lays out taller as the
+   strip scrolls across. */
+@keyframes grow { from { width: 0px } to { width: 160px } }
+@keyframes tint { from { background-color: #22c55e } to { background-color: #ef4444 } }
+@keyframes turn { from { transform: rotate(0deg) } to { transform: rotate(180deg) } }
+@keyframes rise { from { height: 10px } to { height: 60px } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 20px; }
+.list { width: 200px; height: 140px; overflow-y: scroll; scrollbar-width: none; background-color: #e5e7eb; scroll-timeline: --list; }
+.top { position: sticky; top: 0px; width: 200px; height: 60px; gap: 5px; }
+.bar { width: 40px; height: 10px; background-color: #2563eb; animation: grow linear both; }
+.nearest { animation-timeline: scroll(); }
+.named { animation-timeline: --list; animation-range: 25% 75%; }
+.late { animation: grow 2s linear both, tint linear both; animation-delay: 1s, 0s; animation-timeline: scroll(y), --list; animation-range: normal, 60px calc(100% - 40px); }
+.tail { height: 380px; width: 40px; background-color: #93c5fd; }
+.strip { flex-direction: row; width: 200px; height: 80px; overflow-x: scroll; scrollbar-width: none; background-color: #fde68a; }
+.box { width: 80px; height: 20px; margin-right: 20px; background-color: #a855f7; animation: rise linear both; animation-timeline: scroll(inline); }
+.second { animation-direction: reverse; }
+.third { animation: turn linear both; animation-timeline: scroll(x nearest); }
+</style>
+<div class="page">
+  <div class="list"><div class="top"><div class="bar nearest"></div><div class="bar named"></div><div class="bar late"></div></div><div class="tail"></div></div>
+  <div class="strip"><div class="box"></div><div class="box second"></div><div class="box third"></div><div class="box"></div><div class="box"></div></div>
+</div>
+<script>
+document.querySelector(".list").scrollTop = 120;
+document.querySelector(".strip").scrollLeft = 75;
+</script>

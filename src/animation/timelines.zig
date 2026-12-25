@@ -1121,3 +1121,45 @@ test "a timeline follows the element that names it as that element is laid out a
     try window.frame();
     try testing.expect(!window.hasFrameTimers());
 }
+
+test "a program with no sheet has an animation follow a scroll and an element through it, with keyframes at points of its ranges" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        const attachment: Attachment = .{ .timeline = .{ .view = .{ .inset = .{ .end = .pixels(40) } } } };
+        const passing: style.Animation = .{
+            .keyframes = &.{ .name = "pass", .frames = &.{
+                .{ .offset = 0, .range = .entry, .opacity = 0 },
+                .{ .offset = 1, .range = .exit, .opacity = 0 },
+                .{ .offset = 1, .range = .entry, .opacity = 0.8 },
+                .{ .offset = 0, .range = .exit, .opacity = 0.8 },
+            } },
+            .duration = .zero,
+            .easing = .linear,
+            .fill = .both,
+            .timeline = &attachment,
+        };
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const port = ui.scroll(.{ .id = .named("port"), .width = .{ .fixed = 200 }, .height = .{ .fixed = 200 } });
+            defer ui.close(port);
+            ui.close(ui.open(.{ .id = .named("bar"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 400 }, .animation = fading(.{ .scroll = .{} }) }));
+            ui.close(ui.open(.{ .id = .named("card"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .animation = &passing }));
+            ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 700 } }));
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const clip = window.core.views.items(.tape)[Core.root].clipOf(examples.find(&window, .named("port"))).?;
+    // The card comes in from 240 to 340 over an edge 40 above the port's, and
+    // leaves from 400 to 500 of a scroll of 1000.
+    for ([_][3]f32{ .{ 100, 0.1, 0 }, .{ 290, 0.29, 0.5 }, .{ 340, 0.34, 1 }, .{ 390, 0.39, 1 }, .{ 450, 0.45, 0.5 }, .{ 600, 0.6, 0 } }) |step| {
+        try testing.expect(window.core.scrollTo(Core.root, clip, .{ .y = step[0] }));
+        try window.runFrameTimers();
+        try window.frame();
+        try testing.expectEqual(0, window.core.stats.layouts);
+        try expectProgress(step[1], &window, .named("bar"));
+        try expectProgress(step[2], &window, .named("card"));
+    }
+}
