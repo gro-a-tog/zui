@@ -12,6 +12,7 @@ const css_clamp = @import("../layout/clamp.zig");
 const float = @import("../layout/float.zig");
 const inline_layout = @import("../layout/inline.zig");
 const phantom = @import("../layout/phantom.zig");
+const position = @import("../layout/position.zig");
 const ruby = @import("../layout/ruby.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
@@ -885,12 +886,35 @@ fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32,
 pub fn isClampSettled(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
     const spacings = tape.spacings orelse return true;
     const nodes = tape.nodes.slice();
-    for (nodes.items(.kind), nodes.items(.payload), nodes.items(.rect)) |kind, payload, rect| {
+    for (nodes.items(.kind), nodes.items(.payload), nodes.items(.rect), 0..) |kind, payload, rect, n| {
         if (kind != .text) continue;
         const run = tape.texts.items[payload];
         if (run.spacing == .none or !spacings.get(run.spacing).wrapping.isClamped()) continue;
-        const size = try measure(system, gpa, tape, payload, scale, frame, rect.w);
+        const is_anchor = run.max_lines == Tape.paragraph_lines;
+        if (!is_anchor and isRun(tape, @intCast(n))) continue;
+        const width = if (is_anchor) placedWidth(tape, payload, rect.w, scale) else rect.w;
+        const size = try measure(system, gpa, tape, payload, scale, frame, width);
         if (@abs(size.h - rect.h) > 1 / scale) return false;
+    }
+    return true;
+}
+
+/// The width that the lines of the paragraph that text `index` of `tape`
+/// anchors are cut at in the box layout gave it, `width` wide.
+fn placedWidth(tape: *const Tape, index: u32, width: f32, scale: f32) f32 {
+    const paragraphs = tape.paragraphScratch() orelse return width;
+    const p = paragraphs.paragraphOfAnchor(index) orelse return width;
+    return paragraphs.kept.items[p].placedLimit(width * scale) / scale;
+}
+
+/// Whether text `n` of `tape`, which is no anchor, is a run of a paragraph,
+/// whose rows are lines of the paragraph's anchor.
+fn isRun(tape: *const Tape, n: u32) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    const parents = tape.nodes.items(.parent);
+    var around = parents[n];
+    while (paragraphs.paragraphOfNode(around) == null) : (around = parents[around]) {
+        if (around == parents[around] or position.hasOwnLines(tape, around)) return false;
     }
     return true;
 }
@@ -916,7 +940,7 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         const paragraphs = tape.paragraphScratch() orelse return 0;
         const p = paragraphs.paragraphOfAnchor(index) orelse return 0;
         const kept = &paragraphs.kept.items[p];
-        const limit = kept.limitFor(width * scale);
+        const limit = kept.placedLimit(width * scale);
         if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
             try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });

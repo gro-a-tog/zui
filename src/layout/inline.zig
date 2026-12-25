@@ -3850,6 +3850,14 @@ pub const Kept = struct {
         return if (@abs(width - kept.box_width) <= wrap.tolerance) kept.exact_width else width;
     }
 
+    /// The width to cut the lines at in the content box that layout gave the
+    /// paragraph, `width` device pixels wide with its edges on them. An atomic
+    /// inline or a float around it that layout placed at another fraction of a
+    /// pixel may have moved an edge since layout noted `box_width`.
+    pub fn placedLimit(kept: *const Kept, width: f32) f32 {
+        return if (@abs(width - kept.exact_width) < 1) kept.exact_width else width;
+    }
+
     /// Puts each element of each atomic inline among the runs where the
     /// lines placed the atomic inline's margin box, from the corner of the
     /// content box, in logical pixels on device pixels: layout laid each
