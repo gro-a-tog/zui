@@ -436,14 +436,30 @@ test "an inline-block takes the paragraph's width and a text in it wraps" {
 }
 
 /// A row as wide as the window that lines up the first baselines of a text and
-/// of a view, whose text stands 10 lower.
+/// of a view, whose text stands 10 lower. With `is_table`, each stands in a
+/// cell of a table's row.
 const Aligned = struct {
-    pub const Props = struct {};
+    pub const Props = struct { is_table: bool = false };
 
-    pub fn render(_: *Aligned, ui: *Ui, _: Props) !void {
-        const row = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .baseline });
+    pub fn render(_: *Aligned, ui: *Ui, props: Props) !void {
+        if (!props.is_table) {
+            const row = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .baseline });
+            defer ui.close(row);
+            ui.write("ab", .{ .size = 16 });
+            _ = ui.mount(Padded, .{}, .{});
+            return;
+        }
+        const table = ui.open(.{ .display = .table, .width = .fill });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
         defer ui.close(row);
-        ui.write("ab", .{ .size = 16 });
+        {
+            const cell = ui.open(.{ .display = .table_cell });
+            defer ui.close(cell);
+            ui.write("ab", .{ .size = 16 });
+        }
+        const cell = ui.open(.{ .display = .table_cell, .width = .{ .fixed = 60 } });
+        defer ui.close(cell);
         _ = ui.mount(Padded, .{}, .{});
     }
 
@@ -459,14 +475,16 @@ const Aligned = struct {
 };
 
 test "a view that a resize leaves as it was keeps its baseline, also where the cache dropped its line" {
-    var window = try open(Aligned, .{}, null);
-    defer window.deinit();
-    try testing.expectEqual(10, rectOf(&window, 1).y);
-    for ([_]bool{ false, true }, [_]f32{ 500, 510 }) |is_dropped, width| {
-        if (is_dropped) window.text.lines.clearRetainingCapacity(testing.allocator);
-        try window.resize(.{ .w = width, .h = 300 }, 1);
-        try window.frame();
-        try testing.expectEqual(10, rectOf(&window, 1).y);
-        try testing.expectEqual(0, rectOf(&window, 2).y);
+    for ([_]bool{ false, true }, [_]usize{ 1, 3 }, [_]usize{ 2, 5 }) |is_table, beside, view| {
+        var window = try open(Aligned, .{ .is_table = is_table }, null);
+        defer window.deinit();
+        try testing.expectEqual(10, rectOf(&window, beside).y);
+        for ([_]bool{ false, true }, [_]f32{ 500, 510 }) |is_dropped, width| {
+            if (is_dropped) window.text.lines.clearRetainingCapacity(testing.allocator);
+            try window.resize(.{ .w = width, .h = 300 }, 1);
+            try window.frame();
+            try testing.expectEqual(10, rectOf(&window, beside).y);
+            try testing.expectEqual(0, rectOf(&window, view).y);
+        }
     }
 }
