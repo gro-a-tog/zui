@@ -1647,6 +1647,26 @@ pub const Keyframe = struct {
     text_decoration_color: ?Color = null,
     text_shadow: ?TextShadow = null,
     visibility: ?Visibility = null,
+    /// What the percentages of its sizes and sides add, or null for nothing.
+    offsets: ?*const Offsets = null,
+
+    /// The pixels that a percentage of each property adds, as `calc(100% -
+    /// 20px)` holds both.
+    pub const Offsets = struct {
+        width: f32 = 0,
+        height: f32 = 0,
+        min_width: f32 = 0,
+        max_width: f32 = 0,
+        min_height: f32 = 0,
+        max_height: f32 = 0,
+        margin: geometry.Edges = .{},
+        inset: geometry.Edges = .{},
+    };
+
+    /// `offsets`, or those that add nothing.
+    pub fn offsetsOf(keyframe: *const Keyframe) *const Offsets {
+        return keyframe.offsets orelse &.{};
+    }
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {

@@ -11,7 +11,7 @@ const examples = @import("examples.zig");
 const Style = @import("Style.zig");
 
 /// A card whose class the props turn on, with a box and a text inside.
-const Card = struct {
+pub const Card = struct {
     pub const Props = struct { is_on: *const bool };
 
     pub fn render(_: *Card, ui: *Ui, props: Props) !void {
@@ -44,25 +44,25 @@ fn stepTo(window: *TestWindow, ms: i96) !void {
 }
 
 /// A window over a `Card`, with a sheet.
-const Dial = struct {
+pub const Dial = struct {
     is_on: bool = false,
     window: TestWindow = undefined,
 
-    fn init(dial: *Dial, sheet: []const u8) !void {
+    pub fn init(dial: *Dial, sheet: []const u8) !void {
         dial.window = try .init(testing.allocator, testing.io, Card, .{ .is_on = &dial.is_on }, .{ .sheet = sheet });
         errdefer dial.window.deinit();
         try dial.window.frame();
     }
 
     /// Turns the class on or off and draws the frame that shows it.
-    fn turn(dial: *Dial, is_on: bool) !void {
+    pub fn turn(dial: *Dial, is_on: bool) !void {
         dial.is_on = is_on;
         dial.window.invalidate();
         try dial.window.frame();
     }
 
     /// Draws the frame `ms` milliseconds after the window opened.
-    fn step(dial: *Dial, ms: i96) !void {
+    pub fn step(dial: *Dial, ms: i96) !void {
         try stepTo(&dial.window, ms);
     }
 

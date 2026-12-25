@@ -1731,7 +1731,8 @@ const Builder = struct {
                     // A keyframe has no place for a calculation that only
                     // layout works out, and sets nothing by one.
                     if (@field(classes.lengthsOf(box).calculations, name) == null) {
-                        @field(frame, name) = @field(box, name) orelse @field(frame, name);
+                        @field(frame, name) = @field(box, name) orelse continue;
+                        try setOffset(arena, frame, name, @field(classes.lengthsOf(box), name));
                     }
                 },
                 .padding => frame.padding = box.padding orelse frame.padding,
@@ -1761,9 +1762,13 @@ const Builder = struct {
                 .scale => if (longhands.scale) |found| {
                     frame.scale = found orelse .{};
                 },
-                .margin => frame.margin = box.margin orelse frame.margin,
-                .inset => if (box.inset) |found| {
+                .margin => if (!classes.lengthsOf(box).calculations.margin.isAny()) {
+                    frame.margin = box.margin orelse continue;
+                    try setOffset(arena, frame, "margin", classes.lengthsOf(box).margin);
+                },
+                .inset => if (box.inset) |found| if (!classes.lengthsOf(box).calculations.inset.isAny()) {
                     frame.inset = if (found) |inset| inset.* else .{};
+                    try setOffset(arena, frame, "inset", classes.lengthsOf(box).inset);
                 },
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
@@ -1785,6 +1790,16 @@ const Builder = struct {
                 .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
             }
         }
+    }
+
+    /// Sets what the percentage of the size or the sides `name` of `frame` adds
+    /// to `offset`, in `arena` where that is something.
+    fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Offsets, name)) Allocator.Error!void {
+        if (std.meta.eql(@field(frame.offsetsOf(), name), offset)) return;
+        const offsets = try arena.create(style.Keyframe.Offsets);
+        offsets.* = frame.offsetsOf().*;
+        @field(offsets, name) = offset;
+        frame.offsets = offsets;
     }
 
     /// Reads every declaration of motion in a rule that applies: those inside

@@ -325,6 +325,9 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             inline for (.{ "r0", "r1", "r2" }) |row| @field(scaled, row).w *= factor;
             inline for (.{ "x", "y", "z" }) |column| @field(scaled.r3, column) /= factor;
         },
+        style.Keyframe.Offsets => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, Field| {
+            if (Field == f32) @field(scaled, name) *= factor else @field(scaled, name) = try scale(Field, arena, @field(value, name), factor);
+        },
         geometry.Edges, geometry.Corners, geometry.Point, style.Offset.Point, style.BorderSpacing => {
             inline for (@typeInfo(T).@"struct".field_names) |name| @field(scaled, name) *= factor;
         },
