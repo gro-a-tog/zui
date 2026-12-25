@@ -2460,6 +2460,15 @@ test "an important declaration holds its property against an animation (css-casc
     try testing.expect(motions.keyframes[0].properties().contains(.opacity));
 }
 
+test "a name of keyframes may start with two dashes, as any custom-ident (css-animations-1 §keyframes)" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf("@keyframes --x { from { opacity: 0.5 } } .a { animation: 1s --x }", &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    const named = (try motions.resolve(testing.allocator, &rules, &.{0}, null)).animation.?;
+    try testing.expectEqualStrings("--x", named.keyframes.name);
+}
+
 test "keyframes inside a @supports that holds are read, and those inside a false one are not" {
     var rules: Rules = undefined;
     var motions = try motionsOf(

@@ -780,7 +780,9 @@ fn computeRegistered(customs: *Customs, gpa: Allocator, sheet_source: []const u8
                 break :kept run;
             },
             .kept => continue,
-            .invalid => null,
+            // What counts siblings waits for the element that reads the value,
+            // as a length in `em` does.
+            .invalid => if (countsSiblings(tokens, customs.sourceOf(sheet_source))) continue else null,
         };
         try customs.computed.append(gpa, .{ .at = @intCast(at), .run = run });
     }
@@ -802,6 +804,14 @@ fn computeRegistered(customs: *Customs, gpa: Allocator, sheet_source: []const u8
         }
         _ = customs.found.swapRemove(one.at);
     }
+}
+
+/// Whether `tokens` hold `sibling-index()` or `sibling-count()`.
+fn countsSiblings(tokens: []const Token, source: []const u8) bool {
+    for (tokens) |token| {
+        if (token.tag == .function and Rules.siblingCounter(token.loc.slice(source)) != null) return true;
+    }
+    return false;
 }
 
 /// What `registered.compute` makes of `tokens`, which point into
