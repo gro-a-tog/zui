@@ -112,7 +112,7 @@ pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     if (fragments.count() < 2 and !fragments.is_open) return null;
     var it: Iterator = .{
         .fragments = fragments,
-        .origin = position.lineOrigin(tape, fragments.paragraph, n),
+        .origin = position.lineOrigin(tape, fragments.paragraph, fragments.inset, n),
         .scale = scale,
         .length = 0,
         .hidden = endRoomOf(tape.nodes.items(.paint)[n], fragments.direction),

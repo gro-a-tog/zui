@@ -514,7 +514,7 @@ fn paragraphRows(gpa: Allocator, tape: *const Tape, node: u32, scale: f32, out: 
     const p = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, node, orderParagraph) orelse return "";
     const kept = &scratch.kept.items[p];
     if (!kept.is_shaped or std.math.isNan(kept.limit)) return "";
-    const padding = tape.nodes.items(.layout)[node].padding;
+    const inset: geometry.Point = .{ .x = kept.inset.x * scale, .y = kept.inset.y * scale };
     const glyphs = kept.shaped.glyphs.items;
     const positions = kept.lines.positions.items;
     for (kept.lines.lines.items) |line| {
@@ -526,7 +526,7 @@ fn paragraphRows(gpa: Allocator, tape: *const Tape, node: u32, scale: f32, out: 
         }
         const levels: []const bidi.Level = if (kept.shaped.levels.items.len != 0) kept.shaped.levels.items[line.first..line.end] else &.{};
         const top, const bottom = if (kept.lines.rubies.items.len != 0) ruby.extentOf(kept, line) else .{ line.top, line.top + line.height };
-        try out.append(gpa, levels, padding.left * scale, padding.top * scale + top, padding.top * scale + bottom, scale);
+        try out.append(gpa, levels, inset.x, inset.y + top, inset.y + bottom, scale);
     }
     if (out.list.items.len != 0) out.list.items[out.list.items.len - 1].end = @intCast(kept.shaped.text.items.len);
     return kept.shaped.text.items;
@@ -2756,10 +2756,9 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
         const at = node - paragraph;
         if (at - 1 >= kept.placed.items.len) continue;
         const box = kept.placed.items[at - 1];
-        const padding = tape.nodes.items(.layout)[node].padding;
         for (inner.placed.items, at..) |placed, e| {
             if (e >= kept.placed.items.len) break;
-            kept.placed.items[e] = .{ .x = box.x + padding.left + placed.x, .y = box.y + padding.top + placed.y, .w = placed.w, .h = placed.h };
+            kept.placed.items[e] = .{ .x = box.x + inner.inset.x + placed.x, .y = box.y + inner.inset.y + placed.y, .w = placed.w, .h = placed.h };
         }
     }
 }

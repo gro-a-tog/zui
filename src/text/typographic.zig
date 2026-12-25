@@ -919,8 +919,7 @@ pub noinline fn paintLine(gpa: Allocator, tape: *Tape, p: u32, scale: f32, room:
         .h = typographic.line_ascent + typographic.line_descent,
     } };
     const box = tape.nodes.items(.rect)[node];
-    const padding = tape.nodes.items(.layout)[node].padding;
-    const origin: geometry.Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const origin: geometry.Point = .{ .x = box.x + kept.inset.x, .y = box.y + kept.inset.y };
     const rect = inline_layout.Fragments.rectOf(root, origin, kept.corner.offset(), scale);
     try out.ensureTotalCapacity(gpa, out.items.len + 1 + room);
     out.appendAssumeCapacity(.quad(.{ .rect = rect, .background = line.background }));

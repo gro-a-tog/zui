@@ -259,14 +259,12 @@ pub const Shift = struct {
 };
 
 /// Where the lines of paragraph box `paragraph` of `tape` start for element
-/// `n` among its runs: at the corner of the content box, moved with each
-/// `relative` inline box around `n` (CSS 2.2 §9.4.3).
-pub fn lineOrigin(tape: *const Tape, paragraph: u32, n: u32) Point {
-    const nodes = tape.nodes.slice();
-    const box = nodes.items(.rect)[paragraph];
-    const padding = nodes.items(.layout)[paragraph].padding;
+/// `n` among its runs: at the corner of the content box, `inset` from the
+/// box's, moved with each `relative` inline box around `n` (CSS 2.2 §9.4.3).
+pub fn lineOrigin(tape: *const Tape, paragraph: u32, inset: Point, n: u32) Point {
+    const box = tape.nodes.items(.rect)[paragraph];
     const by = if (hasShift(tape)) shiftAround(tape, paragraph, n) else Point{};
-    return .{ .x = box.x + padding.left + by.x, .y = box.y + padding.top + by.y };
+    return .{ .x = box.x + inset.x + by.x, .y = box.y + inset.y + by.y };
 }
 
 /// Whether the last layout of `tape` moved a `relative` inline box.

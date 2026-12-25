@@ -1028,7 +1028,7 @@ fn placeText(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, q: u
     }
     for (inner.placed.items, offset..) |placed, e| {
         if (e >= outer.placed.items.len) break;
-        outer.placed.items[e] = .{ .x = rect.x + padding.left + placed.x, .y = rect.y + padding.top + placed.y, .w = placed.w, .h = placed.h };
+        outer.placed.items[e] = .{ .x = rect.x + inner.inset.x + placed.x, .y = rect.y + inner.inset.y + placed.y, .w = placed.w, .h = placed.h };
     }
 }
 

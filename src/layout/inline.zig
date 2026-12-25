@@ -3734,6 +3734,10 @@ pub const Kept = struct {
     /// The rectangles of `placed`, the fragments and the glyphs round from
     /// it, as WebKit rounds each from its place on the page.
     corner: LineCache.Corner = .{},
+    /// That device pixel from the corner of the paragraph's border box, in
+    /// logical pixels: the borders and the padding, but for the part of a
+    /// pixel that `corner` counts.
+    inset: geometry.Point = .{},
     /// The corner the rectangles of `placed` were made for.
     placed_corner: LineCache.Corner = .{},
     /// The glyph records of the lines, in the order of the glyphs, from
@@ -4527,6 +4531,7 @@ pub const Scratch = struct {
                 .box = @intCast(b),
                 .direction = box.direction,
                 .paragraph = paragraph,
+                .inset = kept.inset,
                 .at = kept.corner.offset(),
                 .records = records,
                 .is_open = kept.isOpen(box),
@@ -4807,6 +4812,8 @@ pub const Fragments = struct {
     direction: bidi.Direction,
     /// The paragraph's element.
     paragraph: u32,
+    /// `Kept.inset` of the paragraph.
+    inset: geometry.Point = .{},
     /// How far the corner of the paragraph's content box stood from its
     /// device pixel, in device pixels, which `rectOf` rounds each edge
     /// from.
@@ -6487,6 +6494,42 @@ test "a text that is no paragraph draws from where its inline block starts, betw
         try testing.expectEqual(23, glyphs[3].x);
         try testing.expectEqual(31, glyphs[4].x);
         try testing.expectEqual(38, glyphs[5].x);
+    }
+}
+
+/// A paragraph whose padding ends between two device pixels.
+const PaddedBetweenPixels = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PaddedBetweenPixels, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 200 }, .padding = .{ .left = 3.25, .top = 2.5 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 15.5 });
+        ui.write("ab", .{});
+        const box = ui.open(.{ .background = blue });
+        ui.write("cd", .{});
+        ui.close(box);
+    }
+};
+
+test "a paragraph whose padding ends between two device pixels draws its glyphs and its boxes on whole ones" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, PaddedBetweenPixels, .{}, .{});
+    defer window.deinit();
+    for (0..2) |_| {
+        window.invalidate();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(4, glyphs.len);
+        // The pens stand at 3.25, 11, 18.75 and 26.5. From the pixel the
+        // content box is on, 3, the second would stand at 10.75.
+        for ([_]f32{ 3, 11, 18, 26 }, glyphs) |x, glyph| try testing.expectEqual(x, glyph.x);
+        for (glyphs) |glyph| try testing.expectEqual(@round(glyph.y), glyph.y);
+        // The box runs from 18.75 to 34.25.
+        const box = rectsOf(&window)[3];
+        try testing.expectEqual(19, box.x);
+        try testing.expectEqual(15, box.w);
+        try testing.expectEqual(@round(box.y), box.y);
     }
 }
 

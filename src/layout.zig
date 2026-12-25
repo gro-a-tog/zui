@@ -7095,9 +7095,17 @@ fn placeParagraphs(
             const shift = context.shiftOf(kept.shift);
             if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
         }
+        // The content box goes on a device pixel too, with what the padding
+        // has of one in the corner.
+        const Pair = @Vector(2, f32);
+        const off = if (comptime keepsCorners(@TypeOf(context))) kept.corner.offset() else geometry.Point{};
+        const stands = Pair{ off.x, off.y } + Pair{ padding.left, padding.top } * @as(Pair, @splat(scale));
+        const whole = @floor(stands + @as(Pair, @splat(0.5)));
+        if (comptime keepsCorners(@TypeOf(context))) kept.corner = .fromParts(@floatCast(stands - whole));
+        const x = rect.x + whole[0] / scale;
+        const y = rect.y + whole[1] / scale;
+        kept.inset = .{ .x = x - rects[n].x, .y = y - rects[n].y };
         if (!kept.is_shaped or kept.limit != kept.limitFor(width * scale) or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
-        const x = rect.x + padding.left;
-        const y = rect.y + padding.top;
         const inside = rects[n + 1 .. ends[n]];
         const placed = kept.placed.items[0..@min(kept.placed.items.len, inside.len)];
         for (inside[0..placed.len], placed) |*to, from| {
