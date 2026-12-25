@@ -476,7 +476,10 @@ pub const RareLayout = struct {
         skips_contents: bool = false,
         trims_start: bool = false,
         trims_end: bool = false,
-        _: u7 = 0,
+        /// Not contained: the element is a picture that a sheet sizes, whose
+        /// natural size `Lengths.contained` holds.
+        is_replaced: bool = false,
+        _: u6 = 0,
 
         pub const none: Contain = .{};
 
@@ -488,9 +491,6 @@ pub const RareLayout = struct {
             /// The horizontal axis, which text runs along here.
             inline_size,
             size,
-            /// Not contained: the element is a picture, whose natural size
-            /// `Lengths.contained` holds.
-            replaced,
         };
 
         /// Whether it gives the element a formatting context of its own,
@@ -500,9 +500,10 @@ pub const RareLayout = struct {
         }
     };
 
-    /// Whether the element is a picture that layout sizes.
+    /// Whether the element is a picture that layout sizes, whose record then
+    /// has lengths.
     pub fn isReplaced(record: *const RareLayout) bool {
-        return record.contain.size == .replaced;
+        return record.contain.is_replaced;
     }
 
     /// Whether the children of a block container with this record, which
@@ -1513,6 +1514,9 @@ grids: std.ArrayList(Grid) = .empty,
 /// What layout keeps for the rare layouts and the grids, or null for a tape
 /// that never had one. Behind a pointer, its 160 bytes cost other tapes 8.
 layout_scratch: ?*LayoutScratch = null,
+/// One past the last element that was ever a picture that layout sizes, or 0
+/// for a tape that had none and for a copy of one.
+pictures_end: u32 = 0,
 /// The window's spacings, which the `spacing` of a text names, or null
 /// while no text of the tape names one. The window keeps the table where
 /// it is for as long as the tape lives.
@@ -1854,7 +1858,7 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
 /// and the clips go to the tape's own lists of the render before, and what
 /// layout and the cascade keep stays with the tape.
 fn isSpared(comptime name: []const u8) bool {
-    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "spacings", "text_shadows", "bullets" };
+    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "pictures_end", "spacings", "text_shadows", "bullets" };
     // Every field of the tape asks, and each compares its name with each
     // that stays, byte by byte, as `StaticStringMap.initComptime` scales
     // its quota by the work it does.
@@ -2338,7 +2342,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         const value = found.*;
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
-        if (value.is_width_natural or value.is_height_share) scratch.has_natural_width = true;
+        if (value.is_width_natural or value.is_replaced) tape.notePicture(flexbox.node, &scratch.lengths.items[index]);
         if (value.calculations.isAny()) {
             scratch.has_calculation = true;
             if (value.calculations.margin.isAny()) scratch.may_overlap = true;
@@ -2353,6 +2357,13 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         @branchHint(.unlikely);
         try tape.markColumns(gpa, record);
     }
+}
+
+/// Notes what `lengths`, those of the picture at `node`, ask of layout. Out of
+/// line, as few elements are pictures.
+noinline fn notePicture(tape: *Tape, node: u32, lengths: *const style.Lengths) void {
+    if (lengths.is_width_natural or lengths.is_height_share) tape.layout_scratch.?.has_natural_width = true;
+    if (lengths.is_replaced) tape.pictures_end = @max(tape.pictures_end, node + 1);
 }
 
 /// Notes that `record` lays its content out in columns, which start a block
@@ -2380,7 +2391,7 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
     const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
     if (lengths) |found| {
-        if (found.is_width_natural or found.is_height_share) tape.layout_scratch.?.has_natural_width = true;
+        if (found.is_width_natural or found.is_replaced) tape.notePicture(record.node, found);
         if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
     }
     if (record.lengths != RareLayout.none) {

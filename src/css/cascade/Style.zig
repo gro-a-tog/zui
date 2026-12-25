@@ -3090,7 +3090,7 @@ pub fn nextRecords(
             // A container of columns starts a formatting context, as `Tape` has it.
             if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
             if (found.is_replaced) {
-                result.flexbox.?.contain.size = .replaced;
+                result.flexbox.?.contain.is_replaced = true;
                 // A picture that is a block stands beside a float as a box of
                 // a formatting context of its own does (CSS 2.2 §9.5).
                 if (flexbox.context == .around) result.flexbox.?.context = .own;
@@ -3285,9 +3285,9 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
     const display = record.display;
-    const is_replaced = record.contain.size == .replaced;
+    const is_replaced = record.contain.is_replaced;
     record.contain = contain;
-    if (is_replaced) record.contain.size = .replaced;
+    record.contain.is_replaced = is_replaced;
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
     if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
