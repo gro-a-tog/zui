@@ -1,8 +1,8 @@
 //! Where an anchored element goes beside its anchor, by
 //! css-anchor-position-1: on one side of it, a gap away, lined up along
-//! that side. When it would leave the bounds it tries `flip-block`,
-//! `flip-inline` and both, in order (section 5.1), and keeps the position
-//! it asked for when none fits (section 5.3).
+//! that side. When it would leave the bounds it tries `Anchor.fallbacks` in
+//! order (§6.1), and keeps the position it asked for when none fits. A sheet
+//! that places it goes through src/layout/anchor.zig instead.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -26,41 +26,27 @@ pub const Spacing = struct {
     inset: geometry.Edges = .{},
     margin: geometry.Edges = .{},
 
-    /// The spacing mirrored along the axis that `side` stands across when
-    /// `is_side_flipped`, and along the other one when `is_lined_flipped`.
-    fn flipped(spacing: Spacing, side: Anchor.Side, is_side_flipped: bool, is_lined_flipped: bool) Spacing {
-        const is_vertical = side == .top or side == .bottom;
-        return .{
-            .inset = mirror(spacing.inset, is_vertical, is_side_flipped, is_lined_flipped),
-            .margin = mirror(spacing.margin, is_vertical, is_side_flipped, is_lined_flipped),
-        };
-    }
-
-    fn mirror(edges: geometry.Edges, is_vertical: bool, is_side_flipped: bool, is_lined_flipped: bool) geometry.Edges {
-        const swap_rows = if (is_vertical) is_side_flipped else is_lined_flipped;
-        const swap_columns = if (is_vertical) is_lined_flipped else is_side_flipped;
-        return .{
-            .top = if (swap_rows) edges.bottom else edges.top,
-            .bottom = if (swap_rows) edges.top else edges.bottom,
-            .left = if (swap_columns) edges.right else edges.left,
-            .right = if (swap_columns) edges.left else edges.right,
-        };
+    /// The spacing turned by `flips`, as `Anchor.flipped` turns the side.
+    fn flipped(spacing: Spacing, flips: style.anchor.Flips) Spacing {
+        var made = spacing;
+        for (flips.items) |flip| {
+            const is_down = (flip orelse break) == .block;
+            for ([_]*geometry.Edges{ &made.inset, &made.margin }) |edges| {
+                if (is_down) std.mem.swap(f32, &edges.top, &edges.bottom) else std.mem.swap(f32, &edges.left, &edges.right);
+            }
+        }
+        return made;
     }
 };
 
 /// `place` for an element that keeps `spacing` from its anchor: the
 /// top-left corner of its border box, whose size is `size`.
 pub fn placeSpaced(anchor: Rect, size: Size, spec: Anchor, bounds: Rect, spacing: Spacing) Point {
-    const tries = [_]struct { Anchor.Side, Anchor.Alignment, bool, bool }{
-        .{ spec.side, spec.alignment, false, false },
-        .{ spec.side.opposite(), spec.alignment, true, false },
-        .{ spec.side, spec.alignment.opposite(), false, true },
-        .{ spec.side.opposite(), spec.alignment.opposite(), true, true },
-    };
-    for (tries) |option| {
-        const own = spacing.flipped(spec.side, option[2], option[3]);
-        const at = cornerSpaced(anchor, size, option[0], option[1], spec.gap, own);
-        if (isInside(.{ .x = at.x, .y = at.y, .w = size.w, .h = size.h }, inner(bounds, option[0], option[1], own))) return at;
+    for ([_]style.anchor.Flips{.none} ++ spec.fallbacks()) |flips| {
+        const turned = spec.flipped(flips);
+        const own = spacing.flipped(flips);
+        const at = cornerSpaced(anchor, size, turned.side, turned.alignment, spec.gap, own);
+        if (isInside(.{ .x = at.x, .y = at.y, .w = size.w, .h = size.h }, inner(bounds, turned.side, turned.alignment, own))) return at;
     }
     return cornerSpaced(anchor, size, spec.side, spec.alignment, spec.gap, spacing);
 }

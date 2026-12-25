@@ -28,6 +28,7 @@ const Decorations = @import("scene/text_decoration.zig").Declared;
 const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
 const position = @import("layout/position.zig");
+const css_anchor = @import("layout/anchor.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -2539,6 +2540,30 @@ pub fn appendPosition(tape: *Tape, gpa: Allocator, record: Position) Allocator.E
 pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
     const scratch = tape.layout_scratch orelse return null;
     return scratch.position;
+}
+
+/// What a sheet declares of the anchors of the tape's elements, or null.
+pub fn anchors(tape: *const Tape) ?*css_anchor.Declared {
+    const scratch = tape.positionScratch() orelse return null;
+    return scratch.anchors;
+}
+
+/// The anchors of the tape's elements, which it makes with `gpa` when it has
+/// none.
+pub fn ensureAnchors(tape: *Tape, gpa: Allocator) Allocator.Error!*css_anchor.Declared {
+    try tape.ensureLayoutScratch(gpa);
+    const scratch = tape.layout_scratch.?;
+    if (scratch.position == null) {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.position = made;
+    }
+    const positions = scratch.position.?;
+    if (positions.anchors) |declared| return declared;
+    const made = try gpa.create(css_anchor.Declared);
+    made.* = .{ .gpa = gpa };
+    positions.anchors = made;
+    return made;
 }
 
 /// Keeps what a paragraph declared, in the tape's `layout_scratch`. The

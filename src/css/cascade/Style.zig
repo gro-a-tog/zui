@@ -398,6 +398,8 @@ pub const Table = struct {
     /// The columns and the breaks, which few elements set, out of line. A
     /// style that has them has `lengths` too, which every element looks for.
     columns: ?*const Columns = null,
+    /// What the element declares of its anchors, out of line.
+    anchoring: ?*const Anchoring = null,
 };
 
 /// The properties of css-multicol-1 and css-break-3, as `style.Columns`
@@ -471,8 +473,13 @@ pub const Scrollbars = struct {
 /// group stays behind a pointer of `Layers`.
 pub const Scrolling = scroll.Properties;
 
+/// The names an element has as an anchor, and what it takes from its own:
+/// css-anchor-position-1's properties, which only the layout of an element
+/// out of flow reads, and so behind a pointer of `Table`.
+pub const Anchoring = style.anchor.Properties;
+
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, text_spacing, text_wrap, emphasis };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, anchoring, text_spacing, text_wrap, emphasis };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
@@ -480,7 +487,7 @@ fn parentOf(comptime name: Rare) ?Rare {
     return switch (name) {
         .more_layers, .scrollbars, .scrolling => .layers,
         .text_wrap, .emphasis => .text_spacing,
-        .columns => .table,
+        .columns, .anchoring => .table,
         else => null,
     };
 }
@@ -885,6 +892,15 @@ pub const Property = enum(u16) {
     orphans,
     widows,
     box_decoration_break,
+    anchor_name,
+    anchor_scope,
+    position_anchor,
+    position_area,
+    align_anchored,
+    justify_anchored,
+    position_try_fallbacks,
+    position_try_order,
+    position_visibility,
     // The parts of a field that a longhand sets on its own, one side of the
     // padding or of a border's widths, after the fields. A part cascades on
     // its own, and goes over its field only where it ranks above the
@@ -972,6 +988,8 @@ pub const Property = enum(u16) {
             .text_direction => "direction",
             .text_overflow_strings => "text-overflow",
             .box_orient => "-webkit-box-orient",
+            .align_anchored => "align-self",
+            .justify_anchored => "justify-self",
             .continues => "continue",
             .radius_top_left => "border-top-left-radius",
             .radius_top_right => "border-top-right-radius",
@@ -1065,7 +1083,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "empty-cells", &.{.empty_cells} },
         .{ "align-content", &.{ .align_content, .grid_align_content } },
         .{ "align-items", &.{ .align_cross, .grid_align_items } },
-        .{ "align-self", &.{.align_self} },
+        .{ "align-self", &.{ .align_self, .align_anchored } },
         .{ "aspect-ratio", &.{.aspect_ratio} },
         .{ "backface-visibility", &.{.backface_visibility} },
         .{ "backdrop-filter", &.{.backdrop_filter} },
@@ -1088,7 +1106,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "font-weight", &.{.font_weight} },
         .{ "height", &.{.height} },
         .{ "justify-content", &.{ .align_main, .grid_justify_content } },
-        .{ "justify-self", &.{.justify_self} },
+        .{ "justify-self", &.{ .justify_self, .justify_anchored } },
         .{ "line-height", &.{.line_height} },
         .{ "max-height", &.{.max_height} },
         .{ "max-width", &.{.max_width} },
@@ -1103,7 +1121,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "position", &.{.position} },
         .{ "place-content", &.{ .align_content, .grid_align_content, .align_main, .grid_justify_content } },
         .{ "place-items", &.{ .align_cross, .grid_align_items, .justify_items } },
-        .{ "place-self", &.{ .align_self, .justify_self } },
+        .{ "place-self", &.{ .align_self, .justify_self, .align_anchored, .justify_anchored } },
         .{ "transform", &.{.transform} },
         .{ "transform-origin", &.{.transform_origin} },
         .{ "transform-style", &.{.transform_style} },
@@ -1402,6 +1420,13 @@ pub const Value = union(enum) {
     @"break": style.columns.Break,
     break_inside: style.columns.Inside,
     decoration_break: style.columns.Decoration,
+    anchor_scope: style.anchor.Scope,
+    position_anchor: style.anchor.Default,
+    position_area: ?style.anchor.Area,
+    anchored_alignment: style.anchor.Alignment,
+    position_try_fallbacks: []const style.anchor.Fallback,
+    position_try_order: style.anchor.Order,
+    position_visibility: style.anchor.Visibility,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -1563,7 +1588,10 @@ pub const Value = union(enum) {
             .{ ?text_wrap.Continue, .continues },                               .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
             .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ ?style.text_spacing.Ruby.Position, .ruby_position },
             .{ ?style.text_spacing.Ruby.Align, .ruby_align },                   .{ style.WillChange, .will_change },
-            .{ ?fonts.Variations, .font_variation_settings },
+            .{ style.anchor.Scope, .anchor_scope },                             .{ style.anchor.Default, .position_anchor },
+            .{ ?style.anchor.Area, .position_area },                            .{ style.anchor.Alignment, .anchored_alignment },
+            .{ []const style.anchor.Fallback, .position_try_fallbacks },        .{ style.anchor.Order, .position_try_order },
+            .{ style.anchor.Visibility, .position_visibility },                 .{ ?fonts.Variations, .font_variation_settings },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2982,9 +3010,9 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// What the rare layout record of an element of this style holds past its
 /// fields, with the insets of `placement`, written into `arena`, or null for
 /// none. Out of line, so that an element with neither keeps no room for it.
-noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
+pub noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
     const inset = placement.offsets();
-    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or std.meta.eql(s.containedSize(), style.IntrinsicSize{}))) return null;
+    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or (std.meta.eql(s.containedSize(), style.IntrinsicSize{}) and !s.hasFallbacks()))) return null;
     const result = try arena.create(style.Lengths);
     result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
@@ -2994,6 +3022,12 @@ noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const P
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
     }
     return result;
+}
+
+/// Whether the element tries more than one position, for which layout writes the
+/// lengths of each into its records.
+fn hasFallbacks(s: *const Style) bool {
+    return s.rare(.anchoring).position_try_fallbacks.len != 0;
 }
 
 /// The size of content that a box whose size is contained takes. Out of

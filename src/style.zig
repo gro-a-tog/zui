@@ -37,6 +37,7 @@ pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// How the content of a box breaks into columns, and how the box breaks.
 pub const columns = @import("style/columns.zig");
+pub const anchor = @import("style/anchor.zig");
 /// Whether an element shows, as CSS's `visibility` says.
 pub const Visibility = @import("visibility.zig").Visibility;
 /// What a scroll container asks of the bars over it, as CSS's
@@ -859,10 +860,11 @@ pub const Position = union(enum) {
 
 /// What an anchored element is placed against, and how: on `side` of the
 /// element `to` names, `gap` away from it, lined up with it by `alignment`.
-/// When it would leave the window there, it takes the first of these that
-/// keeps it inside: the other side, the other alignment, then both, as the
-/// fallbacks `flip-block`, `flip-inline` and both together do in
-/// css-anchor-position-1. When none does, it keeps the side it names.
+/// When it would leave the window there, it takes the first of its `fallbacks`
+/// that keeps it inside, and when none does, it keeps the side it names. A sheet
+/// that gives it an area, `anchor()` in an inset or another property of
+/// css-anchor-position-1 places it instead, with `to` for its implicit anchor
+/// and the window for its containing block.
 pub const Anchor = struct {
     /// The element it is placed against, which the same body declared
     /// before it. Any other node places it against its parent.
@@ -879,6 +881,44 @@ pub const Anchor = struct {
     /// takes the user agent's look of a modal dialog (HTML §15.3.4), as
     /// `layout.position.topInset` and its kin give it.
     is_fixed: bool = false,
+
+    /// What it tries in turn where it does not fit: the other side, the other
+    /// alignment, then both.
+    pub fn fallbacks(anchored: Anchor) [3]anchor.Flips {
+        const over: anchor.Flip, const along: anchor.Flip = switch (anchored.side) {
+            .top, .bottom => .{ .block, .@"inline" },
+            .left, .right => .{ .@"inline", .block },
+        };
+        return .{ .of(&.{over}), .of(&.{along}), .of(&.{ over, along }) };
+    }
+
+    /// The part of the grid around the anchor that it stands in.
+    pub fn area(anchored: Anchor) anchor.Area {
+        const along: anchor.Area.Tracks = .{ .by = .physical, .span = switch (anchored.alignment) {
+            .start => .to_end,
+            .center => .all,
+            .end => .to_start,
+        } };
+        const over: anchor.Area.Tracks = .{ .by = .physical, .span = switch (anchored.side) {
+            .top, .left => .start,
+            .bottom, .right => .end,
+        } };
+        return switch (anchored.side) {
+            .top, .bottom => .{ .across = along, .down = over },
+            .left, .right => .{ .across = over, .down = along },
+        };
+    }
+
+    /// It turned by `flips`, each of `block` or `inline`.
+    pub fn flipped(anchored: Anchor, flips: anchor.Flips) Anchor {
+        var made = anchored;
+        for (flips.items) |flip| {
+            const is_down = (flip orelse break) == .block;
+            const is_vertical = anchored.side == .top or anchored.side == .bottom;
+            if (is_down == is_vertical) made.side = made.side.opposite() else made.alignment = made.alignment.opposite();
+        }
+        return made;
+    }
 
     /// Which edge of the anchor it stands against.
     pub const Side = enum(u2) {

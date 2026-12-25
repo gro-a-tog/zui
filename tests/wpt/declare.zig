@@ -162,9 +162,10 @@ pub const Plan = struct {
     /// Whether the last frame laid something out in columns, which hold a block
     /// among a paragraph's runs whole.
     has_columns: bool = false,
-    /// The font size of a page's root that has a width or a place of its own
-    /// and stands inside the window's, and null where it is the window's.
-    placed_root_size: ?f32 = null,
+    /// What the window's root takes from a page's root that has a width or a
+    /// place of its own and stands inside it, and null where the page's root is
+    /// the window's.
+    placed_root: ?PlacedRoot = null,
     /// Whether the page's source may give its root a width, which the first
     /// cascade then reads.
     may_have_width: bool,
@@ -372,7 +373,7 @@ pub const Plan = struct {
             plan.boxes[0].width = .fill;
             return plan.may_have_width;
         }
-        plan.placed_root_size = computed.font_size.?;
+        plan.placed_root = .{ .size = computed.font_size.?, .is_reversed = computed.text_direction == .right_to_left };
         plan.boxes[0].width = .auto;
         // The root makes a stacking context (CSS 2.2 §9.9.1) and a block
         // formatting context (css-display-3 §root).
@@ -811,6 +812,19 @@ const later_anonymous: style.Box = anonymous.with(.{
 /// own (CSS 2.2 §10.1).
 const initial_containing_block: style.Box = anonymous.with(.{ .display = .flow_root, .width = .fill, .height = .fill });
 
+/// `initial_containing_block` around a root whose text runs from right to
+/// left, which it takes over (css-writing-modes-4 §8).
+const reversed_containing_block: style.Box = initial_containing_block.with(.{
+    .attributes = &.{.{ .name = .named(direction_attribute), .value = "rtl" }},
+});
+
+/// What the window's root takes from the page's root that stands inside it.
+const PlacedRoot = struct {
+    size: f32,
+    /// Whether its text runs from right to left.
+    is_reversed: bool,
+};
+
 /// The root view of a test's window: the page's root element and all
 /// inside it.
 pub const Root = struct {
@@ -819,11 +833,11 @@ pub const Root = struct {
     pub fn render(_: *Root, ui: *zui.Ui, props: Props) !void {
         @memset(props.plan.tape_nodes, Plan.no_node);
         var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document };
-        const size = props.plan.placed_root_size orelse return walk.block(0);
-        const around = ui.open(initial_containing_block);
+        const placed = props.plan.placed_root orelse return walk.block(0);
+        const around = ui.open(if (placed.is_reversed) reversed_containing_block else initial_containing_block);
         defer ui.close(around);
         // `rem` measures the first element of the window.
-        ui.styleText(.{ .size = size });
+        ui.styleText(.{ .size = placed.size });
         walk.block(0);
     }
 };

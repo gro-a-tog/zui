@@ -3657,22 +3657,6 @@ fn movedBy(tape: *const Tape, n: u32) f32 {
     }
 }
 
-/// How much further the cut moved fragment `last` of an inline box of
-/// paragraph `n` down the flow than fragment `first`, both in device pixels
-/// from the corner of the paragraph's content box.
-pub fn fallBetween(tape: *const Tape, n: u32, first: Rect, last: Rect) f32 {
-    const paragraphs = tape.paragraphScratch().?;
-    const lines = paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return 0].lines.lines.items;
-    var falls: [2]f32 = @splat(0);
-    for (tape.layout_scratch.?.columns.?.cut.pieces.items) |piece| {
-        if (piece.node != n or piece.end == piece.first) continue;
-        for ([_]Rect{ first, last }, &falls) |rect, *fall| {
-            if (lines[piece.first].top <= rect.y + rect.h / 2) fall.* = piece.by.y;
-        }
-    }
-    return falls[1] - falls[0];
-}
-
 /// What `position.zig` knows of an element out of flow.
 pub const Out = struct {
     /// The element whose box is its containing block, or null for one that no

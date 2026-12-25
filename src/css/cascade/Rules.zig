@@ -26,6 +26,7 @@ const Sheet = @import("../Sheet.zig");
 const Radii = @import("Radii.zig");
 const Style = @import("Style.zig");
 const Templates = @import("Templates.zig");
+const anchors = @import("anchors.zig");
 const attributes = @import("attributes.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -157,6 +158,12 @@ sets_border_style: bool = false,
 /// border or a `-webkit-box`, so that a sheet with none of them takes a
 /// cascade with no test for each (`Styles.cascade`).
 has_rare_cascade: bool = false,
+/// Whether a declaration sets a property or a value of
+/// css-anchor-position-1, which `anchors.settle` computes.
+has_anchors: bool = false,
+/// Whether a scroll may move or restyle an element past those that the scroll
+/// container holds.
+follows_scroll: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
 /// asks for one, which `Style.settleBox` computes.
 has_legacy_box: bool = false,
@@ -213,6 +220,8 @@ layer_order: LayerOrder = .{},
 /// The bits of the gates around the rules that style a pseudo-element of
 /// `match.Typographic`, which no element has among its entries.
 typographic_reach: u64 = 0,
+/// The chains of the gates around the `@position-try` rules.
+position_try_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
@@ -473,7 +482,7 @@ fn rankLayers(wide: *Wide, entries: []const Index.Entry, layers: []const u32, ra
 fn rankLooks(entries: []const Index.Entry, agent_start: u32, ranks: []Ranks) void {
     @branchHint(.cold);
     for (entries, ranks) |entry, *slot| {
-        if (entry.rule < agent_start) continue;
+        if (entry.rule < agent_start or entry.selector == Index.none) continue;
         slot.normal.band = .agent;
         slot.important = slot.normal;
     }
@@ -813,6 +822,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     builder.of_rule = &.{};
     errdefer rules.gates.deinit(gpa);
     for (rules.index.typographic.filings) |filing| rules.typographic_reach |= rules.gates.chainOf(rules.index.entries[filing.entry].rule);
+    for (rules.index.positionTries()) |entry| rules.position_try_reach |= rules.gates.chainOf(entry.rule);
     rules.one_class = builder.one_class;
     rules.ranks = builder.ranks;
     rules.layers = builder.layers;
@@ -888,6 +898,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
+    rules.has_anchors = builder.is_anchoring;
+    rules.follows_scroll = rules.has_anchors or rules.gates.has_scroll_state;
     rules.may_overlap = mayOverlap(rules);
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;
@@ -913,7 +925,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     } else for (rules.applications) |application| {
         if (takesOwnColor(application.property)) break true;
     } else false;
-    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
+    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.has_anchors;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
@@ -1108,6 +1120,9 @@ pub const Feature = enum {
     /// A rule gives a corner a radius that takes a share of the box, or may
     /// once its value is known, which `Style.nextDecor` puts in a contour.
     corner_radii,
+    /// A rule sets a property or a value of css-anchor-position-1, which
+    /// layout reads from `layout/anchor.zig`.
+    anchors,
     /// A transition or keyframes may move `font-size`, as
     /// `Motions.movesFontSize` says. `Styles` adds it, since `Motions` reads
     /// the rules.
@@ -1142,6 +1157,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (attributes.holdsAttr(rules.sheet.tokens[custom.value.start..custom.value.end], rules.sheet.source)) break true;
         } else false,
         .corner_radii => rules.setsRadii(),
+        .anchors => rules.has_anchors,
         .font_sizes => false,
     });
     return features;
@@ -2034,6 +2050,17 @@ pub fn gateOf(rules: *const Rules, entry: u32) u32 {
     return rules.gates.of_rule[rules.index.entries[entry].rule];
 }
 
+/// The chains of the gates that what entry `entry` applies depends on: its own,
+/// and where it names a `@position-try` rule, those of all such rules.
+pub fn reachOf(rules: *const Rules, entry: u32) u64 {
+    const own = rules.gates.chainOf(rules.index.entries[entry].rule);
+    if (rules.position_try_reach == 0) return own;
+    for (rules.applicationsOf(entry)) |application| {
+        if (application.property == .position_try_fallbacks) return own | rules.position_try_reach;
+    }
+    return own;
+}
+
 /// The specificity of a selector as `Rank` holds it.
 pub fn packSpecificity(specificity: css_selector.Specificity) u24 {
     const a: u24 = @min(specificity.a, 255);
@@ -2092,6 +2119,9 @@ const Builder = struct {
     /// Whether a declaration names a trim of `white-space-trim`. Where none
     /// does, the `none` that `white-space` resets it to applies nothing.
     is_trimming: bool = false,
+    /// Whether the sheet names an anchor, without which no element's own
+    /// alignment reads word for word.
+    is_anchoring: bool = false,
     /// Whether a declaration aligns the last line of a block by itself. Where
     /// none does, the `auto` that `text-align` resets it to applies nothing.
     aligns_last: bool = false,
@@ -2322,6 +2352,16 @@ const Builder = struct {
         }
         b.ranks = try b.gpa.alloc(Ranks, b.index.entries.len);
         for (b.index.entries, b.ranks) |entry, *ranks| {
+            // The position fallback origin is between the author's and that of
+            // animations (css-anchor-position-1 §6.4). It is over the fields an
+            // element sets itself, whose specificity is 0.
+            if (entry.selector == Index.none) {
+                ranks.* = .{
+                    .normal = .{ .band = .attached, .specificity = 1 },
+                    .important = .{ .band = .attached, .specificity = 1 },
+                };
+                continue;
+            }
             // The declarations straight inside `@scope` are of
             // `:where(:scope)`, whose specificity is zero.
             const is_scope = rules[entry.rule].kind == .at and rules[entry.rule].at == .scope;
@@ -2505,6 +2545,7 @@ const Builder = struct {
         b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.declarations) |d| {
             if (isTrimming(sheet, d)) b.is_trimming = true;
+            if (!b.is_anchoring and anchors.isAnchoring(sheet, d)) b.is_anchoring = true;
             if (isAligningLast(sheet, d)) b.aligns_last = true;
             if (d.property != .custom) continue;
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
@@ -2560,7 +2601,26 @@ const Builder = struct {
                 for (rule.declarations.start..rule.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .condition });
             }
         }
+        b.markPositionTries();
         std.mem.sort(Skipped, b.skipped.items, {}, skippedBefore);
+    }
+
+    /// Marks each rule that names `@position-try` rules as one that needs the
+    /// size of the window or of a container where one of those does, since a
+    /// change of that restyles only the elements whose own rules need it.
+    fn markPositionTries(b: *Builder) void {
+        var needs_viewport = false;
+        var needs_container = false;
+        for (b.index.positionTries()) |entry| {
+            needs_viewport = needs_viewport or b.viewport_rules.isSet(entry.rule);
+            needs_container = needs_container or b.scaled_rules.isSet(entry.rule);
+        }
+        if (!needs_viewport and !needs_container) return;
+        for (b.runs, 0..) |run, r| for (b.applications.items[run.start..run.end]) |application| {
+            if (application.property != .position_try_fallbacks) continue;
+            if (needs_viewport) b.viewport_rules.set(r);
+            if (needs_container) b.scaled_rules.set(r);
+        };
     }
 
     /// Why the cascade applies no `hyphenate-limit-chars` and no
@@ -2579,6 +2639,7 @@ const Builder = struct {
         // does.
         if (!b.is_live[r]) return .{ .skip = .condition };
         if (b.starting.isSet(r)) return .{ .skip = .starting };
+        if (b.sheet.rules[r].at == .position_try) if (anchors.skipOfPositionTry(d)) |reason| return .{ .skip = reason };
         if (d.property == .custom) return .{ .skip = .custom };
         if (isColorScheme(d)) {
             const value = b.sheet.tokens[d.value.start..d.value.end];
@@ -2911,6 +2972,7 @@ const Builder = struct {
         return switch (property) {
             .white_space_trim => !b.is_trimming,
             .text_align_last => !b.aligns_last,
+            .align_anchored, .justify_anchored => !b.is_anchoring,
             else => false,
         };
     }
