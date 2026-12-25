@@ -209,6 +209,24 @@ pub const Scratch = struct {
         return after != 0 and n < ends[hidden[after - 1]];
     }
 
+    /// Adds to `stacked`, which has room, what each proxy from `first` on that
+    /// comes before element `before` hands, unless it is hidden. Returns the
+    /// next proxy.
+    noinline fn stackProxies(scratch: *Scratch, ends: []const u32, first: usize, before: u32) usize {
+        for (scratch.proxies.items[first..], first..) |*proxy, p| {
+            if (proxy.node >= before) return p;
+            if (scratch.isHidden(ends, proxy.node)) continue;
+            scratch.stacked.appendAssumeCapacity(.{
+                .node = proxy.node,
+                .z = proxy.z,
+                .is_context = false,
+                .position = if (proxy.is_fixed) .fixed else .absolute,
+                .proxy = @intCast(p),
+            });
+        }
+        return scratch.proxies.items.len;
+    }
+
     /// The record of element `n`, or null when it declared none. A pointer,
     /// since a copy costs each absolute box about fifty instructions a call.
     fn recordOf(scratch: *const Scratch, n: u32) ?*const Tape.Position {
@@ -2406,24 +2424,17 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     var d: usize = 0;
     var p: usize = 0;
     var t: usize = 0;
-    while (r < records.len or d < decors.len or p < proxies.len or t < transforms.len) {
-        const record_node: u32 = if (r < records.len) records[r].node else none;
-        const decor_node: u32 = if (d < decors.len) decors[d].node else none;
-        const transform_node: u32 = if (t < transforms.len) transforms[t].node else none;
+    var record_node = nodeAt(records, 0);
+    var decor_node = nodeAt(decors, 0);
+    var proxy_node = nodeAt(proxies, 0);
+    var transform_node = nodeAt(transforms, 0);
+    while (true) {
         const n = @min(@min(record_node, decor_node), transform_node);
-        if (p < proxies.len and proxies[p].node < n) {
-            const proxy = proxies[p];
-            p += 1;
-            if (scratch.isHidden(ends, proxy.node)) continue;
-            scratch.stacked.appendAssumeCapacity(.{
-                .node = proxy.node,
-                .z = proxy.z,
-                .is_context = false,
-                .position = if (proxy.is_fixed) .fixed else .absolute,
-                .proxy = @intCast(p - 1),
-            });
-            continue;
+        if (proxy_node < n) {
+            p = scratch.stackProxies(ends, p, n);
+            proxy_node = nodeAt(proxies, p);
         }
+        if (n == none) break;
         const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
         const is_faded = decor_node == n and faded: {
             if (decors[d].effect.clip_path != null) break :faded isFadedOrCut(scratch, &decors[d]);
@@ -2435,9 +2446,18 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // context, which keeps what its plane draws together.
         const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n) or
             willMakeContext(tape, n, if (record) |found| found.position else .static));
-        if (record_node == n) r += 1;
-        if (decor_node == n) d += 1;
-        if (transform_node == n) t += 1;
+        if (record_node == n) {
+            r += 1;
+            record_node = nodeAt(records, r);
+        }
+        if (decor_node == n) {
+            d += 1;
+            decor_node = nodeAt(decors, d);
+        }
+        if (transform_node == n) {
+            t += 1;
+            transform_node = nodeAt(transforms, t);
+        }
         if (n == 0 or scratch.isHidden(ends, n) or rareLayoutOf(tape, n).display == .contents) continue;
         const position: style.Position = if (record) |found| found.position else .static;
         const z_index: ?i32 = if (record) |found| found.z_index else null;
@@ -2550,6 +2570,11 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         try planner.step(.close, 0);
     }
     if (cutCells(tape).len != 0) nameCells(scratch);
+}
+
+/// The element of entry `i` of `entries`, or `none` past their end.
+fn nodeAt(entries: anytype, i: usize) u32 {
+    return if (i < entries.len) entries[i].node else none;
 }
 
 /// Marks each stacked element with no sticky offset as one that may paint
