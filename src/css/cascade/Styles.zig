@@ -36,6 +36,7 @@ const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
+const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const scrollbar = @import("../../scrollbar.zig");
@@ -699,6 +700,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     styles.motions = try .init(gpa, &styles.rules);
     errdefer styles.motions.deinit(gpa);
     styles.moves_customs = styles.movesCustoms();
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
     styles.sets = try .init(gpa, &styles.rules.index);
     errdefer styles.sets.deinit(gpa);
     styles.media_open = try gpa.alloc(bool, styles.rules.gates.gates.len);
@@ -904,6 +906,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.custom_motions.reset(gpa);
     styles.live_readers.clear();
     styles.moves_customs = styles.movesCustoms();
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
     styles.matched.reset();
     styles.seen.reset();
     styles.has_followers = false;
@@ -1038,17 +1041,17 @@ fn movesCustoms(styles: *const Styles) bool {
     return styles.motions.moves_customs or (styles.motions.has_transitions and styles.customs.registrations.len != 0);
 }
 
-/// Whether a transition of custom properties is under way or an animation
-/// moves them at `now`, which the window moves at each frame with
-/// `stepCustomMotions`.
+/// Whether a transition of a custom property or of a font size is under way
+/// or an animation moves one at `now`, which the window moves at each frame
+/// with `stepCustomMotions`.
 pub fn isMovingCustoms(styles: *const Styles, now: std.Io.Timestamp) bool {
     return styles.custom_motions.isMoving(now);
 }
 
-/// Restyles each element whose custom properties move, with no body, so
-/// that they show where they are on the window's clock, as `followInput`
-/// restyles the elements whose states changed, and marks their views for
-/// what that changed. An element that went ends its motions.
+/// Restyles each element whose custom properties or font size move, with no
+/// body, so that they show where they are on the window's clock, as
+/// `followInput` restyles the elements whose states changed, and marks their
+/// views for what that changed. An element that went ends its motions.
 pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
     const now = core.scene.animations.now;
@@ -1082,6 +1085,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         } else false;
         if (!has_element) try styles.stated.append(gpa, element);
     }
+    if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
     // The live values that `followLive` moved wrote no text, which a
     // restyle may read.
     if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
@@ -1161,7 +1165,7 @@ fn followLive(styles: *Styles, core: *Core, element: tree.Element, key: Tape.Key
 /// Where the element `key` of the view `view` is now, or null when it is
 /// gone. `hint` is where it was last, which a body that ran since may have
 /// moved.
-fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?tree.Element {
+pub fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?tree.Element {
     return movedIn(core, core.by_key.get(view), key, hint);
 }
 
@@ -2161,6 +2165,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
+    if (features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
 }
 
 /// Styles the first line and the first letter of `element`, as
@@ -2263,7 +2268,7 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries))));
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesFontSize(&styles.rules, entries)));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
@@ -2294,6 +2299,7 @@ fn shareOrCascade(
         up.own = &own;
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
+    if (extended and styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     if (picture) |shown| try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
@@ -2360,9 +2366,10 @@ fn styleGenerated(
     }
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     try cascade(&styles.rules, slot.applicable.items, &slot.declared, &up, &slot.styled.computed);
-    if (up.failure) |err| return err;
     slot.styled.looks = null;
     slot.styled.follows = conditional;
+    if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, slot.applicable.items, &slot.declared, &up, &slot.styled);
+    if (up.failure) |err| return err;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (which == .marker) {
@@ -2969,7 +2976,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // blocks around it hand down, which the walk of the view finds.
     if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
     styles.stats.alone += 1;
-    const is_noting = styles.noteLive(core, element);
+    styles.noteLive(core, element);
     defer styles.live_readers.is_noting = false;
     styles.restoreMotions(core);
     _ = styles.rare.reset(.retain_capacity);
@@ -3037,6 +3044,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             up.own = &asked;
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
+        if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
@@ -3112,21 +3120,19 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
-    if (is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
+    if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
 }
 
 /// Prepares the restyle of `element` alone for `LiveReaders`: forgets the
-/// element's reader, which the restyle makes stale, and returns whether
-/// the element's custom properties move, whose restyle then notes its
-/// contextual values for `recordLive`.
-fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) bool {
-    if (styles.custom_motions.running.items.len == 0) return false;
+/// element's reader, which the restyle makes stale, and has the restyle of
+/// an element whose custom properties move note its contextual values for
+/// `recordLive`.
+fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) void {
+    if (styles.custom_motions.running.items.len == 0) return;
     const key = core.views.items(.tape)[element.view].nodes.items(.key)[element.node];
     styles.live_readers.drop(key);
-    if (styles.custom_motions.transitionsOf(key).len == 0) return false;
-    styles.live_readers.startNoting(key);
-    return true;
+    if (styles.custom_motions.transitionsOf(key).len != 0) styles.live_readers.startNoting(key);
 }
 
 /// Keeps a reader of `element`, whose restyle alone `noteLive` prepared
@@ -3526,6 +3532,9 @@ pub const Own = struct {
     /// `float` and `clear` follow, as do the sides of the flow-relative
     /// properties where the element sets none of its own.
     direction: bidi.Direction = .left_to_right,
+    /// Whether the size that `attached` holds is the one that
+    /// `font_sizes.apply` found under way, over any declaration.
+    shows_size: bool = false,
     /// Where the cascade mirrors what follows the direction, for its second
     /// pass over an element whose direction or containing block is `rtl`
     /// (`mirrorFlow`), or null for the first pass.
@@ -4083,6 +4092,17 @@ noinline fn readAttributes(styles: *Styles, core: *const Core, element: tree.Ele
     return has_attribute;
 }
 
+/// Where `CustomMotions` keeps the motions of `element`, which this pass
+/// reaches.
+pub fn placeOf(styles: *const Styles, core: *const Core, element: tree.Element) CustomMotions.Place {
+    return .{
+        .element = core.views.items(.tape)[element.view].nodes.items(.key)[element.node],
+        .view = core.views.items(.key)[element.view],
+        .node = element.node,
+        .stamp = styles.pass,
+    };
+}
+
 /// The custom properties `element` shows, whose declarations make
 /// `target` over its parent's `outer`: those its transitions and its
 /// animations move at the window's clock in the place of its own
@@ -4092,13 +4112,9 @@ fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     const built = try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = element });
-    const place: CustomMotions.Place = .{
-        .element = core.views.items(.tape)[element.view].nodes.items(.key)[element.node],
-        .view = core.views.items(.key)[element.view],
-        .node = element.node,
-        .stamp = styles.pass,
-    };
+    const place = styles.placeOf(core, element);
     if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) return target;
+    const was_moving = motions.transitionsOf(place.element).len != 0;
     const sheet_source = styles.rules.sheet.source;
     const tokens_before = styles.customs.tokens.items;
     const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, outer, target, core.scene.animations.now);
@@ -4126,7 +4142,7 @@ fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element
         }
         map = try styles.customs.step(gpa, sheet_source, outer, styles.own_customs.items);
     }
-    if (built.customs.len != 0) try motions.noteShowed(gpa, place, map);
+    if (built.customs.len != 0) try motions.noteShowed(gpa, place, map, if (was_moving) core.scene.animations.now else null);
     return map;
 }
 
@@ -4522,7 +4538,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     }
     // What the element put over its box holds over every normal rule, so
     // such a rule wins nothing there.
-    if (parent.own) |own| winners.dropBelowAttached(&own.attached);
+    if (parent.own) |own| winners.dropBelowAttached(own);
     computed.* = declared.*;
     // The font size first, then the line height and `color`, since `em`,
     // `lh` and `currentcolor` in the rest read them, as the initial
@@ -5045,12 +5061,14 @@ const Winners = struct {
     values: [Style.Property.count]u32 = undefined,
     set: std.EnumSet(Style.Property) = .empty,
 
-    /// Takes out each of `own` whose winner ranks below the element's own
-    /// fields. Out of line, since few elements put fields over their boxes.
-    noinline fn dropBelowAttached(winners: *Winners, own: *const attached_fields.Properties) void {
-        var attached = own.iterator();
+    /// Takes out each property of `own.attached` whose winner ranks below
+    /// the element's own fields, and a font size that moves whatever its
+    /// rank. Out of line, since few elements put fields over their boxes.
+    noinline fn dropBelowAttached(winners: *Winners, own: *const Own) void {
+        var attached = own.attached.iterator();
         while (attached.next()) |property| {
-            if (winners.has(property) and winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) winners.set.remove(property);
+            if (!winners.has(property)) continue;
+            if (winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached) or (own.shows_size and property == .font_size)) winners.set.remove(property);
         }
     }
 

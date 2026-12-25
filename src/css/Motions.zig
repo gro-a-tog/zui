@@ -63,6 +63,15 @@ sets_sizes: bool = false,
 /// offsets.
 custom_frames: []const CustomFrame = &.{},
 custom_runs: []const Sheet.Range = &.{},
+/// Every font size that a keyframe declares, and for each of `keyframes`,
+/// its own in `size_frames`, in the order of their offsets.
+size_frames: []const SizeFrame = &.{},
+size_runs: []const Sheet.Range = &.{},
+/// For each rule of the sheet, whether a transition or keyframes it
+/// declares may move the font size of an element. Empty where none does.
+sizing: []const bool = &.{},
+/// The transitions of the font size that `built` names.
+size_transitions: std.ArrayList(SizeTransition) = .empty,
 /// Whether the sheet has keyframes and an important declaration of a
 /// property they may move, which holds against them.
 has_fixed: bool = false,
@@ -119,6 +128,8 @@ pub const Item = union(enum) {
     /// A custom property that `transition-property` names, as the sheet
     /// writes it.
     custom: []const u8,
+    /// `font-size`, or the `font` that sets it, in `transition-property`.
+    font_size,
     /// Whether a transition moves a property whose values interpolate only
     /// discretely: `allow-discrete` of `transition-behavior`.
     allows_discrete: bool,
@@ -222,8 +233,10 @@ pub const Built = struct {
     /// order of its lists.
     customs: []const CustomTransition = &.{},
     /// The items of its animation whose keyframes declare custom
-    /// properties, in the order of its lists.
+    /// properties or a font size, in the order of its lists.
     custom_animations: []const CustomAnimation = &.{},
+    /// The transition of its font size, in `size_transitions`.
+    size_transition: SizeTransition.Index = .none,
     /// The `interpolate-size` the element declares, or null where it
     /// inherits it.
     sizes: ?style.InterpolateSize = null,
@@ -241,8 +254,28 @@ pub const CustomFrame = struct {
     value: []const Token,
 };
 
+/// A declaration of `font-size` or `font` inside a keyframe.
+pub const SizeFrame = struct {
+    /// Where its keyframe stands, from 0 to 1.
+    offset: f32,
+    /// The easing of its keyframe, or null for the animation's own.
+    easing: ?motion.Easing,
+    /// What it computes to for each element, as `Rules.contextual_value`
+    /// names it.
+    value: u32,
+};
+
+/// What times the transition of an element's font size.
+pub const SizeTransition = struct {
+    timing: motion.Timing,
+    delay: std.Io.Duration,
+
+    /// An index into `size_transitions`.
+    pub const Index = enum(u32) { none = std.math.maxInt(u32), _ };
+};
+
 /// An item of an element's animation whose keyframes declare custom
-/// properties.
+/// properties or a font size.
 pub const CustomAnimation = struct {
     /// Its place in the element's `animation` list, which, with the name,
     /// tells it from another item.
@@ -252,6 +285,8 @@ pub const CustomAnimation = struct {
     /// The declarations of custom properties of its keyframes, in the order
     /// of their offsets.
     frames: []const CustomFrame,
+    /// The font sizes that its keyframes declare, in the same order.
+    sizes: []const SizeFrame,
     timing: motion.css.Iterations,
     /// The easing of each keyframe that names none.
     easing: motion.Easing,
@@ -288,7 +323,7 @@ pub const CustomTransition = struct {
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
 /// it keeps pointers into, so `rules` outlives it.
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom, .contextual = rules.contextual };
     errdefer builder.deinitOutput();
     defer builder.keyframe_rules.deinit(gpa);
     try builder.readKeyframes();
@@ -312,11 +347,17 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     errdefer gpa.free(custom_frames);
     const custom_runs = try builder.custom_runs.toOwnedSlice(gpa);
     errdefer gpa.free(custom_runs);
+    const size_frames = try builder.size_frames.toOwnedSlice(gpa);
+    errdefer gpa.free(size_frames);
+    const size_runs = try builder.size_runs.toOwnedSlice(gpa);
+    errdefer gpa.free(size_runs);
     const gated = try gatedOf(gpa, rules, builder.keyframe_rules.items);
     errdefer gpa.free(gated);
     const waiting_rules = try builder.waiting_rules.toOwnedSlice(gpa);
     errdefer gpa.free(waiting_rules);
     const items = try builder.items.toOwnedSlice(gpa);
+    errdefer gpa.free(items);
+    const sizing = try sizingOf(gpa, rules, builder.runs, reads, items, size_frames.len != 0);
     return .{
         .keyframes = keyframes,
         .frames = frames,
@@ -331,6 +372,9 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .sets_sizes = builder.sets_sizes,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
+        .size_frames = size_frames,
+        .size_runs = size_runs,
+        .sizing = sizing,
         .waiting_rules = waiting_rules,
         .gated = gated,
         .moves_ink = movesColorAlone(reads, items) and rules.drawsInColor(),
@@ -350,6 +394,10 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.starting_runs);
     gpa.free(motions.custom_frames);
     gpa.free(motions.custom_runs);
+    gpa.free(motions.size_frames);
+    gpa.free(motions.size_runs);
+    gpa.free(motions.sizing);
+    motions.size_transitions.deinit(gpa);
     gpa.free(motions.waiting_rules);
     motions.waiting.deinit(gpa);
     motions.built.deinit(gpa);
@@ -519,6 +567,52 @@ fn movesColorAlone(reads: []const Read, items: []const Item) bool {
     return false;
 }
 
+/// What `Motions.sizing` holds for a sheet of `rules`, whose rules hold
+/// `runs` of `reads`, with the lists in `items`: a rule that names `font-size`
+/// in a transition, one that moves every property where the sheet sets
+/// `font-size`, and any that names an animation where the keyframes do.
+fn sizingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, reads: []const Read, items: []const Item, has_frames: bool) Allocator.Error![]const bool {
+    const is_set = rules.sets.contains(.font_size);
+    const sizing = try gpa.alloc(bool, runs.len);
+    var has_any = false;
+    for (sizing, runs) |*moves, run| {
+        moves.* = for (reads[run.start..run.end]) |read| {
+            if (has_frames and read.sets.contains(.animation_name)) break true;
+            // A transition that names no property moves every one.
+            if (is_set and read.sets.contains(.transition_duration) and !read.sets.contains(.transition_property)) break true;
+            if (!read.sets.contains(.transition_property)) continue;
+            const range = read.lists.get(.transition_property);
+            const names_it = for (items[range.start..range.end]) |item| {
+                if (item == .font_size or (is_set and isEvery(item))) break true;
+            } else false;
+            if (names_it) break true;
+        } else false;
+        if (moves.*) has_any = true;
+    }
+    if (has_any) return sizing;
+    gpa.free(sizing);
+    return &.{};
+}
+
+/// Whether `item` of a `transition-property` is `all`.
+fn isEvery(item: Item) bool {
+    return item == .properties and item.properties.eql(.full);
+}
+
+/// Whether a rule among `entries` may move the font size of the element they
+/// match.
+pub fn movesFontSize(motions: *const Motions, rules: *const Rules, entries: []const u32) bool {
+    if (motions.sizing.len == 0) return false;
+    return for (entries) |entry| {
+        if (motions.sizing[rules.index.entries[entry].rule]) break true;
+    } else false;
+}
+
+/// The transition of the font size that `built` holds, or null for none.
+pub fn sizeTransitionOf(motions: *const Motions, built: Built) ?SizeTransition {
+    return if (built.size_transition == .none) null else motions.size_transitions.items[@backingInt(built.size_transition)];
+}
+
 /// The properties whose every part an important declaration of `entries`
 /// sets, which wins over an animation (css-cascade-5 §cascade-sort).
 noinline fn fixedBy(rules: *const Rules, entries: []const u32) style.Animatable.Set {
@@ -605,7 +699,7 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
 
 /// The property of `style.Animatable` that a property of the cascade sets,
 /// or null for one that no transition moves.
-fn animatableOf(property: Style.Property) ?style.Animatable {
+pub fn animatableOf(property: Style.Property) ?style.Animatable {
     return switch (property) {
         .transform => .transform,
         .background => .background,
@@ -706,6 +800,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         } else false;
         if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
         built.customs = try customTransitions(arena, names, list, behaviors);
+        if (motions.sizing.len != 0) built.size_transition = try motions.addSizeTransition(gpa, names, list);
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -728,10 +823,12 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             const item = try arena.create(style.Animation);
             const duration = durations[i % durations.len].time;
             const run = motions.custom_runs[index];
-            if (run.len() != 0) try custom_animations.append(arena, .{
+            const size_run = motions.size_runs[index];
+            if (run.len() != 0 or size_run.len() != 0) try custom_animations.append(arena, .{
                 .place = @intCast(i),
                 .name = motions.keyframes[index].name,
-                .frames = try timedFrames(arena, motions.custom_frames[run.start..run.end], duration),
+                .frames = try timedFrames(CustomFrame, arena, motions.custom_frames[run.start..run.end], duration),
+                .sizes = try timedFrames(SizeFrame, arena, motions.size_frames[size_run.start..size_run.end], duration),
                 .timing = .{
                     .duration = duration,
                     .delay = delays[i % delays.len].time,
@@ -869,6 +966,20 @@ fn customTransitions(arena: Allocator, names: []const Item, list: []const style.
     return customs;
 }
 
+/// Adds the transition of the font size that the items `names` of a
+/// transition and their timing in `list` make, the last that moves it, or
+/// none.
+fn addSizeTransition(motions: *Motions, gpa: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!SizeTransition.Index {
+    var i = names.len;
+    while (i > 0) {
+        i -= 1;
+        if (names[i] != .font_size and !isEvery(names[i])) continue;
+        try motions.size_transitions.append(gpa, .{ .timing = list[i].timing, .delay = list[i].delay });
+        return @fromBackingInt(@intCast(motions.size_transitions.items.len - 1));
+    }
+    return .none;
+}
+
 /// What an item of `transition-property` names of custom properties: one
 /// by its name, every one as `all` (the inner null), or none.
 fn customName(item: Item) ??[]const u8 {
@@ -885,6 +996,7 @@ fn propertyItem(word: []const u8) Item {
     if (std.ascii.eqlIgnoreCase(word, "all")) return .{ .properties = .full };
     if (std.ascii.eqlIgnoreCase(word, "none")) return .{ .properties = .empty };
     if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
+    if (std.ascii.eqlIgnoreCase(word, "font-size") or std.ascii.eqlIgnoreCase(word, "font")) return .font_size;
     return .{ .properties = animatedBy(word) };
 }
 
@@ -932,14 +1044,14 @@ fn heldKeyframes(arena: Allocator, keyframes: *const style.Keyframes, fixed: sty
     return copy;
 }
 
-/// `frames`, or a copy in `arena` whose springs run over `duration`, as
-/// `timedKeyframes` times the keyframes of an animation.
-fn timedFrames(arena: Allocator, frames: []const CustomFrame, duration: std.Io.Duration) Allocator.Error![]const CustomFrame {
+/// `frames`, each a `Frame`, or a copy in `arena` whose springs run over
+/// `duration`, as `timedKeyframes` times the keyframes of an animation.
+fn timedFrames(comptime Frame: type, arena: Allocator, frames: []const Frame, duration: std.Io.Duration) Allocator.Error![]const Frame {
     const has_spring = for (frames) |frame| {
         if (frame.easing) |easing| if (easing == .spring) break true;
     } else false;
     if (!has_spring) return frames;
-    const copy = try arena.dupe(CustomFrame, frames);
+    const copy = try arena.dupe(Frame, frames);
     for (copy) |*frame| {
         if (frame.easing) |easing| frame.easing = timed(easing, duration);
     }
@@ -1316,12 +1428,16 @@ const Builder = struct {
     /// Whether the sheet sets `zoom`, which multiplies the lengths of a
     /// keyframe by the zoom of each element that runs it.
     has_zoom: bool = false,
+    /// `Rules.contextual`, among them the font sizes of the keyframes.
+    contextual: []const Rules.Contextual = &.{},
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule.
     keyframe_rules: std.ArrayList(u32) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     custom_frames: std.ArrayList(CustomFrame) = .empty,
     custom_runs: std.ArrayList(Sheet.Range) = .empty,
+    size_frames: std.ArrayList(SizeFrame) = .empty,
+    size_runs: std.ArrayList(Sheet.Range) = .empty,
     waiting_rules: std.ArrayList(u32) = .empty,
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
@@ -1334,6 +1450,8 @@ const Builder = struct {
         b.frames.deinit(b.gpa);
         b.custom_frames.deinit(b.gpa);
         b.custom_runs.deinit(b.gpa);
+        b.size_frames.deinit(b.gpa);
+        b.size_runs.deinit(b.gpa);
         b.waiting_rules.deinit(b.gpa);
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
@@ -1385,6 +1503,7 @@ const Builder = struct {
         for (found.items) |r| {
             const start = b.frames.items.len;
             const custom_start: u32 = @intCast(b.custom_frames.items.len);
+            const size_start: u32 = @intCast(b.size_frames.items.len);
             var inside = sheet.children(r);
             while (inside.next()) |k| {
                 const rule = sheet.rules[k];
@@ -1407,6 +1526,7 @@ const Builder = struct {
                         copy.offset = placed;
                         try b.frames.append(b.gpa, copy);
                         try b.readCustomFrames(rule, placed, frame.easing);
+                        try b.readSizeFrames(rule, placed, frame.easing);
                     };
                     if (!cursor.nextItem()) break;
                 }
@@ -1428,7 +1548,9 @@ const Builder = struct {
             // A later declaration of one property at one offset wins, which
             // the sort keeps after the earlier.
             std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
+            std.sort.insertion(SizeFrame, b.size_frames.items[size_start..], {}, sizeOffsetBefore);
             try b.custom_runs.append(b.gpa, .{ .start = custom_start, .end = @intCast(b.custom_frames.items.len) });
+            try b.size_runs.append(b.gpa, .{ .start = size_start, .end = @intCast(b.size_frames.items.len) });
             try b.keyframe_rules.append(b.gpa, r);
             try b.keyframes.append(b.gpa, .{ .name = nameOf(sheet, sheet.rules[r]), .frames = &.{} });
             b.keyframes.items[b.keyframes.items.len - 1].frames.len = kept - start;
@@ -1453,6 +1575,16 @@ const Builder = struct {
             const name = sheet.propertyName(d);
             if (!std.mem.startsWith(u8, name, "--")) continue;
             try b.custom_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .name = name, .value = sheet.tokens[d.value.start..d.value.end] });
+        }
+    }
+
+    /// Notes each font size that the keyframe `rule`, which stands at
+    /// `offset` with `easing`, declares.
+    fn readSizeFrames(b: *Builder, rule: Sheet.Rule, offset: f32, easing: ?motion.Easing) Allocator.Error!void {
+        for (b.contextual, 0..) |contextual, i| {
+            if (contextual.property != .font_size) continue;
+            if (contextual.declaration < rule.declarations.start or contextual.declaration >= rule.declarations.end) continue;
+            try b.size_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .value = Rules.contextual_value | @as(u32, @intCast(i)) });
         }
     }
 
@@ -2009,6 +2141,10 @@ fn nameOf(sheet: *const Sheet, rule: Sheet.Rule) []const u8 {
 }
 
 fn offsetBefore(_: void, a: style.Keyframe, b: style.Keyframe) bool {
+    return a.offset < b.offset;
+}
+
+fn sizeOffsetBefore(_: void, a: SizeFrame, b: SizeFrame) bool {
     return a.offset < b.offset;
 }
 

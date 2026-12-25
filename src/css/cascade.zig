@@ -31,6 +31,7 @@ test {
     _ = @import("cascade/examples.zig");
     _ = @import("cascade/finish_examples.zig");
     _ = @import("cascade/font_metrics_examples.zig");
+    _ = @import("cascade/font_size_examples.zig");
     _ = @import("cascade/if_examples.zig");
     _ = @import("cascade/generated_examples.zig");
     _ = @import("cascade/border_examples.zig");
