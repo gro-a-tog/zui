@@ -36,11 +36,193 @@ float lineDistance(vec2 from, uint first, uint count) {
     return is_cut ? -sqrt(nearest) : sqrt(nearest);
 }
 
+// Whether `p` is inside the outline of the `n` lines at `first` in `planes`,
+// by the even-odd rule or the nonzero one.
+bool isInsideLines(uint first, uint n, bool is_even_odd, vec2 p) {
+    int winding = 0;
+    for (uint i = 0u; i < n; i++) {
+        vec4 line = planes[first + i];
+        if ((line.y <= p.y) == (line.w <= p.y)) continue;
+        vec2 edge = line.zw - line.xy;
+        float side = edge.x * (p.y - line.y) - edge.y * (p.x - line.x);
+        if (line.y <= p.y) {
+            if (side > 0.0) winding += 1;
+        } else if (side < 0.0) {
+            winding -= 1;
+        }
+    }
+    return is_even_odd ? (winding & 1) != 0 : winding != 0;
+}
+
+// How much of the pixel centered on `p` the outline of the `n` lines at
+// `first` in `planes` covers. Where one line passes, or two that meet, it is
+// the distance to the nearest, and where more do, the share of sixteen
+// places of the pixel that are inside.
+float linesCoverage(uint first, uint n, bool is_even_odd, vec2 p) {
+    float nearest = 1e30;
+    vec2 on_line = p;
+    vec2 way = vec2(1.0, 0.0);
+    uint passing = 0u;
+    vec4 last = vec4(0.0);
+    bool is_joined = true;
+    for (uint i = 0u; i < n; i++) {
+        vec4 line = planes[first + i];
+        vec2 edge = line.zw - line.xy;
+        float t = clamp(dot(p - line.xy, edge) / max(dot(edge, edge), 1e-12), 0.0, 1.0);
+        vec2 to = line.xy + edge * t - p;
+        float d = length(to);
+        if (d < nearest) {
+            nearest = d;
+            on_line = p + to;
+            // A line through the middle has no way to it but its normal.
+            way = d > 1e-3 ? to / d : vec2(-edge.y, edge.x) / max(length(edge), 1e-6);
+        }
+        if (d >= 0.75) continue;
+        passing += 1u;
+        if (passing > 1u && line.xy != last.zw && line.zw != last.xy) is_joined = false;
+        last = line;
+    }
+    if (passing == 0u) return isInsideLines(first, n, is_even_odd, p) ? 1.0 : 0.0;
+    if (passing <= 2u && is_joined) {
+        bool is_inside = isInsideLines(first, n, is_even_odd, on_line - way * 0.01);
+        if (passing == 1u && is_inside == isInsideLines(first, n, is_even_odd, on_line + way * 0.01)) return is_inside ? 1.0 : 0.0;
+        return clamp(0.5 + (is_inside ? nearest : -nearest), 0.0, 1.0);
+    }
+    float inside = 0.0;
+    for (uint i = 0u; i < 16u; i++) {
+        vec2 at = p + (vec2(float(i & 3u), float(i >> 2u)) - 1.5) * 0.25;
+        if (isInsideLines(first, n, is_even_odd, at)) inside += 1.0 / 16.0;
+    }
+    return inside;
+}
+
+// How far a point is from the stroke along lines, as `Meter` of
+// `scene/Outline.zig` measures it, which has the comments.
+struct Meter {
+    vec2 point;
+    float half_width;
+    float miter;
+    float nearest;
+    float along;
+    float walked;
+};
+
+void take(inout Meter meter, float distance, float along) {
+    if (distance >= meter.nearest) return;
+    meter.nearest = distance;
+    meter.along = along;
+}
+
+float crossOf(vec2 a, vec2 b) {
+    return a.x * b.y - a.y * b.x;
+}
+
+// Where a line whose way is `way_in` meets at `at` one whose way is
+// `way_out`.
+void bend(inout Meter meter, vec2 at, vec2 way_in, vec2 way_out) {
+    vec2 off = meter.point - at;
+    if (!(dot(off, way_in) > 0.0 && dot(off, way_out) < 0.0)) return;
+    if (meter.miter == 0.0) {
+        take(meter, length(off), meter.walked);
+        return;
+    }
+    float outward = crossOf(way_in, way_out) > 0.0 ? -1.0 : 1.0;
+    float distance = max(outward * crossOf(way_in, off), outward * crossOf(way_out, off));
+    float cosine = dot(way_in, way_out);
+    if (meter.miter * meter.miter * (1.0 + cosine) < 2.0) {
+        float cut = meter.half_width * (1.0 - sqrt(max((1.0 + cosine) * 0.5, 0.0)));
+        vec2 middle = way_in - way_out;
+        distance = max(distance, dot(middle / max(length(middle), 1e-6), off) + cut);
+    }
+    take(meter, distance, meter.walked);
+}
+
+// The end of an open contour, whose way out is `way`.
+void openEnd(inout Meter meter, vec2 at, vec2 way, float along) {
+    vec2 off = meter.point - at;
+    float past = dot(off, way);
+    if (past > 0.0 && past < 1.0) take(meter, max(abs(crossOf(way, off)), meter.half_width + past), along);
+}
+
+void endContour(inout Meter meter, vec2 start, vec2 start_way, vec2 end, vec2 way) {
+    if (start == end) {
+        bend(meter, end, way, start_way);
+    } else {
+        openEnd(meter, start, -start_way, 0.0);
+        openEnd(meter, end, way, meter.walked);
+    }
+}
+
+// How much of the pixel at `p` from the corner of an outline's box the edge
+// that follows its lines covers, where `head` and `form` are the second and
+// the third vector of its curve: where the lines are and how many, how far
+// outside them the edge is or half the width of a stroke along them, how
+// many the figure draws, its miter limit, and 1 for the even-odd rule, 2
+// for a stroke and 4 for dashes, whose vector is before the lines.
+// `coverage` of `scene/Outline.zig` measures the same.
+float outlineCoverage(vec4 head, vec4 form, vec2 p) {
+    uint first = uint(head.y + 0.5);
+    uint n = uint(head.w + 0.5);
+    uint drawn = uint(form.y + 0.5);
+    uint flags = uint(form.w + 0.5);
+    bool is_even_odd = (flags & 1u) != 0u;
+    float by = form.x;
+    if (by == 0.0 && (flags & 2u) == 0u) return linesCoverage(first, n, is_even_odd, p);
+    float reach = abs(by);
+    Meter meter = Meter(p, reach, form.z, 1e30, 0.0, 0.0);
+    vec2 start = vec2(0.0);
+    vec2 start_way = vec2(0.0);
+    vec2 end = vec2(0.0);
+    vec2 way = vec2(0.0);
+    for (uint i = 0u; i < drawn; i++) {
+        vec4 line = planes[first + i];
+        vec2 edge = line.zw - line.xy;
+        float size = length(edge);
+        vec2 its = edge / size;
+        if (i != 0u && line.xy == end) {
+            bend(meter, end, way, its);
+        } else {
+            if (i != 0u) endContour(meter, start, start_way, end, way);
+            start = line.xy;
+            start_way = its;
+        }
+        vec2 off = p - line.xy;
+        float t = dot(off, its);
+        if (t >= 0.0 && t <= size) take(meter, abs(crossOf(its, off)), meter.walked + t);
+        meter.walked += size;
+        end = line.zw;
+        way = its;
+    }
+    if (drawn != 0u) endContour(meter, start, start_way, end, way);
+    if ((flags & 2u) != 0u) {
+        float share = clamp(0.5 + by - meter.nearest, 0.0, 1.0);
+        if ((flags & 4u) == 0u) return share;
+        vec4 dash = planes[first - 1u];
+        float from = abs(meter.along - dash.y * floor(meter.along / dash.y + 0.5));
+        if (dash.z > 0.5) return clamp(0.5 + dash.x * 0.5 - length(vec2(from, meter.nearest)), 0.0, 1.0);
+        return share * clamp(0.5 + dash.x * 0.5 - from, 0.0, 1.0);
+    }
+    bool is_inside = isInsideLines(first, n, is_even_odd, p);
+    if (0.5 + reach - meter.nearest <= 0.0) {
+        if (drawn != n) return linesCoverage(first, n, is_even_odd, p);
+        return is_inside ? 1.0 : 0.0;
+    }
+    float share = clamp(0.5 + by + (is_inside ? meter.nearest : -meter.nearest), 0.0, 1.0);
+    if (drawn == n) return share;
+    float fill = linesCoverage(first, n, is_even_odd, p);
+    return by > 0.0 ? max(share, fill) : min(share, fill);
+}
+
 // How much of the pixel at `from_center` from the middle of a traced
 // edge's box the edge lets through, where `box` is the first vector of its
-// curve and `head` the second. `scene/contour.zig` measures the same.
-float tracedCoverage(vec4 box, vec4 head, vec2 from_center) {
+// curve, `head` the second and `form` the third, which only an outline has.
+// `scene/contour.zig` measures the same.
+float tracedCoverage(vec4 box, vec4 head, vec4 form, vec2 from_center) {
     bool is_outside = head.z > 0.5;
+    if (head.x < -1.5) {
+        float inside = outlineCoverage(head, form, from_center + box.zw);
+        return is_outside ? 1.0 - inside : inside;
+    }
     float share = 1.0;
     if (is_outside) {
         vec2 past = clamp(box.zw + from_center + 0.5, 0.0, 1.0) + clamp(box.zw - from_center + 0.5, 0.0, 1.0);
@@ -75,7 +257,7 @@ float clipCoverage(uvec2 curves, vec2 p) {
         vec4 ry = planes[at + 2u];
         vec2 from_center = p - box.xy;
         if (rx.x < 0.0) {
-            share *= tracedCoverage(box, rx, from_center);
+            share *= tracedCoverage(box, rx, ry, from_center);
             continue;
         }
         bool is_left = from_center.x < 0.0;

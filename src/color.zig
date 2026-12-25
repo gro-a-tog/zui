@@ -274,6 +274,41 @@ pub fn darken(color: Color, amount: f32) Color {
     return lighten(color, -amount);
 }
 
+/// Whether a side of a border sinks into the page or rises from it.
+pub const Relief = enum { sunk, raised };
+
+/// The color an inset, outset, groove or ridge border shows for `color` on a
+/// side with `relief`, as WebKit's `calculateBorderStyleColor` makes it: a
+/// dark color is lightened even where it sinks, and a very light one kept
+/// where it rises.
+pub fn borderShade(color: Color, relief: Relief) Color {
+    const light = luminance(color);
+    if (light <= 0.014443844) {
+        const once = movedPeak(color, 0.33);
+        return if (relief == .sunk) once else movedPeak(once, 0.33);
+    }
+    return switch (relief) {
+        .sunk => movedPeak(color, -0.33),
+        .raised => if (light > 0.83077) color else movedPeak(color, 0.33),
+    };
+}
+
+/// `color` with its channels in the same proportion and the largest of them
+/// moved `by`. Black and white, which have no proportion or no room, move as
+/// WebKit's `Color::lightened` and `Color::darkened` move them.
+fn movedPeak(color: Color, by: f32) Color {
+    if (by > 0 and color.r == 0 and color.g == 0 and color.b == 0) return .{ .r = 84, .g = 84, .b = 84, .a = color.a };
+    if (by < 0 and std.meta.eql(color, white)) return .{ .r = 171, .g = 171, .b = 171, .a = 255 };
+    const largest = unitFromByte(@max(color.r, color.g, color.b));
+    const factor = std.math.clamp(largest + by, 0, 1) / largest;
+    return .{
+        .r = byteFromUnit(unitFromByte(color.r) * factor),
+        .g = byteFromUnit(unitFromByte(color.g) * factor),
+        .b = byteFromUnit(unitFromByte(color.b) * factor),
+        .a = color.a,
+    };
+}
+
 /// `color` with its alpha replaced. `alpha` runs from 0 to 1.
 pub fn withAlpha(color: Color, alpha: f32) Color {
     return .{ .r = color.r, .g = color.g, .b = color.b, .a = byteFromUnit(alpha) };
@@ -634,4 +669,14 @@ test "a palette computed at compile time equals the same one computed at run tim
         try std.testing.expectEqual(palette, examplePalette(seed));
     }
     try std.testing.expect(largestStep(at_compile_time[0][4], at_compile_time[0][5]) > 20);
+}
+
+test "a border's shades keep the proportion of its channels, and black is lightened where it sinks" {
+    // WebKit scales #808080 by (0.502 - 0.33) / 0.502 and (0.502 + 0.33) / 0.502.
+    try std.testing.expectEqual(Color.rgb(0x2c2c2c), borderShade(.rgb(0x808080), .sunk));
+    try std.testing.expectEqual(Color.rgb(0xd4d4d4), borderShade(.rgb(0x808080), .raised));
+    try std.testing.expectEqual(Color.rgb(0x002c00), borderShade(.rgb(0x008000), .sunk));
+    try std.testing.expectEqual(Color.rgb(0x545454), borderShade(black, .sunk));
+    try std.testing.expectEqual(Color.rgb(0xa8a8a8), borderShade(black, .raised));
+    try std.testing.expectEqual(white, borderShade(white, .raised));
 }

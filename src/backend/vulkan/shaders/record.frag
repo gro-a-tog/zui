@@ -378,66 +378,6 @@ vec2 mirrored(vec2 at) {
     return texel_bounds.xy + min(from, 2.0 * texel_bounds.zw - from);
 }
 
-// Whether `p` is inside the outline of the `n` lines at `first` in `planes`,
-// by the even-odd rule or the nonzero one.
-bool isInsideLines(uint first, uint n, bool is_even_odd, vec2 p) {
-    int winding = 0;
-    for (uint i = 0u; i < n; i++) {
-        vec4 line = planes[first + i];
-        if ((line.y <= p.y) == (line.w <= p.y)) continue;
-        vec2 edge = line.zw - line.xy;
-        float side = edge.x * (p.y - line.y) - edge.y * (p.x - line.x);
-        if (line.y <= p.y) {
-            if (side > 0.0) winding += 1;
-        } else if (side < 0.0) {
-            winding -= 1;
-        }
-    }
-    return is_even_odd ? (winding & 1) != 0 : winding != 0;
-}
-
-// How much of the pixel centered on `p` the outline of the `n` lines at
-// `first` in `planes` covers. Where one line passes, or two that meet, it is
-// the distance to the nearest, and where more do, the share of sixteen
-// places of the pixel that are inside.
-float linesCoverage(uint first, uint n, bool is_even_odd, vec2 p) {
-    float nearest = 1e30;
-    vec2 on_line = p;
-    vec2 way = vec2(1.0, 0.0);
-    uint passing = 0u;
-    vec4 last = vec4(0.0);
-    bool is_joined = true;
-    for (uint i = 0u; i < n; i++) {
-        vec4 line = planes[first + i];
-        vec2 edge = line.zw - line.xy;
-        float t = clamp(dot(p - line.xy, edge) / max(dot(edge, edge), 1e-12), 0.0, 1.0);
-        vec2 to = line.xy + edge * t - p;
-        float d = length(to);
-        if (d < nearest) {
-            nearest = d;
-            on_line = p + to;
-            // A line through the middle has no way to it but its normal.
-            way = d > 1e-3 ? to / d : vec2(-edge.y, edge.x) / max(length(edge), 1e-6);
-        }
-        if (d >= 0.75) continue;
-        passing += 1u;
-        if (passing > 1u && line.xy != last.zw && line.zw != last.xy) is_joined = false;
-        last = line;
-    }
-    if (passing == 0u) return isInsideLines(first, n, is_even_odd, p) ? 1.0 : 0.0;
-    if (passing <= 2u && is_joined) {
-        bool is_inside = isInsideLines(first, n, is_even_odd, on_line - way * 0.01);
-        if (passing == 1u && is_inside == isInsideLines(first, n, is_even_odd, on_line + way * 0.01)) return is_inside ? 1.0 : 0.0;
-        return clamp(0.5 + (is_inside ? nearest : -nearest), 0.0, 1.0);
-    }
-    float inside = 0.0;
-    for (uint i = 0u; i < 16u; i++) {
-        vec2 at = p + (vec2(float(i & 3u), float(i >> 2u)) - 1.5) * 0.25;
-        if (isInsideLines(first, n, is_even_odd, at)) inside += 1.0 / 16.0;
-    }
-    return inside;
-}
-
 // How much of the pixel centered on `p` the shape at `index` in `planes`
 // covers, in device pixels of the window, as `software/ClipCoverage.zig`
 // measures a clip path.

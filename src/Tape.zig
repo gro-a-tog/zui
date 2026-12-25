@@ -1888,6 +1888,15 @@ pub fn contourOf(tape: *const Tape, n: u32) ?style.paint.Contour {
     return images.contour;
 }
 
+/// The contour that paint draws the element of `decor` by: its own, or an
+/// empty one where a dashed outline runs along round corners, or null.
+pub fn paintedContourOf(tape: *const Tape, decor: *const Decor) ?style.paint.Contour {
+    if (decor.effect.images) |images| if (images.contour) |declared| return declared;
+    const outline = decor.effect.outline orelse return null;
+    if (!outline.isDashed()) return null;
+    return if (std.meta.eql(tape.nodes.items(.paint)[decor.node].radius, .{})) null else .{};
+}
+
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
     for (writtenBy(T)) |written| {
         if (std.mem.eql(u8, written, name)) return true;

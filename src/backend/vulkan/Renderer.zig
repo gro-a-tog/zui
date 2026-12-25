@@ -13,6 +13,7 @@ const assert = std.safety.assert;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;
+const Outline = scene.Outline;
 const space = zui.space;
 const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
@@ -1320,7 +1321,9 @@ fn noteNoGroup(renderer: *Renderer) void {
 /// `drawn` into the frame's buffer of planes, each followed by the curves
 /// around it, and keeps where each placement's start. A curve is three
 /// vectors: the center and half size of its padding box, then its radii,
-/// or for a traced edge a first radius of -1 and where its lines are.
+/// or for a traced edge a first radius of -1 and where its lines are, and
+/// for an outline one of -2, where its lines are and what `appendOutline`
+/// says of them.
 fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.placement_cuts.clearRetainingCapacity();
@@ -1337,13 +1340,25 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.curves.items) |curve| {
         // A curve comes after the one around it, whose chain it ends with.
         const around: Snapshot.Cuts = if (curve.parent == scene.Curve.none) .{} else chains.items[curve.parent];
-        const lines: ?u32 = if (curve.traced == scene.Curve.none) null else try appendTraced(vectors, gpa, drawn, curve);
+        const outline: ?Outline = if (curve.traced == scene.Curve.none) null else drawn.contours.items[curve.traced].shapes.items[curve.edge].outline;
+        const lines: ?u32 = if (curve.traced == scene.Curve.none) null else if (outline) |its|
+            try appendOutline(vectors, gpa, drawn, curve, its)
+        else
+            try appendTraced(vectors, gpa, drawn, curve);
         const first: u32 = @intCast(vectors.items.len);
         try vectors.ensureUnusedCapacity(gpa, 3 * (1 + around.len));
         const padding = curve.padding().scaled(drawn.scale);
         const box = padding.box;
         vectors.appendAssumeCapacity(.{ box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2 });
-        if (lines) |at| {
+        if (outline) |its| {
+            const by, const flags: u32 = switch (its.form) {
+                .edge => |by| .{ by, 0 },
+                .stroke => |stroke| .{ stroke.half, if (stroke.dash == null) 2 else 6 },
+            };
+            const is_even_odd = @intFromBool(its.rule == .even_odd);
+            vectors.appendAssumeCapacity(.{ -2, @floatFromInt(lines.?), @floatFromInt(curve.is_outside), @floatFromInt(its.len) });
+            vectors.appendAssumeCapacity(.{ by * drawn.scale, @floatFromInt(its.drawn), its.miter, @floatFromInt(flags | is_even_odd) });
+        } else if (lines) |at| {
             vectors.appendAssumeCapacity(.{ -1, @floatFromInt(at), @floatFromInt(curve.is_outside), 0 });
             vectors.appendAssumeCapacity(@splat(0));
         } else {
@@ -1399,6 +1414,26 @@ fn appendTraced(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const s
         for (points[0..points.len -| 1], points[@min(points.len, 1)..]) |from, to| {
             vectors.appendAssumeCapacity(.{ from[0] * drawn.scale, from[1] * drawn.scale, to[0] * drawn.scale, to[1] * drawn.scale });
         }
+    }
+    return at;
+}
+
+/// Appends to `vectors` the lines of `outline`, the traced edge of `curve`,
+/// each as its two ends from the corner of its box in device pixels, and
+/// returns where. The dashes of a stroke go before them: how long each is,
+/// their period, and whether they are dots.
+fn appendOutline(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const scene.Scene, curve: scene.Curve, outline: Outline) Allocator.Error!u32 {
+    const points = drawn.contours.items[curve.traced].points.items[outline.first..][0 .. 2 * @as(usize, outline.len)];
+    try vectors.ensureUnusedCapacity(gpa, 1 + @as(usize, outline.len));
+    if (outline.form == .stroke) if (outline.form.stroke.dash) |dash| {
+        vectors.appendAssumeCapacity(.{ dash.on * drawn.scale, dash.period * drawn.scale, @floatFromInt(@intFromBool(dash.is_dotted)), 0 });
+    };
+    const at: u32 = @intCast(vectors.items.len);
+    var i: usize = 0;
+    while (i < points.len) : (i += 2) {
+        const from = points[i];
+        const to = points[i + 1];
+        vectors.appendAssumeCapacity(.{ from[0] * drawn.scale, from[1] * drawn.scale, to[0] * drawn.scale, to[1] * drawn.scale });
     }
     return at;
 }

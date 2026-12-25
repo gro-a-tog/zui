@@ -99,6 +99,12 @@ pub const Outline = struct {
     /// How far outside the border box the line starts, in logical pixels.
     /// A negative offset draws it inside.
     offset: f32 = 0,
+
+    /// Whether dashes or dots draw it, which run along corners that are
+    /// round in runs of their own.
+    pub fn isDashed(outline: Outline) bool {
+        return outline.style == .dashed or outline.style == .dotted;
+    }
 };
 
 /// A length that may be a share of something else, as CSS's
@@ -569,14 +575,33 @@ pub const Contour = struct {
 };
 
 /// The edges of an element's border as `border-shape` of css-borders-4
-/// §border-shape-prop gives them: the border fills what is between `outer`
+/// §border-shape-func gives them: the border fills what is between `outer`
 /// and `inner`, or with no `inner` is a stroke along `outer`.
 pub const BorderShape = struct {
-    outer: Edge,
-    inner: ?Edge = null,
+    outer: shape.ClipPath,
+    inner: ?shape.ClipPath = null,
 
-    /// A shape that is no polygon and no path, and the box it is of.
-    pub const Edge = struct { shape: shape.Shape, box: shape.Box };
+    /// `border` with the lists of its shapes copied into `arena`.
+    pub fn dupe(border: *const BorderShape, arena: std.mem.Allocator) std.mem.Allocator.Error!BorderShape {
+        return .{ .outer = try border.outer.dupe(arena), .inner = if (border.inner) |*inner| try inner.dupe(arena) else null };
+    }
+
+    pub fn eql(a: *const BorderShape, b: *const BorderShape) bool {
+        if (!a.outer.eql(&b.outer)) return false;
+        const inner = if (a.inner) |*inner| inner else return b.inner == null;
+        return inner.eql(if (b.inner) |*other| other else return false);
+    }
+
+    /// Whether a motion between `a` and `b` goes through shapes of their
+    /// kind. One shape moves to two as the same shape twice.
+    pub fn isMovable(a: *const BorderShape, b: *const BorderShape) bool {
+        if (!a.outer.isMovable(&b.outer)) return false;
+        return (a.inner == null and b.inner == null) or a.innerOrOuter().isMovable(b.innerOrOuter());
+    }
+
+    pub fn innerOrOuter(border: *const BorderShape) *const shape.ClipPath {
+        return if (border.inner) |*inner| inner else &border.outer;
+    }
 };
 
 /// The images an element paints past its background layers, and the corners

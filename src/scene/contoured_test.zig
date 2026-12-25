@@ -161,3 +161,105 @@ test "a warm frame of an element with a contour and a blurred shadow allocates n
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
 }
+
+/// A tab with feet that turn out to its panel, 24 across between them.
+const tab = "border-shape: path('M 0 40 Q 8 40 8 32 V 8 Q 8 0 16 0 H 24 Q 32 0 32 8 V 32 Q 32 40 40 40 Z') border-box;";
+const diamond = "border-shape: polygon(50% 0, 100% 50%, 50% 100%, 0 50%) border-box;";
+
+test "a border shape draws one background and one border along a path (css-borders-4 §border-shape-prop)" {
+    // The border is 2 wide, half of it on each side of the path.
+    try expectPixels(".box { box-sizing: border-box; border: 2px solid red; background: blue;" ++ tab ++ "}", &.{
+        .{ 20, 20, blue },  .{ 6, 20, white }, .{ 7, 20, red },   .{ 8, 20, red },  .{ 9, 20, blue },
+        .{ 20, -2, white }, .{ 20, -1, red },  .{ 20, 0, red },   .{ 20, 1, blue }, .{ 8, 0, white },
+        .{ 2, 36, white },  .{ 3, 39, red },   .{ 20, 38, blue }, .{ 36, 39, red }, .{ 35, 35, white },
+    });
+}
+
+test "a border shape of two shapes fills what is between them in the color of the first side with a style" {
+    const ring = ".box { box-sizing: border-box; border: 4px solid; background: blue; border-shape: path('M 0 0 H 40 V 40 H 0 Z') border-box path('M 10 10 H 30 V 30 H 10 Z') border-box;";
+    try expectPixels(ring ++ "border-color: red lime lime lime }", &.{ .{ 0, 0, red }, .{ 9, 20, red }, .{ 10, 20, blue }, .{ 29, 29, blue }, .{ 30, 29, red }, .{ 20, 39, red } });
+    try expectPixels(ring ++ "border-color: red red red lime; border-top-style: none }", &.{ .{ 5, 5, lime }, .{ 20, 20, blue }, .{ 35, 20, lime } });
+    // A width of nothing leaves the border between the two.
+    try expectPixels(ring ++ "border-width: 0; border-color: red }", &.{ .{ 5, 5, red }, .{ 20, 20, blue } });
+    // The holes of an even-odd path are none of the background.
+    try expectPixels(".box { background: blue; border-shape: path(evenodd, 'M 0 0 H 40 V 40 H 0 Z M 10 10 H 30 V 30 H 10 Z') }", &.{ .{ 5, 5, blue }, .{ 20, 20, white } });
+}
+
+test "shadows, outlines and what an element clips follow a border shape" {
+    // A side of the diamond is where x and y are 20 together, so the center
+    // of the pixel (6, 9) is 2.8 outside it.
+    try expectPixels(".box { box-shadow: 0 0 0 4px red;" ++ diamond ++ "}", &.{ .{ 6, 9, red }, .{ 3, 9, white }, .{ 20, -4, red }, .{ 20, 20, white } });
+    try expectPixels(".box { box-shadow: inset 0 0 0 4px red;" ++ diamond ++ "}", &.{ .{ 8, 8, white }, .{ 11, 11, red }, .{ 16, 16, white } });
+    try expectPixels(".box { outline: 2px solid red; outline-offset: 2px;" ++ diamond ++ "}", &.{ .{ 6, 9, red }, .{ 8, 10, white }, .{ 3, 9, white } });
+    try expectPixels(".box { overflow: hidden;" ++ diamond ++ "} .child { background: blue }", &.{ .{ 20, 20, blue }, .{ 5, 5, white }, .{ 12, 12, blue } });
+    // The clip is the border's inner edge, 2 inside the path.
+    try expectPixels(".box { box-sizing: border-box; overflow: hidden; border: 4px solid red;" ++ diamond ++ "} .child { background: blue }", &.{ .{ 12, 12, blue }, .{ 10, 10, red } });
+    // A margin of the clip moves the box of the shape out.
+    try expectPixels(".box { overflow: clip; overflow-clip-margin: 4px;" ++ diamond ++ "} .child { background: blue }", &.{ .{ 7, 10, blue }, .{ 5, 9, white } });
+}
+
+test "the dashes of an outline run along round corners and along a border shape" {
+    // Twelve go around either circle, one of them in the middle of the
+    // right, and each turns 30 degrees from the next.
+    const places = [_]struct { i32, i32, Color }{ .{ 41, 20, red }, .{ 41, 25, white }, .{ 41, 14, white }, .{ 20, 41, red } };
+    try expectPixels(".box { outline: 4px dashed red; border-radius: 20px }", &places);
+    try expectPixels(".box { outline: 4px dashed red; border-radius: 50% }", &places);
+    try expectPixels(".box { outline: 4px dashed red; border-shape: circle(20px) }", &places);
+    // Every dash of a diamond's is in the ring that the outline fills.
+    try expectPixels(".box { outline: 4px dotted red;" ++ diamond ++ "}", &.{ .{ 12, 12, white }, .{ 3, 8, white } });
+}
+
+test "a background keeps to its clip inside a border shape, and repeats past the border box" {
+    try expectPixels(".box { box-sizing: border-box; padding: 10px; background: blue content-box; border-shape: circle(18px) }", &.{ .{ 20, 20, blue }, .{ 20, 5, white }, .{ 11, 20, blue }, .{ 8, 20, white } });
+    var window = try open(testing.allocator, ".box { background: linear-gradient(red, blue); border-shape: circle(26px) }");
+    defer window.deinit();
+    try testing.expectEqual(pixel(&window, 40, 20 + 36), pixel(&window, 40, 20 - 4));
+    try testing.expect(!std.meta.eql(pixel(&window, 40, 20 + 36), pixel(&window, 40, 20 + 4)));
+    try testing.expectEqual(white, pixel(&window, 40, 20 - 8));
+}
+
+test "a border shape that encloses nothing has no background, and a stroke where it is" {
+    try expectPixels(".box { background: blue; border: 8px solid red; box-sizing: border-box; border-shape: circle(0px) }", &.{ .{ 20, 20, red }, .{ 27, 20, white }, .{ 2, 2, white } });
+}
+
+test "a cell's border shape cuts what its row paints under it" {
+    const table = ".root { display: table; padding: 20px } .box { display: table-row; background: blue } .child { display: table-cell; width: 40px; height: 40px;";
+    try expectPixels(table ++ "}", &.{ .{ 2, 2, blue }, .{ 20, 20, blue } });
+    try expectPixels(table ++ "border-shape: circle(15px) }", &.{ .{ 2, 2, white }, .{ 20, 20, blue } });
+}
+
+test "a look recolors an element with a border shape, and the pointer finds only what the shape encloses" {
+    var window = try open(testing.allocator, ".box { background: red; border: 4px solid red; box-sizing: border-box;" ++ diamond ++ "} .box:hover { background: blue; border-color: lime }");
+    defer window.deinit();
+    for ([_]struct { geometry.Point, Color, Color }{
+        .{ .{ .x = 40, .y = 40 }, blue, lime },
+        // In the box and outside the shape.
+        .{ .{ .x = 25, .y = 25 }, red, red },
+        // On the half of the border outside the path.
+        .{ .{ .x = 29, .y = 29 }, blue, lime },
+    }) |case| {
+        const point, const background, const border = case;
+        try window.dispatch(.{ .pointer_move = point });
+        try window.frame();
+        try testing.expectEqual(background, pixel(&window, 40, 40));
+        try testing.expectEqual(border, pixel(&window, 30, 30));
+        try testing.expectEqual(white, pixel(&window, 24, 24));
+    }
+}
+
+test "a warm frame of an element with a border shape, a blurred shadow and dashes allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window = try open(failing.allocator(), ".box { background: blue; border: 2px solid red; box-shadow: 0 2px 8px red; outline: 2px dashed lime;" ++ tab ++ "} .box:hover { background: lime }");
+    defer window.deinit();
+    for (0..4) |i| {
+        try window.dispatch(.{ .pointer_move = .{ .x = if (i % 2 == 0) 40 else 2, .y = 40 } });
+        try window.frame();
+    }
+    const before = failing;
+    for (0..4) |i| {
+        try window.dispatch(.{ .pointer_move = .{ .x = if (i % 2 == 0) 40 else 2, .y = 40 } });
+        try window.frame();
+    }
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}

@@ -5,6 +5,7 @@
 //! and a view whose tape changed since its layout is passed over.
 
 const std = @import("std");
+const contoured = @import("scene/contoured.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
 const position = @import("layout/position.zig");
@@ -312,9 +313,21 @@ noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u3
 /// Whether `point`, in the coordinates of `tape`, is on element `n`, in each
 /// column where the element is broken, and with `inlined`, on each line.
 fn isOn(comptime inlined: bool, tape: *const Tape, n: u32, point: Point, scale: f32) bool {
-    if (contains(tape.nodes.items(.rect)[n], point)) return tape.columnScratch() == null or css_fragments.isOn(tape, n, point, scale);
+    if (contains(tape.nodes.items(.rect)[n], point)) {
+        if (tape.columnScratch() != null and !css_fragments.isOn(tape, n, point, scale)) return false;
+        return !tape.isStepped() or isInBorderShape(tape, n, point);
+    }
     if (!inlined) return false;
     return if (tape.columnScratch() == null) isOnFragment(tape, n, point, scale) else css_fragments.isOn(tape, n, point, scale);
+}
+
+/// Whether `point` is inside the outer edge of the border of element `n`,
+/// where a border shape gives it one, as the pointer finds a rounded box in
+/// css-ui-4 §pointer-events-control. Out of line, as few elements have one.
+noinline fn isInBorderShape(tape: *const Tape, n: u32, point: Point) bool {
+    const declared = tape.contourOf(n) orelse return true;
+    const shape = declared.border_shape orelse return true;
+    return contoured.shapedEdgeOf(tape, n, shape, .{}).outer.contains(point);
 }
 
 /// Whether `point`, in the coordinates of `tape`, is on a line that element

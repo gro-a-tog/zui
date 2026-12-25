@@ -1,14 +1,17 @@
 //! The contour of a box whose corners a single radius does not say:
-//! radii that differ across and down, and css-borders-4's `corner-shape`.
-//! `Corners` finds the radii a box uses and traces the edge of the box, or
-//! of the box moved in or out from it, as a line of points at each corner
-//! (css-borders-4 §corner-shape-rendering). `Shape.coverage` then says how
+//! radii that differ across and down, and css-borders-4's `corner-shape`
+//! and `border-shape`. `Corners` finds the radii a box uses and traces the
+//! edge of the box, or of the box moved in or out from it, as a line of
+//! points at each corner (css-borders-4 §corner-shape-rendering), and
+//! `Outline` traces a shape that is no box. `Shape.coverage` then says how
 //! much of a pixel is inside, as both renderers and the hit test ask it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
+const Outline = @import("Outline.zig");
+const Figure = style.shape.Figure;
 const Rect = geometry.Rect;
 const Contour = style.paint.Contour;
 
@@ -16,10 +19,12 @@ const Contour = style.paint.Contour;
 pub const Vec2 = @Vector(2, f32);
 const zero2: Vec2 = @splat(0);
 
-/// A traced edge: a rectangle and what is cut out of each of its corners.
+/// A traced edge: a rectangle and what is cut out of each of its corners, or
+/// an outline that the rectangle holds.
 pub const Shape = struct {
     rect: Rect,
     cuts: [4]Cut = @splat(.{}),
+    outline: ?Outline = null,
 
     /// What is cut out of one corner: everything on the corner's side of a
     /// line of points, which runs from past the side at its left or right
@@ -40,6 +45,7 @@ pub const Shape = struct {
         const low: Vec2 = .{ shape.rect.x, shape.rect.y };
         const high = low + Vec2{ shape.rect.w, shape.rect.h };
         const by: Vec2 = @splat(scale);
+        if (shape.outline) |outline| return outline.coverage(points, (point - low) * by, scale);
         var share: f32 = 1;
         if (has_sides) {
             const half: Vec2 = @splat(0.5);
@@ -126,6 +132,14 @@ pub const Corners = struct {
         return .{ .top_left = radii[0], .top_right = radii[1], .bottom_right = radii[2], .bottom_left = radii[3] };
     }
 
+    /// Whether no corner is anything but the point where two sides meet.
+    pub fn isSquare(corners: *const Corners) bool {
+        for (corners.radii, corners.shapes) |radius, shape| {
+            if (radius[0] != 0 and shape != Contour.square) return false;
+        }
+        return true;
+    }
+
     /// Traces the edge that is `insets` inside the border box, or outside it
     /// where an inset is negative, and appends its points to `points`, close
     /// enough together for `scale` device pixels to a length.
@@ -199,61 +213,204 @@ pub const Corners = struct {
     }
 };
 
-/// The edge of an element with a contour, and how far inside it the border
-/// ends.
-pub const Edge = struct {
-    corners: Corners,
-    widths: geometry.Edges,
+/// One edge of an element with a contour: a box with its corners, or a
+/// figure that is no box, and how far from it the edge is.
+pub const Side = union(enum) {
+    box: struct {
+        corners: Corners,
+        /// How far inside the box the edge is.
+        insets: geometry.Edges = .{},
+    },
+    figure: struct { figure: Figure, form: Outline.Form },
 
-    /// The edge of the element at `rect` that declares `contour`, the radii
-    /// `own` of `Box.radius` and a border of `widths`. `insets` are its
-    /// border and its padding.
-    pub fn init(rect: Rect, contour: Contour, own: geometry.Corners, widths: geometry.Edges, insets: geometry.Edges) Edge {
-        const declared = contour.border_shape orelse return .{ .corners = .init(rect, contour, own), .widths = widths };
-        var outer = shaped(declared.outer, rect, widths, insets);
-        if (declared.inner) |edge| {
-            const from = outer.rect;
-            const to = shaped(edge, rect, widths, insets).rect;
-            return .{ .corners = outer, .widths = .{
-                .top = @max(to.y - from.y, 0),
-                .right = @max(from.x + from.w - to.x - to.w, 0),
-                .bottom = @max(from.y + from.h - to.y - to.h, 0),
-                .left = @max(to.x - from.x, 0),
-            } };
-        }
-        // css-borders-4 §border-shape-prop: the stroke is as wide as the
-        // first side that has a border.
-        const width = for ([_]f32{ widths.top, widths.left, widths.bottom, widths.right }) |width| {
-            if (width > 0) break width;
-        } else 0;
-        const half = width / 2;
-        outer.rect = .{ .x = outer.rect.x - half, .y = outer.rect.y - half, .w = outer.rect.w + width, .h = outer.rect.h + width };
-        for (&outer.radii) |*radius| {
-            if (radius.*[0] != 0) radius.* += @splat(half);
-        }
-        return .{ .corners = outer, .widths = .all(width) };
-    }
-
-    /// `Corners.plain` where the edge is that of the box `rect` with a
-    /// border of `widths`, or null.
-    pub fn plainOf(edge: Edge, rect: Rect, widths: geometry.Edges) ?geometry.Corners {
-        if (!std.meta.eql(edge.corners.rect, rect) or !std.meta.eql(edge.widths, widths)) return null;
-        return edge.corners.plain();
-    }
-
-    /// The rounded box that `edge` draws for the element at `rect`.
-    fn shaped(edge: style.paint.BorderShape.Edge, rect: Rect, widths: geometry.Edges, insets: geometry.Edges) Corners {
-        const boxes: style.shape.Boxes = .{ .border = rect, .widths = widths, .insets = insets };
-        const box = boxes.rectOf(edge.box);
-        const figure: style.shape.Figure = .of(edge.shape, box);
-        return switch (figure) {
+    /// The edge that is `by` outside `figure`. A sharp corner stays one.
+    pub fn of(figure: Figure, by: f32) Side {
+        var corners: Corners = switch (figure) {
             .box => |placed| placed.corners,
             .oval => |oval| .{
                 .rect = figure.bounds(),
                 .radii = @splat(if (oval.radii.w == 0 or oval.radii.h == 0) zero2 else .{ oval.radii.w, oval.radii.h }),
                 .shapes = @splat(Contour.round),
             },
-            .polygon, .path => .init(box, .{}, .{}),
+            .polygon, .path => rounded: {
+                const rect, const radii = figure.plain() orelse return .{ .figure = .{ .figure = figure, .form = .{ .edge = by } } };
+                break :rounded .init(rect, .{}, radii);
+            },
+        };
+        const rect = &corners.rect;
+        rect.* = .{ .x = rect.x - by, .y = rect.y - by, .w = rect.w + 2 * by, .h = rect.h + 2 * by };
+        for (&corners.radii) |*radius| {
+            if (radius.*[0] != 0) radius.* += @splat(by);
+        }
+        return .{ .box = .{ .corners = corners } };
+    }
+
+    /// The edge `by` inside this one. A figure's moves in by the same at
+    /// every side.
+    pub fn movedIn(side: Side, by: geometry.Edges) Side {
+        var moved = side;
+        switch (moved) {
+            .box => |*box| {
+                const from = box.insets;
+                box.insets = .{ .top = from.top + by.top, .right = from.right + by.right, .bottom = from.bottom + by.bottom, .left = from.left + by.left };
+            },
+            .figure => |*drawn| drawn.form.edge -= by.top,
+        }
+        return moved;
+    }
+
+    /// Traces the edge, whose points it appends to `points`, close enough
+    /// together for `scale` device pixels to a length.
+    pub fn trace(side: *const Side, gpa: Allocator, points: *std.ArrayList([2]f32), scale: f32) Allocator.Error!Shape {
+        switch (side.*) {
+            .box => |*box| return box.corners.trace(gpa, points, box.insets, scale),
+            .figure => |*drawn| {
+                const outline, const rect = try Outline.trace(&drawn.figure, gpa, points, drawn.form, scale);
+                return .{ .rect = rect, .outline = outline };
+            },
+        }
+    }
+
+    /// The box whose corners the edge has, or for a figure that has none the
+    /// box around it.
+    pub fn boxOf(side: *const Side) Corners {
+        return switch (side.*) {
+            .box => |box| box.corners,
+            .figure => |*drawn| .{ .rect = Outline.boundsOf(&drawn.figure, drawn.form), .radii = @splat(zero2), .shapes = @splat(Contour.round) },
+        };
+    }
+
+    /// Whether `point` is inside the edge.
+    pub fn contains(side: *const Side, point: geometry.Point) bool {
+        if (side.* == .box) {
+            const rect = side.box.corners.rect;
+            const insets = side.box.insets;
+            if (point.x < rect.x + insets.left or point.x >= rect.x + rect.w - insets.right) return false;
+            if (point.y < rect.y + insets.top or point.y >= rect.y + rect.h - insets.bottom) return false;
+        }
+        return side.holds(point);
+    }
+
+    /// `contains` where the sides of a box do not count, only what its
+    /// corners cut away.
+    pub fn holds(side: *const Side, point: geometry.Point) bool {
+        return switch (side.*) {
+            .box => |*box| box.corners.holds(box.insets, point),
+            .figure => |*drawn| Outline.holds(&drawn.figure, drawn.form.edge, point),
+        };
+    }
+};
+
+/// The edges of an element with a contour, between which its border is.
+pub const Edge = struct {
+    outer: Side,
+    inner: Side,
+    /// How wide the border is at each side of a box. Two shapes that differ
+    /// in more than their size leave them zero.
+    widths: geometry.Edges,
+    shaped: ?Shaped = null,
+
+    /// What a border shape says past its edges.
+    pub const Shaped = struct {
+        /// The side whose color the border takes.
+        relevant: BoxSide,
+        /// The shape that the border is a stroke along, and null where the
+        /// border fills what is between two.
+        stroked: ?Figure,
+        /// Whether the outer shape encloses nothing, and so no background.
+        is_collapsed: bool,
+        /// Whether a box draws what is between the edges.
+        is_box: bool,
+    };
+
+    /// The edges of the element at `rect` whose corners `declared` gives,
+    /// with the radii `own` of `Box.radius` and a border of `widths`.
+    pub fn ofBox(rect: Rect, declared: Contour, own: geometry.Corners, widths: geometry.Edges) Edge {
+        const corners: Corners = .init(rect, declared, own);
+        return .{ .outer = .{ .box = .{ .corners = corners } }, .inner = .{ .box = .{ .corners = corners, .insets = widths } }, .widths = widths };
+    }
+
+    /// The edges that `declared` gives an element of `boxes`, whose border
+    /// takes its width and its color from `relevant`.
+    pub fn ofShape(declared: *const style.paint.BorderShape, boxes: style.shape.Boxes, relevant: BoxSide) Edge {
+        const figure = declared.outer.figureIn(boxes);
+        const bounds = figure.bounds();
+        var shaped: Shaped = .{ .relevant = relevant, .stroked = null, .is_collapsed = !(bounds.w > 0 and bounds.h > 0), .is_box = false };
+        if (declared.inner) |inner| {
+            const from: Side = .of(figure, 0);
+            const to: Side = .of(inner.figureIn(boxes), 0);
+            const widths = widthsBetween(&from, &to);
+            shaped.is_box = widths != null;
+            return .{ .outer = from, .inner = to, .widths = widths orelse .{}, .shaped = shaped };
+        }
+        const width = relevant.of(boxes.widths);
+        const outer: Side = .of(figure, width / 2);
+        shaped.stroked = figure;
+        shaped.is_box = outer == .box;
+        return .{ .outer = outer, .inner = outer.movedIn(.all(width)), .widths = .all(width), .shaped = shaped };
+    }
+
+    /// How wide the border is that a box draws between two edges, or null
+    /// where they are not those of one box.
+    fn widthsBetween(outer: *const Side, inner: *const Side) ?geometry.Edges {
+        if (outer.* != .box or inner.* != .box) return null;
+        const from = outer.box.corners;
+        const to = inner.box.corners;
+        const widths: geometry.Edges = .{
+            .top = to.rect.y - from.rect.y,
+            .right = from.rect.x + from.rect.w - to.rect.x - to.rect.w,
+            .bottom = from.rect.y + from.rect.h - to.rect.y - to.rect.h,
+            .left = to.rect.x - from.rect.x,
+        };
+        if (@min(widths.top, widths.right, widths.bottom, widths.left) < 0) return null;
+        for (from.radii, to.radii, 0..) |radius, inside, corner| {
+            const rest = @max(radius - Vec2{ if (isLeft(corner)) widths.left else widths.right, if (isTop(corner)) widths.top else widths.bottom }, zero2);
+            if (@reduce(.Max, @abs(rest - inside)) > 1.0 / 64.0) return null;
+        }
+        return widths;
+    }
+
+    /// `Corners.plain` where the edges are those of the box `rect` with a
+    /// border of `widths`, or null.
+    pub fn plainOf(edge: *const Edge, rect: Rect, widths: geometry.Edges) ?geometry.Corners {
+        if (edge.shaped) |shaped| if (!shaped.is_box) return null;
+        const corners = &edge.outer.box.corners;
+        if (!std.meta.eql(corners.rect, rect) or !std.meta.eql(edge.widths, widths)) return null;
+        return corners.plain();
+    }
+};
+
+/// A side of a box, numbered as `BorderColors.sides` has them.
+pub const BoxSide = enum(u2) {
+    top,
+    right,
+    bottom,
+    left,
+
+    /// The side of an element that says what the border of its border shape
+    /// is like: the first with a style, of its block start, its inline
+    /// start, its block end and its inline end (css-borders-4
+    /// §border-shape-relevant-side).
+    pub fn relevant(styles: style.BorderStyles, is_right_to_left: bool) BoxSide {
+        const start: BoxSide, const end: BoxSide = if (is_right_to_left) .{ .right, .left } else .{ .left, .right };
+        for ([_]BoxSide{ .top, start, .bottom, end }) |side| {
+            const its = switch (side) {
+                .top => styles.top,
+                .right => styles.right,
+                .bottom => styles.bottom,
+                .left => styles.left,
+            };
+            if (its != .none) return side;
+        }
+        return .top;
+    }
+
+    pub fn of(side: BoxSide, edges: geometry.Edges) f32 {
+        return switch (side) {
+            .top => edges.top,
+            .right => edges.right,
+            .bottom => edges.bottom,
+            .left => edges.left,
         };
     }
 };
@@ -564,20 +721,44 @@ test "a small corner grows by less than its outset (css-borders-4 §corner-shapi
 test "a border shape alone is stroked by the border, and two hold it between them (css-borders-4 §border-shape-prop)" {
     const BorderShape = style.paint.BorderShape;
     const rect: Rect = .{ .w = 100, .h = 60 };
-    const border: geometry.Edges = .all(10);
+    const boxes: style.shape.Boxes = .{ .border = rect, .widths = .all(10), .insets = .all(10) };
     const circle: style.Shape = .{ .circle = .{ .radius = .{ .length = .pixels(20) } } };
     const alone: BorderShape = .{ .outer = .{ .shape = circle, .box = .half_border_box } };
-    const stroked: Edge = .init(rect, .{ .border_shape = &alone }, .all(4), border, border);
-    try testing.expectEqual(Rect{ .x = 25, .y = 5, .w = 50, .h = 50 }, stroked.corners.rect);
-    try testing.expectEqual(@as([4]Vec2, @splat(.{ 25, 25 })), stroked.corners.radii);
-    try testing.expectEqual(border, stroked.widths);
+    const stroked: Edge = .ofShape(&alone, boxes, .top);
+    try testing.expectEqual(Rect{ .x = 25, .y = 5, .w = 50, .h = 50 }, stroked.outer.box.corners.rect);
+    try testing.expectEqual(@as([4]Vec2, @splat(.{ 25, 25 })), stroked.outer.box.corners.radii);
+    try testing.expectEqual(geometry.Edges.all(10), stroked.inner.box.insets);
     const small: style.Shape = .{ .circle = .{ .radius = .{ .length = .pixels(12) } } };
     const two: BorderShape = .{ .outer = .{ .shape = circle, .box = .border_box }, .inner = .{ .shape = small, .box = .padding_box } };
-    const between: Edge = .init(rect, .{ .border_shape = &two }, .{}, border, border);
-    try testing.expectEqual(Rect{ .x = 30, .y = 10, .w = 40, .h = 40 }, between.corners.rect);
+    const between: Edge = .ofShape(&two, boxes, .top);
+    try testing.expectEqual(Rect{ .x = 30, .y = 10, .w = 40, .h = 40 }, between.outer.box.corners.rect);
     try testing.expectEqual(geometry.Edges.all(8), between.widths);
     // A shape with sharp corners keeps them under the stroke.
     const sharp: BorderShape = .{ .outer = .{ .shape = .{ .inset = .{} }, .box = .half_border_box } };
-    const square: Edge = .init(rect, .{ .border_shape = &sharp }, .all(4), border, border);
-    try testing.expectEqual(geometry.Corners{}, square.plainOf(rect, border).?);
+    const square: Edge = .ofShape(&sharp, boxes, .top);
+    try testing.expectEqual(geometry.Corners{}, square.plainOf(rect, .all(10)).?);
+    // So does a polygon that is the same box, and any other has no corners.
+    const diamond = [_]style.paint.Position{ .{ .x = .share(0.5), .y = .{} }, .{ .x = .share(1), .y = .share(0.5) }, .{ .x = .share(0.5), .y = .share(1) }, .{ .x = .{}, .y = .share(0.5) } };
+    const turned: BorderShape = .{ .outer = .{ .shape = .{ .polygon = .{ .points = &diamond } }, .box = .half_border_box } };
+    const drawn: Edge = .ofShape(&turned, boxes, .left);
+    try testing.expectEqual(null, drawn.plainOf(rect, .all(10)));
+    try testing.expectEqual(5, drawn.outer.figure.form.edge);
+    try testing.expectEqual(-5, drawn.inner.figure.form.edge);
+    try testing.expect(drawn.outer.holds(.{ .x = 50, .y = 1 }) and !drawn.inner.holds(.{ .x = 50, .y = 9 }) and drawn.inner.holds(.{ .x = 50, .y = 12 }));
+    // Two shapes that no box has the border of say no widths.
+    const apart: BorderShape = .{ .outer = .{ .shape = circle, .box = .border_box }, .inner = .{ .shape = .{ .inset = .{} }, .box = .padding_box } };
+    try testing.expect(!Edge.ofShape(&apart, boxes, .top).shaped.?.is_box);
+}
+
+test "the relevant side is the first with a style, by the way the element reads (css-borders-4 §border-shape-relevant-side)" {
+    try testing.expectEqual(.top, BoxSide.relevant(.{}, false));
+    try testing.expectEqual(.top, BoxSide.relevant(.all(.none), false));
+    var styles: style.BorderStyles = .{ .top = .none };
+    try testing.expectEqual(.left, BoxSide.relevant(styles, false));
+    try testing.expectEqual(.right, BoxSide.relevant(styles, true));
+    styles.left = .none;
+    styles.right = .none;
+    try testing.expectEqual(.bottom, BoxSide.relevant(styles, true));
+    // A hidden side counts, and is none wide.
+    try testing.expectEqual(.top, BoxSide.relevant(.{ .top = .hidden }, false));
 }

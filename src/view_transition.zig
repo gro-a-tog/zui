@@ -721,6 +721,11 @@ const Copier = struct {
                 cut.first = @intCast(points.items.len);
                 try points.appendSlice(arena, line);
             }
+            if (shape.outline) |*outline| {
+                const lines = traces.points.items[outline.first..][0 .. 2 * @as(usize, outline.len)];
+                outline.first = @intCast(points.items.len);
+                try points.appendSlice(arena, lines);
+            }
             try curves.append(arena, .{
                 .record = .contour(curve.rect, 0, curve.stamp, curve.is_outside != 0),
                 .shape = shape,
@@ -1062,6 +1067,7 @@ fn placeCurve(scene: *scenes.Scene, gpa: Allocator, index: u32, curve: *const Cu
     const traces = &scene.contours.items[index];
     var shape = curve.shape;
     for (&shape.cuts) |*cut| cut.first += @intCast(traces.points.items.len);
+    if (shape.outline) |*outline| outline.first += @intCast(traces.points.items.len);
     try traces.points.appendSlice(gpa, curve.points);
     try traces.shapes.append(gpa, shape);
     var record = curve.record;

@@ -7034,33 +7034,21 @@ const Values = struct {
         return v.builder.keepOne(style.ClipPath, .{ .shape = shape, .box = box orelse .border_box }) orelse null;
     }
 
-    /// A value of `border-shape`, kept (css-borders-4 §border-shape-prop).
-    /// A shape that is no `circle()`, `ellipse()` or `inset()`, and two
-    /// shapes that are not ovals around one center, read as null.
+    /// A value of `border-shape`, kept: `none`, or one basic shape or two,
+    /// each before the box it is measured in (css-borders-4
+    /// §border-shape-func).
     fn borderShape(v: *Values) ??*const style.paint.BorderShape {
         if (v.isKeyword("none")) return @as(?*const style.paint.BorderShape, null);
-        const first = v.basicShape(.all) orelse return null;
-        const first_box = v.shapeBox();
-        if (first == .polygon or first == .path) return null;
-        var shape: style.paint.BorderShape = .{ .outer = .{ .shape = first, .box = first_box orelse .half_border_box } };
-        if (!v.isEnd()) {
-            const second = v.basicShape(.all) orelse return null;
-            const outer_center = centerOf(first) orelse return null;
-            const inner_center = centerOf(second) orelse return null;
-            if (!std.meta.eql(outer_center, inner_center)) return null;
-            shape.outer.box = first_box orelse .border_box;
-            shape.inner = .{ .shape = second, .box = v.shapeBox() orelse .padding_box };
-        }
+        const outer = v.basicShape(.all) orelse return null;
+        const outer_box = v.shapeBox();
+        if (v.isEnd()) return v.builder.keepOne(style.paint.BorderShape, .{ .outer = .{ .shape = outer, .box = outer_box orelse .half_border_box } }) orelse null;
+        const inner = v.basicShape(.all) orelse return null;
+        const inner_box = v.shapeBox();
         if (!v.isEnd()) return null;
-        return v.builder.keepOne(style.paint.BorderShape, shape) orelse null;
-    }
-
-    fn centerOf(shape: style.Shape) ?style.paint.Position {
-        return switch (shape) {
-            .circle => |circle| circle.center orelse .center,
-            .ellipse => |ellipse| ellipse.center orelse .center,
-            .inset, .polygon, .path => null,
-        };
+        return v.builder.keepOne(style.paint.BorderShape, .{
+            .outer = .{ .shape = outer, .box = outer_box orelse .border_box },
+            .inner = .{ .shape = inner, .box = inner_box orelse .padding_box },
+        }) orelse null;
     }
 
     /// The box that a shape is measured in. The three boxes of SVG stand for
@@ -9498,13 +9486,15 @@ test "corner-shape reads its keywords and superellipse(), for all corners, a sid
     try std.testing.expectEqual([4]f32{ Contour.scoop, Contour.bevel, Contour.round, Contour.round }, shapesOf(comptime app.classIn("start", .right_to_left)));
 }
 
-test "border-shape reads one shape, or two ovals around one center (css-borders-4 §border-shape-prop)" {
+test "border-shape reads one basic shape or two, each with its box (css-borders-4 §border-shape-func)" {
     const app = comptime sheet(
         \\.stroke { border-shape: inset(4px round 10px) }
         \\.ring { border-shape: circle(50%) circle(closest-side) }
         \\.boxes { border-shape: ellipse(50% 40%) padding-box ellipse(40% 30%) content-box }
         \\.none { border-shape: none }
-        \\.bad { border-shape: polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) inset(4px); border-shape: circle(at 0 0) circle(at 1px 0); border-shape: circle(50%) circle(40%) circle(30%) }
+        \\.tab { border-shape: polygon(evenodd, 0 100%, 10px 0, calc(100% - 10px) 0, 100% 100%) margin-box }
+        \\.nub { border-shape: shape(from 0 0, hline to 100%, vline to 100%, curve to 0 100% with 50% 80%, close) xywh(0 0 100% 100%) border-box }
+        \\.bad { border-shape: padding-box circle(50%); border-shape: circle(50%) circle(40%) circle(30%); border-shape: circle(50%) none; border-shape: padding-box }
     );
     try expectReasons(app, &.{ .value, .value, .value, .value });
     const shapeOf = struct {
@@ -9514,7 +9504,7 @@ test "border-shape reads one shape, or two ovals around one center (css-borders-
     }.shapeOf;
     const stroke = shapeOf(app.class("stroke"));
     try std.testing.expectEqual(.half_border_box, stroke.outer.box);
-    try std.testing.expectEqual(10, stroke.outer.shape.inset.radii[0].x.px);
+    try std.testing.expectEqual(10, stroke.outer.shape.?.inset.radii[0].x.px);
     try std.testing.expectEqual(null, stroke.inner);
     const ring = shapeOf(app.class("ring"));
     try std.testing.expectEqual(.border_box, ring.outer.box);
@@ -9522,6 +9512,15 @@ test "border-shape reads one shape, or two ovals around one center (css-borders-
     const boxes = shapeOf(app.class("boxes"));
     try std.testing.expectEqual(.padding_box, boxes.outer.box);
     try std.testing.expectEqual(.content_box, boxes.inner.?.box);
+    const tab = shapeOf(app.class("tab"));
+    try std.testing.expectEqual(.margin_box, tab.outer.box);
+    try std.testing.expectEqual(4, tab.outer.shape.?.polygon.points.len);
+    try std.testing.expectEqual(.even_odd, tab.outer.shape.?.polygon.rule);
+    const nub = shapeOf(app.class("nub"));
+    try std.testing.expectEqual(.border_box, nub.outer.box);
+    try std.testing.expectEqual(.close, std.meta.activeTag(nub.outer.shape.?.path.commands[4]));
+    try std.testing.expectEqual(.border_box, nub.inner.?.box);
+    try std.testing.expect(nub.inner.?.shape.? == .inset);
     try std.testing.expectEqual(null, app.class("none").box.images);
 }
 

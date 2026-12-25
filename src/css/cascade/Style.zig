@@ -1848,6 +1848,8 @@ fn withoutUndrawn(s: *const Style, body: *const Style) ?Style {
             }
         };
     }
+    // The first side with a style gives a border shape its look.
+    if (drawn != null and s.rare(.more_layers).border_shape != null) return null;
     return drawn;
 }
 

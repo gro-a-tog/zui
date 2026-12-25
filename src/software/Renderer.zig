@@ -30,6 +30,7 @@ const assert = std.safety.assert;
 const backend = @import("../backend.zig");
 const trace = @import("../trace.zig");
 const video = @import("video.zig");
+const borderShade = @import("../color.zig").borderShade;
 const contour = @import("../scene/contour.zig");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
@@ -1868,8 +1869,8 @@ const Styled = struct {
             .styles = .{ sides.top, sides.right, sides.bottom, sides.left },
             .corners = record.padding,
             .plain = quad.band,
-            .dark = over(premultiply(shadeOf(record.border_color, .darken)), quad.background),
-            .light = over(premultiply(shadeOf(record.border_color, .lighten)), quad.background),
+            .dark = over(premultiply(borderShade(record.border_color, .sunk)), quad.background),
+            .light = over(premultiply(borderShade(record.border_color, .raised)), quad.background),
         };
     }
 
@@ -2053,43 +2054,6 @@ fn patternOffset(pattern: f32, line: f32) f32 {
         offset += if (remainder != 0) offset - (pattern + remainder) / 2 else pattern / 2;
     }
     return offset;
-}
-
-const Shade = enum { darken, lighten };
-
-/// The color an inset, outset, groove or ridge border shows for `color` on a
-/// side that sinks or rises, as WebKit's `calculateBorderStyleColor` makes it:
-/// a dark color is lightened even where it sinks, a very light one kept where
-/// it rises.
-fn shadeOf(color: Color, toward: Shade) Color {
-    const luminance = relativeLuminance(color);
-    if (luminance <= 0.014443844) {
-        const once = lightened(color);
-        return if (toward == .darken) once else lightened(once);
-    }
-    return switch (toward) {
-        .darken => darkened(color),
-        .lighten => if (luminance > 0.83077) color else lightened(color),
-    };
-}
-
-fn lightened(color: Color) Color {
-    if (color.r == 0 and color.g == 0 and color.b == 0) return .{ .r = 84, .g = 84, .b = 84, .a = color.a };
-    const channels = unit(.{ color.r, color.g, color.b, color.a });
-    const largest = @max(channels[0], channels[1], channels[2]);
-    return scaledColor(color, @min(1, largest + 0.33) / largest);
-}
-
-fn darkened(color: Color) Color {
-    if (color.r == 255 and color.g == 255 and color.b == 255 and color.a == 255) return .{ .r = 171, .g = 171, .b = 171, .a = 255 };
-    const channels = unit(.{ color.r, color.g, color.b, color.a });
-    const largest = @max(channels[0], channels[1], channels[2]);
-    return scaledColor(color, @max(0, (largest - 0.33) / largest));
-}
-
-fn scaledColor(color: Color, factor: f32) Color {
-    const scaled = std.math.clamp(unit(.{ color.r, color.g, color.b, color.a }) * splat4(factor * 255), splat4(0), splat4(255));
-    return .{ .r = @round(scaled[0]), .g = @round(scaled[1]), .b = @round(scaled[2]), .a = color.a };
 }
 
 /// The relative luminance of WCAG 2: the linear light of each channel,

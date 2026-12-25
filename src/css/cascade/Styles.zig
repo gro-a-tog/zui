@@ -4442,8 +4442,8 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const tape = &core.views.items(.tape)[row];
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
-    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null) return;
-    const has_contour = if (effect.images) |group| group.contour != null else false;
+    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null and effect.outline == null) return;
+    const has_contour = tape.paintedContourOf(&tape.decors.items[found]) != null;
     if (has_contour or effect.blend != .normal or effect.clip_path != null or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }

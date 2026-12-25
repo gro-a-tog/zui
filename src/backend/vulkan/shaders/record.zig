@@ -641,11 +641,126 @@ fn lineDistance(from: Vec2, first: u32, count: u32) f32 {
     return if (is_cut) -@sqrt(nearest) else @sqrt(nearest);
 }
 
+/// How far a point is from the stroke along lines, as `Meter` of
+/// `record.frag` measures it.
+const Meter = struct {
+    point: Vec2,
+    half_width: f32,
+    miter: f32,
+    nearest: f32 = 1e30,
+    along: f32 = 0.0,
+    walked: f32 = 0.0,
+
+    fn take(meter: *Meter, distance: f32, along: f32) void {
+        if (distance >= meter.nearest) return;
+        meter.nearest = distance;
+        meter.along = along;
+    }
+
+    fn bend(meter: *Meter, at: Vec2, way_in: Vec2, way_out: Vec2) void {
+        const off = meter.point - at;
+        if (!(dot(off, way_in) > 0.0 and dot(off, way_out) < 0.0)) return;
+        if (meter.miter == 0.0) {
+            meter.take(glslLength(off), meter.walked);
+            return;
+        }
+        const outward: f32 = if (crossOf(way_in, way_out) > 0.0) -1.0 else 1.0;
+        var distance = @max(outward * crossOf(way_in, off), outward * crossOf(way_out, off));
+        const cosine = dot(way_in, way_out);
+        if (meter.miter * meter.miter * (1.0 + cosine) < 2.0) {
+            const short = meter.half_width * (1.0 - @sqrt(@max((1.0 + cosine) * 0.5, 0.0)));
+            const middle = way_in - way_out;
+            distance = @max(distance, dot(middle / vec2(@max(glslLength(middle), 1e-6)), off) + short);
+        }
+        meter.take(distance, meter.walked);
+    }
+
+    fn openEnd(meter: *Meter, at: Vec2, way: Vec2, along: f32) void {
+        const off = meter.point - at;
+        const past = dot(off, way);
+        if (past > 0.0 and past < 1.0) meter.take(@max(@abs(crossOf(way, off)), meter.half_width + past), along);
+    }
+
+    fn endContour(meter: *Meter, start: Vec2, start_way: Vec2, end: Vec2, way: Vec2) void {
+        if (start[0] == end[0] and start[1] == end[1]) {
+            meter.bend(end, way, start_way);
+        } else {
+            meter.openEnd(start, -start_way, 0.0);
+            meter.openEnd(end, way, meter.walked);
+        }
+    }
+};
+
+fn crossOf(a: Vec2, b: Vec2) f32 {
+    return a[0] * b[1] - a[1] * b[0];
+}
+
+/// How much of the pixel at `p` from the corner of an outline's box the
+/// edge that follows its lines covers, as `record.frag` measures it.
+fn outlineCoverage(head: Vec4, form: Vec4, p: Vec2) f32 {
+    const first: u32 = @intFromFloat(head[1] + 0.5);
+    const n: u32 = @intFromFloat(head[3] + 0.5);
+    const drawn: u32 = @intFromFloat(form[1] + 0.5);
+    const flags: u32 = @intFromFloat(form[3] + 0.5);
+    const is_even_odd = (flags & 1) != 0;
+    const by = form[0];
+    if (by == 0.0 and (flags & 2) == 0) return linesCoverage(first, n, is_even_odd, p);
+    const reach = @abs(by);
+    var meter: Meter = .{ .point = p, .half_width = reach, .miter = form[2] };
+    var start: Vec2 = vec2(0.0);
+    var start_way: Vec2 = vec2(0.0);
+    var end: Vec2 = vec2(0.0);
+    var way: Vec2 = vec2(0.0);
+    var i: u32 = 0;
+    while (i < drawn) : (i += 1) {
+        const line = planes.data[first + i];
+        const from: Vec2 = .{ line[0], line[1] };
+        const edge = Vec2{ line[2], line[3] } - from;
+        const size = glslLength(edge);
+        const its = edge / vec2(size);
+        if (i != 0 and line[0] == end[0] and line[1] == end[1]) {
+            meter.bend(end, way, its);
+        } else {
+            if (i != 0) meter.endContour(start, start_way, end, way);
+            start = from;
+            start_way = its;
+        }
+        const off = p - from;
+        const t = dot(off, its);
+        if (t >= 0.0 and t <= size) meter.take(@abs(crossOf(its, off)), meter.walked + t);
+        meter.walked += size;
+        end = .{ line[2], line[3] };
+        way = its;
+    }
+    if (drawn != 0) meter.endContour(start, start_way, end, way);
+    if ((flags & 2) != 0) {
+        const share = clamp(0.5 + by - meter.nearest, 0.0, 1.0);
+        if ((flags & 4) == 0) return share;
+        const dash = planes.data[first - 1];
+        const from = @abs(meter.along - dash[1] * @floor(meter.along / dash[1] + 0.5));
+        if (dash[2] > 0.5) return clamp(0.5 + dash[0] * 0.5 - glslLength(Vec2{ from, meter.nearest }), 0.0, 1.0);
+        return share * clamp(0.5 + dash[0] * 0.5 - from, 0.0, 1.0);
+    }
+    const is_inside = isInsideLines(first, n, is_even_odd, p);
+    if (0.5 + reach - meter.nearest <= 0.0) {
+        if (drawn != n) return linesCoverage(first, n, is_even_odd, p);
+        return if (is_inside) 1.0 else 0.0;
+    }
+    const share = clamp(0.5 + by + (if (is_inside) meter.nearest else -meter.nearest), 0.0, 1.0);
+    if (drawn == n) return share;
+    const fill = linesCoverage(first, n, is_even_odd, p);
+    return if (by > 0.0) @max(share, fill) else @min(share, fill);
+}
+
 /// How much of the pixel at `from_center` from the middle of a traced
 /// edge's box the edge lets through, as `record.frag` measures it.
-fn tracedCoverage(box: Vec4, head: Vec4, from_center: Vec2) f32 {
+fn tracedCoverage(box: Vec4, head: Vec4, form: Vec4, from_center: Vec2) f32 {
     const half_size: Vec2 = .{ box[2], box[3] };
     const is_outside = head[2] > 0.5;
+    if (head[0] < -1.5) {
+        const inside = outlineCoverage(head, form, from_center + half_size);
+        return if (is_outside) 1.0 - inside else inside;
+    }
     var share: f32 = 1.0;
     if (is_outside) {
         const low = @min(@max(half_size + from_center + vec2(0.5), vec2(0.0)), vec2(1.0));
@@ -678,7 +793,7 @@ fn clipCoverage(curves: @Vector(2, u32), p: Vec2) f32 {
         const from_center = p - Vec2{ box[0], box[1] };
         const half_size: Vec2 = .{ box[2], box[3] };
         if (rx[0] < 0.0) {
-            share *= tracedCoverage(box, rx, from_center);
+            share *= tracedCoverage(box, rx, ry, from_center);
             continue;
         }
         const is_left = from_center[0] < 0.0;
