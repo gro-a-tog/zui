@@ -9795,6 +9795,7 @@ css/css-nesting/contextually-invalid-selectors-002.html
 css/css-nesting/contextually-invalid-selectors-003.html
 css/css-nesting/implicit-nesting.html
 css/css-nesting/nest-containing-forgiving.html
+css/css-nesting/nesting-basic.html
 css/css-nesting/nesting-type-selector.html
 css/css-nesting/supports-is-consistent.html
 css/css-nesting/supports-rule.html
