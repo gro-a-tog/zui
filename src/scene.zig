@@ -2766,13 +2766,11 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .floor or step.kind == .top or (curves and step.kind == .cell));
+        // One `close` ends each run, whichever kind of step opens it, and a
+        // test of each of those kinds keeps the loop out of vectors.
+        runs += @intFromBool(step.kind == .close);
         tops += @intFromBool(step.kind == .top);
     }
-    // A loop of its own, since a fifth kind keeps the first out of vectors.
-    if (scratch.has_cuts) for (steps) |step| {
-        runs += @intFromBool(step.kind == .cut);
-    };
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
     const contexts = if (planes) tape.declaredTransforms().len else 0;
@@ -2817,6 +2815,8 @@ fn paintStacked(
     var inner_plane: u32 = Tape.Transform.none;
     // Such a tape opens no group, so that an `own` step only paints.
     const is_bare = !planes and !curves and !broken and tape.decors.items.len == 0;
+    // Without one, `paintOwn` would hand each element on to `paintAnyOwn`.
+    const has_plain = tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
     var at: usize = 0;
     while (at < steps.len) {
         if (is_bare and steps[at].kind == .own) {
@@ -2828,6 +2828,7 @@ fn paintStacked(
         }
         const step = steps[at];
         at += 1;
+        const first_run = if (curves) out.clips.items.len else {};
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
             open_groups -= 1;
             if (planes) if (groups[open_groups].is_held) {
@@ -2841,16 +2842,18 @@ fn paintStacked(
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
         const is_held = planes and inner_plane != Tape.Transform.none;
-        const into = if (is_held) held else out;
-        const into_index = if (is_held) spatial.segment else out_index;
         if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
+            const into = if (is_held) held else out;
+            const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
             if (curves and !is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, out, out_index, found);
             open_groups += 1;
         };
-        if (curves and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+        if (curves and isolating.len != 0 and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+            const into = if (is_held) held else out;
+            const into_index = if (is_held) spatial.segment else out_index;
             const group = try openIsolated(scene, gpa, into, into_index, nodes.items(.rect)[step.index]);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .group = group, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
@@ -2868,11 +2871,13 @@ fn paintStacked(
             .own => drawn: {
                 const rect = if (broken)
                     try scene_fragments.paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha)
+                else if (has_plain)
+                    try paintOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha)
                 else
-                    try paintOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
-                // A contoured element, and the cuts of a broken one, took runs
-                // that no step opened.
-                if (curves) {
+                    try paintAnyOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
+                // A contoured element, the filter of a group and the cuts of a
+                // broken element took runs that no step opened.
+                if (curves and out.clips.items.len != first_run) {
                     try out.clips.ensureTotalCapacity(gpa, out.clips.items.len + runs);
                     try out.stacking.sources.ensureTotalCapacity(gpa, out.stacking.sources.items.len + runs);
                 }
