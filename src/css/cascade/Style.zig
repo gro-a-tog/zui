@@ -1866,14 +1866,13 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
     return s.layers == other.layers or eqlDeep(s.rare(.layers).*, other.rare(.layers).*);
 }
 
-/// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint. An empty one, which a motion gives an element to write
-/// in, paints as none.
-pub fn eqlDecor(a: ?*const Tape.Decor, b: ?*const Tape.Decor) bool {
-    if (a == b) return true;
+/// Whether the decor `kept` paints what `next` asks for, or none, a
+/// picture's look among what they paint. An empty one, which a motion gives
+/// an element to write in, may stay where `next` is none.
+pub fn eqlDecor(kept: ?*const Tape.Decor, next: ?*const Tape.Decor) bool {
+    const x = kept orelse return next == null;
     const empty: Tape.Decor = .{ .node = 0, .shadow = null, .gradient = null, .opacity = 1 };
-    const x = a orelse &empty;
-    const y = b orelse &empty;
+    const y = next orelse &empty;
     return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
@@ -2083,9 +2082,10 @@ pub const Records = struct {
         return made;
     }
 
-    /// Whether two elements' records declare the same, whatever layout and
-    /// paint wrote in them since. An empty record, which a motion gives an
-    /// element to write in, declares what none does.
+    /// Whether the records `b` declare what `a` asks for, whatever layout
+    /// and paint wrote in them since. An empty record, which a motion gives
+    /// an element to write in, may stay where `a` asks for none, but one
+    /// that `a` asks for has to be there, since layout reads that it is.
     pub fn eql(a: Records, b: Records) bool {
         return eqlRareLayout(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
@@ -2100,12 +2100,11 @@ pub const Records = struct {
             records.inline_align == null and records.text_align == null and records.handed == Handed{};
     }
 
-    /// Whether two rare layout records are the same, past the place each names
-    /// in its tape for its lengths, which `eqlLengths` compares.
+    /// `eql` for the rare layout record, past the place each names in its
+    /// tape for its lengths, which `eqlLengths` compares.
     fn eqlRareLayout(a: ?Tape.RareLayout, b: ?Tape.RareLayout) bool {
-        if (a == null and b == null) return true;
-        const x = a orelse Tape.RareLayout{ .node = b.?.node };
-        const y = b orelse Tape.RareLayout{ .node = x.node };
+        const y = b orelse return a == null;
+        const x = a orelse Tape.RareLayout{ .node = y.node };
         inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "lengths")) continue;
             if (!std.meta.eql(@field(x, name), @field(y, name))) return false;
@@ -2129,10 +2128,9 @@ pub const Records = struct {
     }
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
-        if (a == b) return true;
+        const y = b orelse return a == null;
         const empty: Tape.Transform = .init(0, .{});
         const x = a orelse &empty;
-        const y = b orelse &empty;
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.is_contained == y.is_contained and x.transition == y.transition and x.animation == y.animation and
