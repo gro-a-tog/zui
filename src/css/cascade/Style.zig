@@ -1687,8 +1687,11 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// outline takes too. `has_radii` is what `hasRadii` says of this style.
 pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
     if (rules.sets_border_style) if (computed.withoutUndrawn(declared_style)) |drawn| {
-        if (!has_radii and declared_style.paintsAs(&drawn)) return null;
-        return drawn.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared_decor, current_color);
+        // A border shape reads which sides have a style.
+        if (computed.rare(.more_layers).border_shape == null) {
+            if (!has_radii and declared_style.paintsAs(&drawn)) return null;
+            return drawn.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared_decor, current_color);
+        }
     };
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
@@ -1838,10 +1841,8 @@ fn clipIfAbsolute(s: *const Style, shape: *const style.ClipPath) ?*const style.C
 /// decor, or null when it has nothing such: the style and the color of a side
 /// that is `none` and has no width, and the color of a side that is the
 /// whole border's. A color stays where `body`, what the element declared, gave
-/// its side one too, and all stays under a border shape, which reads which
-/// sides have a style.
+/// its side one too.
 fn withoutUndrawn(s: *const Style, body: *const Style) ?Style {
-    if (s.rare(.more_layers).border_shape != null) return null;
     var drawn: ?Style = null;
     inline for (.{ "top", "right", "bottom", "left" }) |name| {
         const style_name = "border_" ++ name ++ "_style";
