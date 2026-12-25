@@ -6162,17 +6162,24 @@ fn boundParts(
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
         var width = kept.exact_width / scale;
         if (columns) |cut| width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
-        const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, found.node) orelse if (tape.layout_scratch.?.has_natural_width) kept.known_height else null;
+        const is_anonymous = paragraphs.declared.items[found.paragraph].is_anonymous and found.node != 0;
+        const around = if (is_anonymous) tape.nodes.items(.parent)[found.node] else found.node;
+        const definite = if (found.is_table_part) null else definiteHeight(paragraphs, tape, around) orelse if (tape.layout_scratch.?.has_natural_width) kept.known_height else null;
         const height = definite orelse std.math.inf(f32);
         if (width == kept.part_limit and height == kept.part_height) continue;
+        const has_extremes = height != kept.part_height and kept.atomic_extremes.items.len == kept.atomics.items.len;
         kept.part_limit = width;
         kept.part_height = height;
         kept.is_shaped = false;
         is_sized = true;
         for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
-        for (kept.atomics.items) |offset| {
+        for (kept.atomics.items, 0..) |offset, i| {
+            // A height gives a picture its least and its most width too.
+            const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, found.node + offset, kept, scale, context, leafSize) else null;
             try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
-            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
+            const extent = kept.float_extents.items[offset - 1];
+            kept.sizes.items[offset - 1] = extent.size();
+            if (has_extremes) kept.atomic_extremes.items[i] = extremes orelse .initFill(extent.w);
         }
     }
     return is_sized;
@@ -6220,7 +6227,8 @@ noinline fn noteHeights(paragraphs: *inline_layout.Scratch) Allocator.Error!void
         .is_ordered = scratch.is_ordered,
     };
     for (paragraphs.found.items) |found| {
-        const at = paragraphs.before.items[found.node];
+        const is_anonymous = paragraphs.declared.items[found.paragraph].is_anonymous and found.node != 0;
+        const at = if (is_anonymous) scratch.parents[paragraphs.before.items[found.node]] else paragraphs.before.items[found.node];
         const padding = columns.layout[at].padding;
         const height = @max(columns.rect[at].h - padding.top - padding.bottom, 0);
         paragraphs.kept.items[found.paragraph].known_height = if (columns.isDefinite(scratch, at)) height else null;

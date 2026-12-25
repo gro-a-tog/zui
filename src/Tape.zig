@@ -700,6 +700,8 @@ pub const Paragraph = struct {
     /// The `unicode-bidi` of the paragraph as a block: `plaintext` or an
     /// override, or `normal`.
     unicode_bidi: text.bidi.UnicodeBidi = .normal,
+    /// `inline_layout.Look.is_anonymous`.
+    is_anonymous: bool = false,
 };
 
 /// What an element inside a paragraph declared of its place on the line, or

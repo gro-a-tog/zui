@@ -929,7 +929,7 @@ const Walk = struct {
             walk.blockAround(step.item, around.*, holders);
         } else steps.len;
         holders.keep(walk, 0);
-        const paragraph = walk.ui.openParagraph(if (is_first) anonymous else later_anonymous, .{});
+        const paragraph = walk.ui.openParagraph(if (is_first) anonymous else later_anonymous, .{ .is_anonymous = true });
         defer walk.ui.closeParagraph(paragraph);
         var opened: [Around.max]Tape.Node = undefined;
         for (around.slice(), 0..) |node, depth| opened[depth] = walk.openPart(node, if (leavesIn(steps, node)) .end else .middle);
@@ -1006,7 +1006,7 @@ const Walk = struct {
                 next = children.next();
                 continue;
             }
-            const opened = walk.ui.openParagraph(anonymous, .{});
+            const opened = walk.ui.openParagraph(anonymous, .{ .is_anonymous = true });
             defer walk.ui.closeParagraph(opened);
             while (next) |part| : (next = children.next()) switch (walk.classOf(part)) {
                 .inline_level, .space => walk.inlineItem(part),
@@ -1050,7 +1050,7 @@ const Walk = struct {
     fn itemRun(walk: *Walk, start: Document.Index, stop: Document.Index, has_text: bool) void {
         var child = start;
         if (has_text) {
-            const opened = walk.ui.openParagraph(anonymous, .{});
+            const opened = walk.ui.openParagraph(anonymous, .{ .is_anonymous = true });
             defer walk.ui.closeParagraph(opened);
             while (child < stop) : (child = walk.document.end(child)) walk.inlineItem(child);
             return;

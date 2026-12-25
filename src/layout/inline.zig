@@ -157,6 +157,10 @@ pub const Look = struct {
     /// and `bidi-override` and `isolate-override` read every character in
     /// the paragraph's direction (css-writing-modes-4 §2.2).
     unicode_bidi: UnicodeBidi = .normal,
+    /// Whether the paragraph stands for the anonymous box around text among
+    /// blocks, so that a percent height inside it is of the element around it
+    /// (CSS 2.2 §9.2.1.1).
+    is_anonymous: bool = false,
 };
 
 /// What a typographic pseudo-element of css-pseudo-4 §2 puts over the text

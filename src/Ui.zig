@@ -1118,6 +1118,7 @@ fn declareParagraph(ui: *Ui, node: Node, look: paragraph.Look) Allocator.Error!v
         .anchor = @intCast(ui.tape.texts.items.len - 1),
         .text_align = look.text_align,
         .unicode_bidi = look.unicode_bidi,
+        .is_anonymous = look.is_anonymous,
     });
     // Its marker and its `::before` box come after the anchor, which stays
     // the first child and the last text before the record.
