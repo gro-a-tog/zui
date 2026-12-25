@@ -34,8 +34,9 @@ pub const GridEdges = struct {
     }
 
     /// Gives each grid of `tape` a place for its items, where something may
-    /// ask for them, before a layout of the whole tape.
-    pub fn prepare(tape: *Tape) Allocator.Error!void {
+    /// ask for them, before a layout of the whole tape. Out of line, so that
+    /// a tape with no grid pays one test for it.
+    pub noinline fn prepare(tape: *Tape) Allocator.Error!void {
         const scratch = tape.layout_scratch.?;
         const edges = &scratch.grid_edges;
         if (!edges.is_asked and tape.declaredParagraphs().len == 0) return;

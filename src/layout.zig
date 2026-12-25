@@ -448,7 +448,10 @@ fn forgetLast(tape: *Tape) Allocator.Error!void {
     scratch.is_ordered = false;
     scratch.has_block = false;
     scratch.end_margin = null;
-    if (tape.grids.items.len != 0) try css_baseline.GridEdges.prepare(tape);
+    if (tape.grids.items.len != 0) {
+        @branchHint(.unlikely);
+        try css_baseline.GridEdges.prepare(tape);
+    }
     if (scratch.floats) |floats| floats.forgetTexts();
     if (scratch.clamp) |clamp| clamp.start();
 }
@@ -6224,7 +6227,7 @@ fn Pass(
                     .fixed, .min_content, .max_content => measured,
                     .percent => share: {
                         if (axis == .vertical and pass.isShareDefinite(axis, n)) pass.markDefinite(axis, c);
-                        const is_stretched = flexbox.lengths != Tape.RareLayout.none and isStretch(@field(columns.lengthsOf(flexbox).calculations, @tagName(axis.names().size)));
+                        const is_stretched = pass.scratch.has_calculation and flexbox.lengths != Tape.RareLayout.none and isStretch(@field(columns.lengthsOf(flexbox).calculations, @tagName(axis.names().size)));
                         if (!has_late and !is_stretched) break :share measured;
                         break :share try pass.whole.sharedAcross(axis, c, extra, bounds.inner, stretched, measured);
                     },
