@@ -2135,6 +2135,9 @@ pub const LayoutScratch = struct {
     /// for which `position.containerAround` looks only on a tape that has had
     /// one.
     has_filter: bool = false,
+    /// Whether an element of the tape ever had an outline, which paint looks
+    /// for only on a tape that has had one.
+    has_outline: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -2404,8 +2407,8 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
 /// to something else or a filter that spreads, which takes runs of its own,
-/// or with one that blends or isolates, whose stacking context draws into a
-/// texture.
+/// with one that blends or isolates, whose stacking context draws into a
+/// texture, or with an outline, which goes over the elements in flow.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;
@@ -2418,6 +2421,20 @@ pub noinline fn markFilter(tape: *Tape, gpa: Allocator, effect: Effect) Allocato
     try tape.ensureLayoutScratch(gpa);
     tape.layout_scratch.?.has_filter = true;
     if (style.Filter.spreads(effect.filter)) try tape.markStepped(gpa);
+}
+
+/// Notes that an element of `tape` has an outline, which paint draws in a
+/// step of its own over the elements in flow. Out of line, as few elements
+/// have one.
+pub noinline fn markOutline(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.markStepped(gpa);
+    tape.layout_scratch.?.has_outline = true;
+}
+
+/// Whether `markOutline` marked the tape.
+pub fn hasOutline(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_outline;
 }
 
 /// Whether `markFilter` marked the tape.

@@ -148,6 +148,12 @@ const Clippers = struct {
     }
 };
 
+/// Whether columns break element `n` of `tape`, or an element that cuts it.
+pub fn isBroken(tape: *const Tape, n: u32) bool {
+    const columns = tape.columnScratch() orelse return false;
+    return columns.cut.fragmentsOf(n).len != 0 or hasBrokenClip(tape, columns, n);
+}
+
 /// Whether an element that is broken cuts element `n`, or one that does so
 /// at another edge than its padding edge. `n` then shows in each column
 /// inside the fragment there alone (css-break-3 §5).
