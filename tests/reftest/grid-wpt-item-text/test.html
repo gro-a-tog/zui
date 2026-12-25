@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Text in grid items with a padding: a row is as high as the lines of its
+   text in the width that the padding leaves (css-grid-2 §6.2). */
+.page { padding: 16px; gap: 16px; width: 400px }
+.grid { display: grid; align-items: stretch; grid-template-columns: 110px 110px 110px; gap: 8px; padding: 8px; background: #e2e8f0 }
+.grid > * { background: #bae6fd; white-space: normal; line-height: 18px }
+.start { justify-self: start; padding: 12px 1px }
+.center { justify-self: center; padding: 20px 0 4px }
+.end { justify-self: end; padding-bottom: 10px }
+.wide { padding: 0 30px }
+.edge { padding: 2px 8px 2px 34px; border-right: 6px solid #0f766e }
+.top { align-self: start; padding: 4px 20px }
+</style>
+<div class="page">
+  <div class="grid">
+    <p class="start">one two</p>
+    <p class="center">three four</p>
+    <p class="end">five six</p>
+    <p class="wide">one two three</p>
+    <p class="edge">four five six</p>
+    <p class="top">seven eight nine</p>
+  </div>
+</div>

@@ -4605,7 +4605,7 @@ fn Pass(
                     contentExtent(flexible, axis, columns, c) orelse try pass.flexContent(axis, c),
                 .slot, .text => switch (axis) {
                     .horizontal => (try leafSize(pass.context, node, null)).w,
-                    .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
+                    .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - layout.padding.left - layout.padding.right, 0))).h,
                 },
             };
             return try pass.containedOr(axis, c, inside) + padding;

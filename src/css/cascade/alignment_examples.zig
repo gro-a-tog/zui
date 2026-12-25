@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
 
@@ -145,5 +146,39 @@ test "a box out of flow is aligned at its static position, across its parent and
         .above = .{ 20, 10, 30, 10 },
         .start = .{ 70, 40, 30, 10 },
         .own = .{ 45, 40, 30, 10 },
+    });
+}
+
+test "the height of a paragraph as a grid item is of its lines in the width its padding leaves (css-grid-2 §6.2)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            inline for (.{ "plain", "padded", "tall", "held", "narrow" }) |name| {
+                const p = ui.openParagraph(.{ .id = .named(name), .classes = examples.classes(&.{name}) }, .{});
+                defer ui.closeParagraph(p);
+                ui.write("one two", .{});
+            }
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet =
+        \\.root { display: grid; width: 200px; justify-items: start; font-size: 16px; line-height: 20px }
+        \\.root > * { display: block }
+        \\.padded { padding: 8px 1px }
+        \\.tall { padding-top: 40px }
+        \\.held { justify-self: center; padding-bottom: 6px }
+        \\.narrow { justify-self: stretch; padding: 0 80px }
+    });
+    defer window.deinit();
+    try window.frame();
+    // A letter is 8px wide.
+    try expectRects(&window, .{
+        .plain = .{ 0, 0, 56, 20 },
+        .padded = .{ 0, 20, 58, 36 },
+        .tall = .{ 0, 56, 56, 60 },
+        .held = .{ 72, 116, 56, 26 },
+        .narrow = .{ 0, 142, 200, 40 },
     });
 }
