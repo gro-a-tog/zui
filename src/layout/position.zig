@@ -482,7 +482,7 @@ pub fn hasOwnLines(tape: *const Tape, n: u32) bool {
     if (record.context != .around or record.float != .none or record.contain.size == .size or tape.nodes.items(.layout)[n].scroll != .none) return true;
     if (inline_layout.isOutOfFlow(tape, n)) return true;
     return switch (record.display) {
-        .block, .@"inline" => isGrid(tape, n),
+        .block, .@"inline", .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => isGrid(tape, n),
         .flex => !isColumn(tape, n),
         else => true,
     };
@@ -494,8 +494,7 @@ pub fn holdsLines(tape: *const Tape, n: u32) bool {
     const display = rareLayoutOf(tape, n).display;
     return switch (display) {
         .flex, .inline_flex => isColumn(tape, n),
-        .@"inline" => true,
-        else => display.isBlockContainer() and !isGrid(tape, n),
+        else => display.isInlineBox() or display == .ruby_text or (display.isBlockContainer() and !isGrid(tape, n)),
     };
 }
 
@@ -1656,7 +1655,7 @@ fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, outer: geometr
     // inline box there, as one in flow is, unless it is a grid container,
     // which is no inline box under any `display` but an atomic one.
     const is_grid = display == .flex and std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) != null;
-    const is_inline = (display == .flex and !is_grid) or display == .@"inline" or display.isAtomicInline();
+    const is_inline = (display == .flex and !is_grid) or display.isInlineBox() or display.isAtomicInline();
     const node = paragraphs.declared.items[standing.paragraph].node;
     const is_reversed = tape.isRightToLeft(node);
     const at = paragraphs.staticOf(standing, !is_inline, is_reversed) orelse return null;
@@ -1965,7 +1964,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     if (isBlockContainer(tape, parent)) {
         const y = if (down) flowPosition(scratch, tape, n, parent, content) else content.y;
         const display = rareLayoutOf(tape, n).display;
-        const is_inline = display == .@"inline" or display.isAtomicInline();
+        const is_inline = display.isInlineBox() or display.isAtomicInline();
         const text_align = if (scratch.recordOf(n)) |record| record.text_align else .start;
         const x = if (is_inline) besideFloats(tape, n, parent, content, 0, y, text_align) else content.x;
         return alignedIn(tape, n, parent, .{ .x = x, .y = y, .w = if (is_inline) 0 else content.w, .h = 0 }, outer, is_inline);
@@ -2116,7 +2115,7 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
     // A block inside an inline box stands in the block around the inline
     // box (CSS 2.2 §9.2.1.1).
     var at = n;
-    while (at != 0 and rareLayoutOf(tape, at).display == .@"inline") at = boxParent(tape, at);
+    while (at != 0 and rareLayoutOf(tape, at).display.isInlineBox()) at = boxParent(tape, at);
     // Their content may make a table and its parts higher than they declare.
     const own = rareLayoutOf(tape, at).display;
     if (own.isTable() and layouts[at].height == .fixed) return layouts[at].height.fixed;
@@ -2133,7 +2132,7 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
                     return if (inset.top != .auto and inset.bottom != .auto) height else null;
                 }
                 const display = rareLayoutOf(tape, boxParent(tape, at)).display;
-                return if (display.isBlockOrPart() or display.isTableKind() or display == .@"inline") null else height;
+                return if (display.isBlockOrPart() or display.isTableKind() or display.isInlineBox()) null else height;
             },
         }
     }

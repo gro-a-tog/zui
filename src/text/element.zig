@@ -12,6 +12,7 @@ const css_clamp = @import("../layout/clamp.zig");
 const float = @import("../layout/float.zig");
 const inline_layout = @import("../layout/inline.zig");
 const phantom = @import("../layout/phantom.zig");
+const ruby = @import("../layout/ruby.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
@@ -524,8 +525,8 @@ fn paragraphRows(gpa: Allocator, tape: *const Tape, node: u32, scale: f32, out: 
             placed.x = at.x;
         }
         const levels: []const bidi.Level = if (kept.shaped.levels.items.len != 0) kept.shaped.levels.items[line.first..line.end] else &.{};
-        const top = padding.top * scale + line.top;
-        try out.append(gpa, levels, padding.left * scale, top, top + line.height, scale);
+        const top, const bottom = if (kept.lines.rubies.items.len != 0) ruby.extentOf(kept, line) else .{ line.top, line.top + line.height };
+        try out.append(gpa, levels, padding.left * scale, padding.top * scale + top, padding.top * scale + bottom, scale);
     }
     if (out.list.items.len != 0) out.list.items[out.list.items.len - 1].end = @intCast(kept.shaped.text.items.len);
     return kept.shaped.text.items;
@@ -1169,6 +1170,8 @@ noinline fn keepsBaselines(
     const atomics = kept.atomics.items;
     var met: usize = 0;
     for (kept.shaped.units.items) |*unit| {
+        // The annotation of a ruby is an atomic inline without a unit.
+        while (met < atomics.len and atomics[met] < unit.element) met += 1;
         if (met == atomics.len) break;
         if (unit.element != atomics[met]) continue;
         met += 1;
@@ -1201,7 +1204,10 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             if (kinds[n] == .text) try sinkValue(sink, @as(u8, @bitCast(tape.texts.items[payloads[n]].bidi)));
         }
     }
-    if (paragraphs.is_trimming) try sinkValue(sink, paragraphs.placeOf(declared.node));
+    if (paragraphs.is_trimming) {
+        try sinkValue(sink, paragraphs.placeOf(declared.node));
+        if (paragraphs.has_rubies) try ruby.visitInputs(tape, declared, sink);
+    }
     try sinkValue(sink, scale);
     try sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     for (declared.node + 1..ends[declared.node]) |n| {
@@ -1304,12 +1310,12 @@ fn iconSize(layout: Tape.Layout) geometry.Size {
 
 /// What an inline box keeps clear around its content, in logical pixels: its
 /// padding, and its left and right margins.
-const InlineEdges = struct { padding: geometry.Edges, margin: [2]f32 = .{ 0, 0 } };
+pub const InlineEdges = struct { padding: geometry.Edges, margin: [2]f32 = .{ 0, 0 } };
 
 /// The edges of inline box `n`, whose padding has the lengths `padding`, in a
 /// paragraph `limit` device pixels wide. An `auto` margin takes no room (CSS
 /// 2.2 §10.3.1).
-fn inlineEdges(tape: *const Tape, n: u32, padding: geometry.Edges, scale: f32, limit: f32) InlineEdges {
+pub fn inlineEdges(tape: *const Tape, n: u32, padding: geometry.Edges, scale: f32, limit: f32) InlineEdges {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .{ .padding = padding };
     const margin = &rare_layouts[found].margin;
@@ -1446,7 +1452,11 @@ fn buildParagraph(
     const firsts: ?inline_layout.Firsts = if (paragraphs.firsts.items.len != 0) paragraphs.firstsOf(first) else null;
     const is_transforming = firsts != null and typographic.isTransforming(firsts.?);
     const is_trimming = paragraphs.is_trimming;
-    if (is_trimming) try white_space_trim.gather(own_gpa, tape, declared, paragraphs, &paragraphs.cuts);
+    kept.lines.rubies.clearRetainingCapacity();
+    if (is_trimming) {
+        try white_space_trim.gather(own_gpa, tape, declared, paragraphs, &paragraphs.cuts);
+        if (paragraphs.has_rubies) try ruby.gather(own_gpa, tape, declared, &kept.lines.rubies, paragraphs.cuts.items, &paragraphs.unbroken);
+    }
     const is_rare = is_transforming or is_trimming;
     // The anchor is the first element inside, and is no run.
     for (first + 2..ends[first]) |c| {
@@ -1485,25 +1495,18 @@ fn buildParagraph(
             .box => {
                 const side = inline_layout.floatOf(tape, n);
                 if (side != .none) {
-                    // A float leaves the line, whose layout places it where
-                    // this unit stands (CSS 2.2 §9.5).
-                    try shaped.units.append(own_gpa, .{
-                        .element = n - first,
-                        .box = box,
-                        .first = 0,
-                        .end = 0,
-                        .is_atomic = true,
-                        .float = side,
-                        .text_start = offset,
-                        .text_end = offset + @as(u32, object_replacement.len),
-                    });
-                    try shaped.text.appendSlice(own_gpa, object_replacement);
-                    try kept.floats.append(own_gpa, n - first);
+                    if (!paragraphs.has_rubies or !ruby.isAnnotation(tape, first)) try appendFloat(own_gpa, kept, n - first, box, side);
                     floated_end = ends[n];
                     continue;
                 }
                 switch (inline_layout.levelOf(tape, n)) {
                     .box => {},
+                    .ruby => if (!paragraphs.has_rubies) {
+                        // Its white space shows nowhere that a text of it
+                        // appended before may have kept.
+                        paragraphs.noteRuby();
+                        return buildParagraph(system, gpa, tape, paragraphs, p, scale, limit);
+                    },
                     .atomic => {
                         try appendAtomic(system, gpa, tape, paragraphs, kept, first, n, box, scale);
                         floated_end = ends[n];
@@ -1564,7 +1567,9 @@ fn buildParagraph(
         }
     }
     try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
+    if (paragraphs.has_rubies) ruby.dropForcedBreaks(shaped, paragraphs.unbroken.items);
     if (tape.spacings != null) trimLastSpace(tape, shaped, edges.items, first);
+    if (kept.lines.rubies.items.len != 0) try ruby.wrapBases(own_gpa, tape, declared, kept, edges);
     if (firsts) |given| try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
     try resolveLevels(tape, paragraphs, p);
     if (paragraphs.byte_levels.items.len == 0 and startsOnRight(shaped.boxes.items)) try paragraphs.byte_levels.appendNTimes(own_gpa, 0, shaped.text.items.len);
@@ -1644,6 +1649,7 @@ fn buildParagraph(
         }
         u = end;
     }
+    if (edges.items.len != 0 and builder.ends_at_break) builder.ends_at_break = !endsInBox(kept, edges.items);
     try builder.finish(own_gpa);
     if (!shaped.tailored.isNone()) markBreaks(paragraphs.opportunities.items, shaped);
     if (firsts) |given| typographic.forceLineEnd(shaped, typographic.lineEnd(kept, given));
@@ -1657,7 +1663,7 @@ fn buildParagraph(
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
     if (tape.spacings != null) {
-        if (builder.ends_at_break) {
+        if (endsAtBreak(tape, declared.anchor)) {
             shaped.is_phantom = phantom.isPhantom(shaped);
             shaped.ends_in_floats = kept.floats.items.len != 0 and phantom.endsInFloats(shaped);
         }
@@ -1670,6 +1676,8 @@ fn buildParagraph(
         kept.lines.hangs.clearRetainingCapacity();
         if (hanging.isOn(tape)) try hanging.gather(own_gpa, tape, paragraphs, p);
     }
+    if (paragraphs.has_rubies) ruby.holdBases(shaped, paragraphs.unbroken.items);
+    if (kept.lines.rubies.items.len != 0) try ruby.widenBases(tape, paragraphs, p);
     kept.lines.avoids.clearRetainingCapacity();
     if (paragraphs.has_avoids) try paragraphs.gatherAvoids(p);
     kept.lines.clones.clearRetainingCapacity();
@@ -1739,33 +1747,53 @@ noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, ta
 
 /// Keeps in `shaped` each forced break in an inline box that no character
 /// of its run comes before on its line, so that the line has the height of
-/// the box, as one with a glyph of it has (CSS 2.2 §10.8), and each before
-/// which one of `edges` starts a box with no glyph, so that the box stands on
-/// that line. `gpa` holds `shaped`. Out of line, as few paragraphs with inline
-/// boxes break a line.
+/// the box, as one with a glyph of it has (CSS 2.2 §10.8), and each after a
+/// box of `edges` that ends with no glyph and stays on the line. `gpa` holds
+/// `shaped`. Out of line, as few paragraphs with inline boxes break a line.
 noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped, edges: []const inline_layout.Edge) Allocator.Error!void {
     const bytes = shaped.text.items;
     for (shaped.units.items) |unit| {
         if (unit.is_atomic or unit.box == 0) continue;
         var start: usize = unit.text_start;
         while (std.mem.findScalarPos(u8, bytes[0..unit.text_end], start, '\n')) |at| : (start = at + 1) {
-            if (at == start) try addBreak(gpa, shaped, at, unit.box, unit.bounds());
+            if (at > start) continue;
+            const glyph: u32 = @intCast(std.sort.partitionPoint(text.ShapedGlyph, shaped.glyphs.items, @as(u32, @intCast(at)), startsBefore));
+            try shaped.fallbacks.append(gpa, breakOf(bytes, at, glyph, unit.box, unit.bounds()));
         }
     }
     for (edges) |edge| {
-        if (!edge.is_start or edge.offset == bytes.len or bytes[edge.offset] != '\n') continue;
         const box = shaped.boxes.items[edge.box];
+        if (edge.is_start or box.first != box.end) continue;
+        const after = if (box.first < shaped.glyphs.items.len) shaped.glyphs.items[box.first].cluster else bytes.len;
+        const at = std.mem.findScalarPos(u8, bytes[0..after], edge.offset, '\n') orelse continue;
         // Its own bounds are those of a box on the line.
-        if (box.first == box.end) try addBreak(gpa, shaped, edge.offset, edge.box, .{ std.math.inf(f32), -std.math.inf(f32) });
+        try shaped.fallbacks.append(gpa, breakOf(bytes, at, box.first, edge.box, .{ std.math.inf(f32), -std.math.inf(f32) }));
     }
 }
 
-/// Keeps in `shaped` that the forced break at byte `at` ends the line of `box`,
-/// which grows to `bounds`.
-fn addBreak(gpa: Allocator, shaped: *inline_layout.Shaped, at: usize, box: u32, bounds: [2]f32) Allocator.Error!void {
-    const breaks_before = at - std.mem.trimEnd(u8, shaped.text.items[0..at], "\n").len;
-    const glyph: u32 = @intCast(std.sort.partitionPoint(text.ShapedGlyph, shaped.glyphs.items, @as(u32, @intCast(at)), startsBefore));
-    try shaped.fallbacks.append(gpa, .{ .first = glyph, .end = glyph, .is_break = true, .breaks_before = @intCast(breaks_before), .box = box, .bounds = bounds });
+/// Whether an inline box that takes room along the line comes after the forced
+/// break that the text of `kept` ends in, on a line of its own (css-inline-3
+/// §2.1). Out of line, as few paragraphs end in a box.
+noinline fn endsInBox(kept: *const inline_layout.Kept, edges: []const inline_layout.Edge) bool {
+    const bytes = kept.shaped.text.items;
+    if (bytes.len == 0 or bytes[bytes.len - 1] != '\n') return false;
+    var e = edges.len;
+    while (e != 0 and edges[e - 1].offset == bytes.len) {
+        e -= 1;
+        if (!edges[e].is_start) continue;
+        const box = kept.shaped.boxes.items[edges[e].box];
+        if (box.padding.left != 0 or box.padding.right != 0 or box.margin_left != 0 or box.margin_right != 0) return true;
+        // An annotation is yet to widen its base.
+        for (kept.lines.rubies.items) |column| if (column.box == edges[e].box) return true;
+    }
+    return false;
+}
+
+/// The forced break at byte `at` of `bytes`, before `glyph`, in or after inline
+/// box `box`, whose layout bounds are `bounds`.
+fn breakOf(bytes: []const u8, at: usize, glyph: u32, box: u32, bounds: [2]f32) inline_layout.Fallback {
+    const breaks_before = at - std.mem.trimEnd(u8, bytes[0..at], "\n").len;
+    return .{ .first = glyph, .end = glyph, .is_break = true, .breaks_before = @intCast(breaks_before), .box = box, .bounds = bounds };
 }
 
 fn startsBefore(offset: u32, glyph: text.ShapedGlyph) bool {
@@ -2122,6 +2150,25 @@ fn markGlyphs(system: anytype, gpa: Allocator, font: text.Font, px: f32, mark: [
     return .fromGlyphs(glyphs);
 }
 
+/// Appends the unit of the float `offset` elements into its paragraph, inside
+/// inline box `box`. It leaves the line, whose layout places it where the unit stands
+/// (CSS 2.2 §9.5).
+fn appendFloat(gpa: Allocator, kept: *inline_layout.Kept, offset: u32, box: u32, side: style.Float) Allocator.Error!void {
+    const start: u32 = @intCast(kept.shaped.text.items.len);
+    try kept.shaped.units.append(gpa, .{
+        .element = offset,
+        .box = box,
+        .first = 0,
+        .end = 0,
+        .is_atomic = true,
+        .float = side,
+        .text_start = start,
+        .text_end = start + @as(u32, object_replacement.len),
+    });
+    try kept.shaped.text.appendSlice(gpa, object_replacement);
+    try kept.floats.append(gpa, offset);
+}
+
 /// Appends the unit of box `n`, an atomic inline inside the innermost
 /// inline box `box` of the paragraph at element `first`, as large as layout
 /// sized its margin box and on its baseline (CSS 2.2 §10.8.1).
@@ -2137,6 +2184,11 @@ fn appendAtomic(
     scale: f32,
 ) @TypeOf(system.*).Error!void {
     const own_gpa = paragraphs.gpa;
+    if (ruby.isAnnotation(tape, n)) {
+        var floats = ruby.floatsOf(tape, n);
+        while (floats.next()) |f| try appendFloat(own_gpa, kept, f - first, box, inline_layout.floatOf(tape, f));
+        return kept.atomics.append(own_gpa, n - first);
+    }
     const shaped = &kept.shaped;
     const offset: u32 = @intCast(shaped.text.items.len);
     const size = if (n - first - 1 < kept.sizes.items.len) kept.sizes.items[n - first - 1] else geometry.Size{};
@@ -2460,7 +2512,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
 /// lines of `limit` device pixels put it, in logical pixels on device
 /// pixels, from the corner of its content box, which stands `Kept.corner`
 /// from its device pixel.
-fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, limit: f32, scale: f32) Allocator.Error!void {
+pub fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, limit: f32, scale: f32) Allocator.Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
@@ -2472,13 +2524,14 @@ fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, li
     @memset(kept.placed.items, .{});
     const size = kept.lines.size;
     const width = if (std.math.isInf(limit)) size.w else limit;
-    kept.placed.items[0] = snapped(.{ .x = 0, .y = 0, .w = width, .h = size.h }, scale, at);
     for (content_view.units, kept.lines.unit_rects.items) |unit, rect| {
         if (rect.w >= 0) kept.placed.items[unit.element - 1] = snapped(rect, scale, at);
     }
     for (content_view.boxes[1..], kept.lines.box_rects.items[1..]) |box, rect| {
         if (rect.w >= 0) kept.placed.items[box.element - 1] = snapped(rect, scale, at);
     }
+    // After the boxes that `ruby.wrapBases` made, which have the anchor's place.
+    kept.placed.items[0] = snapped(.{ .x = 0, .y = 0, .w = width, .h = size.h }, scale, at);
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale, at);
     if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale, at);
     if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) try shiftParts(tape, paragraphs, p, scale, at);
@@ -2565,6 +2618,11 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
 /// there. The content box of `p` stands `at` from its device pixel.
 noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32, at: geometry.Point) Allocator.Error!void {
     const kept = &paragraphs.kept.items[p];
+    if (kept.lines.rubies.items.len != 0) {
+        try ruby.place(tape, paragraphs, p, scale, at);
+        // The annotations took the floats inside them along.
+        if (kept.floats.items.len != 0) placeFloats(tape, kept, paragraphs.declared.items[p].node, scale, at);
+    }
     const letter = &kept.typographic;
     const has_letter = letter.isLetterFloating();
     const own = kept.lines.own.items;
@@ -2586,7 +2644,7 @@ noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p:
 /// `shiftParts` for the float or the atomic inline at `offset` from the
 /// element of paragraph `p`, whose margin box's corner stands `corner`
 /// device pixels from the device pixel of the content box's corner.
-fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, offset: u32, scale: f32, corner: geometry.Point) Allocator.Error!void {
+pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, offset: u32, scale: f32, corner: geometry.Point) Allocator.Error!void {
     const ends = tape.nodes.items(.end);
     const declared = paragraphs.declared.items;
     const paragraph = declared[p].node;
