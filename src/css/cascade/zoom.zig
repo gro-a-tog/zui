@@ -147,6 +147,18 @@ pub noinline fn unzoomed(core: *const Core, element: tree.Element, size: geometr
     return .{ .w = size.w / inside, .h = size.h / inside };
 }
 
+/// What the root `element` hands down, `font`, with its lengths as if nothing
+/// were zoomed, since `rem` and `rlh` measure them and the zoom of the element
+/// that says one multiplies it.
+pub noinline fn unzoomedFont(styles: *Styles, core: *const Core, element: tree.Element, font: style.Inherited.Resolved) style.Inherited.Resolved {
+    var unzoomed_font = font;
+    const own = ownOf(styles, core, element);
+    unzoomed_font.size /= own;
+    // Below 0 it is a number.
+    if (font.line_height > 0) unzoomed_font.line_height /= own;
+    return unzoomed_font;
+}
+
 /// The effective zoom of `element`, which multiplies its lengths.
 pub noinline fn insideOf(styles: *Styles, core: *const Core, element: tree.Element) f32 {
     return effectiveOf(&.init(styles, core, element, .{}, .empty)) * ownOf(styles, core, element);
@@ -312,6 +324,14 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
         space.Mat4 => {
             inline for (.{ "r0", "r1", "r2" }) |row| @field(scaled, row).w *= factor;
             inline for (.{ "x", "y", "z" }) |column| @field(scaled.r3, column) /= factor;
+        },
+        style.Keyframe.Lengths => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, Field| switch (Field) {
+            f32 => {
+                @field(scaled, name) *= factor;
+                @field(scaled.calculations, name) = try scaleCalculation(arena, @field(value.calculations, name), factor);
+            },
+            geometry.Edges => @field(scaled, name) = try scale(Field, arena, @field(value, name), factor),
+            else => {},
         },
         geometry.Edges, geometry.Corners, geometry.Point, style.Offset.Point, style.BorderSpacing => {
             inline for (@typeInfo(T).@"struct".field_names) |name| @field(scaled, name) *= factor;
