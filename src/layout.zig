@@ -7398,7 +7398,6 @@ fn placeParagraphs(
             to.* = .{ .x = x + from.x, .y = y + from.y, .w = from.w, .h = from.h };
         }
         @memset(inside[placed.len..], .{ .x = x, .y = y });
-        if (kept.lines.rubies.items.len != 0) ruby.noteCorners(tape, kept, n);
         if (comptime keepsCorners(@TypeOf(context))) if (kept.shifts.items.len != 0) shiftTexts(paragraphs, tape, kept, n, context);
     }
 }

@@ -214,6 +214,13 @@ test "text that ::after generates is an annotation too" {
     try testing.expectEqual(21, glyphs[glyphs.len - 1].rect.x);
 }
 
+test "an annotation that ::after generates starts between two device pixels, where its place over the base leaves it" {
+    var window = try open(comptime &[_]Item{ .{ .inline_kind = .{ "r", .ruby } }, .{ .text = "aa" }, .close }, ".r::after { display: ruby-text; content: '12'; font-size: 7px }");
+    defer window.deinit();
+    // Its 7 pixels start at 4.5, and its second letter at 8.
+    try expectGlyphs(&window, &.{ .{ 4, 0 }, .{ 8, 0 }, .{ 0, 7 }, .{ 8, 7 } });
+}
+
 test "an annotation under the last line is part of the height of its block, as one over the first is" {
     inline for (.{ "", ".c { ruby-position: under }", ".c { ruby-position: under; line-clamp: 1 }" }) |rules| {
         var window = try open(comptime over("a", "1"), rules);

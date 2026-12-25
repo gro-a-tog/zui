@@ -10,7 +10,6 @@ const element = @import("../text/element.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const justify = @import("../text/justify.zig");
-const LineCache = @import("../text/LineCache.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
@@ -93,10 +92,8 @@ pub const Column = struct {
     /// from the base it stands, past the annotations of the levels before.
     height: f32 = 0,
     distance: f32 = 0,
-    /// The width of the annotation's margin box in device pixels, and how far
-    /// its corner stands from the device pixel it is put on.
+    /// The width of the annotation's margin box in device pixels.
     extent: f32 = 0,
-    corner: LineCache.Corner = .{},
     /// How far the emphasis marks over and under the base reach past it, in
     /// device pixels. They stand past an annotation at their side
     /// (css-text-decor-4 §3.4).
@@ -980,27 +977,10 @@ pub noinline fn place(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: 
         if (lines != 1) corner.x += Room.of(alignment, @max(width - column.extent, 0), .{}).start;
         kept.placePart(tape, paragraph, offset, scale, corner);
         try element.shiftPart(tape, paragraphs, p, offset, scale, corner);
-        column.corner = .fromParts(.{ @floatCast(corner.x - @floor(corner.x + 0.5)), @floatCast(corner.y - @floor(corner.y + 0.5)) });
         const q = inner orelse continue;
         if (lines == 1) try placeText(tape, paragraphs, p, q, column, corner.x, width, alignment, scale);
         column.layouts = paragraphs.kept.items[q].layouts;
     }
-}
-
-/// Keeps where the corner of each text stands that is the annotation of
-/// paragraph `paragraph` of `tape` with no paragraph of its own.
-pub noinline fn noteCorners(tape: *const Tape, kept: *const Kept, paragraph: u32) void {
-    const corners = if (tape.layout_scratch) |scratch| scratch.corners.items else return;
-    for (kept.lines.rubies.items) |column| {
-        const n = paragraph + column.annotation;
-        if (n + 1 < corners.len and isText(tape, n)) corners[n + 1] = column.corner;
-    }
-}
-
-/// Whether box `n` of `tape` holds one text and nothing else.
-fn isText(tape: *const Tape, n: u32) bool {
-    const nodes = tape.nodes.slice();
-    return n + 2 == nodes.items(.end)[n] and nodes.items(.kind)[n + 1] == .text;
 }
 
 /// Makes the annotation of `column`, a paragraph `q` of one line, `width` wide
