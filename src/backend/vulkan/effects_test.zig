@@ -12,6 +12,7 @@ const Color = zui.geometry.Color;
 const style = zui.style;
 const Ui = zui.Ui;
 const build_options = @import("build_options");
+const Planner = @import("Effects.zig");
 const Renderer = @import("Renderer.zig");
 const test_context = @import("test_context.zig");
 
@@ -796,7 +797,6 @@ test "a frame that changes what records hold alone keeps the plan of its groups,
 }
 
 test "the stamps of a plan kept through a fade are those of a plan made anew" {
-    const Planner = @import("Effects.zig");
     var window: zui.testing.Window = try .init(gpa, testing.io, Fading, .{}, .{ .size = .{ .w = 120, .h = 100 }, .has_damage = true, .sheet = Fading.sheet });
     defer window.deinit();
     try window.frame();
@@ -901,7 +901,6 @@ const Deep = struct {
 };
 
 test "elements too deep for a texture of their own fade in the one around them" {
-    const Planner = @import("Effects.zig");
     var half_planes: std.ArrayList(zui.space.HalfPlane) = .empty;
     defer half_planes.deinit(gpa);
     var plan: Planner.Plan = .{};

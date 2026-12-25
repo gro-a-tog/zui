@@ -8,7 +8,6 @@ const std = @import("std");
 const geometry = @import("../geometry.zig");
 const filter_reach = @import("filter_reach.zig");
 const scene = @import("../scene.zig");
-const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const marks = @import("../text/emphasis.zig");
 const Rect = geometry.Rect;
