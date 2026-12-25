@@ -2662,7 +2662,7 @@ pub fn Window(comptime Backend: type) type {
         /// under way, a scrollbar fades, a drag may autoscroll or a scroll
         /// container moves by itself, and moves at it.
         pub fn hasFrameTimers(window: *@This()) bool {
-            const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
+            const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms() else false;
             return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core) or scroll.isMoving(&window.core);
         }
 

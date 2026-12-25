@@ -1074,10 +1074,10 @@ fn movesCustoms(styles: *const Styles) bool {
 }
 
 /// Whether a transition of a custom property or of a font size is under way
-/// or an animation moves one at `now`, which the window moves at each frame
-/// with `stepCustomMotions`.
-pub fn isMovingCustoms(styles: *const Styles, now: std.Io.Timestamp) bool {
-    return styles.custom_motions.isMoving(now);
+/// or an animation moves one, which the window moves at each frame with
+/// `stepCustomMotions`.
+pub fn isMovingCustoms(styles: *const Styles) bool {
+    return styles.custom_motions.isMoving();
 }
 
 /// Restyles each element whose custom properties or font size move, with no
@@ -1086,8 +1086,7 @@ pub fn isMovingCustoms(styles: *const Styles, now: std.Io.Timestamp) bool {
 /// views for what that changed. An element that went ends its motions.
 pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
-    const now = core.scene.animations.now;
-    if (!motions.isMoving(now)) return;
+    if (!motions.isMoving()) return;
     const gpa = core.gpa;
     styles.pass +%= 1;
     styles.resolver.trim();
@@ -1102,7 +1101,8 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     var i: usize = 0;
     while (i < motions.animated.items.len) {
         const animated = motions.animated.items[i];
-        if (!animated.isMoving(now)) {
+        // `followRunning` may have moved it with the element's transitions.
+        if (!animated.isMoving() or animated.stamp == styles.pass) {
             i += 1;
             continue;
         }
@@ -1112,6 +1112,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
             continue;
         };
         i += 1;
+        if (try styles.followLive(core, element, animated.element)) continue;
         const has_element = for (styles.stated.items) |stated| {
             if (std.meta.eql(stated, element)) break true;
         } else false;
@@ -2203,7 +2204,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
-    if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
+    if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.gpa, &styles.customs, core.views.items(.key)[row], styles.pass);
     if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
 }
 
@@ -3182,10 +3183,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
 /// an element whose custom properties move note its contextual values for
 /// `recordLive`.
 fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) void {
-    if (styles.custom_motions.running.items.len == 0) return;
+    if (styles.custom_motions.running.items.len == 0 and styles.custom_motions.animated.items.len == 0) return;
     const key = core.views.items(.tape)[element.view].nodes.items(.key)[element.node];
     styles.live_readers.drop(key);
-    if (styles.custom_motions.transitionsOf(key).len != 0) styles.live_readers.startNoting(key);
+    if (styles.custom_motions.hasElement(key)) styles.live_readers.startNoting(key);
 }
 
 /// Keeps a reader of `element`, whose restyle alone `noteLive` prepared
@@ -3216,7 +3217,7 @@ fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: 
         .map = view.customs.items[element.node],
         .has_own_var = has_own_var,
         .transition = moves.transition,
-        .has_animation = moves.animation != null,
+        .animation = moves.animation,
     }, tape, .{ .customs = &styles.customs, .resolver = &styles.resolver, .rules = &styles.rules, .motions = &styles.custom_motions });
 }
 
