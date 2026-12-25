@@ -3457,8 +3457,13 @@ const look_properties = [_]Property{ .background, .border_color, .shadow, .color
 /// element with `key` sets, so that `looks.apply` hands the look to
 /// `restate`, as it does for an element whose body declared a transition. An
 /// element that a sheet gives a motion has no flag that says so.
-pub fn movesLook(table: *const Table, key: Tape.Key) bool {
-    if (table.entries.count() == 0) return false;
+///
+/// In line, so that a window in which nothing moves tests one count for it.
+pub inline fn movesLook(table: *const Table, key: Tape.Key) bool {
+    return table.entries.count() != 0 and movesLookOf(table, key);
+}
+
+noinline fn movesLookOf(table: *const Table, key: Tape.Key) bool {
     for (look_properties) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) return true;
     }
