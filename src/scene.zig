@@ -6183,7 +6183,7 @@ pub const ClipShape = struct {
                 shape.edge = edge;
             }
         }
-        return if (clip.edge == Tape.Clip.Edge{}) shape else shape.moved(tape, clip);
+        return if (clip.edge.isPlain()) shape else shape.moved(tape, clip);
     }
 
     /// The shape that `clip` cuts along, whose element's own is `shape`.
@@ -6374,7 +6374,7 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     if (clip.scroll != .none) {
         scene.has_scroller = true;
         clip.content = scrollable_overflow.contentOf(tape, index, clip.rect, scene.scale);
-    } else if (clip.edge != Tape.Clip.Edge{} or tape.columnScratch() != null) moveEdge(tape, clip);
+    } else if (!clip.edge.isPlain() or tape.columnScratch() != null) moveEdge(tape, clip);
     clip.offset = clip.clamp(clip.offset);
     return clip.rect;
 }

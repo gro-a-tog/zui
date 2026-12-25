@@ -2341,8 +2341,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     // out, and clips nothing that shows.
     if (records.clip) |clip| {
         if (clip.scroll == .none and result.display != .none) {
-            result.overflow_x = if (clip.edge.is_open_across) .visible else if (clip.edge.is_open_down) .clip else .hidden;
-            result.overflow_y = if (clip.edge.is_open_down) .visible else if (clip.edge.is_open_across) .clip else .hidden;
+            result.overflow_x = if (clip.edge.is_open_across) .visible else if (clip.edge.is_fixed_across) .clip else .hidden;
+            result.overflow_y = if (clip.edge.is_open_down) .visible else if (clip.edge.is_fixed_down) .clip else .hidden;
         }
         // The width of the bars that `Ui.styleScrollbar` asked of the clip.
         if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
@@ -3160,8 +3160,14 @@ pub fn nextRecords(
         var clip = nextClip(tape, node, current);
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
-        if (!s.overflow_x.isScrolling() and !s.overflow_y.isScrolling() and s.display != .none) {
-            clip.edge = .{ .is_open_across = s.overflow_x == .visible, .is_open_down = s.overflow_y == .visible };
+        if (s.display != .none) {
+            const is_open = !s.overflow_x.isScrolling() and !s.overflow_y.isScrolling();
+            clip.edge = .{
+                .is_open_across = is_open and s.overflow_x == .visible,
+                .is_open_down = is_open and s.overflow_y == .visible,
+                .is_fixed_across = s.overflow_x == .clip,
+                .is_fixed_down = s.overflow_y == .clip,
+            };
         }
         result.clip = try Records.copyOne(arena, clip);
     }
@@ -3301,12 +3307,16 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     if (!contain.paint) return;
     var clip = nextClip(tape, node, current);
     if (contain.skips_contents) {
-        clip.edge = .{ .kind = .nothing };
+        clip.edge = .{ .kind = .nothing, .is_fixed_across = true, .is_fixed_down = true };
     } else {
         // A clip along one axis alone leaves the other to containment.
         if (records.clip) |found| if (!found.edge.isOpen()) return;
         const has_margin = if (records.lengths) |lengths| lengths.clip_margin.isSet() else false;
-        clip.edge = .{ .kind = if (display.isTable()) .table else if (has_margin) .margin else .padding };
+        clip.edge = .{
+            .kind = if (display.isTable()) .table else if (has_margin) .margin else .padding,
+            .is_fixed_across = true,
+            .is_fixed_down = true,
+        };
     }
     records.clip = try Records.copyOne(arena, clip);
 }

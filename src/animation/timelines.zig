@@ -14,6 +14,7 @@ const inherit = @import("../inherit.zig");
 const motion = @import("../motion.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
+const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const scroll = @import("../scroll.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
@@ -91,8 +92,11 @@ pub const Axis = enum(u2) {
         return axis == .x or axis == .@"inline";
     }
 
-    fn isScrolledBy(axis: Axis, scrolled: style.Scroll) bool {
-        return if (axis.isHorizontal()) scrolled.isHorizontal() else scrolled.isVertical();
+    /// Whether an element whose clip is `clip` is a scroll container along the
+    /// axis, as one with hidden overflow is.
+    fn isScrolledBy(axis: Axis, clip: *const Tape.Clip) bool {
+        const edge = clip.edge;
+        return if (axis.isHorizontal()) !edge.is_open_across and !edge.is_fixed_across else !edge.is_open_down and !edge.is_fixed_down;
     }
 };
 
@@ -199,6 +203,8 @@ const Measured = union(enum) {
     box: Box,
     /// The offset of a scroll container.
     port: Port,
+    /// The window, which nothing scrolls.
+    window,
 };
 
 /// The box of an element, and the axis along it.
@@ -412,6 +418,7 @@ fn read(core: *Core, keyframed: *animation.Keyframed) bool {
             break :across box.offsetOf(core, store.pointer orelse break :across null);
         },
         .port => |*port| port.offsetOf(core),
+        .window => 0,
     } else null;
     const progress = if (at) |along| follower.extent.progressAt(along) else null;
     if (follower.is_paused and follower.progress != null) return false;
@@ -442,10 +449,10 @@ fn measure(core: *Core, source: tree.Element, timeline: *const Timeline) ?struct
         },
         .view => |*view| {
             if (!hasBox(core, source)) return null;
-            const container = containerOf(core, source, .nearest, view.axis) orelse return null;
+            const container = containerOf(core, source, .nearest, view.axis);
             const spans = subjectOf(core, source, container, view).spans();
             if (spans.whole.end - spans.whole.start <= 0) return null;
-            return .{ .{ .port = portOf(core, container, view.axis) }, spans };
+            return .{ if (container) |port| .{ .port = portOf(core, port, view.axis) } else .window, spans };
         },
     }
 }
@@ -475,7 +482,7 @@ fn containerOf(core: *const Core, element: tree.Element, scroller: Source, axis:
     const owner = if (scroller == .self) element else rootOf(core);
     const tape = &core.views.items(.tape)[owner.view];
     const clip = tape.clipOf(owner.node) orelse return null;
-    return if (axis.isScrolledBy(tape.clips.items[clip].scroll)) .{ .view = owner.view, .clip = clip } else null;
+    return if (axis.isScrolledBy(&tape.clips.items[clip])) .{ .view = owner.view, .clip = clip } else null;
 }
 
 /// The innermost clip of `tape` that moves the element at `node` along
@@ -488,36 +495,44 @@ fn clipThatMoves(tape: *const Tape, node: u32, axis: Axis) ?u32 {
         var walk: position.Applying = .init(scratch, tape, node);
         while (walk.next()) |outer| {
             const clip = if (outer.applies) tape.clipOf(outer.node) orelse continue else continue;
-            if (axis.isScrolledBy(clips[clip].scroll)) return clip;
+            if (axis.isScrolledBy(&clips[clip])) return clip;
         }
         return null;
     };
     var at = tape.clipAround(node);
     while (at != Tape.Clip.none) : (at = clips[at].parent) {
-        if (axis.isScrolledBy(clips[at].scroll)) return at;
+        if (axis.isScrolledBy(&clips[at])) return at;
     }
     return null;
 }
 
-/// The largest offset of `container` along `axis`. Paint has not measured the
-/// container since the layout, so this does.
+/// How far what is in `container` reaches past it along `axis`. Paint has not
+/// measured the container since the layout, so this does.
 fn limitOf(core: *Core, container: scroll.Container, axis: Axis) f64 {
     const store = &core.scene.animations.timelines;
     const tape = &core.views.items(.tape)[container.view];
+    const clip = &tape.clips.items[container.clip];
     if (!std.meta.eql(store.measured, container)) {
         _ = scene.measureClip(&core.scene, tape, container.clip);
+        // Paint measures the content only where a person can scroll it.
+        if (clip.scroll == .none) {
+            clip.scroll = .both;
+            defer clip.scroll = .none;
+            clip.content = scrollable_overflow.contentOf(tape, container.clip, clip.rect, core.scene.scale);
+        }
         store.measured = container;
     }
-    const most = tape.clips.items[container.clip].limit();
-    return if (axis.isHorizontal()) most.x else most.y;
+    return @max(if (axis.isHorizontal()) clip.content.w - clip.rect.w else clip.content.h - clip.rect.h, 0);
 }
 
-/// `element` as the subject of `view` in `container`.
-fn subjectOf(core: *Core, element: tree.Element, container: scroll.Container, view: *const View) ranges.Subject {
+/// `element` as the subject of `view` in `container`, or in the window where
+/// no container is around it.
+fn subjectOf(core: *Core, element: tree.Element, container: ?scroll.Container, view: *const View) ranges.Subject {
     const tapes = core.views.items(.tape);
+    const port_view = if (container) |found| found.view else Core.root;
     var rect = tapes[element.view].nodes.items(.rect)[element.node];
     var at = element;
-    while (at.view != container.view) {
+    while (at.view != port_view) {
         at = slotOf(core, at.view);
         const nodes = tapes[at.view].nodes.slice();
         const padding = nodes.items(.layout)[at.node].padding;
@@ -525,23 +540,26 @@ fn subjectOf(core: *Core, element: tree.Element, container: scroll.Container, vi
         rect.y += nodes.items(.rect)[at.node].y + padding.top;
     }
     // This measures the clip.
-    const limit = limitOf(core, container, view.axis);
-    const clip = &tapes[container.view].clips.items[container.clip];
+    const limit = if (container) |found| limitOf(core, found, view.axis) else 0;
+    const port: geometry.Rect, const key = if (container) |found| of: {
+        const clip = &tapes[found.view].clips.items[found.clip];
+        break :of .{ clip.rect, clip.key };
+    } else .{ .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h }, keyOf(core, rootOf(core)) };
     const is_horizontal = view.axis.isHorizontal();
     const start, const length, const port_length = if (is_horizontal)
-        .{ rect.x - clip.rect.x, rect.w, clip.rect.w }
+        .{ rect.x - port.x, rect.w, port.w }
     else
-        .{ rect.y - clip.rect.y, rect.h, clip.rect.h };
+        .{ rect.y - port.y, rect.h, port.h };
     const initial: scroll.Properties = .{};
-    const padding = scroll.styleOf(core, clip.key) orelse &initial;
+    const padding = scroll.styleOf(core, key) orelse &initial;
     const before, const after = if (is_horizontal)
         .{ padding.scroll_padding_left, padding.scroll_padding_right }
     else
         .{ padding.scroll_padding_top, padding.scroll_padding_bottom };
     const units: ranges.Units = .{ .core = core, .element = element };
     return .{
-        .tape = &tapes[container.view],
-        .clip = container.clip,
+        .tape = &tapes[port_view],
+        .clip = if (container) |found| found.clip else null,
         .node = at.node,
         .is_horizontal = is_horizontal,
         .scale = core.scene.scale,

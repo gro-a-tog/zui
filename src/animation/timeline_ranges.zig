@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const css_values = @import("../css/values.zig");
+const geometry = @import("../geometry.zig");
 const position = @import("../layout/position.zig");
 const Tape = @import("../Tape.zig");
 const tree = @import("../css/tree.zig");
@@ -173,9 +174,9 @@ pub const Extent = struct {
 /// The box that a view timeline follows through the scrollport of the scroll
 /// container around it, along one axis.
 pub const Subject = struct {
-    /// The tape of the container, and its clip there.
+    /// The tape of the container, and its clip there, or null for the window.
     tape: *Tape,
-    clip: u32,
+    clip: ?u32,
     /// The element of `tape` that is the subject or mounts the view it is in.
     node: u32,
     is_horizontal: bool,
@@ -212,7 +213,8 @@ pub const Subject = struct {
     fn offsetAt(subject: *const Subject, edge: f64, at: f64, which: enum { earliest, latest }) f64 {
         const scratch = subject.tape.positionScratch() orelse return edge - at;
         if (scratch.stickies.items.len == 0) return edge - at;
-        const clip = &subject.tape.clips.items[subject.clip];
+        const index = subject.clip orelse return edge + subject.stickyShift() - at;
+        const clip = &subject.tape.clips.items[index];
         const kept = clip.offset;
         defer clip.offset = kept;
         const offset = if (subject.is_horizontal) &clip.offset.x else &clip.offset.y;
@@ -246,7 +248,7 @@ pub const Subject = struct {
     /// container's offset.
     fn stickyShift(subject: *const Subject) f64 {
         const inner = position.stickyShift(subject.tape, subject.node, subject.scale);
-        const outer = position.stickyShift(subject.tape, subject.tape.clips.items[subject.clip].node, subject.scale);
+        const outer: geometry.Point = if (subject.clip) |clip| position.stickyShift(subject.tape, subject.tape.clips.items[clip].node, subject.scale) else .{};
         return if (subject.is_horizontal) inner.x - outer.x else inner.y - outer.y;
     }
 };

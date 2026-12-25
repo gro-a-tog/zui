@@ -439,12 +439,26 @@ test "a timeline is of the nearest container that scrolls along its axis and mov
         .{ "scroll(inline) } .target { position: absolute", .named("inner"), .{ .x = 300 }, null },
         .{ "scroll(inline) } .target { position: absolute } .inner { position: relative", .named("inner"), .{ .x = 300 }, 0.5 },
         .{ "scroll(block) } .target { position: absolute } .outer { position: relative", .named("outer"), .{ .y = 500 }, 0.5 },
-        .{ "view(block) } .target { position: absolute", .named("outer"), .{ .y = 500 }, null },
+        // Nothing scrolls it but the window, 600 pixels high, which stands still.
+        .{ "view(block) } .target { position: absolute", .named("outer"), .{ .y = 500 }, 6.0 / 7.0 },
+        .{ "view(block 500px 0px) } .target { position: absolute", .named("outer"), .{ .y = 500 }, null },
         // One that has nothing to scroll is found all the same, and its
         // timeline is inactive (§2.1).
         .{ "scroll(block) } .inner { overflow-y: scroll", .named("outer"), .{ .y = 500 }, null },
         // A view is through it wherever it is.
         .{ "view(block) } .inner { overflow-y: scroll", .named("outer"), .{ .y = 500 }, 2.0 / 3.0 },
+        // Hidden overflow makes a container that no person scrolls, and
+        // `clip` and paint containment make none (css-overflow-3 §3.1).
+        .{ "scroll(block) } .inner { overflow: hidden", .named("outer"), .{ .y = 500 }, null },
+        .{ "scroll(block) } .inner { overflow: hidden; height: 50px", .named("outer"), .{ .y = 500 }, 0 },
+        .{ "scroll(block) } .inner { overflow: scroll hidden; height: 50px", .named("outer"), .{ .y = 500 }, 0 },
+        .{ "scroll(block) } .inner { overflow: hidden; height: 50px; contain: paint", .named("outer"), .{ .y = 500 }, 0 },
+        .{ "scroll(block) } .inner { overflow: clip; height: 50px", .named("outer"), .{ .y = 500 }, 500.0 / 850.0 },
+        .{ "scroll(block) } .inner { overflow: visible clip; height: 50px", .named("outer"), .{ .y = 500 }, 500.0 / 850.0 },
+        .{ "scroll(block) } .inner { overflow: visible; height: 50px; contain: paint", .named("outer"), .{ .y = 500 }, 500.0 / 850.0 },
+        // It could scroll by 100, its last margin among them.
+        .{ "scroll(block); animation-range: -100px 100% } .wide { margin-bottom: 40px } .inner { overflow: hidden; height: 50px", .named("outer"), .{ .y = 500 }, 0.5 },
+        .{ "view(block) } .inner { overflow: hidden", .named("outer"), .{ .y = 500 }, 2.0 / 3.0 },
         .{ "scroll(root)", .named("outer"), .{ .y = 500 }, null },
         .{ "scroll(root) } .page { overflow: scroll; height: 200px", .named("page"), .{ .y = 25 }, 0.25 },
         .{ "scroll(self) } .target { overflow: scroll", .named("outer"), .{ .y = 500 }, null },
@@ -478,7 +492,8 @@ test "a name is a timeline of the element itself, of the nearest around it or of
         // The nearest is the target's own, which left the port at 50.
         .{ ".port { scroll-timeline: --t } .target { view-timeline: --t; animation-fill-mode: both }", 1 },
         .{ ".port { scroll-timeline: --t; view-timeline: --t; pointer-timeline: --t x }", 0.2 },
-        .{ ".port { view-timeline: --t; pointer-timeline: --t x }", null },
+        // The window is 600 pixels high, and the port at its top.
+        .{ ".port { view-timeline: --t; pointer-timeline: --t x }", 0.75 },
         .{ ".port { pointer-timeline: --t x }", 0.5 },
         // An element with a name that scrolls nothing has one that is inactive.
         .{ ".lead { scroll-timeline: --t } .port { scroll-timeline: --t }", null },
