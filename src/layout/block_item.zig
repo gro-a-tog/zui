@@ -81,12 +81,12 @@ pub noinline fn containerOf(tape: *const Tape, n: u32) u32 {
     return at;
 }
 
-/// Gives the root of `part` the `justify-items` of the paragraph around
-/// block-level box `n` of `tape`, unless an inline box holds `n`, to which the
-/// property does not apply (css-align-3 §6.1).
+/// Gives the root of `part` the `justify-items` of the box that holds
+/// block-level box `n` of `tape`, which is the paragraph or an inline box. An
+/// inline box has none, since the property does not apply to it (css-align-3
+/// §6.1).
 pub noinline fn takeJustifyItems(gpa: Allocator, part: *Tape, tape: *const Tape, n: u32) Allocator.Error!void {
     const around = tape.nodes.items(.parent)[n];
-    if (!position.isParagraphBox(tape, around)) return;
     const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, around, orderGrid) orelse return;
     const justify = tape.grids.items[found].justify_items;
     if (!alignment.isFilling(justify)) try part.grids.append(gpa, .{ .node = 0, .justify_items = justify });
