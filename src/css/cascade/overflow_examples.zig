@@ -367,6 +367,22 @@ test "the padding of a scroll container goes around the margins of its children,
     });
 }
 
+test "a scroll container follows a margin that grows past what the last frame had (css-overflow-3 §scrollable)" {
+    const root = box("root", &.{box("scroller", &.{box("child", &.{})})});
+    const plain =
+        \\.scroller { display: block; width: 100px; height: 100px; overflow: auto }
+        \\.child { display: block; height: 80px }
+    ;
+    var window = try examples.open(&root, plain);
+    defer window.deinit();
+    inline for (.{ .{ "10px", 100 }, .{ "50px", 130 }, .{ "calc(30px + 40%)", 150 }, .{ "0", 100 }, .{ "25px", 105 } }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        try window.setSheet(plain ++ ".child { margin-bottom: " ++ case[0] ++ " }", null);
+        try window.frame();
+        try testing.expectApproxEqAbs(case[1], clipOf(&window, "scroller").content.h, 1e-3);
+    }
+}
+
 test "the margins that meet below the last block of a scroll container collapse in its overflow (CSS 2.2 §8.3.1, css-overflow-3 §scrollable)" {
     @setEvalBranchQuota(10_000);
     try expectContents(box("root", &.{

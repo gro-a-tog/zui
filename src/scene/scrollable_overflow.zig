@@ -51,14 +51,32 @@ inline fn isRare(tape: *const Tape, scroll: style.Scroll, laid: Point, far: Poin
     const scratch = tape.layout_scratch orelse return false;
     if (tape.declaredTransforms().len != 0) return true;
     if (scratch.position) |positions| if (positions.records.items.len != 0) return true;
-    return hasMarginPast(scratch, scroll, laid, far);
+    return hasMarginPast(tape, scroll, laid, far);
 }
 
-/// Whether the margins of what reaches `laid` may reach past `far` where
-/// `scroll` moves them.
-fn hasMarginPast(scratch: *const Tape.LayoutScratch, scroll: style.Scroll, laid: Point, far: Point) bool {
-    const longest = scratch.end_margin orelse return false;
+/// Whether the margins of what reaches `laid` in `tape` may reach past `far`
+/// where `scroll` moves them.
+fn hasMarginPast(tape: *const Tape, scroll: style.Scroll, laid: Point, far: Point) bool {
+    if (tape.rare_layouts.items.len == 0) return false;
+    const longest = tape.layout_scratch.?.end_margin orelse findEndMargin(tape);
     return (scroll.isHorizontal() and laid.x + longest >= far.x + 1) or (scroll.isVertical() and laid.y + longest >= far.y + 1);
+}
+
+/// The longest margin to the right of an element of `tape` or below it, zero
+/// for a negative one and infinity for one that waits for layout, or minus
+/// infinity where no element has one. Keeps it until the next layout.
+noinline fn findEndMargin(tape: *const Tape) f32 {
+    const scratch = tape.layout_scratch.?;
+    var longest = -std.math.inf(f32);
+    for (tape.rare_layouts.items) |*record| {
+        for ([2]style.Length{ record.margin.right, record.margin.bottom }) |margin| {
+            if (margin == .auto or margin.isZero()) continue;
+            longest = @max(longest, if (margin == .fixed) @max(margin.fixed, 0) else std.math.inf(f32));
+        }
+        if (record.lengths != Tape.RareLayout.none and scratch.lengths.items[record.lengths].calculations.margin.isAny()) longest = std.math.inf(f32);
+    }
+    scratch.end_margin = longest;
+    return longest;
 }
 
 /// `contentOf` for a scroll container that `isRare`, whose children reach
@@ -75,7 +93,7 @@ noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32
     const near: Point = .{ .x = inner.x, .y = inner.y };
     const is_moved = hasMoved(tape, n);
     var far: Point = .{ .x = inner.x + inner.w, .y = inner.y + inner.h };
-    if (hasMarginPast(tape.layout_scratch.?, clip.scroll, laid, far) or flow.isPlacedInside(n)) {
+    if (hasMarginPast(tape, clip.scroll, laid, far) or flow.isPlacedInside(n)) {
         const end = flow.end(n);
         // Every edge stands on a device pixel, so the margin after one may end
         // less than a pixel past the box that was made to hold it.
