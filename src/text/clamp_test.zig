@@ -378,3 +378,18 @@ test "an auto clamp counts the lines of a paragraph whatever its display" {
     try testing.expectEqual(32, rectOf(&alone, 0).h);
     try expectLines(&alone, 0, &.{ "aa", "bb" }, .ellipsis);
 }
+
+test "a clamp in an atomic inline counts the lines at the width before its edges move to device pixels" {
+    // Five letters are 32.5 pixels wide, which are 33 from the corner that the
+    // atomic inline is laid out from, and 32 after the 6.5 of the letter before.
+    const sheet = ".o { font-size: 13px; white-space: pre-wrap } .d { line-clamp: 2 }";
+    var alone = try open(&.{ .{ .bare = "o" }, .{ .text = "x" }, .{ .paragraph_kind = .{ "d", .inline_block } }, .{ .text = "aa bb\ncc dd\nee ff" }, .close, .close }, sheet);
+    defer alone.deinit();
+    try testing.expectEqual(32, rectOf(&alone, 4).w);
+    try expectLines(&alone, 1, &.{ "aa bb", "cc" }, .ellipsis);
+
+    var after = try open(&.{ .{ .bare = "o" }, .{ .text = "x" }, .{ .inline_kind = .{ "d", .inline_block } }, .{ .paragraph = "p" }, .{ .text = "aa bb" }, .close, .{ .paragraph = "p" }, .{ .text = "cc\ndd" }, .close, .close, .close }, sheet);
+    defer after.deinit();
+    try expectLines(&after, 1, &.{"aa bb"}, .none);
+    try expectLines(&after, 2, &.{"cc"}, .ellipsis);
+}
