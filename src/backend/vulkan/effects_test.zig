@@ -895,8 +895,8 @@ const Deep = struct {
         if (left == 0) return;
         const box = ui.open(.{ .id = .index(left), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .background = blue, .opacity = props.opacity });
         defer ui.close(box);
-        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
         hold(ui, props, left - 1);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
     }
 };
 
