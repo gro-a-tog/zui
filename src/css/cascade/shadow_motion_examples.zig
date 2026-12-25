@@ -1061,6 +1061,46 @@ test "an animation whose keyframes hold lists of shadows goes on when its sheet 
     };
 }
 
+test "an element moves lists of shadows, a clip path and a border shape at once" {
+    const base = "width: 40px; height: 20px; ";
+    const from = "box-shadow: 0 0 #ff0000, 0 0 0 0 #0000ff; text-shadow: 0 0 #ff0000, 0 0 #0000ff; clip-path: polygon(0 0, 100% 0, 0 100%); border-shape: polygon(0 0, 100% 0, 0 100%) inset(4px); ";
+    const to = "box-shadow: 0 8px #ff0000, 0 0 0 8px #0000ff; text-shadow: 0 8px #ff0000, 8px 0 #0000ff; clip-path: polygon(0 0, 50% 0, 0 100%); border-shape: polygon(0 0, 50% 0, 0 100%) inset(12px); ";
+    const sheets = [_][]const u8{
+        ".inner { " ++ base ++ from ++ "transition: all 1s linear } .on .inner { " ++ to ++ "}",
+        "@keyframes move { from { " ++ from ++ "} to { " ++ to ++ "} } .inner { " ++ base ++ "animation: move 1s linear }",
+        "@keyframes move { to { " ++ to ++ "} } .inner { " ++ base ++ from ++ "animation: move 1s linear }",
+    };
+    // What the shapes are after a quarter and after half of the way.
+    const still = [_][]const u8{
+        ".inner { clip-path: polygon(0 0, 87.5% 0, 0 100%); border-shape: polygon(0 0, 87.5% 0, 0 100%) inset(6px) }",
+        ".inner { clip-path: polygon(0 0, 75% 0, 0 100%); border-shape: polygon(0 0, 75% 0, 0 100%) inset(8px) }",
+    };
+    for (sheets, 0..) |sheet, i| {
+        errdefer std.debug.print("in sheet {d}\n", .{i});
+        var dial: Dial = .{};
+        try dial.init(sheet);
+        defer dial.window.deinit();
+        try dial.turn(true);
+        for (still, 1..) |shapes, quarters| {
+            var wanted: Dial = .{};
+            try wanted.init(shapes);
+            defer wanted.window.deinit();
+            try dial.step(@intCast(quarters * 250));
+            // The second time in a sheet of the same rules, which takes them
+            // on from where they are.
+            for (0..2) |_| {
+                try expectSize(&dial.window, @floatFromInt(quarters * 2));
+                const shown = decorOf(&dial.window, .named("inner")).effect;
+                const expected = decorOf(&wanted.window, .named("inner")).effect;
+                try testing.expect(shown.clip_path.?.eql(expected.clip_path.?));
+                try testing.expect(shown.images.?.contour.?.border_shape.?.eql(expected.images.?.contour.?.border_shape.?));
+                try dial.window.setSheet(sheet, null);
+                try dial.window.frame();
+            }
+        }
+    }
+}
+
 test "a transition that comes with a new sheet reads no list of the last one" {
     var dial: Dial = .{};
     try dial.init(
