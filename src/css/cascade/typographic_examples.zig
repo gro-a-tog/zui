@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
+const text = @import("../../text.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -98,6 +99,18 @@ test "a first line takes the slope and the variant of its font, and a first lett
     try testing.expectEqual(false, letter.italic.?);
     try testing.expectEqual(.small_caps, letter.variant.?.features.caps);
     try testing.expect(letter.variant.?.synthesis.no_weight);
+}
+
+test "each longhand of font-synthesis goes over the shorthand's value of it alone (css-fonts-4 §2.8.5)" {
+    var window = try open(
+        \\.lead { font-synthesis: weight position }
+        \\.lead::first-line { font-synthesis-style: auto; font-synthesis-weight: none }
+        \\.lead::first-letter { font-synthesis-small-caps: auto; font-synthesis-position: none; font-synthesis-weight: initial }
+    );
+    defer window.deinit();
+    const firsts = firstsOf(&window);
+    try testing.expectEqual(text.Synthesis{ .no_weight = true, .no_small_caps = true }, firsts[0].line.?.look.variant.?.synthesis);
+    try testing.expectEqual(text.Synthesis{ .no_position = true }, firsts[0].letter.?.look.variant.?.synthesis);
 }
 
 test "a first letter inherits what its paragraph computed, which is its parent (css-pseudo-4 §2.2)" {
