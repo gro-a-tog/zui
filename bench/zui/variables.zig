@@ -7,6 +7,9 @@
 //!   runs.
 //! - `accent`: the root declares another accent, which the sheet mixes four
 //!   more colors from, so that every message computes its values again.
+//! - `typing`: a letter goes into a text field under the messages, in a view
+//!   of its own, so that its body and the root's run and every custom
+//!   property stays what it was.
 
 const std = @import("std");
 const Io = std.Io;
@@ -15,6 +18,7 @@ const Ui = zui.Ui;
 const Color = zui.geometry.Color;
 const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
+const grid = @import("grid.zig");
 
 pub const messages = 24;
 pub const tools = 4;
@@ -103,8 +107,9 @@ const sheet_accent: Color = .rgb(0x357bd4);
 
 /// The root view: the page, and a view for each message.
 pub const Page = struct {
-    /// The accent, or null for the sheet's.
-    pub const Props = struct { accent: *const ?u24 };
+    /// The accent, or null for the sheet's, and what `typing` types into,
+    /// null for a page with no field.
+    pub const Props = struct { accent: *const ?u24, draft: ?*Draft = null };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.named("page")} });
@@ -116,6 +121,24 @@ pub const Page = struct {
         for (0..messages) |index| {
             _ = ui.mount(Message, .{}, .{ .id = .index(index), .width = .fill });
         }
+        if (props.draft) |draft| _ = ui.mount(Composer, .{ .draft = draft }, .{ .id = .named("composer"), .width = .fill });
+    }
+};
+
+/// What the field of `typing` holds.
+pub const Draft = std.ArrayList(u8);
+
+/// A field that shows what is typed into it, whose one text goes through the
+/// call that writes the grid's labels, so that no other scene is compiled
+/// another way for it.
+pub const Composer = struct {
+    pub const Props = struct { draft: *Draft };
+
+    pub fn render(_: *Composer, ui: *Ui, props: Props) !void {
+        const field = ui.open(.{ .id = .named("field"), .width = .fill, .height = .{ .fixed = 24 }, .focusable = true });
+        defer ui.close(field);
+        if (ui.typedText(field)) |text| props.draft.appendSliceAssumeCapacity(text);
+        ui.write(props.draft.items, grid.label_look);
     }
 };
 
@@ -139,7 +162,7 @@ pub const Message = struct {
     }
 };
 
-pub const Variant = enum { hover, accent };
+pub const Variant = enum { hover, accent, typing };
 
 /// What `measure` saw: how the frames spread, what each did, and whether
 /// the last showed what the sheet gives it.
@@ -182,7 +205,11 @@ pub const Measurement = struct {
 pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, warmup: usize, meter: Samples.Meter) !Measurement {
     const Window = zui.testing.Window;
     var accent: ?u24 = null;
-    var window: Window = try .init(gpa, io, Page, .{ .accent = &accent }, .{ .size = .{ .w = 1920, .h = 1080 }, .sheet = source });
+    var typed: [4]u8 = undefined;
+    var draft: Draft = .initBuffer(&typed);
+    // Taller for the field, which goes under the messages.
+    const size: zui.geometry.Size = .{ .w = 1920, .h = if (variant == .typing) 1440 else 1080 };
+    var window: Window = try .init(gpa, io, Page, .{ .accent = &accent, .draft = if (variant == .typing) &draft else null }, .{ .size = size, .sheet = source });
     defer window.deinit();
     try window.frame();
 
@@ -202,6 +229,13 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
         if (found != messages) fail("{d} avatars in place of {d}", .{ found, messages });
     }
 
+    if (variant == .typing) {
+        const at: zui.geometry.Point = .{ .x = 960, .y = fieldTop(&window) + 4 };
+        try window.dispatch(.{ .pointer_move = at });
+        for ([_]bool{ true, false }) |is_pressed| try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = is_pressed } });
+        try window.frame();
+    }
+
     var samples: Samples = .{};
     defer samples.deinit(gpa);
     try samples.ensureTotalCapacity(gpa, frames);
@@ -211,8 +245,14 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
             accent = accentOf(frame);
             window.invalidate();
         }
+        if (variant == .typing) {
+            draft.clearRetainingCapacity();
+            window.invalidate();
+            try window.frame();
+        }
         const mark = try meter.start();
         if (variant == .hover) try window.dispatch(.{ .pointer_move = points[hoveredMessage(frame)] });
+        if (variant == .typing) try window.dispatch(.{ .text = .init("a") });
         try window.frame();
         const sample = try meter.stop(mark);
 
@@ -238,6 +278,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
         .looks_match = switch (variant) {
             .hover => showsTools(records, points[hoveredMessage(last)].y),
             .accent => std.meta.eql(records[2].color, Color.rgb(accentOf(last))) and records.len == quads,
+            .typing => std.mem.eql(u8, draft.items, "a") and showsLetter(records),
         },
     };
 }
@@ -259,6 +300,22 @@ fn showsTools(records: []const zui.scene.Record, y: f32) bool {
     return small == tools;
 }
 
+/// Where the field of `typing` starts, under the last message.
+fn fieldTop(window: *const zui.testing.Window) f32 {
+    const tape = &window.core.views.items(.tape)[0];
+    const rects = tape.nodes.items(.rect);
+    return rects[rects.len - 1].y;
+}
+
+/// Whether `records` hold one letter, which only the field shows.
+fn showsLetter(records: []const zui.scene.Record) bool {
+    var letters: usize = 0;
+    for (records) |record| {
+        if (record.kind == .glyph) letters += 1;
+    }
+    return letters == 1;
+}
+
 fn fail(comptime format: []const u8, args: anytype) noreturn {
     std.debug.print("zui-bench: " ++ format ++ "\n", args);
     std.process.exit(1);
@@ -276,12 +333,17 @@ pub fn run(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, warm
 
 const testing = std.testing;
 
-test "a hover shows the tools of one message, an accent colors every avatar, and only the accent runs a body" {
-    for ([_]Variant{ .hover, .accent }) |variant| {
+test "a hover shows the tools of one message and runs no body, an accent colors every avatar and runs the root's, and a letter runs the field's too" {
+    for (std.enums.values(Variant)) |variant| {
         const meter: Samples.Meter = try .init(testing.io, null, .{ .is_timed = false });
         const measurement = try measure(testing.allocator, testing.io, variant, 3, 1, meter);
         try testing.expect(measurement.looks_match);
-        try testing.expectEqual(@as(u32, if (variant == .accent) 1 else 0), measurement.stats.views_rendered);
+        const bodies: u32 = switch (variant) {
+            .hover => 0,
+            .accent => 1,
+            .typing => 2,
+        };
+        try testing.expectEqual(bodies, measurement.stats.views_rendered);
     }
 }
 

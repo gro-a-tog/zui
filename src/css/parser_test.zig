@@ -318,6 +318,8 @@ test "the preludes of the at-rules whose grammar is short" {
         \\@scope { .d { color: red } }
         \\@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
         \\@custom-media --narrow (width < 600px);
+        \\@keyframes --spin { from { opacity: 0 } }
+        \\@counter-style --dots { system: cyclic; symbols: "x"; }
     );
     try expectFailure(.invalid_prelude, 1, 15, "@layer a.b, c d;");
     try expectFailure(.invalid_prelude, 1, 10, "@layer a .b;");

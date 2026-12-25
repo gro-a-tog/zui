@@ -732,6 +732,18 @@ test "an outside marker hangs before the border box, wherever padding, text-alig
     }
 }
 
+test "the space at the start of a list item goes, since an outside marker before it is out of the line (css-text-3 §4.1.1)" {
+    const sheet = ".outer { width: 200px } .item { display: list-item; list-style-type: decimal; font-size: 16px; white-space: normal }";
+    // The text's node, whose glyphs are 8 wide.
+    const run = 5;
+    inline for (.{ "ab", " ab", "\n  ab" }) |words| {
+        var window: Window = try .init(testing.allocator, testing.io, ListItem(words), .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(16, rectOf(&window, run).w);
+    }
+}
+
 test "an outside marker draws its text on the baseline of its item's, whatever part of a pixel each line starts at (css-lists-3 §3.4)" {
     const BlockItem = struct {
         pub const Props = struct {};

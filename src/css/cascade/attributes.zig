@@ -1,7 +1,7 @@
 //! `attr()` in the value of any property (css-values-5 §attr-notation): what
 //! an element's attribute puts in its place, written as CSS text that the
 //! cascade then reads as it reads a declared one. `content` alone shows an
-//! attribute as text by itself (`cascade/Generated.zig`).
+//! attribute as text by itself where it can (`cascade/Generated.zig`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -81,23 +81,11 @@ const Substitution = struct {
     fn replace(s: Substitution, arguments: []const Token, depth: u32) Error!void {
         const comma = css_values.atTop(arguments, .comma);
         const notation = Notation.read(css_values.trimmed(arguments[0 .. comma orelse arguments.len]), s.source) orelse return s.w.writeAll(invalid);
-        const name = try s.nameOf(notation);
+        const name = try notation.attributeName(s.arena, s.sheet, s.source);
         const value = if (name) |known| s.declared.attribute(known) else null;
         if (value) |text| if (try s.writeAs(notation.kind, text)) return;
         if (comma) |at| return s.write(css_values.trimmed(arguments[at + 1 ..]), depth + 1);
         try s.w.writeAll(if (value == null and notation.kind == .omitted) "\"\"" else invalid);
-    }
-
-    /// The name under which an element declares the attribute of `notation`,
-    /// or null for a prefix that the sheet does not declare.
-    fn nameOf(s: Substitution, notation: Notation) Allocator.Error!?Tape.Attribute.Name {
-        var local: std.ArrayList(u8) = .empty;
-        try Index.decodeValue(s.arena, &local, notation.name.slice(s.source));
-        const written = notation.prefix orelse return .fromName(local.items);
-        var prefix: std.ArrayList(u8) = .empty;
-        try Index.decodeValue(s.arena, &prefix, written.slice(s.source));
-        const namespace = try namespaces.find(s.arena, s.sheet, written.start, prefix.items) orelse return null;
-        return if (namespace.len == 0) .fromName(local.items) else namespaces.attributeName(namespace, local.items);
     }
 
     /// Writes the attribute's value `text` as `kind` reads it. Returns false,
@@ -137,13 +125,13 @@ const Substitution = struct {
 };
 
 /// The name and the type that open the arguments of an `attr()`.
-const Notation = struct {
+pub const Notation = struct {
     /// Null for a name in no namespace, and empty for one after a bare `|`.
     prefix: ?Token.Loc = null,
     name: Token.Loc,
     kind: Kind = .omitted,
 
-    const Kind = union(enum) {
+    pub const Kind = union(enum) {
         omitted,
         raw_string,
         /// `px`, `%`: the unit that follows the number the attribute is.
@@ -152,7 +140,7 @@ const Notation = struct {
     };
 
     /// `<attr-name> <attr-type>?`, or null.
-    fn read(tokens: []const Token, source: []const u8) ?Notation {
+    pub fn read(tokens: []const Token, source: []const u8) ?Notation {
         var reader: css_values.Reader = .{ .tokens = tokens, .source = source };
         var first = reader.next() orelse return null;
         var notation: Notation = .{ .name = first.loc };
@@ -188,6 +176,19 @@ const Notation = struct {
             else => return null,
         }
         return if (reader.isEnd()) notation else null;
+    }
+
+    /// The name under which an element declares the attribute, or null for a
+    /// prefix that the sheet does not declare. `arena` holds what it reads
+    /// on the way.
+    pub fn attributeName(notation: Notation, arena: Allocator, sheet: *const Sheet, source: []const u8) Allocator.Error!?Tape.Attribute.Name {
+        var local: std.ArrayList(u8) = .empty;
+        try Index.decodeValue(arena, &local, notation.name.slice(source));
+        const written = notation.prefix orelse return .fromName(local.items);
+        var prefix: std.ArrayList(u8) = .empty;
+        try Index.decodeValue(arena, &prefix, written.slice(source));
+        const namespace = try namespaces.find(arena, sheet, written.start, prefix.items) orelse return null;
+        return if (namespace.len == 0) .fromName(local.items) else namespaces.attributeName(namespace, local.items);
     }
 
     fn isBar(token: Token, source: []const u8) bool {

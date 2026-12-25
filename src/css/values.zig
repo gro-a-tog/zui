@@ -7,6 +7,7 @@
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
 const Truth = @import("query/evaluate.zig").Truth;
+const Customs = @import("cascade/Customs.zig");
 const Token = tokenizer.Token;
 
 const inf = std.math.inf(f64);
@@ -1828,6 +1829,9 @@ pub const Substitution = struct {
     /// source, such as a custom property an app declared, which the
     /// window's customs read when they keep each value.
     declared_tests: []const Test = &.{},
+    /// Whose registrations give the values of a `style()` test their syntax.
+    /// With none, the tokens are compared.
+    customs: ?*const Customs = null,
     len: u32 = 0,
     stack: [max_stack]u16 = undefined,
     depth: u16 = 0,
@@ -2002,14 +2006,16 @@ pub const Substitution = struct {
         const after = trimmed(feature[1..]);
         if (after.len != 0 and after[0].tag != .colon) return null;
         const name = customName(feature[0..1], s.source) orelse return .unknown;
-        const range = s.property(name) catch |err| return switch (err) {
+        const wanted: ?[]const Token = if (after.len == 0) null else trimmed(after[1..]);
+        const held: ?[]const Token = if (s.property(name)) |range| s.buffer[range.start..][0..range.len] else |err| switch (err) {
             // The guaranteed-invalid value, the initial value of a custom
             // property that is not registered.
-            error.Invalid => .false,
-            error.Context => err,
+            error.Invalid => null,
+            error.Context => return err,
         };
-        if (after.len == 0) return .true;
-        return .of(eqlTokens(s.source, s.buffer[range.start..][0..range.len], trimmed(after[1..])));
+        if (s.customs) |customs| return .of(customs.answersStyle(s.source, name, held, wanted));
+        const value = held orelse return .false;
+        return .of(if (wanted) |asked| eqlTokens(s.source, value, asked) else true);
     }
 
     /// Whether the `media()` or `supports()` test whose function token
