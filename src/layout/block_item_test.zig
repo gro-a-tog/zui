@@ -350,6 +350,56 @@ test "the margins of a paragraph's blocks collapse with its own in a context wit
     });
 }
 
+fn declareTrimmed(ui: *Ui) void {
+    const empty: style.Box = .{ .display = .block, .margin = .{ .top = .{ .fixed = 5 }, .bottom = .{ .fixed = 40 } } };
+    {
+        const trims = ui.open(.{ .display = .block, .classes = &.{.fromName("around")} });
+        defer ui.close(trims);
+        const p = ui.openParagraph(.{ .display = .block, .classes = &.{.fromName("lines")} }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(empty));
+        ui.close(ui.open(block(10, .{ .margin = .{ .top = .{ .fixed = 20 }, .bottom = .{ .fixed = 30 } } })));
+        ui.close(ui.open(empty));
+    }
+    ui.close(ui.open(block(5, .{})));
+}
+
+test "`margin-trim` cuts the margins of a paragraph's blocks at its own edges, and at those of a block around it (css-box-4 §margin-trim)" {
+    const Case = struct { sheet: []const u8, top: f32, after: f32 };
+    for ([_]Case{
+        // The margins of 40 of the empty blocks collapse with those outside.
+        .{ .sheet = "", .top = 40, .after = 40 + 10 + 40 },
+        .{ .sheet = ".around { margin-trim: block-start }", .top = 0, .after = 10 + 40 },
+        .{ .sheet = ".around { margin-trim: block-end }", .top = 40, .after = 40 + 10 },
+        .{ .sheet = ".around { margin-trim: block }", .top = 0, .after = 10 },
+        .{ .sheet = ".lines { margin-trim: block-start }", .top = 0, .after = 10 + 40 },
+        .{ .sheet = ".lines { margin-trim: block; padding: 1px 0 }", .top = 1, .after = 12 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.sheet});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page(declareTrimmed), .{}, .{ .sheet = case.sheet });
+        defer window.deinit();
+        try window.frame();
+        const rects = window.core.tapeOf(Core.root).nodes.items(.rect);
+        try testing.expectEqual(Rect{ .y = case.top, .w = 100, .h = 10 }, rects[5]);
+        try testing.expectEqual(Rect{ .y = case.after, .w = 100, .h = 5 }, rects[7]);
+    }
+}
+
+fn declareTurned(ui: *Ui) void {
+    const p = ui.openParagraph(.{ .display = .block }, .{});
+    defer ui.closeParagraph(p);
+    const link = ui.open(.{ .display = .@"inline", .classes = &.{.fromName("turned")} });
+    defer ui.close(link);
+    ui.close(ui.open(block(10, .{ .width = .{ .fixed = 90 }, .margin = .{ .left = .{ .fixed = 20 }, .right = .{ .fixed = 20 } } })));
+}
+
+test "a block that is too wide gives up its margin by the direction of its paragraph, not of the inline box around it (CSS 2.2 10.3.3)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page(declareTurned), .{}, .{ .sheet = ".turned { direction: rtl }" });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Rect{ .x = 20, .w = 90, .h = 10 }, window.core.tapeOf(Core.root).nodes.items(.rect)[4]);
+}
+
 /// Two links around two tall blocks, the first with no text before them.
 fn declareTall(ui: *Ui) void {
     for ([_][]const u8{ "", "aa" }) |before| {
