@@ -47,6 +47,7 @@ test {
     _ = @import("cascade/zoom_examples.zig");
     _ = @import("cascade/clip_examples.zig");
     _ = @import("cascade/logical_examples.zig");
+    _ = @import("cascade/pointer_events_examples.zig");
     _ = @import("cascade/scheme_examples.zig");
     _ = @import("cascade/selector_examples.zig");
     _ = @import("cascade/text_spacing_examples.zig");

@@ -40,6 +40,8 @@ pub const columns = @import("style/columns.zig");
 pub const anchor = @import("style/anchor.zig");
 /// Whether an element shows, as CSS's `visibility` says.
 pub const Visibility = @import("visibility.zig").Visibility;
+/// Whether the pointer finds an element, as CSS's `pointer-events` says.
+pub const PointerEvents = @import("hit.zig").PointerEvents;
 /// What a scroll container asks of the bars over it, as CSS's
 /// `scrollbar-width` and `scrollbar-color` say.
 pub const Scrollbar = @import("scrollbar.zig").Look;

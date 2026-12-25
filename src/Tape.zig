@@ -811,6 +811,9 @@ pub const Inherited = struct {
     /// Whether a sheet hides everything inside it, whatever visibility that
     /// declares, as `content-visibility: hidden` does.
     skips_contents: bool = false,
+    /// The `pointer-events` a sheet gave it, or that it takes what the
+    /// elements around it hand down.
+    pointer_events: style.PointerEvents.Declared = .inherit,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -910,7 +913,11 @@ pub const Target = struct {
         /// A drag drops its payload on the element, as `Ui.acceptDrops`
         /// says.
         droppable: bool = false,
-        _: u4 = 0,
+        /// A sheet gives the element `pointer-events: auto`, so that the
+        /// pointer on it reaches the elements around it that `none` passes
+        /// over.
+        restores: bool = false,
+        _: u3 = 0,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true };
@@ -3147,6 +3154,21 @@ pub fn declareSkipped(tape: *Tape, gpa: Allocator, node: u32, skips_contents: bo
     const record = try tape.inheritedRecord(gpa, node);
     try tape.declareVisibility(gpa, node, record.visibility);
     (try tape.inheritedRecord(gpa, node)).skips_contents = skips_contents;
+}
+
+/// The `pointer-events` that a sheet gave element `node` itself, or null
+/// where it inherits.
+pub fn pointerEventsOf(tape: *const Tape, node: u32) ?style.PointerEvents {
+    const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
+    return tape.inherited.items[index].pointer_events.unwrap();
+}
+
+/// Keeps the `pointer-events` of element `node`, as `declareVisibility`
+/// keeps a visibility.
+pub fn declarePointerEvents(tape: *Tape, gpa: Allocator, node: u32, pointer_events: ?style.PointerEvents) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    try tape.declareVisibility(gpa, node, record.visibility);
+    (try tape.inheritedRecord(gpa, node)).pointer_events = .fromOptional(pointer_events);
 }
 
 /// The record of element `node` in `inherited`, made empty when it has

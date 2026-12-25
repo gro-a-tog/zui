@@ -2050,6 +2050,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // that rank, as no element inherits a declaration's importance.
     const marks_mode = features.contains(.important_wrap_mode);
     const hyphenates = features.contains(.hyphenation);
+    const restores = features.contains(.pointer_events);
     // The language of the texts, from the `lang` of their elements.
     const reads_languages = extended and tape.hasLanguage();
     const groups = core.restyles.groups.items;
@@ -2220,7 +2221,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             next_record += tape.inherited.items.len - directions;
         }
         if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
-        const needed = styles.neededFlags(core, tape, element);
+        var needed = styles.neededFlags(core, tape, element);
+        if (restores) needed.restores = tape.pointerEventsOf(node) == .auto;
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         // The lines of an anonymous block are those of the block container it
         // stands in, whose `text-overflow` they take.
@@ -3228,6 +3230,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             has_new_visibility = next_records.handed.visibility != current.handed.visibility;
             var shown = current;
             shown.handed.visibility = next_records.handed.visibility;
+            // `pointer-events` changes nothing that a paint shows, and the
+            // frame finds again what the pointer is over.
+            if (next_records.handed.pointer_events != current.handed.pointer_events) core.is_stale = true;
+            shown.handed.pointer_events = next_records.handed.pointer_events;
             has_new_records = !next_records.eql(shown);
             const has_new_direction = next_records.handed.direction != current.handed.direction;
             // What is inside an element that comes or goes has a new
@@ -3399,7 +3405,8 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
         try styles.targets_before.ensureUnusedCapacity(gpa, 1);
         restoreTarget(styles, tape, view.targets.orderedRemove(k));
     }
-    const needed = styles.neededFlags(core, tape, element);
+    var needed = styles.neededFlags(core, tape, element);
+    if (styles.rules.features.contains(.pointer_events)) needed.restores = tape.pointerEventsOf(node) == .auto;
     if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
     const after: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
     if (before == null or after == null) return before != null or after != null;

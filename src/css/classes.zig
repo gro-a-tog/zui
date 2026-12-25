@@ -756,6 +756,9 @@ pub const Longhands = struct {
     /// writes it into the tape's inherited records, as `Ui.styleVisibility`
     /// declares it.
     visibility: ?style.Visibility = null,
+    /// css-ui-4's `pointer-events` (§6.2), which CSS inherits, and which the
+    /// cascade writes beside the visibility.
+    pointer_events: ?style.PointerEvents = null,
     /// css-scrollbars-1's `scrollbar-width` (§2) and `scrollbar-color`
     /// (§3), whose `auto` is the colors with neither set, and
     /// css-overflow-4's `scrollbar-gutter` (§3.1). No field of the box holds
@@ -846,7 +849,7 @@ pub const Longhands = struct {
     pub const of_anchors = [_]Name{ .anchor_name, .anchor_scope, .position_anchor, .position_area, .position_try_fallbacks, .position_try_order, .position_visibility };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
+    pub const of_records = [_]Name{ .visibility, .pointer_events, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
     /// The sides of `overflow-clip-margin`.
     pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
     /// The longhands of scrolling, which the cascade gives the window and
@@ -2256,6 +2259,14 @@ const Builder = struct {
             // css-display-3 §4.
             setLonghand(entry, .visibility, values.keyword(style.Visibility, &.{
                 .{ "visible", .visible }, .{ "hidden", .hidden }, .{ "collapse", .collapse },
+            }) orelse return false, values.declaration);
+        } else if (eql(u8, property, "pointer-events")) {
+            // css-ui-4 §6.2: outside SVG each of SVG's values is `auto`.
+            setLonghand(entry, .pointer_events, values.keyword(style.PointerEvents, &.{
+                .{ "auto", .auto },           .{ "none", .none },        .{ "bounding-box", .auto },
+                .{ "visiblepainted", .auto }, .{ "visiblefill", .auto }, .{ "visiblestroke", .auto },
+                .{ "visible", .auto },        .{ "painted", .auto },     .{ "fill", .auto },
+                .{ "stroke", .auto },         .{ "all", .auto },
             }) orelse return false, values.declaration);
         } else if (eql(u8, property, "scrollbar-width")) {
             setLonghand(entry, .scrollbar_width, values.keyword(scrollbar.Width, &.{
@@ -4093,6 +4104,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (spacing_longhands.get(property)) |names| return names;
     if (motion_longhands.get(property)) |names| return names;
     if (std.mem.eql(u8, property, "visibility")) return &.{.visibility};
+    if (std.mem.eql(u8, property, "pointer-events")) return &.{.pointer_events};
     if (std.mem.eql(u8, property, "scrollbar-width")) return &.{.scrollbar_width};
     if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};

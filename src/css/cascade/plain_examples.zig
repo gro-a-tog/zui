@@ -118,6 +118,7 @@ const Note = struct {
 fn sheetOf(feature: Rules.Feature) []const u8 {
     return switch (feature) {
         .cursor => ".a { cursor: pointer }",
+        .pointer_events => ".a { pointer-events: auto }",
         .text_align => ".a { text-align: center }",
         .direction => ".a { direction: rtl }",
         .generated => ".a::before { content: \"x\" }",
@@ -151,6 +152,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
     const tape = &window.core.views.items(.tape)[0];
     return switch (feature) {
         .cursor => view.weighs_cursor,
+        .pointer_events => if (tape.targetOf(0)) |target| tape.targets.items[target].flags.restores else false,
         .text_align => view.aligns.items.len != 0,
         .direction => view.directions.items.len != 0,
         .generated => view.rooms.list.items.len != 0,
