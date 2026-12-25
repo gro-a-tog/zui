@@ -6,8 +6,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const alignment = @import("alignment.zig");
 const block = @import("block.zig");
 const inline_layout = @import("inline.zig");
+const position = @import("position.zig");
 const ruby = @import("ruby.zig");
 const style = @import("../style.zig");
 const table = @import("table.zig");
@@ -69,6 +71,29 @@ pub noinline fn open(gpa: Allocator, part: *Tape, width: ?f32, count: u32) Alloc
     try part.nodes.ensureTotalCapacity(gpa, count + 1);
     part.nodes.appendAssumeCapacity(root);
     try part.rare_layouts.append(gpa, .{ .node = 0, .display = .flow_root });
+}
+
+/// The paragraph around block-level box `n` of `tape`, its containing block.
+pub noinline fn containerOf(tape: *const Tape, n: u32) u32 {
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (at != 0 and !position.isParagraphBox(tape, at)) at = parents[at];
+    return at;
+}
+
+/// Gives the root of `part` the `justify-items` of the paragraph around
+/// block-level box `n` of `tape`, unless an inline box holds `n`, to which the
+/// property does not apply (css-align-3 §6.1).
+pub noinline fn takeJustifyItems(gpa: Allocator, part: *Tape, tape: *const Tape, n: u32) Allocator.Error!void {
+    const around = tape.nodes.items(.parent)[n];
+    if (!position.isParagraphBox(tape, around)) return;
+    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, around, orderGrid) orelse return;
+    const justify = tape.grids.items[found].justify_items;
+    if (!alignment.isFilling(justify)) try part.grids.append(gpa, .{ .node = 0, .justify_items = justify });
+}
+
+fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
+    return std.math.order(node, record.node);
 }
 
 /// Appends the unit of block-level box `n`, inside the innermost inline box
