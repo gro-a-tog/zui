@@ -238,7 +238,8 @@ pub const Line = struct {
     /// and `advances` as scratch. `ellipsis_width` is the width of the ellipsis
     /// that ends the row, or 0. Asserts that the line has levels. In text that
     /// reads right to left, the hanging white space goes past the row's start, on
-    /// the left, and the ellipsis stands first.
+    /// the left, and the ellipsis stands first. A hyphen stands where the ellipsis
+    /// would, or where `hyphenWithin` says.
     pub fn placeRow(line: *const Line, row: wrap.Row, ellipsis_width: f32, levels: []bidi.Level, xs: []f32, advances: []f32) void {
         const glyphs = line.glyphs[row.first..row.end];
         const pen = line.rowPen(row);
@@ -248,13 +249,49 @@ pub const Line = struct {
             advance.* = glyph.advance;
             right = @max(right, x.* + advance.*);
         }
+        var mark_width = ellipsis_width;
+        const broken = if (row.hyphen) line.brokenAgainst(row) else null;
+        if (broken) |g| {
+            advances[g] += mark_width;
+            for (xs[g + 1 ..]) |*x| x.* += mark_width;
+            right += mark_width;
+            mark_width = 0;
+        }
         const shaped = line.levels[row.first..row.end];
         lineLevels(line.text, glyphs, shaped, line.base_level, levels);
         reorderRow(glyphs, pen, shaped, levels, xs, advances);
+        if (broken) |g| if (!line.isRightToLeft()) {
+            xs[g] += ellipsis_width;
+        };
         var shift = line.rowOffset(row);
-        if (line.isRightToLeft()) shift += ellipsis_width - @max(0, right - (row.width - ellipsis_width));
+        if (line.isRightToLeft()) shift += mark_width - @max(0, right - (row.width - mark_width));
         if (shift == 0) return;
         for (xs) |*x| x.* += shift;
+    }
+
+    /// The last glyph of `row`, counted from its first, where the row ends in a
+    /// hyphen and the word that the hyphen breaks reads against the line. The
+    /// hyphen is a letter of that word, and stands after it and not at the line's
+    /// edge (css-text-4 §5.3).
+    noinline fn brokenAgainst(line: *const Line, row: wrap.Row) ?u32 {
+        if (line.levels.len == 0 or row.ellipsis != .none) return null;
+        var end = row.end;
+        while (end > row.first and std.mem.startsWith(u8, line.text[line.glyphs[end - 1].cluster..], wrap.soft_hyphen)) end -= 1;
+        if (end == row.first) return null;
+        const is_right_to_left = line.levels[end - 1] & 1 == 1;
+        return if (is_right_to_left != line.isRightToLeft()) end - 1 - row.first else null;
+    }
+
+    /// Where the pen of a hyphen `width` wide stands that ends `row` beside a word
+    /// that reads against the line, whose glyphs `placeRow` put at `xs`, or null
+    /// where the hyphen stands at the row's end.
+    pub fn hyphenWithin(line: *const Line, row: wrap.Row, width: f32, xs: []const f32) ?f32 {
+        const g = line.brokenAgainst(row) orelse return null;
+        const glyphs = line.glyphs[row.first..row.end];
+        var pen = line.rowPen(row);
+        for (glyphs[0..g]) |glyph| pen += glyph.advance;
+        const offset = glyphs[g].x - pen;
+        return if (line.isRightToLeft()) xs[g] - offset + glyphs[g].advance else xs[g] + offset - width;
     }
 
     /// Fills `xs` as `placeRow` does for a row that shows an ellipsis

@@ -726,9 +726,8 @@ pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, n: u32, 
     const nodes = tape.nodes.slice();
     const kept = &paragraphs.kept.items[p];
     const box = nodes.items(.rect)[paragraph];
-    const padding = nodes.items(.layout)[paragraph].padding;
     // A `relative` inline box moves what is in it once its lines are cut.
-    const top = box.y + padding.top + position.shiftAround(tape, paragraph, n).y;
+    const top = box.y + kept.inset.y + position.shiftAround(tape, paragraph, n).y;
     const lines = kept.lines.lines.items;
     const corner = kept.corner.offset().y;
     var drawn: ?Rect = null;

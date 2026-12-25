@@ -4272,11 +4272,10 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
     if (spot) |shown| if (!isIn(tape, n, shown)) return false;
     const paragraphs = tape.paragraphScratch() orelse return holds(rects[n], point);
     const lines = paragraphs.fragmentsOf(tape, n) orelse return holds(rects[n], point);
-    const padding = tape.nodes.items(.layout)[lines.paragraph].padding;
-    const origin = position.lineOrigin(tape, lines.paragraph, n);
+    const origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
-        const piece = pieceAround(tape, lines.paragraph, padding.top + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
+        const piece = pieceAround(tape, lines.paragraph, lines.inset.y + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
         if (spot) |shown| if (piece) |held| if (!shown.holds(columns, placeOf(tape, n).flow, held.column)) continue;
         const by: Point = if (piece) |held| held.by else .{};
         const corner: Point = .{ .x = origin.x + by.x, .y = origin.y + by.y };
@@ -4297,8 +4296,8 @@ pub fn pieceAround(tape: *const Tape, n: u32, y: f32, scale: f32) ?*const Piece 
     const pieces = columns.cut.piecesOf(n);
     if (pieces.len == 0) return null;
     const paragraphs = tape.paragraphScratch() orelse return null;
-    const lines = paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return null].lines.lines.items;
-    const line = std.sort.upperBound(inline_layout.Line, lines, (y - tape.nodes.items(.layout)[n].padding.top) * scale, orderLine);
+    const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return null];
+    const line = std.sort.upperBound(inline_layout.Line, kept.lines.lines.items, (y - kept.inset.y) * scale, orderLine);
     for (pieces) |*piece| if (line < piece.end) return piece;
     return &pieces[pieces.len - 1];
 }

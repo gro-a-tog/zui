@@ -95,7 +95,8 @@ pub fn System(comptime Stack: type) type {
         const Self = @This();
 
         const EllipsisKey = struct { font: text.Font, size: u32 };
-        const HyphenKey = struct { font: text.Font, size: u32, character: Character };
+        /// `letter` is the bits of the letter spacing.
+        const HyphenKey = struct { font: text.Font, size: u32, letter: u32, character: Character };
         const EmphasisKey = struct { font: text.Font, size: u32, mark: emphasis.Mark };
         const StringKey = struct { font: text.Font, size: u32, direction: bidi.Direction, string: Side };
 
@@ -596,17 +597,18 @@ pub fn System(comptime Stack: type) type {
 
         /// Gives a line whose rows show a hyphen the hyphen of its font at its size,
         /// as `shapeEllipsis` gives one its ellipsis: the string of `character`, or
-        /// for `auto` U+2010, or "-" when the font has no glyph for it.
-        pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef, character: Character) Error!void {
+        /// for `auto` U+2010, or "-" when the font has no glyph for it, with its
+        /// characters `letter` device pixels apart.
+        pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef, character: Character, letter: f32) Error!void {
             const cached = system.lines.at(ref);
             if (cached.hyphen_mark != 0) return;
-            const key: HyphenKey = .{ .font = cached.key.font, .size = cached.key.size, .character = character };
+            const key: HyphenKey = .{ .font = cached.key.font, .size = cached.key.size, .letter = @bitCast(letter), .character = character };
             const index = system.hyphens.getIndex(key) orelse shaped: {
                 try system.hyphens.ensureUnusedCapacity(gpa, 1);
                 const mark = if (character.slice()) |string|
-                    try system.markOf(gpa, key.font, key.size, &.{string})
+                    try system.markOf(gpa, key.font, key.size, &.{string}, letter)
                 else
-                    try system.markOf(gpa, key.font, key.size, &.{ "\u{2010}", "-" });
+                    try system.markOf(gpa, key.font, key.size, &.{ "\u{2010}", "-" }, letter);
                 system.hyphens.putAssumeCapacity(key, mark);
                 break :shaped system.hyphens.count() - 1;
             };
@@ -639,15 +641,16 @@ pub fn System(comptime Stack: type) type {
             const key: EllipsisKey = .{ .font = line_key.font, .size = line_key.size };
             if (marks.get(key)) |mark| return mark;
             try marks.ensureUnusedCapacity(gpa, 1);
-            const mark = try system.markOf(gpa, key.font, key.size, candidates);
+            const mark = try system.markOf(gpa, key.font, key.size, candidates, 0);
             marks.putAssumeCapacity(key, mark);
             return mark;
         }
 
         /// The glyphs of the first of `candidates` that `font` has every
         /// glyph for, at the size `size` in 64ths of a device pixel, or of
-        /// the last, which the caller owns.
-        fn markOf(system: *Self, gpa: Allocator, font: text.Font, size: u32, candidates: []const []const u8) Error!wrap.Ellipsis {
+        /// the last, which the caller owns. Its characters stand `letter`
+        /// device pixels apart.
+        fn markOf(system: *Self, gpa: Allocator, font: text.Font, size: u32, candidates: []const []const u8, letter: f32) Error!wrap.Ellipsis {
             const face = try system.matchFont(gpa, font);
             const px = @as(f32, @floatFromInt(size)) / 64;
             system.glyphs.clearRetainingCapacity();
@@ -660,6 +663,7 @@ pub fn System(comptime Stack: type) type {
                     if (glyph.glyph == 0) break;
                 } else break;
             }
+            if (letter != 0) wrap.spaceMark(system.glyphs.items, letter);
             return .fromGlyphs(try gpa.dupe(text.ShapedGlyph, system.glyphs.items));
         }
 
@@ -1051,8 +1055,10 @@ pub fn System(comptime Stack: type) type {
                         count = try system.appendElided(gpa, cached, row, ellipsis, at.x, baseline, scale, target, count) orelse continue :attempt;
                         continue;
                     }
+                    var hyphen_at: ?f32 = null;
                     if (cached.levels.len != 0) {
                         const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis != .none) ellipsis.width else if (row.hyphen) hyphen.width else 0);
+                        if (row.hyphen) hyphen_at = cached.hyphenWithin(row, hyphen.width, placed);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
                             const record = try system.glyphRecord(gpa, cached.key.size, shaped, x + at.x, baseline, scale, target);
                             if (system.atlas.generation != generation) continue :attempt;
@@ -1066,7 +1072,7 @@ pub fn System(comptime Stack: type) type {
                         count += 1;
                     }
                     const mark = if (row.ellipsis != .none) ellipsis else if (row.hyphen) hyphen else continue;
-                    const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - mark.width;
+                    const start = hyphen_at orelse (cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - mark.width);
                     for (mark.glyphs) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x + at.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
@@ -1568,6 +1574,24 @@ test "an ellipsis at the start or in the middle stands where the row reads it, i
     out.clearRetainingCapacity();
     try system.emit(gpa, hebrew, .{ .color = red, .width = 44, .cut = start }, &target, &out);
     try expectLefts(&.{ 28, 20, 12, 4, 36 }, out.items);
+}
+
+test "the hyphen of a Hebrew word stands left of it in a line that reads left to right" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // Three letters, the soft hyphen, whose glyph is 8 wide here, and the
+    // hyphen in 40, and two letters on the second row.
+    const ref = try system.line(gpa, .none, "\u{5d0}\u{5d1}\u{5d2}\u{ad}\u{5d3}\u{5d4}", .{}, 16, null, .{});
+    try system.shapeHyphen(gpa, ref, .auto, 0);
+    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 32 }, system.measure(ref, 40, .{}));
+    try system.emit(gpa, ref, .{ .color = red, .width = 40 }, &target, &out);
+    try expectLefts(&.{ 24, 16, 8, 32, 0, 8, 0 }, out.items);
 }
 
 test "a number in right-to-left text keeps its digits in order" {

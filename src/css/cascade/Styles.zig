@@ -1968,6 +1968,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The shadows the elements give the texts.
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
+    const fills_texts = features.contains(.text_fill);
     const writes_scrollbars = features.contains(.scrollbar_colors);
     const writes_scrolling = features.contains(.scrolling);
     // `text-overflow` acts on the lines of the element that sets it, and
@@ -1999,7 +2000,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         view.customs.items[node] = outer_customs;
         switch (kinds[node]) {
             .text => {
-                change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], outer, outer_source));
+                const filled: inherit.Group, const color_source = if (fills_texts) try filledFrom(core, outer, outer_source) else .{ outer, outer_source };
+                change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], filled, color_source));
                 continue;
             },
             .icon => {
@@ -2092,6 +2094,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .end = nodes.items(.end)[node],
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
+                .is_contents = computed.display == .contents,
                 .is_scope = contain.style and computed.display != .contents,
                 .use = use,
                 .customs = own_customs,
@@ -2135,7 +2138,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
-        if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
+        // The lines of an anonymous block are those of the block container it
+        // stands in, whose `text-overflow` they take.
+        const is_outer = tree.isAnonymous(tape, node) and position.isBlockContainer(tape, parent);
+        if ((scopes_overflow or marks_mode) and own.spacing == null and !is_outer) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
         if (scopes_clamp) own.spacing = try styles.withoutClamp(gpa, core, tape, node, outer, own.spacing);
         if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
@@ -3084,6 +3090,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         .end = nodes.items(.end)[node],
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
+        .is_contents = styled.computed.display == .contents,
         .is_scope = contain.style and styled.computed.display != .contents,
         .use = use,
         .customs = own_customs,
@@ -3478,6 +3485,15 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     }
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
+}
+
+/// The group that a text in `group` takes and the element its color comes from,
+/// which is `source` unless `-webkit-text-fill-color` sets the color. That color
+/// is the text's own, since no `color` moves it.
+noinline fn filledFrom(core: *Core, group: inherit.Group, source: u32) Allocator.Error!struct { inherit.Group, u32 } {
+    const emphasis = core.groups.spacingOf(core.groups.get(group).spacing).emphasis orelse return .{ group, source };
+    const fill = emphasis.fill orelse return .{ group, source };
+    return .{ try core.groups.step(core.gpa, group, .{ .color = fill }), Tape.own_color };
 }
 
 /// The proportions of each font other than the window's own that an
@@ -4814,6 +4830,8 @@ noinline fn inheritedByName(rules: *const Rules, property: Style.Property, paren
     const held = parent.get().inheritedOf(property);
     if (property == .border_widths or property.whole() == .border_widths) return held;
     if (rules.hands_own_color) if (recoloredFrom(rules, property, parent)) |value| return value;
+    // A tape keeps nothing of a property that only texts read.
+    if (held == .inherit) return inheritedFrom(rules, property, parent) orelse Style.initial.get(property);
     if (!parent.get().eqlProperty(&Style.initial, property)) return held;
     return inheritedFrom(rules, property, parent) orelse held;
 }

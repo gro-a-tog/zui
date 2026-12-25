@@ -1072,6 +1072,9 @@ pub const Feature = enum {
     firsts,
     /// A rule sets `text-shadow`, which the texts take from their elements.
     text_shadows,
+    /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
+    /// their elements' color.
+    text_fill,
     /// A rule sets `scrollbar-color`, which inherits.
     scrollbar_colors,
     /// A rule sets a property of scrolling, which the window keeps for a
@@ -1117,6 +1120,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .generated => !rules.index.generated.isEmpty(),
         .firsts => !rules.index.typographic.isEmpty(),
         .text_shadows => rules.sets.contains(.text_shadow),
+        .text_fill => rules.sets.contains(.text_fill_color),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
         .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {
             if (rules.sets.contains(@field(Style.Property, name))) break true;

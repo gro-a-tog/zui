@@ -5691,11 +5691,10 @@ noinline fn paintAnchor(
     var rect = nodes.items(.rect)[n];
     if (line.w != 0) rect = hull(rect, line);
     const paragraphs = tape.paragraphScratch().?;
-    if (!paragraphs.kept.items[p].marks.cutsOff()) return rect;
-    const paragraph = paragraphs.declared.items[p].node;
-    const box = nodes.items(.rect)[paragraph];
-    const padding = nodes.items(.layout)[paragraph].padding;
-    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const kept = &paragraphs.kept.items[p];
+    if (!kept.marks.cutsOff()) return rect;
+    const box = nodes.items(.rect)[paragraphs.declared.items[p].node];
+    const origin: Point = .{ .x = box.x + kept.inset.x, .y = box.y + kept.inset.y };
     try text_element.paintMarks(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     for (segment.records.items[anchor.first_record..anchor.end_record]) |record| rect = hull(rect, record.rect);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
@@ -5729,8 +5728,8 @@ noinline fn paintInlineText(
         return rect;
     }
     const box = nodes.items(.rect)[paragraph];
-    const padding = nodes.items(.layout)[paragraph].padding;
-    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const inset = tape.paragraphScratch().?.kept.items[p].inset;
+    const origin: Point = .{ .x = box.x + inset.x, .y = box.y + inset.y };
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return rect;
@@ -5788,7 +5787,7 @@ noinline fn paintInlineBox(
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
     if (b == boxes.len or !kept.is_shaped) return null;
-    const origin = position.lineOrigin(tape, paragraph, @intCast(n));
+    const origin = position.lineOrigin(tape, paragraph, kept.inset, @intCast(n));
     const at = kept.corner.offset();
     const scale = scene.scale;
 

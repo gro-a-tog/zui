@@ -36,7 +36,10 @@ font_variant_numeric: ?fonts.Numeric = null,
 font_variant_east_asian: ?fonts.EastAsian = null,
 font_variant_position: ?text.Features.Position = null,
 font_kerning: ?text.Features.Kerning = null,
-font_synthesis: ?text.Synthesis = null,
+font_synthesis_weight: ?fonts.Synthesis = null,
+font_synthesis_style: ?fonts.Synthesis = null,
+font_synthesis_small_caps: ?fonts.Synthesis = null,
+font_synthesis_position: ?fonts.Synthesis = null,
 font_variant_alternates: ?fonts.Alternates = null,
 font_variant_emoji: ?text.Features.Emoji = null,
 font_language_override: ?text.LanguageSystem = null,
@@ -95,7 +98,10 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_variant_east_asian = .{ .variant = features.east_asian, .width = features.east_asian_width, .ruby = features.ruby },
         .font_variant_position = features.position,
         .font_kerning = features.kerning,
-        .font_synthesis = variant.synthesis,
+        .font_synthesis_weight = .of(variant.synthesis.no_weight),
+        .font_synthesis_style = .of(variant.synthesis.no_style),
+        .font_synthesis_small_caps = .of(variant.synthesis.no_small_caps),
+        .font_synthesis_position = .of(variant.synthesis.no_position),
         .font_variant_alternates = .{ .list = variant.alternates, .historical_forms = features.historical_forms },
         .font_variant_emoji = features.emoji,
         .font_language_override = variant.language_override,
@@ -209,7 +215,10 @@ pub fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     }
     if (spacing.font_variant_position) |position| features.position = position;
     if (spacing.font_kerning) |kerning| features.kerning = kerning;
-    if (spacing.font_synthesis) |synthesis| variant.synthesis = synthesis;
+    if (spacing.font_synthesis_weight) |synthesis| variant.synthesis.no_weight = synthesis == .none;
+    if (spacing.font_synthesis_style) |synthesis| variant.synthesis.no_style = synthesis == .none;
+    if (spacing.font_synthesis_small_caps) |synthesis| variant.synthesis.no_small_caps = synthesis == .none;
+    if (spacing.font_synthesis_position) |synthesis| variant.synthesis.no_position = synthesis == .none;
     if (spacing.font_variant_alternates) |alternates| {
         variant.alternates = alternates.list;
         features.historical_forms = alternates.historical_forms;
