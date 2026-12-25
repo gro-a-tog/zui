@@ -9,6 +9,7 @@ const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const examples = @import("examples.zig");
 const imports = @import("../imports.zig");
+const tree = @import("../tree.zig");
 const Element = examples.Element;
 const Edges = geometry.Edges;
 
@@ -173,4 +174,37 @@ test "the rules of an imported sheet apply in its layer and under its conditions
     // The sheet that the layered sheet imports, relative to it, and not the
     // one whose media condition fails.
     try testing.expectEqual(Edges.all(3), examples.computed(&window, .named("b")).padding);
+}
+
+test "no selector sees an anonymous box, whose children stand in its place (CSS 2.2 §9.2.1.1, selectors-4 §structural-pseudos)" {
+    const leaf = struct {
+        fn of(comptime name: []const u8) Element {
+            return .{ .box = .{ .id = .named(name), .classes = examples.classes(&.{ "leaf", name }) } };
+        }
+    }.of;
+    const wrapper: Element = .{ .box = .{ .tag = tree.anonymous }, .children = &.{ leaf("b"), leaf("c") } };
+    const root: Element = .{ .box = .{ .id = .named("root"), .classes = examples.classes(&.{"root"}) }, .children = &.{ leaf("a"), wrapper, leaf("d"), .{ .box = .{ .tag = tree.anonymous }, .children = &.{leaf("e")} } } };
+    var window = try examples.open(&root,
+        \\.root > .leaf { gap: 1px }
+        \\.leaf:nth-child(3) { padding: 3px }
+        \\.leaf:nth-last-child(2) { padding: 2px }
+        \\.leaf:nth-child(2 of .c, .e) { padding: 5px }
+        \\.a + .b { margin-top: 1px }
+        \\.c + .d { margin-top: 2px }
+        \\.a:first-child, .e:last-child { margin-left: 7px }
+        \\.a:last-child, .b:first-child, .d:last-child, .e:first-child { margin-left: 9px }
+        \\.root:has(> .c) { padding: 8px }
+        \\.a:has(+ .b + .c ~ .e) { margin-right: 4px }
+    );
+    defer window.deinit();
+    inline for (.{ "a", "b", "c", "d", "e" }) |name| try testing.expectEqual(1, examples.computed(&window, .named(name)).row_gap.px);
+    inline for (.{ "a", "b", "c", "d", "e", "root" }, .{ 0, 0, 3, 2, 5, 8 }) |name, padding| {
+        try testing.expectEqual(Edges.all(padding), examples.computed(&window, .named(name)).padding);
+    }
+    inline for (.{ "a", "b", "c", "d", "e" }, .{ 0, 1, 0, 2, 0 }, .{ 7, 0, 0, 0, 7 }) |name, top, left| {
+        const computed = examples.computed(&window, .named(name));
+        try testing.expectEqual(style.Length{ .fixed = top }, computed.margin_top);
+        try testing.expectEqual(style.Length{ .fixed = left }, computed.margin_left);
+    }
+    try testing.expectEqual(style.Length{ .fixed = 4 }, examples.computed(&window, .named("a")).margin_right);
 }

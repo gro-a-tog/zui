@@ -595,7 +595,7 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
 /// that a calculation gives. Such a value keeps its class, since the tape
 /// points into it.
 fn holdsLists(value: Style.Value) bool {
-    if (value.calculation() != null) return true;
+    if (value.isCalculated()) return true;
     @setEvalBranchQuota(10_000);
     return switch (value) {
         inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),

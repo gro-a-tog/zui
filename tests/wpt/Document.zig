@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const Document = @This();
+const Encoding = @import("encoding.zig").Encoding;
 
 nodes: std.MultiArrayList(Node).Slice,
 attributes: []const Attribute,
@@ -18,6 +19,10 @@ is_xml: bool,
 /// Whether an HTML page's doctype puts it in quirks mode (HTML §13.2.6.4.1).
 /// The loader lays every page out as no-quirks, and reports the count.
 is_quirks: bool = false,
+/// The encoding of the file the page came from, as its XML declaration
+/// names it, which a sheet that names none is in (CSS Syntax Level 3
+/// §environment-encoding).
+encoding: Encoding = .utf_8,
 
 pub const Index = u32;
 

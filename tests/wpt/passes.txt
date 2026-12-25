@@ -2371,6 +2371,7 @@ css/CSS2/normal-flow/inline-block-zorder-005.xht
 css/CSS2/normal-flow/inline-box-border-line-break.html
 css/CSS2/normal-flow/inline-box-padding-line-break.html
 css/CSS2/normal-flow/inline-table-002a.xht
+css/CSS2/normal-flow/inline-table-002b.xht
 css/CSS2/normal-flow/inline-table-003.xht
 css/CSS2/normal-flow/inline-table-height-001.xht
 css/CSS2/normal-flow/inline-table-height-002.xht
@@ -2957,6 +2958,7 @@ css/CSS2/selectors/descendent-selector-009.xht
 css/CSS2/selectors/descendent-selector-010.xht
 css/CSS2/selectors/descendent-selector-011.xht
 css/CSS2/selectors/first-child-selector-001.xht
+css/CSS2/selectors/first-child-selector-002.xht
 css/CSS2/selectors/first-child-selector-003.xht
 css/CSS2/selectors/first-letter-001.xht
 css/CSS2/selectors/first-letter-abspos.html
@@ -3358,6 +3360,7 @@ css/CSS2/selectors/selectors-002.xht
 css/CSS2/selectors/selectors-parsing-001.xht
 css/CSS2/selectors/sibling-selector-001.xht
 css/CSS2/selectors/sibling-selector-002.xht
+css/CSS2/selectors/sibling-selector-003.xht
 css/CSS2/selectors/type-selector-001.xht
 css/CSS2/selectors/universal-selector-001.xht
 css/CSS2/selectors/universal-selector-002.xht
@@ -3367,6 +3370,17 @@ css/CSS2/selectors/universal-selector-005.xht
 css/CSS2/stacking-context/opacity-affects-block-in-inline.html
 css/CSS2/stacking-context/zindex-affects-block-in-inline.html
 css/CSS2/syntax/at-charset-001.xht
+css/CSS2/syntax/at-charset-002.xht
+css/CSS2/syntax/at-charset-003.xht
+css/CSS2/syntax/at-charset-004.xht
+css/CSS2/syntax/at-charset-005.xht
+css/CSS2/syntax/at-charset-006.xht
+css/CSS2/syntax/at-charset-007.xht
+css/CSS2/syntax/at-charset-008.xht
+css/CSS2/syntax/at-charset-009.xht
+css/CSS2/syntax/at-charset-010.xht
+css/CSS2/syntax/at-charset-011.xht
+css/CSS2/syntax/at-charset-012.xht
 css/CSS2/syntax/at-charset-014.xht
 css/CSS2/syntax/at-charset-015.xht
 css/CSS2/syntax/at-charset-016.xht
@@ -3374,7 +3388,9 @@ css/CSS2/syntax/at-charset-019.xht
 css/CSS2/syntax/at-charset-020.xht
 css/CSS2/syntax/at-charset-021.xht
 css/CSS2/syntax/at-charset-024.xht
+css/CSS2/syntax/at-charset-025.xht
 css/CSS2/syntax/at-charset-026.xht
+css/CSS2/syntax/at-charset-027.xht
 css/CSS2/syntax/at-charset-028.xht
 css/CSS2/syntax/at-charset-029.xht
 css/CSS2/syntax/at-charset-030.xht
@@ -3398,6 +3414,7 @@ css/CSS2/syntax/at-charset-049.xht
 css/CSS2/syntax/at-charset-050.xht
 css/CSS2/syntax/at-charset-051.xht
 css/CSS2/syntax/at-charset-052.xht
+css/CSS2/syntax/at-charset-053.xht
 css/CSS2/syntax/at-charset-054.xht
 css/CSS2/syntax/at-charset-055.xht
 css/CSS2/syntax/at-charset-056.xht
@@ -13267,6 +13284,7 @@ css/selectors/is-default-ns-001.html
 css/selectors/is-where-pseudo-elements.html
 css/selectors/not-default-ns-001.html
 css/selectors/not-links.html
+css/selectors/nth-child-and-nth-last-child.html
 css/selectors/nth-child-of-attribute.html
 css/selectors/nth-child-of-classname-002.html
 css/selectors/nth-child-of-classname.html
@@ -13276,9 +13294,11 @@ css/selectors/nth-child-of-complex-selector.html
 css/selectors/nth-child-of-compound-selector.html
 css/selectors/nth-child-of-has.html
 css/selectors/nth-child-of-nesting.html
+css/selectors/nth-child-of-no-space-after-of.html
 css/selectors/nth-child-of-not.html
 css/selectors/nth-child-of-nth-child.html
 css/selectors/nth-child-of-pseudo.html
+css/selectors/nth-child-of-tagname.html
 css/selectors/nth-child-of-universal-selector.html
 css/selectors/nth-child-specificity-1.html
 css/selectors/nth-child-specificity-2.html
@@ -13288,8 +13308,10 @@ css/selectors/nth-last-child-of-classname.html
 css/selectors/nth-last-child-of-complex-selector.html
 css/selectors/nth-last-child-of-compound-selector.html
 css/selectors/nth-last-child-of-nesting.html
+css/selectors/nth-last-child-of-no-space-after-of.html
 css/selectors/nth-last-child-of-style-sharing-1.html
 css/selectors/nth-last-child-of-style-sharing-2.html
+css/selectors/nth-last-child-of-tagname.html
 css/selectors/nth-last-child-specificity-1.html
 css/selectors/nth-last-child-specificity-2.html
 css/selectors/nth-last-child-specificity-3.html
