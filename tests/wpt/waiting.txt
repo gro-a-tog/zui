@@ -40,13 +40,6 @@ css/css-multicol/multicol-span-all-rule-002.html
 css/css-masking/mask-image/mask-image-ib-split.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
 
-# Wait for ruby (css-ruby-1). (rt-text-indent-001 PPP, the others FFP.)
-css/css-ruby/rt-text-indent-001.html
-css/css-ruby/ruby-base-container-abs.html
-css/css-ruby/ruby-base-container-float.html
-css/css-ruby/ruby-intrinsic-isize-001.html
-css/css-ruby/ruby-intrinsic-isize-003.html
-
 # Wait for a vertical writing mode (css-writing-modes-4). The five of css-grid are grids that are now real inline grids, with an item or a subgrid in `vertical-lr` or `vertical-rl`. (PPP)
 css/css-writing-modes/float-vlr-005.xht
 css/css-sizing/vert-block-size-small-or-larger-than-container-with-min-or-max-content-2a.html
@@ -176,9 +169,6 @@ css/css-break/table/repeated-section/background-001.tentative.html
 
 # Waits for vertical writing modes (css-writing-modes-4).
 css/css-multicol/column-fill-balance-orthog-block-001.html
-
-# Waits for ruby (css-ruby-1).
-css/css-multicol/multicol-fill-balance-031.html
 
 # Waits for `display: layout()` (css-layout-api-1), without which the box makes no columns.
 css/css-multicol/with-custom-layout-on-same-element.https.html

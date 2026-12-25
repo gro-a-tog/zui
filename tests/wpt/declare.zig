@@ -58,8 +58,8 @@ pub const Display = struct {
             .none => .{ .outer = .none },
             // It has no box to float or to place.
             .contents => return .{ .outer = .contents },
-            .@"inline" => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
-            .inline_block => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
+            .@"inline", .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
+            .inline_block, .ruby_text => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
             .inline_flex, .inline_grid, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .inline_table => .{ .outer = .atomic, .inner = .table, .is_out_of_flow = is_out_of_flow },
             .block, .flow_root, .list_item => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
@@ -101,7 +101,9 @@ const tag_displays = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "colgroup", .table_column_group }, .{ "col", .table_column },         .{ "thead", .table_header_group },
     .{ "tbody", .table_row_group },       .{ "tfoot", .table_footer_group }, .{ "tr", .table_row },
     .{ "td", .table_cell },               .{ "th", .table_cell },            .{ "details", .block },
-    .{ "summary", .list_item },           .{ "search", .block },             .{ "slot", .contents },
+    .{ "summary", .list_item },           .{ "search", .block },             .{ "ruby", .ruby },
+    .{ "rb", .ruby_base },                .{ "rt", .ruby_text },             .{ "rtc", .ruby_text_container },
+    .{ "rp", .none },                     .{ "slot", .contents },
 });
 
 /// The elements of a page as zui declares them, and what the walk takes
@@ -111,6 +113,9 @@ pub const Plan = struct {
     /// Each node's box, with what selectors read; a text's is unused.
     boxes: []style.Box,
     displays: []Display,
+    /// Which kind of ruby box each element makes, or `none`, as the cascade
+    /// said.
+    rubies: []Ruby,
     /// The tape node each element had in the last render, or `no_node`.
     tape_nodes: []u32,
     /// Whether the cascade has said what each element displays as. Until
@@ -163,6 +168,24 @@ pub const Plan = struct {
 
     const Trial = enum { untried, tried, settled };
 
+    const Ruby = enum {
+        none,
+        annotation,
+        /// A ruby, a base or a container of bases.
+        bases,
+        /// One whose inline content is an annotation too.
+        annotations,
+
+        fn of(display: ComputedDisplay) Ruby {
+            return switch (display) {
+                .ruby, .ruby_base, .ruby_base_container => .bases,
+                .ruby_text_container => .annotations,
+                .ruby_text => .annotation,
+                else => .none,
+            };
+        }
+    };
+
     /// Builds the boxes of `page`'s elements in `arena`, which holds them
     /// as long as the plan.
     pub fn init(arena: Allocator, page: *const Page) Allocator.Error!Plan {
@@ -170,6 +193,8 @@ pub const Plan = struct {
         const n = document.len();
         const boxes = try arena.alloc(style.Box, n);
         const displays = try arena.alloc(Display, n);
+        const rubies = try arena.alloc(Ruby, n);
+        @memset(rubies, .none);
         const tape_nodes = try arena.alloc(u32, n);
         @memset(tape_nodes, no_node);
         const is_known = try arena.alloc(bool, n);
@@ -212,7 +237,7 @@ pub const Plan = struct {
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -226,7 +251,22 @@ pub const Plan = struct {
             if (plan.page.document.kind(@intCast(i)) != .element) continue;
             const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node });
             const position: style.Position = if (computed.placement) |placement| placement.position else .static;
-            const now: Display = .of(computed.display, computed.float, position);
+            var now: Display = .of(computed.display, computed.float, position);
+            const kind: Ruby = .of(computed.display);
+            if (kind != plan.rubies[i]) is_changed = true;
+            plan.rubies[i] = kind;
+            if (now.outer == .block and !now.is_part and !now.is_out_of_flow and plan.isInRuby(@intCast(i))) {
+                plan.boxes[i] = plan.boxes[i].with(.{ .display = @as(style.Display, switch (now.inner) {
+                    .flow => .inline_block,
+                    .direct => .inline_flex,
+                    .table => .inline_table,
+                }) });
+                now.outer = .atomic;
+            }
+            if (isBreak(&plan.page.document, @intCast(i)) and plan.isInRuby(@intCast(i))) {
+                plan.boxes[i] = plan.boxes[i].with(.{ .display = .none });
+                now = .{ .outer = .none };
+            }
             // A box that turns out to be positioned in flow is declared
             // again only where that changes how: the pass below says so.
             if (!now.eql(display.*)) is_changed = true;
@@ -342,6 +382,22 @@ pub const Plan = struct {
         return computed.overflow_x != .visible or computed.overflow_y != .visible;
     }
 
+    /// Whether `node` is content of a ruby, whose blocks are inline-level and
+    /// where no `br` or `wbr` ends a line.
+    fn isInRuby(plan: *const Plan, node: Document.Index) bool {
+        var at = node;
+        while (plan.page.document.parent(at)) |parent| : (at = parent) {
+            if (plan.rubies[parent] != .none) return true;
+            const display = plan.displays[parent];
+            if (display.outer != .contents and (display.outer != .inline_box or display.is_out_of_flow)) return false;
+        }
+        return false;
+    }
+
+    fn isAnnotation(plan: *const Plan, node: Document.Index) bool {
+        return plan.rubies[node] == .annotation;
+    }
+
     /// Whether `node` is an inline box in flow, or an element of `display:
     /// contents`, that holds a block, by what the cascade said.
     fn isBroken(plan: *const Plan, node: Document.Index) bool {
@@ -440,6 +496,11 @@ fn spacingOf(core: anytype, tape_node: u32) style.TextSpacing {
     const styles = core.styles orelse return .{};
     const group = styles.groupAt(0, tape_node) orelse return .{};
     return core.groups.spacingOf(core.groups.get(group).spacing);
+}
+
+/// Whether `node` is a place where a line ends or may end.
+fn isBreak(document: *const Document, node: Document.Index) bool {
+    return isLineBreak(document, node) or (document.namespace(node) == .html and std.mem.eql(u8, document.name(node), "wbr"));
 }
 
 /// Whether the cascade computed a `text-align` other than `start` for the
@@ -599,12 +660,14 @@ fn guess(document: *const Document, node: Document.Index) Display {
 }
 
 const display_names = std.StaticStringMap(ComputedDisplay).initComptime(.{
-    .{ "none", .none },                   .{ "block", .block },                     .{ "inline", .@"inline" },
-    .{ "inline-block", .inline_block },   .{ "flex", .flex },                       .{ "inline-flex", .inline_flex },
-    .{ "grid", .grid },                   .{ "inline-grid", .inline_grid },         .{ "table", .table },
-    .{ "inline-table", .inline_table },   .{ "table-cell", .table_cell },           .{ "table-row", .table_row },
-    .{ "list-item", .list_item },         .{ "flow-root", .flow_root },             .{ "contents", .contents },
-    .{ "table-caption", .table_caption }, .{ "table-row-group", .table_row_group },
+    .{ "none", .none },                               .{ "block", .block },                     .{ "inline", .@"inline" },
+    .{ "inline-block", .inline_block },               .{ "flex", .flex },                       .{ "inline-flex", .inline_flex },
+    .{ "grid", .grid },                               .{ "inline-grid", .inline_grid },         .{ "table", .table },
+    .{ "inline-table", .inline_table },               .{ "table-cell", .table_cell },           .{ "table-row", .table_row },
+    .{ "list-item", .list_item },                     .{ "flow-root", .flow_root },             .{ "contents", .contents },
+    .{ "table-caption", .table_caption },             .{ "table-row-group", .table_row_group }, .{ "ruby", .ruby },
+    .{ "ruby-base", .ruby_base },                     .{ "ruby-text", .ruby_text },             .{ "ruby-base-container", .ruby_base_container },
+    .{ "ruby-text-container", .ruby_text_container },
 });
 
 /// The box of an anonymous paragraph: a block whose box properties are
@@ -768,8 +831,7 @@ const Walk = struct {
         if (has_inline and !has_block) {
             const opened = walk.openParagraph(node);
             defer walk.ui.closeParagraph(opened);
-            var all = walk.document.children(node);
-            while (all.next()) |child| walk.inlineItem(child);
+            walk.inlineItems(node + 1, walk.document.end(node));
             return;
         }
         const opened = walk.open(node);
@@ -845,7 +907,7 @@ const Walk = struct {
     /// breaks around a block holds between its two ends.
     fn stepsOf(walk: *Walk, node: Document.Index) Allocator.Error![]const Step {
         var steps: std.ArrayList(Step) = .empty;
-        try walk.gatherSteps(node, 0, walk.plan.isInlineBox(node), &steps);
+        try walk.gatherSteps(node, 0, walk.plan.isInlineBox(node) or walk.plan.isAnnotation(node), &steps);
         return steps.items;
     }
 
@@ -1073,9 +1135,17 @@ const Walk = struct {
         }
         // An empty text carries the font of a box that starts with none of
         // its own.
-        var child = node + 1;
+        const child = node + 1;
         const stop = document.end(node);
         if (child == stop or document.kind(child) != .text) walk.ui.write("", .{});
+        if (walk.plan.rubies[node] == .annotations) return walk.annotations(node);
+        walk.inlineItems(child, stop);
+    }
+
+    /// Declares the siblings from `start` up to `stop` inside a paragraph, with
+    /// an inline table around each run of parts of one.
+    fn inlineItems(walk: *Walk, start: Document.Index, stop: Document.Index) void {
+        var child = start;
         while (child < stop) {
             if (walk.isPart(child)) {
                 const end = walk.partsEnd(child, stop);
@@ -1083,7 +1153,7 @@ const Walk = struct {
                 child = end;
             } else {
                 walk.inlineItem(child);
-                child = document.end(child);
+                child = walk.document.end(child);
             }
         }
     }
@@ -1117,6 +1187,29 @@ const Walk = struct {
         return walk.document.kind(node) == .element and walk.plan.displays[node].is_part;
     }
 
+    /// Declares the children of ruby annotation container `node`: each
+    /// annotation, and one around each run of other inline content that is not
+    /// white space (css-ruby-1 §2.2).
+    fn annotations(walk: *Walk, node: Document.Index) void {
+        const document = walk.document;
+        const stop = document.end(node);
+        var child = node + 1;
+        while (child < stop) {
+            const is_text = document.kind(child) == .text;
+            if (if (is_text) isSpace(document.text(child)) else walk.plan.isAnnotation(child) or walk.plan.displays[child].is_out_of_flow or walk.plan.displays[child].outer == .none) {
+                walk.inlineItem(child);
+                child = document.end(child);
+                continue;
+            }
+            var end = child;
+            while (end < stop and !(document.kind(end) == .element and walk.plan.isAnnotation(end))) end = document.end(end);
+            const opened = walk.ui.openParagraph(anonymous.with(.{ .display = .ruby_text, .column_span = std.math.maxInt(u16) }), .{});
+            defer walk.ui.closeParagraph(opened);
+            walk.inlineItems(child, end);
+            child = end;
+        }
+    }
+
     fn classOf(walk: *const Walk, node: Document.Index) Class {
         const document = walk.document;
         if (document.kind(node) == .text) {
@@ -1134,7 +1227,7 @@ const Walk = struct {
         if (display.outer == .none or display.is_out_of_flow) return .neutral;
         return switch (display.outer) {
             .none => .neutral,
-            .block => .block_level,
+            .block => if (display.is_part and walk.plan.isAnnotation(document.parent(node).?)) .inline_level else .block_level,
             .atomic => .inline_level,
             .inline_box, .contents => if (walk.plan.hasBlockInside(node)) .block_level else .inline_level,
         };
