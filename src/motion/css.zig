@@ -203,7 +203,7 @@ pub const Iterations = struct {
     /// The time it runs, past its delay: the duration of every iteration,
     /// and infinite when the count is.
     pub fn activeSeconds(iterations: Iterations) f64 {
-        const seconds: f64 = time.toSeconds(iterations.duration);
+        const seconds = secondsOf(iterations.duration);
         if (seconds == 0 or iterations.count == 0) return 0;
         return seconds * iterations.count;
     }
@@ -245,6 +245,9 @@ pub fn sample(iterations: Iterations, elapsed: Duration) ?f32 {
     const count: f64 = iterations.count;
     const overall: f64 = if (duration == 0)
         (if (phase == .before) 0 else count)
+    else if (active_time == active)
+        // The quotient may round to just past the end of an iteration.
+        count
     else
         active_time / duration;
     var simple: f64 = if (std.math.isInf(overall)) 0 else @mod(overall, 1);
@@ -456,6 +459,15 @@ test "an alternate animation runs every other iteration backwards and fills both
     try testing.expectEqual(@as(?f32, 0), sampleAt(timingOf(.forwards, .alternate, 2), 5000));
     try testing.expectEqual(@as(?f32, 1), sampleAt(timingOf(.backwards, .alternate_reverse, 2), 0));
     try testing.expectEqual(@as(?f32, 0.75), sampleAt(timingOf(.none, .reverse, 1), 1250));
+}
+
+test "an animation of any length that fills forwards holds the end of its last iteration once it is over" {
+    for (1..200) |hundredths| for ([_]f32{ 1, 3, 7, 2.5 }) |count| {
+        const iterations: Iterations = .{ .duration = .fromMilliseconds(@intCast(10 * hundredths)), .count = count, .fill = .forwards };
+        errdefer std.debug.print("{d} iterations of {f}\n", .{ count, iterations.duration });
+        const end = @mod(count, 1);
+        try testing.expectApproxEqAbs(if (end == 0) 1 else end, sample(iterations, .fromSeconds(60)).?, 1e-6);
+    };
 }
 
 test "an animation that runs forever never ends" {
