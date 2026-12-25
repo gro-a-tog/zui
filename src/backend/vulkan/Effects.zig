@@ -272,8 +272,12 @@ pub const Draw = struct {
     /// Where its texture is in the first two layers, as large as what it
     /// holds.
     home: scene.PixelRect,
-    /// A hash of everything that draws the group's texture.
-    stamp: u64,
+    /// A hash of everything that draws the group's texture, and the part of
+    /// it that the groups inside have no share in.
+    stamp: u64 = 0,
+    own_stamp: u64 = 0,
+    /// What its open record adds to that.
+    open_stamp: u64 = 0,
     /// The steps before its records draw: its backdrop filter, whose last
     /// draws its picture, unless `holds_backdrop` leaves that one to a run.
     first_backdrop: u32,
@@ -338,6 +342,13 @@ pub const Run = struct {
     /// plan's draws.
     owner: u32,
     part: Part,
+    /// The record that a `context` or a `video` stands for, which `first`
+    /// names no more once the renderer placed it.
+    record: u32 = 0,
+    /// What the run adds to the stamp of its owner, and for a context the
+    /// version that it draws so.
+    stamp: u64 = 0,
+    version: ?scene.context_stamp.Version = null,
 
     /// For `fold` and `folded`, `first` and `end` are a range of the
     /// plan's steps: those that fold the layer of the mask drawn before
@@ -724,10 +735,14 @@ pub const Plan = struct {
     /// `record.frag` reads them from the buffer of planes, each from its
     /// first vector on.
     shapes: std.ArrayList([4]f32) = .empty,
+    /// The generation of the segment of each item of the scene that the
+    /// stamps are worked out for, or none before the first are.
+    generations: std.ArrayList(u32) = .empty,
     /// Whether a draw keeps the picture of its backdrop filter.
     has_kept_backdrop: bool = false,
 
     pub fn clear(planned: *Plan) void {
+        planned.generations.clearRetainingCapacity();
         planned.has_kept_backdrop = false;
         planned.draws.clearRetainingCapacity();
         planned.runs.clearRetainingCapacity();
@@ -742,6 +757,7 @@ pub const Plan = struct {
         planned.steps.deinit(gpa);
         planned.passes.deinit(gpa);
         planned.shapes.deinit(gpa);
+        planned.generations.deinit(gpa);
         planned.* = undefined;
     }
 
@@ -785,10 +801,8 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     if (drawn.effects.items.len == 0) return;
     const items = drawn.items.items;
     // The groups open, outermost first, as indices into the draws, each
-    // with the hash of what it draws so far and whether its mask's records
-    // have begun.
+    // with whether its mask's records have begun.
     var open: [max_depth]u32 = undefined;
-    var hashers: [max_depth]std.hash.Wyhash = undefined;
     var masking: [max_depth]bool = undefined;
     var depth: u32 = 0;
     // The groups open inside the innermost of those that draw with no
@@ -801,7 +815,6 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     for (items, 0..) |item, item_index| {
         if (item.len == 0) continue;
         const records = drawn.segments.items[item.segment].records.items[item.first..][0..item.len];
-        for (hashers[0..depth]) |*hasher| hashItem(hasher, drawn, item);
         // The run of this item's records that draws into the innermost
         // open group.
         var run_start: ?u32 = if (depth != 0 and skipping == 0) item.first else null;
@@ -810,20 +823,15 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             const record = records[index - item.first];
             const mark = record.groupOf();
             const is_context = record.contextIndex() != null and record.rect.w > 0;
-            if (is_context and depth != 0) {
-                const stamp = try scene.context_stamp.of(drawn, gpa, half_planes, item.segment, record);
-                for (hashers[0..depth]) |*hasher| hasher.update(std.mem.asBytes(&stamp));
-            }
             const video = if (has_videos and depth != 0) record.videoIndex() else null;
-            if (video) |video_index| for (hashers[0..depth]) |*hasher| hashVideo(hasher, drawn, video_index);
             if (depth != 0 and (mark != null or is_context or video != null)) {
                 if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = index, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
                 run_start = null;
                 // A 3D context inside a group draws into its texture, as
                 // the software renderer draws it, and moves with its planes.
-                if (is_context and skipping == 0) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask_context else .context });
+                if (is_context and skipping == 0) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask_context else .context, .record = index });
                 // A video draws its picture there with its own pipeline.
-                if (video != null and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .video });
+                if (video != null and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .video, .record = index });
             }
             if (mark == null) {
                 if (depth != 0 and skipping == 0 and (is_context or video != null)) run_start = index + 1;
@@ -863,13 +871,6 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     }
                     const draw_index: u32 = @intCast(out.draws.items.len);
                     if (parent != none) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = draw_index, .end = draw_index + 1, .owner = parent, .part = .nested });
-                    var hasher: std.hash.Wyhash = .init(0);
-                    hasher.update(std.mem.asBytes(&record.rect));
-                    hasher.update(std.mem.asBytes(&drawn.scale));
-                    hashItem(&hasher, drawn, item);
-                    // A picture moves with no record changed, so a group
-                    // around it draws again when it does.
-                    if (group.picture) |shown| for (hashers[0..depth]) |*around| around.update(std.mem.asBytes(shown));
                     var draw: Draw = .{
                         .open_item = @intCast(item_index),
                         .open_record = index,
@@ -885,7 +886,6 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .rect = texture.shown.inWindow(size),
                         .texture = texture,
                         .home = home,
-                        .stamp = 0,
                         .first_backdrop = 0,
                         .end_backdrop = 0,
                         .first_step = 0,
@@ -902,7 +902,6 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     try placeHeldBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &draw);
                     try out.draws.append(gpa, draw);
                     open[depth] = draw_index;
-                    hashers[depth] = hasher;
                     masking[depth] = false;
                     depth += 1;
                 },
@@ -948,7 +947,6 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         draw.mask_record = draw.close_record;
                         draw.mask_run = draw.end_run;
                     }
-                    draw.stamp = hashers[depth].final();
                     const open_item = items[draw.open_item];
                     const record_at = drawn.segments.items[open_item.segment].records.items[draw.open_record];
                     const group = &drawn.effects.items[open_item.segment].groups.items[record_at.groupOf().?.index];
@@ -964,6 +962,91 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             if (depth != 0 and skipping == 0) run_start = index + 1;
         }
         if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = item.first + item.len, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
+    }
+    try stamp(gpa, out, drawn, half_planes);
+}
+
+/// Works out the stamp of each draw of `planned`, which `plan` made for the
+/// items that `drawn` still has where they were: a hash of all that draws
+/// into its texture. Past the first time only the runs whose records changed
+/// since are hashed. `half_planes` is the renderer's, as `plan` takes it.
+pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_planes: *std.ArrayList(space.HalfPlane)) Allocator.Error!void {
+    const items = drawn.items.items;
+    const draws = planned.draws.items;
+    const is_first = planned.generations.items.len != items.len;
+    for (draws) |*draw| {
+        const item = items[draw.open_item];
+        const segment = &drawn.segments.items[item.segment];
+        if (!is_first and planned.generations.items[draw.open_item] == segment.generation) continue;
+        const Opened = extern struct { rect: geometry.Rect, scale: f32, segment: u32, generation: u32, placement: scene.Placement };
+        const opened = std.hash.Wyhash.hash(0, std.mem.asBytes(&Opened{
+            .rect = segment.records.items[draw.open_record].rect,
+            .scale = drawn.scale,
+            .segment = item.segment,
+            .generation = segment.generation,
+            .placement = drawn.placements.items[item.placement],
+        }));
+        draw.own_stamp = draw.own_stamp -% draw.open_stamp +% opened;
+        draw.open_stamp = opened;
+    }
+    for (planned.runs.items) |*run| {
+        const item = items[run.item];
+        const segment = &drawn.segments.items[item.segment];
+        const is_changed = is_first or planned.generations.items[run.item] != segment.generation;
+        const hash: u64 = switch (run.part) {
+            .records, .mask => hash: {
+                if (!is_changed) continue;
+                const Hashed = extern struct { segment: u32, generation: u32, first: u32, end: u32, is_mask: u32, placement: scene.Placement };
+                break :hash std.hash.Wyhash.hash(run.item, std.mem.asBytes(&Hashed{
+                    .segment = item.segment,
+                    .generation = segment.generation,
+                    .first = run.first,
+                    .end = run.end,
+                    .is_mask = @intFromBool(run.part == .mask),
+                    .placement = drawn.placements.items[item.placement],
+                }));
+            },
+            .context, .mask_context => hash: {
+                const record = segment.records.items[run.record];
+                const version = scene.context_stamp.versionOf(drawn, item.segment, record);
+                if (!is_first and version != null and std.meta.eql(version, run.version)) continue;
+                run.version = version;
+                const Hashed = extern struct { stamp: u64, segment: u32, record: u32, is_mask: u32, placement: scene.Placement };
+                break :hash std.hash.Wyhash.hash(run.item, std.mem.asBytes(&Hashed{
+                    .stamp = try scene.context_stamp.of(drawn, gpa, half_planes, item.segment, record),
+                    .segment = item.segment,
+                    .record = run.record,
+                    .is_mask = @intFromBool(run.part == .mask_context),
+                    .placement = drawn.placements.items[item.placement],
+                }));
+            },
+            // A new picture changes no record.
+            .video => hash: {
+                const player = drawn.videos.playerAt(segment.records.items[run.record].videoIndex().?) orelse continue;
+                const shown = player.showing() orelse continue;
+                break :hash std.hash.Wyhash.hash(run.item, std.mem.asBytes(&shown.stamp));
+            },
+            .nested, .fold, .folded, .backdrop => continue,
+        };
+        const draw = &draws[run.owner];
+        draw.own_stamp = draw.own_stamp -% run.stamp +% hash;
+        run.stamp = hash;
+    }
+    try planned.generations.resize(gpa, items.len);
+    for (planned.generations.items, items) |*generation, item| generation.* = drawn.segments.items[item.segment].generation;
+    for (draws) |*draw| draw.stamp = draw.own_stamp;
+    // A draw comes after the group around it, so from the last back each is
+    // whole when the one around it takes it.
+    var index = draws.len;
+    while (index != 0) {
+        index -= 1;
+        const draw = &draws[index];
+        if (draw.parent == none) continue;
+        const around = &draws[draw.parent];
+        around.stamp = std.hash.Wyhash.hash(around.stamp, std.mem.asBytes(&[_]u64{ draw.stamp, draw.first_run - around.first_run }));
+        // A picture moves with no record changed.
+        const record = drawn.segments.items[draw.segment].records.items[draw.open_record];
+        if (drawn.effects.items[draw.segment].groups.items[record.groupOf().?.index].picture) |shown| around.stamp = std.hash.Wyhash.hash(around.stamp, std.mem.asBytes(shown));
     }
 }
 
@@ -1024,15 +1107,6 @@ fn filterSteps(filters: []const style.Filter, elements: []const style.paint.Filt
 /// The other of the first two layers.
 fn other(layer: Layer) Layer {
     return if (layer == .first) .second else .first;
-}
-
-fn hashItem(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, item: scene.DrawItem) void {
-    const generation = drawn.segments.items[item.segment].generation;
-    hasher.update(std.mem.asBytes(&item.segment));
-    hasher.update(std.mem.asBytes(&generation));
-    hasher.update(std.mem.asBytes(&item.first));
-    hasher.update(std.mem.asBytes(&item.len));
-    hasher.update(std.mem.asBytes(&drawn.placements.items[item.placement]));
 }
 
 /// Adds to `hasher` the picture that entry `index` of the scene's videos

@@ -178,6 +178,7 @@ pub fn Popups(comptime Backend: type) type {
             drawn.viewport = entry.popup.size();
             drawn.background = .transparent;
             drawn.has_damage = false;
+            drawn.arrangement = 0;
             drawn.placements = entry.drawn.placements;
             drawn.items = entry.drawn.items;
             drawn.top_layer = entry.drawn.top_layer;

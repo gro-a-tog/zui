@@ -1717,7 +1717,7 @@ fn alignSides(vector: Vector, autos: u4, other: Vector, other_autos: u4) Vector 
 /// applying. Its transform goes to its plane at paint, through `shownOf`,
 /// and in a step. Returns whether what the element draws changed shape.
 fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *Keyframed, now: Io.Timestamp) bool {
-    const applies = css.sample(keyframed.timing, keyframed.elapsed(now)) != null;
+    const applies = keyframed.timing.appliesAt(keyframed.elapsed(now));
     if (!applies and !keyframed.applied) return false;
     keyframed.applied = applies;
     var reshaped = false;
@@ -2511,22 +2511,22 @@ pub fn step(core: *Core) Allocator.Error!void {
                 if (keyframed.is_held and !values[at].is_restored) continue;
                 table.stats.animated += 1;
                 values[at].is_restored = false;
-                const sample = css.sample(keyframed.timing, keyframed.elapsed(now));
                 var properties = keyframed.keyframes.properties().iterator();
                 while (properties.next()) |property| {
                     // `shownOf` samples the transform at the same clock, and the
                     // plane takes it with the individual transforms below.
                     if (property == .transform) {
-                        _ = try noteMoved(core, keyframed.view, keyframed.node);
-                        table.moved.items[table.moved.items.len - 1].plane = true;
+                        (try noteMoved(core, keyframed.view, keyframed.node)).plane = true;
                         continue;
                     }
                     const tape = &core.views.items(.tape)[keyframed.view];
                     try move(core, keyframed.view, keyframed.node, property, stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now));
                 }
-                keyframed.applied = sample != null;
-                keyframed.is_held = !keyframed.isMoving(now);
-                table.follow(at);
+                const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
+                keyframed.applied = keyframed.timing.applies(phase);
+                keyframed.is_held = phase == .after;
+                // One that applies a value stays active.
+                if (!keyframed.applied) table.follow(at);
             },
             else => {},
         }
@@ -2638,6 +2638,7 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 /// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
+    if (!element.own and !element.recolor) return true;
     const index = core.views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
@@ -2747,9 +2748,9 @@ fn paintOf(core: *const Core, tape: *const Tape, node: u32, target: Tape.Target,
     var paint = looks.resolve(own, target, state);
     var decor = looks.resolveDecor(own_decor, target, state);
     const key = tape.nodes.items(.key)[node];
-    if (isAnimated(table, key, .background)) paint.background = own.background;
-    if (isAnimated(table, key, .border_color)) paint.border_color = own.border_color;
-    if (isAnimated(table, key, .shadow)) decor.shadow = own_decor.shadow;
+    if (hidesLook(table, key, .background)) paint.background = own.background;
+    if (hidesLook(table, key, .border_color)) paint.border_color = own.border_color;
+    if (hidesLook(table, key, .shadow)) decor.shadow = own_decor.shadow;
     return .{ .paint = paint, .decor = decor };
 }
 
@@ -2763,6 +2764,26 @@ fn isAnimated(table: *const Table, key: Tape.Key, property: Property) bool {
         if (entry.value.keyframes.keyframes.properties().contains(property)) return true;
     }
     return false;
+}
+
+/// Whether an animation of the element with `key` that applies now moves or
+/// holds one of `properties`, and so shows it over the element's looks
+/// (css-cascade-5 §cascade-sort).
+pub fn isHeld(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
+    if (table.entries.count() == 0) return false;
+    var index: u8 = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        if (entry.value != .keyframes) return false;
+        const keyframed = &entry.value.keyframes;
+        if (keyframed.applied and keyframed.keyframes.properties().intersectWith(properties).count() != 0) return true;
+    }
+    return false;
+}
+
+/// Whether a transition or an animation shows `property` of the element with
+/// `key`, so that no look does.
+fn hidesLook(table: *const Table, key: Tape.Key, property: Property) bool {
+    return table.entries.contains(.{ .element = key, .property = property }) or isHeld(table, key, .initOne(property));
 }
 
 /// Gives the glyph records of the texts and icons inside element `node` of
@@ -2820,16 +2841,16 @@ noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) 
 /// The properties a look sets, which `restate` moves.
 const look_properties = [_]Property{ .background, .border_color, .shadow, .color };
 
-/// Whether a transition moves a property that a look of the element with
-/// `key` sets, so that `looks.apply` hands the look to `restate`, as it
-/// does for an element whose body declared a transition. An element that a
-/// sheet gives a transition has no flag that says so.
+/// Whether a transition or an animation moves a property that a look of the
+/// element with `key` sets, so that `looks.apply` hands the look to
+/// `restate`, as it does for an element whose body declared a transition. An
+/// element that a sheet gives a motion has no flag that says so.
 pub fn movesLook(table: *const Table, key: Tape.Key) bool {
     if (table.entries.count() == 0) return false;
     for (look_properties) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) return true;
     }
-    return false;
+    return isHeld(table, key, .initMany(&look_properties));
 }
 
 /// Takes in what the pointer and the keyboard now do to the element `at`

@@ -131,8 +131,8 @@ pub const Animated = struct {
     pub fn isMoving(animated: *const Animated, now: Io.Timestamp) bool {
         if (animated.paused != null) return false;
         const elapsed_now = animated.elapsed(now);
-        if (animated.timing.phaseOf(elapsed_now) != .after) return true;
-        return animated.applied and motion.css.sample(animated.timing, elapsed_now) == null;
+        const phase = animated.timing.phaseOf(elapsed_now);
+        return phase != .after or (animated.applied and !animated.timing.applies(phase));
     }
 };
 
@@ -608,7 +608,7 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, place: Place, ani
             },
         }
         animated.applied_before = animated.applied;
-        animated.applied = motion.css.sample(item.timing, animated.elapsed(now)) != null;
+        animated.applied = item.timing.appliesAt(animated.elapsed(now));
         if (animated.applied or animated.applied_before) animated.moved = now;
     }
 }
