@@ -22,6 +22,7 @@ const Tape = @import("../../Tape.zig");
 const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
+const Radii = @import("Radii.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
@@ -221,6 +222,12 @@ pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
     resolver.substitutions.clearRetainingCapacity();
 }
 
+/// Forgets every value while the lists of those that hold one stay, since
+/// the numbers of `Radii` in them may go to other radii.
+pub fn forgetNumbers(resolver: *Resolver) void {
+    resolver.memo.clearRetainingCapacity();
+}
+
 /// Forgets what the substitutions made, once a test of an `if()` that only
 /// the window decides has flipped. The values they computed to stay.
 pub fn forgetSubstitutions(resolver: *Resolver) void {
@@ -252,7 +259,7 @@ pub fn trim(resolver: *Resolver) void {
 /// which `resolve` copies whole: a byte more there cost seventeen
 /// instructions a copy in the benchmark's gradients scene.
 /// `radii` is the list of `rules` that the number of a corner names.
-pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Rules.Radii, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
+pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
     const contextual = rules.contextual[index];
     const sheet = &rules.sheet;
     const declaration = sheet.declarations[contextual.declaration];
@@ -446,7 +453,7 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
 /// value the property does not take invalid at computed-value time.
-fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();

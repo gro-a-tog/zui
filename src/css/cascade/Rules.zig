@@ -9,7 +9,6 @@ const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const imports = @import("../imports.zig");
-const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
 const Customs = @import("Customs.zig");
@@ -24,7 +23,9 @@ const namespaces = @import("../match/namespaces.zig");
 const query = @import("../query.zig");
 const css_selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
+const Radii = @import("Radii.zig");
 const Style = @import("Style.zig");
+const Templates = @import("Templates.zig");
 const attributes = @import("attributes.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -215,8 +216,8 @@ typographic_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
-/// The grid templates that restyles composed, each once.
-templates: std.ArrayList(*const grid.Template) = .empty,
+/// The grid templates that restyles composed.
+templates: Templates = .{},
 /// The background layers and masks that styles composed from their
 /// longhands, each once, kept until a sweep of `moving` finds that no
 /// element paints them.
@@ -226,7 +227,7 @@ painted: std.ArrayList(MovingLayers.List) = .empty,
 images: std.ArrayList(Images) = .empty,
 /// The radii of the corners that are more than one length, which a corner
 /// of `Style.radius` names by a number below zero (`internRadius`).
-corner_radii: Radii = .empty,
+corner_radii: Radii = .{},
 /// The layers of elements whose layers change after the first ones they
 /// painted, each element's in a pair of lists of its own.
 moving: MovingLayers = .{},
@@ -869,7 +870,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     if (diagnostics) |d| d.* = rules.sheet.diagnose();
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.corner_radii = builder.corner_radii;
-    builder.corner_radii = .empty;
+    builder.corner_radii = .{};
+    rules.corner_radii.keepDeclared();
     for (rules.applications) |application| rules.sets.insert(application.property);
     rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
@@ -1676,7 +1678,6 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 
 /// Frees what the rules built from the sheet, and leaves the sheet.
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
-    for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
     for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
@@ -1718,21 +1719,6 @@ pub fn freeText(gpa: Allocator, kept: Diagnostics) void {
     gpa.free(kept.source);
 }
 
-/// The template `template`, kept while the rules stand: the one kept
-/// before when it is the same, so that a restyle that composes the same
-/// template keeps the element's layout, and else a copy. Its lists are
-/// those of the sheet or of an element's own template, which outlive it.
-pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Allocator.Error!*const grid.Template {
-    for (rules.templates.items) |kept| {
-        if (std.meta.eql(kept.*, template)) return kept;
-    }
-    try rules.templates.ensureUnusedCapacity(gpa, 1);
-    const made = try gpa.create(grid.Template);
-    made.* = template;
-    rules.templates.appendAssumeCapacity(made);
-    return made;
-}
-
 /// A group of `images`, and whether the sweep under way found an element
 /// that paints it.
 pub const Images = struct { group: *const style.Images, is_named: bool = false };
@@ -1754,19 +1740,15 @@ pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocato
     return made;
 }
 
-/// The radii that `internRadius` gave a number, in the order of the numbers.
-pub const Radii = std.ArrayList(style.paint.Contour.Radius);
-
 /// `value`, which `named` gives `property`, with each corner of a radius
-/// that is more than one length as the number of its radii in `radii`: one
-/// below zero, which the same radii asked for again share.
+/// that is more than one length as the number of its radii in `radii`.
 pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, named: classes.Compiled.Named, value: Style.Value) Allocator.Error!Style.Value {
     const given = named.longhands.corner_radii orelse return value;
     const corner: usize = switch (property) {
         .radius => {
             var corners = value.corners;
             inline for (.{ &corners.top_left, &corners.top_right, &corners.bottom_right, &corners.bottom_left }, given) |length, radius| {
-                if (radius) |held| length.* = try numberOf(radii, gpa, held);
+                if (radius) |held| length.* = try radii.numberOf(gpa, held);
             }
             return .{ .corners = corners };
         },
@@ -1776,21 +1758,7 @@ pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, nam
         .radius_bottom_left => 3,
         else => return value,
     };
-    return if (given[corner]) |held| .{ .length = try numberOf(radii, gpa, held) } else value;
-}
-
-/// The number of `radius` in `radii`, which takes it in when it has none.
-pub fn numberOf(radii: *Radii, gpa: Allocator, radius: style.paint.Contour.Radius) Allocator.Error!f32 {
-    const index = for (radii.items, 0..) |held, i| {
-        if (std.meta.eql(held, radius)) break i;
-    } else radii.items.len;
-    if (index == radii.items.len) try radii.append(gpa, radius);
-    return -@as(f32, @floatFromInt(index + 1));
-}
-
-/// The radii that the corner `corner` of a style's radius names.
-pub fn radiusOf(rules: *const Rules, corner: f32) style.paint.Contour.Radius {
-    return rules.corner_radii.items[@as(usize, @trunc(-corner)) - 1];
+    return if (given[corner]) |held| .{ .length = try radii.numberOf(gpa, held) } else value;
 }
 
 /// Whether a declaration gives an element a `style.paint.Contour`, or may
@@ -1806,7 +1774,7 @@ fn setsContour(rules: *const Rules) bool {
 /// Whether a declaration gives a corner more than one length for a radius,
 /// or may once its value is known.
 fn setsRadii(rules: *const Rules) bool {
-    if (rules.corner_radii.items.len != 0) return true;
+    if (rules.corner_radii.count != 0) return true;
     for (rules.contextual) |contextual| switch (contextual.property) {
         .radius, .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => return true,
         else => {},
@@ -2101,7 +2069,7 @@ const Builder = struct {
     runs: []Sheet.Range = &.{},
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
-    corner_radii: Radii = .empty,
+    corner_radii: Radii = .{},
     scaled: std.ArrayList(query.Units.Scaled) = .empty,
     scaled_rules: std.bit_set.Dynamic = .{},
     /// The plan of each argument of each `min()` and `max()` of container

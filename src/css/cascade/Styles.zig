@@ -1017,7 +1017,7 @@ fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     if (is_forgetting) {
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(core.gpa);
-        styles.sweepLayers(core);
+        styles.sweep(core);
     }
     try styles.followBodies(core);
     if (styles.has_input_change) try styles.followInput(core);
@@ -1087,11 +1087,11 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(gpa);
-        styles.sweepLayers(core);
+        styles.sweep(core);
         try styles.takeInMotions(core);
         return styles.walkCounters(core);
     }
-    if (styles.rules.moving.isFull(&styles.rules)) styles.sweepLayers(core);
+    if (isCrowded(&styles.rules)) styles.sweep(core);
     try styles.followRunning(core);
     var i: usize = 0;
     while (i < motions.animated.items.len) {
@@ -1120,20 +1120,41 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.walkCounters(core);
 }
 
-/// Hands back the lists of layers that no element of the window paints: those
-/// of an element that went, or whose body ran, while its layers moved.
-noinline fn sweepLayers(styles: *Styles, core: *const Core) void {
+/// Whether values that moved left so many lists of layers, grid templates or
+/// radii that a sweep may find some that no element has.
+fn isCrowded(rules: *const Rules) bool {
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.corner_radii.isFull();
+}
+
+/// Lets go of the lists of layers, the grid templates and the radii that no
+/// element of the window has: those that an element had before its values
+/// moved on, before its body ran, or before it went.
+noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
-    const moving = &rules.moving;
-    moving.beginSweep(rules);
-    for (core.views.items(.tape)) |*tape| {
-        for (tape.decors.items) |*decor| moving.name(rules, &decor.effect);
+    rules.moving.beginSweep(rules);
+    rules.templates.beginSweep();
+    const has_radii = rules.corner_radii.hasComputed();
+    if (has_radii) {
+        styles.resolver.forgetNumbers();
+        rules.corner_radii.beginSweep();
     }
+    for (core.views.items(.tape)) |*tape| nameHeld(rules, tape, has_radii);
     for (core.spares.items) |spare| {
-        const tape = spare.tape orelse continue;
-        for (tape.decors.items) |*decor| moving.name(rules, &decor.effect);
+        if (spare.tape) |tape| nameHeld(rules, tape, has_radii);
     }
-    moving.forgetUnnamed(core.gpa, rules);
+    rules.moving.forgetUnnamed(core.gpa, rules);
+    rules.templates.forgetUnnamed(core.gpa);
+    if (has_radii) rules.corner_radii.forgetUnnamed();
+}
+
+/// Names for the sweep under way what the elements of `tape` have.
+fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
+    for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+    for (tape.grids.items) |*record| {
+        if (record.template) |template| rules.templates.name(template);
+    }
+    if (!has_radii) return;
+    for (tape.nodes.items(.paint)) |*paint| rules.corner_radii.name(paint.radius);
 }
 
 /// Follows each transition of a custom property that `followLive` can, and
@@ -1287,6 +1308,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
 /// the gates moved a layer, every entry ranks anew, and each such view is
 /// restyled whole.
 fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (isCrowded(&styles.rules)) styles.sweep(core);
     if (styles.is_reordered) {
         styles.is_reordered = false;
         styles.flipped = 0;
@@ -1373,6 +1395,7 @@ pub fn noteScroll(styles: *Styles, core: *Core) void {
 /// in container query units, whose open entries or units changed since it
 /// was last restyled. Returns whether it restyled any.
 fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
+    if (isCrowded(&styles.rules)) styles.sweep(core);
     const views = core.views.slice();
     styles.pass +%= 1;
     styles.customs.flushLive();
