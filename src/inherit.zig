@@ -151,6 +151,7 @@ pub fn forget(core: *Core) void {
         record.group = .defaults;
         record.declared = forgotten;
     }
+    if (core.styles) |styles| styles.forgetGroups();
 }
 
 /// Restyles every view from the root, with no body, in a window with no
