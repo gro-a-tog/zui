@@ -1626,11 +1626,12 @@ fn laidOutSize(tape: *const Tape, node: u32, property: Property) f32 {
 
 /// Starts each transition of a size that waits for the size its keyword
 /// lays out at, now that the layout of the frame under way found it, reads
-/// the timelines whose boxes it placed, and writes where each shows now.
+/// the timelines of what it placed, and writes where each shows now.
 /// Returns whether that asks the window to lay out again before it paints.
 pub fn measure(core: *Core) Allocator.Error!bool {
     const table = &core.scene.animations;
     table.measures = 0;
+    table.timelines.measured = null;
     const now = table.now;
     var started = false;
     var lays_out = false;

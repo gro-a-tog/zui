@@ -1498,6 +1498,23 @@ fn unitsOf(core: *const Core, element: tree.Element) query.Units {
     return .init(inline_size orelse window.w, block_size orelse window.h);
 }
 
+/// What the relative lengths of `element` measure in its own pixels, which
+/// its effective zoom `zoom` multiplies, as the last restyle left its font
+/// (css-values-4 §relative-lengths).
+pub noinline fn unitsAt(styles: *Styles, core: *const Core, element: tree.Element, zoom: f32) css_values.Context {
+    const window = core.scene.viewport;
+    const group = styles.groupAt(element.view, element.node) orelse return .{ .viewport = .init(.{ .width = window.w, .height = window.h }) };
+    const own = core.groups.get(group);
+    var parent: Parent = .init(styles, core, element, own, .empty);
+    parent.font_size = own.size / zoom;
+    // Below 0 it is a number.
+    parent.line_height = if (own.line_height > 0) own.line_height / zoom else own.line_height;
+    parent.font = own.font;
+    const context = parent.contextOf(styles, .{ .declaration = 0, .property = .width, .needs = .empty });
+    const container = unitsOf(core, element).sizes;
+    return .{ .font = context.font, .root = context.root, .viewport = context.viewport, .container = .{ .width = container[0], .height = container[1] } };
+}
+
 /// The entries among `entries` of `element` whose gates are open, which
 /// hold until the next call. A sheet with no gate opens them all.
 fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {

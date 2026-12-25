@@ -27,7 +27,6 @@ const style = @import("../style.zig");
 const tree = @import("tree.zig");
 const Token = tokenizer.Token;
 const Attachment = animation.timelines.Attachment;
-const Timeline = animation.timelines.Timeline;
 const Motions = @This();
 
 /// The keyframes of the sheet's `@keyframes` rules that apply.
@@ -214,7 +213,7 @@ pub const Key = struct {
     /// transition of the color moves.
     inked: style.Animatable.Set = .empty,
     /// What the element's animations follow, as
-    /// `css_timelines.Declarations.listOf` reads it, or `none` for the clock.
+    /// `css_timelines.Declarations.followedBy` reads it, or `none` for the clock.
     timeline: u32 = none,
     has_more: bool = false,
 
@@ -531,7 +530,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 /// properties that hold against it and what it follows.
 noinline fn weighAnimation(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, key: *Key) Allocator.Error!void {
     key.fixed = fixedBy(rules, entries);
-    key.timeline = try motions.timelines.timelineOf(gpa, rules, entries, subject);
+    key.timeline = try motions.timelines.followedOf(gpa, rules, entries, subject);
     if (key.fixed.count() == 0 and key.timeline == none) return;
     if (!key.has_more) key.starting = @splat(none);
     key.has_more = true;
@@ -1033,7 +1032,6 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         const compositions = motions.listOf(winners, .animation_composition, &.{.{ .composition = .replace }});
         var first: ?*style.Animation = null;
         var last: ?*style.Animation = null;
-        const followed: []const css_timelines.Item = if (key.timeline == none) &.{.{ .timeline = null }} else motions.timelines.listOf(key.timeline);
         var custom_animations: std.ArrayList(CustomAnimation) = .empty;
         var count: u8 = 0;
         for (names, 0..) |name, i| {
@@ -1042,7 +1040,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             const index = motions.appliedKeyframes(name.keyframes orelse continue) orelse continue;
             const item = try arena.create(style.Animation);
             const duration = durationOf(durations[i % durations.len]);
-            const timeline = if (followed[i % followed.len].timeline) |found| try attach(arena, found, durations[i % durations.len]) else null;
+            const timeline = if (key.timeline == none) null else try motions.attach(arena, key.timeline, i, durations[i % durations.len]);
             const run = motions.custom_runs[index];
             const size_run = motions.size_runs[index];
             count +%= 1;
@@ -1090,11 +1088,13 @@ fn durationOf(item: Item) std.Io.Duration {
     return if (item == .auto) .zero else item.time;
 }
 
-/// How an animation whose duration is the item `duration` follows `timeline`.
-fn attach(arena: Allocator, timeline: Timeline, duration: Item) Allocator.Error!*const Attachment {
-    const attachment = try arena.create(Attachment);
-    attachment.* = .{ .timeline = timeline, .is_duration_auto = duration == .auto };
-    return attachment;
+/// How animation `i` of an element, whose duration is the item `duration`,
+/// follows what `followed` has it follow, or null for the clock.
+fn attach(motions: *const Motions, arena: Allocator, followed: u32, i: usize, duration: Item) Allocator.Error!?*const Attachment {
+    const attachment = motions.timelines.followedBy(followed, i, duration == .auto) orelse return null;
+    const kept = try arena.create(Attachment);
+    kept.* = attachment;
+    return kept;
 }
 
 /// A rule that applies to a pseudo-element of a view transition, with the

@@ -1,8 +1,10 @@
 //! A sheet's declarations of timelines of progress, read once, and their
 //! cascade for one element: what an animation follows in place of the clock
-//! (css-animations-2 §animation-timeline), and the timelines that an element
-//! gives a name (pointer-animations-1 §2.3.2). `Motions` keeps them beside
-//! the longhands of `animation`.
+//! (css-animations-2 §animation-timeline) and over which part of it
+//! (scroll-animations-1 §timeline-ranges), and the timelines that an element
+//! gives a name (§scroll-timelines-named, §view-timelines-named, and
+//! pointer-animations-1 §2.3.2). `Motions` keeps them beside the longhands of
+//! `animation`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -16,19 +18,48 @@ const tree = @import("tree.zig");
 const values = @import("values.zig");
 const Core = @import("../Window.zig");
 const timelines = @import("../animation/timelines.zig");
+const Attachment = timelines.Attachment;
 const Axis = timelines.Axis;
 const Definition = timelines.Definition;
+const Inset = timelines.Inset;
+const Length = timelines.Length;
 const Name = timelines.Name;
 const Pointer = timelines.Pointer;
+const Range = timelines.Range;
+const RangeName = timelines.RangeName;
+const RangePoint = timelines.RangePoint;
+const Scroll = timelines.Scroll;
 const Source = timelines.Source;
 const Timeline = timelines.Timeline;
+const View = timelines.View;
 
 /// A property that the cascade keeps a winner of.
-const Longhand = enum { animation_timeline, pointer_timeline_name, pointer_timeline_axis };
+const Longhand = enum {
+    animation_timeline,
+    animation_range_start,
+    animation_range_end,
+    scroll_timeline_name,
+    scroll_timeline_axis,
+    view_timeline_name,
+    view_timeline_axis,
+    view_timeline_inset,
+    pointer_timeline_name,
+    pointer_timeline_axis,
+};
 
 /// A property that a sheet declares: a longhand, or a shorthand of some.
 const Property = enum {
     animation_timeline,
+    animation_range,
+    animation_range_start,
+    animation_range_end,
+    scroll_timeline,
+    scroll_timeline_name,
+    scroll_timeline_axis,
+    view_timeline,
+    view_timeline_name,
+    view_timeline_axis,
+    view_timeline_inset,
     pointer_timeline,
     pointer_timeline_name,
     pointer_timeline_axis,
@@ -44,10 +75,11 @@ const Property = enum {
 
     fn longhands(property: Property) []const Longhand {
         return switch (property) {
-            .animation_timeline => &.{.animation_timeline},
+            .animation_range => &.{ .animation_range_start, .animation_range_end },
+            .scroll_timeline => &.{ .scroll_timeline_name, .scroll_timeline_axis },
+            .view_timeline => &.{ .view_timeline_name, .view_timeline_axis, .view_timeline_inset },
             .pointer_timeline => &.{ .pointer_timeline_name, .pointer_timeline_axis },
-            .pointer_timeline_name => &.{.pointer_timeline_name},
-            .pointer_timeline_axis => &.{.pointer_timeline_axis},
+            inline else => |longhand| &.{@field(Longhand, @tagName(longhand))},
         };
     }
 };
@@ -65,17 +97,24 @@ fn dashed(comptime name: []const u8) []const u8 {
 pub const Item = union(enum) {
     /// What an animation follows, or null for `auto`, the clock.
     timeline: ?Timeline,
+    /// Where the range of an animation starts or ends.
+    point: RangePoint,
     /// The name of a timeline, or null for `none`.
     name: ?Name,
     axis: Axis,
+    inset: Inset,
 };
 
 /// The initial value of `longhand`.
 fn initialOf(longhand: Longhand) Item {
+    const range: Range = .{};
     return switch (longhand) {
         .animation_timeline => .{ .timeline = null },
-        .pointer_timeline_name => .{ .name = null },
-        .pointer_timeline_axis => .{ .axis = .block },
+        .animation_range_start => .{ .point = range.start },
+        .animation_range_end => .{ .point = range.end },
+        .scroll_timeline_name, .view_timeline_name, .pointer_timeline_name => .{ .name = null },
+        .scroll_timeline_axis, .view_timeline_axis, .pointer_timeline_axis => .{ .axis = .block },
+        .view_timeline_inset => .{ .inset = .{} },
     };
 }
 
@@ -107,13 +146,19 @@ pub const Declarations = struct {
     /// The read of each declaration for each value that `readOwn` found it to
     /// have. They stay as long as the sheet, as a program names few timelines.
     own: std.hash_map.Auto(OwnKey, u32) = .empty,
-    /// The timelines that each pair of winners names.
+    /// What each set of winners has an element's animations follow, which an
+    /// index into it stands for.
+    followed: std.array_hash_map.Auto(Followed, void) = .empty,
+    /// The timelines that each set of winners names.
     named: std.hash_map.Auto(NamedKey, []const Definition) = .empty,
-    /// What `named` holds.
+    /// What `named` and the lengths of `items` hold.
     arena: std.heap.ArenaAllocator.State = .init,
 
     const OwnKey = struct { read: u32, digest: u64 };
-    const NamedKey = struct { names: u32, axes: u32 };
+    /// The reads of the longhands of `animation` that this file reads.
+    const Followed = struct { timelines: u32, starts: u32, ends: u32 };
+    /// The read of each property that names a timeline or says what one is.
+    const NamedKey = std.enums.EnumFieldStruct(Naming, u32, none);
 
     pub const empty: Declarations = .{};
 
@@ -138,12 +183,13 @@ pub const Declarations = struct {
                     if (sheet.rules[child].kind == .nested_declarations) try declarations.readRun(gpa, rules, sheet.rules[child].declarations);
                 }
             }
-            // The shorthand `animation` sets the timeline back to the clock
-            // (css-animations-2 §animation-shorthand).
+            // The shorthand `animation` sets the timeline back to the clock,
+            // and the range to all of it (css-animations-2
+            // §animation-shorthand).
             for (motions[motion_run.start..motion_run.end]) |read| {
                 if (!read.sets.contains(.animation_name) or !read.sets.contains(.animation_duration)) continue;
                 var reset: Read = .{ .declaration = read.declaration, .important = read.important, .sets = .empty, .inherits = read.inherits.contains(.animation_name) };
-                try declarations.setInitial(gpa, &reset, .animation_timeline);
+                for ([_]Longhand{ .animation_timeline, .animation_range_start, .animation_range_end }) |longhand| try declarations.setInitial(gpa, &reset, longhand);
                 try declarations.reads.append(gpa, reset);
             }
             run.* = .{ .start = start, .end = @intCast(declarations.reads.items.len) };
@@ -156,6 +202,7 @@ pub const Declarations = struct {
         declarations.items.deinit(gpa);
         gpa.free(declarations.runs);
         declarations.own.deinit(gpa);
+        declarations.followed.deinit(gpa);
         declarations.named.deinit(gpa);
         declarations.arena.promote(gpa).deinit();
         declarations.* = undefined;
@@ -203,11 +250,13 @@ pub const Declarations = struct {
             return true;
         }
         const mark = declarations.items.items.len;
+        var arena = declarations.arena.promote(gpa);
+        defer declarations.arena = arena.state;
         for (longhands) |longhand| {
             const start: u32 = @intCast(declarations.items.items.len);
             var reader = value;
             while (true) {
-                const item = itemOf(&reader, property, longhand) orelse {
+                const item = try itemOf(arena.allocator(), &reader, property, longhand) orelse {
                     declarations.items.shrinkRetainingCapacity(mark);
                     return false;
                 };
@@ -231,22 +280,38 @@ pub const Declarations = struct {
         read.lists.set(longhand, .{ .start = start, .end = start + 1 });
     }
 
-    /// The read, for `listOf`, of what the animations of the element
-    /// `subject` follow, which the rules whose index entries are `entries`
-    /// match, or `none` where they give no `animation-timeline`.
-    pub fn timelineOf(declarations: *Declarations, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!u32 {
+    /// What the animations of the element `subject` follow, which the rules
+    /// whose index entries are `entries` match, for `followedBy`, or `none`
+    /// where they give no `animation-timeline`.
+    pub fn followedOf(declarations: *Declarations, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!u32 {
         if (declarations.runs.len == 0) return none;
-        return declarations.settle(gpa, rules, .animation_timeline, declarations.winnerAmong(rules, .animation_timeline, entries, subject), subject);
+        const followed: Followed = .{
+            .timelines = try declarations.winnerFor(gpa, rules, .animation_timeline, entries, subject),
+            .starts = try declarations.winnerFor(gpa, rules, .animation_range_start, entries, subject),
+            .ends = try declarations.winnerFor(gpa, rules, .animation_range_end, entries, subject),
+        };
+        if (followed.timelines == none) return none;
+        return @intCast((try declarations.followed.getOrPut(gpa, followed)).index);
     }
 
-    /// The timelines an element's animations follow, one for each name of
-    /// `animation-name` and then again from the first, by what `timelineOf`
-    /// returned.
-    pub fn listOf(declarations: *const Declarations, read: u32) []const Item {
-        return declarations.itemsOf(read, .animation_timeline);
+    /// The timeline that animation `i` of an element's list follows, by what
+    /// `followedOf` returned, or null for the clock. A list that is shorter
+    /// than that of the animations repeats.
+    pub fn followedBy(declarations: *const Declarations, followed: u32, i: usize, is_duration_auto: bool) ?Attachment {
+        const reads = declarations.followed.keys()[followed];
+        const listed = declarations.itemsOf(reads.timelines, .animation_timeline);
+        const starts = declarations.itemsOf(reads.starts, .animation_range_start);
+        const ends = declarations.itemsOf(reads.ends, .animation_range_end);
+        return .{
+            .timeline = listed[i % listed.len].timeline orelse return null,
+            .range = .{ .start = starts[i % starts.len].point, .end = ends[i % ends.len].point },
+            .is_duration_auto = is_duration_auto,
+        };
     }
 
-    fn itemsOf(declarations: *const Declarations, read: u32, longhand: Longhand) []const Item {
+    /// The list that `read` gives `longhand`, its initial value for `none`.
+    fn itemsOf(declarations: *const Declarations, read: u32, comptime longhand: Longhand) []const Item {
+        if (read == none) return &comptime [_]Item{initialOf(longhand)};
         const range = declarations.reads.items[read].lists.get(longhand);
         return declarations.items.items[range.start..range.end];
     }
@@ -256,33 +321,55 @@ pub const Declarations = struct {
     /// the sheet.
     pub fn definitionsOf(declarations: *Declarations, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) Allocator.Error![]const Definition {
         if (declarations.runs.len == 0) return &.{};
-        const names = try declarations.settle(gpa, rules, .pointer_timeline_name, declarations.winnerAmong(rules, .pointer_timeline_name, entries, subject), subject);
-        if (names == none) return &.{};
-        const axes = try declarations.settle(gpa, rules, .pointer_timeline_axis, declarations.winnerAmong(rules, .pointer_timeline_axis, entries, subject), subject);
-        const found = try declarations.named.getOrPut(gpa, .{ .names = names, .axes = axes });
+        var key: NamedKey = .{};
+        var is_any = false;
+        inline for (@typeInfo(NamedKey).@"struct".field_names) |name| {
+            @field(key, name) = try declarations.winnerFor(gpa, rules, @field(Longhand, name), entries, subject);
+            is_any = is_any or @field(key, name) != none;
+        }
+        if (!is_any) return &.{};
+        const found = try declarations.named.getOrPut(gpa, key);
         if (!found.found_existing) {
             errdefer declarations.named.removeByPtr(found.key_ptr);
-            found.value_ptr.* = try declarations.define(gpa, names, axes);
+            found.value_ptr.* = try declarations.define(gpa, &key);
         }
         return found.value_ptr.*;
     }
 
-    /// The timelines that the names of read `names` and the axes of read
-    /// `axes` define. The last of a name comes first, since it wins
-    /// (scroll-animations-1 §4.2).
-    fn define(declarations: *Declarations, gpa: Allocator, names: u32, axes: u32) Allocator.Error![]const Definition {
+    /// The timelines that the lists of `key` define. One that wins a name over
+    /// another comes first: those of a scroll, of a view and then of the
+    /// pointer, the last of a list before the others (scroll-animations-1
+    /// §4.2).
+    fn define(declarations: *Declarations, gpa: Allocator, key: *const NamedKey) Allocator.Error![]const Definition {
         var arena = declarations.arena.promote(gpa);
         defer declarations.arena = arena.state;
-        const name_list = declarations.itemsOf(names, .pointer_timeline_name);
-        const axis_list: []const Item = if (axes == none) &.{initialOf(.pointer_timeline_axis)} else declarations.itemsOf(axes, .pointer_timeline_axis);
-        var definitions: std.ArrayList(Definition) = try .initCapacity(arena.allocator(), name_list.len);
-        var i = name_list.len;
-        while (i > 0) {
-            i -= 1;
-            const name = name_list[i].name orelse continue;
-            definitions.appendAssumeCapacity(.{ .name = name, .axis = axis_list[i % axis_list.len].axis });
+        var definitions: std.ArrayList(Definition) = .empty;
+        const insets = declarations.itemsOf(key.view_timeline_inset, .view_timeline_inset);
+        inline for (.{ "scroll", "view", "pointer" }) |kind| {
+            const name_field = kind ++ "_timeline_name";
+            const axis_field = kind ++ "_timeline_axis";
+            const names = declarations.itemsOf(@field(key, name_field), @field(Longhand, name_field));
+            const axes = declarations.itemsOf(@field(key, axis_field), @field(Longhand, axis_field));
+            var i = names.len;
+            while (i > 0) {
+                i -= 1;
+                const name = names[i].name orelse continue;
+                const axis = axes[i % axes.len].axis;
+                try definitions.append(arena.allocator(), .{ .name = name, .timeline = if (comptime std.mem.eql(u8, kind, "scroll"))
+                    .{ .scroll = .{ .scroller = .self, .axis = axis } }
+                else if (comptime std.mem.eql(u8, kind, "view"))
+                    .{ .view = .{ .axis = axis, .inset = insets[i % insets.len].inset } }
+                else
+                    .{ .pointer = .{ .source = .self, .axis = axis } } });
+            }
         }
         return definitions.items;
+    }
+
+    /// The read that gives `longhand` to the element `subject`, which the
+    /// rules whose index entries are `entries` match, or `none`.
+    fn winnerFor(declarations: *Declarations, gpa: Allocator, rules: *const Rules, longhand: Longhand, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!u32 {
+        return declarations.settle(gpa, rules, longhand, declarations.winnerAmong(rules, longhand, entries, subject), subject);
     }
 
     /// The read among those of `entries` that gives `longhand` to the
@@ -368,13 +455,22 @@ pub const Declarations = struct {
     }
 };
 
+/// A property that names a timeline of an element, or says what one is.
+const Naming = enum {
+    scroll_timeline_name,
+    scroll_timeline_axis,
+    view_timeline_name,
+    view_timeline_axis,
+    view_timeline_inset,
+    pointer_timeline_name,
+    pointer_timeline_axis,
+};
+
 /// Whether a sheet that declares `property` may give an element a timeline
 /// with a name.
 pub fn isNaming(property: properties.Name) bool {
-    return switch (Property.of(property) orelse return false) {
-        .animation_timeline => false,
-        .pointer_timeline, .pointer_timeline_name, .pointer_timeline_axis => true,
-    };
+    const found = Property.of(property) orelse return false;
+    return std.meta.stringToEnum(Naming, @tagName(found.longhands()[0])) != null;
 }
 
 /// Whether `property` is one that this file reads from the sheet.
@@ -388,7 +484,7 @@ pub fn isSupported(property: properties.Name, value: values.Reader) bool {
     if (isWideKeyword(value) or Rules.needsOf(value.tokens, value.source, .opacity).contains(.customs)) return true;
     var reader = value;
     while (true) {
-        _ = itemOf(&reader, found, found.longhands()[0]) orelse return false;
+        _ = (itemOf(null, &reader, found, found.longhands()[0]) catch unreachable) orelse return false;
         if (!reader.isComma()) return reader.isEnd();
     }
 }
@@ -402,47 +498,166 @@ fn isWideKeyword(value: values.Reader) bool {
 }
 
 /// Reads one item of the list of `property`, as what it gives `longhand`,
-/// or null where it is invalid.
-fn itemOf(reader: *values.Reader, property: Property, longhand: Longhand) ?Item {
+/// or null where it is invalid. `arena` keeps a length that the element has a
+/// part in, and without one the item is only good to say whether it is valid.
+fn itemOf(arena: ?Allocator, reader: *values.Reader, property: Property, longhand: Longhand) Allocator.Error!?Item {
     switch (property) {
         .animation_timeline => {
             if (reader.isKeyword("auto")) return .{ .timeline = null };
             if (reader.isKeyword("none")) return .{ .timeline = .none };
             if (nameOf(reader)) |name| return .{ .timeline = .{ .named = name } };
-            return .{ .timeline = .{ .pointer = pointerOf(reader) orelse return null } };
+            return .{ .timeline = try functionOf(arena, reader) orelse return null };
         },
-        .pointer_timeline_name => return .{ .name = if (reader.isKeyword("none")) null else nameOf(reader) orelse return null },
-        .pointer_timeline_axis => return .{ .axis = keywordOf(Axis, reader) orelse return null },
-        .pointer_timeline => {
-            const name = itemOf(reader, .pointer_timeline_name, .pointer_timeline_name) orelse return null;
-            const axis: Item = if (keywordOf(Axis, reader)) |found| .{ .axis = found } else initialOf(.pointer_timeline_axis);
-            return if (longhand == .pointer_timeline_name) name else axis;
+        .animation_range_start => return .{ .point = try pointOf(arena, reader, .start) orelse return null },
+        .animation_range_end => return .{ .point = try pointOf(arena, reader, .end) orelse return null },
+        .animation_range => {
+            const start = try pointOf(arena, reader, .start) orelse return null;
+            const end = if (isItemEnd(reader)) endOf(start) else try pointOf(arena, reader, .end) orelse return null;
+            return .{ .point = if (longhand == .animation_range_start) start else end };
+        },
+        .scroll_timeline_name, .view_timeline_name, .pointer_timeline_name => return .{ .name = if (reader.isKeyword("none")) null else nameOf(reader) orelse return null },
+        .scroll_timeline_axis, .view_timeline_axis, .pointer_timeline_axis => return .{ .axis = keywordOf(Axis, reader) orelse return null },
+        .view_timeline_inset => return .{ .inset = try insetOf(arena, reader) orelse return null },
+        .scroll_timeline, .pointer_timeline => {
+            const name = try itemOf(arena, reader, .scroll_timeline_name, longhand) orelse return null;
+            const axis: Axis = keywordOf(Axis, reader) orelse .block;
+            return if (longhand == .scroll_timeline_name or longhand == .pointer_timeline_name) name else .{ .axis = axis };
+        },
+        .view_timeline => {
+            const name = try itemOf(arena, reader, .view_timeline_name, longhand) orelse return null;
+            const view = try viewOf(arena, reader) orelse return null;
+            return switch (longhand) {
+                .view_timeline_name => name,
+                .view_timeline_axis => .{ .axis = view.axis },
+                else => .{ .inset = view.inset },
+            };
         },
     }
 }
 
-/// Reads `pointer( [ <source> || <axis> ]? )` (pointer-animations-1 §2.3.1).
-fn pointerOf(reader: *values.Reader) ?Pointer {
+/// Whether nothing more of an item of a list, or of the arguments of a
+/// function, is next.
+fn isItemEnd(reader: *values.Reader) bool {
+    const token = reader.peek() orelse return true;
+    return token.tag == .comma or token.tag == .r_paren;
+}
+
+/// Reads `pointer()` (pointer-animations-1 §2.3.1), `scroll()` or `view()`
+/// (scroll-animations-1 §2.2.1, §3.3.1).
+fn functionOf(arena: ?Allocator, reader: *values.Reader) Allocator.Error!?Timeline {
     const function = reader.next() orelse return null;
-    if (function.tag != .function or !tokenizer.eqlKeyword(reader.functionName(function), "pointer")) return null;
-    var source: ?Source = null;
-    var axis: ?Axis = null;
-    while (!reader.isClose()) {
-        if (source == null) {
-            source = keywordOf(Source, reader);
-            if (source != null) continue;
+    if (function.tag != .function) return null;
+    const name = reader.functionName(function);
+    const timeline: Timeline = if (tokenizer.eqlKeyword(name, "pointer"))
+        .{ .pointer = argumentsOf(Pointer, "source", reader) orelse return null }
+    else if (tokenizer.eqlKeyword(name, "scroll"))
+        .{ .scroll = argumentsOf(Scroll, "scroller", reader) orelse return null }
+    else if (tokenizer.eqlKeyword(name, "view"))
+        .{ .view = try viewOf(arena, reader) orelse return null }
+    else
+        return null;
+    return if (reader.isClose()) timeline else null;
+}
+
+/// Reads `[ <source> || <axis> ]?` into the fields `source` and `axis` of a
+/// `T`.
+fn argumentsOf(comptime T: type, comptime source: []const u8, reader: *values.Reader) ?T {
+    var found_source: ?Source = null;
+    var found_axis: ?Axis = null;
+    while (!isItemEnd(reader)) {
+        if (found_source == null) {
+            found_source = keywordOf(Source, reader);
+            if (found_source != null) continue;
         }
-        if (axis != null) return null;
-        axis = keywordOf(Axis, reader) orelse return null;
+        if (found_axis != null) return null;
+        found_axis = keywordOf(Axis, reader) orelse return null;
     }
-    const initial: Pointer = .{};
-    return .{ .source = source orelse initial.source, .axis = axis orelse initial.axis };
+    var arguments: T = .{};
+    if (found_source) |found| @field(arguments, source) = found;
+    if (found_axis) |found| arguments.axis = found;
+    return arguments;
+}
+
+/// Reads `[ <axis> || <'view-timeline-inset'> ]?` to the end of the item.
+fn viewOf(arena: ?Allocator, reader: *values.Reader) Allocator.Error!?View {
+    var axis: ?Axis = null;
+    var inset: ?Inset = null;
+    while (!isItemEnd(reader)) {
+        if (axis == null) {
+            axis = keywordOf(Axis, reader);
+            if (axis != null) continue;
+        }
+        if (inset != null) return null;
+        inset = try insetOf(arena, reader) orelse return null;
+    }
+    const initial: View = .{};
+    return .{ .axis = axis orelse initial.axis, .inset = inset orelse initial.inset };
+}
+
+/// Reads `[ auto | <length-percentage> ]{1,2}`.
+fn insetOf(arena: ?Allocator, reader: *values.Reader) Allocator.Error!?Inset {
+    var sides: [2]?Length = @splat(null);
+    var count: usize = 0;
+    while (count < 2) : (count += 1) {
+        if (reader.isKeyword("auto")) continue;
+        if (count == 1 and !isNumeric(reader)) break;
+        sides[count] = try lengthOf(arena, reader) orelse return null;
+    }
+    if (count == 1) sides[1] = sides[0];
+    return .{ .start = sides[0], .end = sides[1] };
+}
+
+/// Reads `normal | <length-percentage> | <timeline-range-name>
+/// <length-percentage>?`, as where a range starts or ends.
+fn pointOf(arena: ?Allocator, reader: *values.Reader, comptime side: enum { start, end }) Allocator.Error!?RangePoint {
+    const initial: RangePoint = @field(@as(Range, .{}), @tagName(side));
+    if (reader.isKeyword("normal")) return initial;
+    const range = keywordOf(RangeName, reader);
+    if (range != null and !isNumeric(reader)) return .{ .range = range, .at = initial.at };
+    return .{ .range = range, .at = try lengthOf(arena, reader) orelse return null };
+}
+
+/// Where a range ends whose start `animation-range` gives alone.
+fn endOf(start: RangePoint) RangePoint {
+    const range: Range = .{};
+    return .{ .range = start.range, .at = range.end.at };
+}
+
+/// Whether a number or a function is next.
+fn isNumeric(reader: *values.Reader) bool {
+    const token = reader.peek() orelse return false;
+    return switch (token.tag) {
+        .number, .percentage, .dimension, .function => true,
+        else => false,
+    };
+}
+
+/// Reads a `<length-percentage>`, whose tree `arena` keeps where it is no sum
+/// of pixels and a percentage.
+fn lengthOf(arena: ?Allocator, reader: *values.Reader) Allocator.Error!?Length {
+    var nodes: [values.max_nodes]values.Node = undefined;
+    var table: values.Table = .{ .nodes = &nodes };
+    const value = values.parse(reader, .length_percentage, &table) orelse return null;
+    if (table.len > nodes.len) return null;
+    if (value == .numeric) {
+        if (value.numeric.unit == .percent) return .percent(@floatCast(value.numeric.value));
+        if (value.numeric.unit == .px) return .pixels(@floatCast(value.numeric.value));
+    } else if (value.lengthPercentage(&nodes, .{})) |sum| {
+        return .{ .sum = .{ .px = @floatCast(sum.length), .share = @floatCast(sum.fraction) } };
+    }
+    const allocator = arena orelse return .pixels(0);
+    const calculation = try allocator.create(Length.Calculation);
+    calculation.* = .{ .nodes = try allocator.dupe(values.Node, switch (value) {
+        .numeric => |numeric| &.{.{ .tag = .value, .value = numeric }},
+        .calc => |calc| calc.nodes(&nodes),
+    }) };
+    return .{ .calculation = calculation };
 }
 
 /// Reads the name of a tag of `T` if one is next.
 fn keywordOf(comptime T: type, reader: *values.Reader) ?T {
     inline for (@typeInfo(T).@"enum".field_names) |name| {
-        if (reader.isKeyword(name)) return @field(T, name);
+        if (reader.isKeyword(comptime dashed(name))) return @field(T, name);
     }
     return null;
 }

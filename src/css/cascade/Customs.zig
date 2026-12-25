@@ -1427,6 +1427,7 @@ test {
     _ = @import("holes_examples.zig");
     _ = @import("light_examples.zig");
     _ = @import("live_examples.zig");
+    _ = @import("scroll_timeline_examples.zig");
 }
 
 /// A page whose elements take a custom property that the program declares
