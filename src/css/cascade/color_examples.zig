@@ -10,6 +10,9 @@ const geometry = @import("../../geometry.zig");
 const classes_compiled = @import("../classes.zig");
 const examples = @import("examples.zig");
 const Core = @import("../../Window.zig");
+const Tape = @import("../../Tape.zig");
+const Ui = @import("../../Ui.zig");
+const Harness = @import("../../testing/Harness.zig");
 const Color = geometry.Color;
 const Element = examples.Element;
 const classes = examples.classes;
@@ -164,6 +167,163 @@ test "a missing hue takes the other color's, so white mixes with green as a ligh
     try testing.expect(gray.r > gray.g and gray.r > gray.b);
     const app = comptime classes_compiled.sheet(sheet);
     try expectColor(.rgb(0x24ce24), app.class("a").box.background.?);
+}
+
+/// An element that sets a value in `currentcolor`, one inside it that
+/// inherits it, and one inside that, each of a color of its own.
+const handed: Element = .{ .children = &.{.{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+    .{ .box = .{ .id = .named("middle"), .classes = classes(&.{"middle"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) } },
+    } },
+} }} };
+
+/// A view of the page `handed`, whose outer box the pointer can hover.
+const Hovered = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *Hovered, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page_box = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page_box);
+        const outer = ui.open(.{ .id = .named("outer"), .classes = &.{.named("outer")}, .clickable = true });
+        defer ui.close(outer);
+        const middle = ui.open(.{ .id = .named("middle"), .classes = &.{.named("middle")} });
+        defer ui.close(middle);
+        const inner = ui.open(.{ .id = .named("inner"), .classes = &.{.named("inner")} });
+        ui.close(inner);
+    }
+};
+
+/// A label with a text and an empty box inside.
+const Labeled = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *Labeled, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page_box = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page_box);
+        const label = ui.open(.{ .id = .named("label"), .classes = &.{.named("label")} });
+        defer ui.close(label);
+        ui.write("ok", .{});
+        const mark = ui.open(.{ .id = .named("mark"), .classes = &.{.named("mark")} });
+        ui.close(mark);
+    }
+};
+
+/// Expects every glyph that the window drew to be in `color`.
+fn expectGlyphs(driver: *const Harness.Driver, color: Color) !void {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| if (record.kind == .glyph) {
+        try testing.expectEqual(color, record.color);
+        count += 1;
+    };
+    try testing.expectEqual(2, count);
+}
+
+/// Expects the inner box of `Hovered` under `sheet` to have the background
+/// `rest` while nothing hovers the outer one and `hovered` while the
+/// pointer is over it, with no run of the body.
+fn expectFollowed(sheet: []const u8, rest: Color, hovered: Color) !void {
+    errdefer std.debug.print("{s}\n", .{sheet});
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Hovered, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+    const inner: Tape.Id = .named("inner");
+    try testing.expectEqual(rest, computed(&driver.window, inner).background);
+    for (0..2) |_| {
+        try driver.moveTo(.{ .x = 10, .y = 5 });
+        try harness.advance(.zero);
+        try testing.expectEqual(hovered, computed(&driver.window, inner).background);
+        try driver.moveTo(.{ .x = 300, .y = 200 });
+        try harness.advance(.zero);
+        try testing.expectEqual(rest, computed(&driver.window, inner).background);
+    }
+    try testing.expectEqual(1, renders);
+}
+
+test "an element that inherits a color follows a state of the one around it" {
+    try expectFollowed(
+        \\.outer { width: 100px; height: 50px; background-color: #ff0000 }
+        \\.outer:hover { background-color: #0000ff }
+        \\.middle, .inner { background-color: inherit }
+    , .rgb(0xff0000), .rgb(0x0000ff));
+}
+
+test "an element that inherits currentcolor follows a state that changes the color of one around it" {
+    try expectFollowed(
+        \\.outer { width: 100px; height: 50px; color: #ff0000; background-color: currentcolor }
+        \\.outer:hover { color: #0000ff }
+        \\.middle, .inner { background-color: inherit }
+    , .rgb(0xff0000), .rgb(0x0000ff));
+}
+
+test "a box that draws in the color of one around it follows a state that changes the color" {
+    const rest: Color = .rgb(0xff0000);
+    const hovered: Color = .rgb(0x0000ff);
+    try expectFollowed(
+        \\.outer { width: 100px; height: 50px; color: #ff0000 }
+        \\.outer:hover { color: #0000ff }
+        \\.inner { background-color: currentcolor }
+    , rest, hovered);
+    // The rule that names the color applies only in the state.
+    try expectFollowed(
+        \\.outer { width: 100px; height: 50px; color: #ff0000 }
+        \\.outer:hover { color: #0000ff }
+        \\.outer .inner { background-color: #ff0000 }
+        \\.outer:hover .inner { background-color: currentcolor }
+    , rest, hovered);
+    try expectFollowed(
+        \\.outer { --ink: currentcolor; width: 100px; height: 50px; color: #ff0000 }
+        \\.outer:hover { color: #0000ff }
+        \\.inner { background-color: var(--ink) }
+    , rest, hovered);
+}
+
+test "a transition of the color that a hover sets moves the texts of an element that draws no look" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Labeled, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.label { width: 100px; height: 40px; font-size: 10px; color: #ff0000; transition: color 1s linear }
+        \\.label:hover { color: #0000ff }
+        \\.mark { width: 5px; height: 5px; background-color: currentcolor }
+    });
+    try expectGlyphs(driver, .rgb(0xff0000));
+    try driver.hover(.{ .id = .named("label") });
+    try harness.advance(.zero);
+    try expectGlyphs(driver, .rgb(0xff0000));
+    try harness.advance(.fromMilliseconds(500));
+    try expectGlyphs(driver, .rgb(0x800080));
+    try driver.leave();
+    try harness.advance(.fromMilliseconds(250));
+    try expectGlyphs(driver, .rgb(0xbf0040));
+    try harness.advance(.fromMilliseconds(250));
+    try expectGlyphs(driver, .rgb(0xff0000));
+    try testing.expectEqual(1, renders);
+}
+
+test "a look colors the boxes inside an element only in a sheet whose boxes draw in no color of theirs" {
+    const cases = [_]struct { sheet: []const u8, is_short: bool }{
+        .{ .sheet = ".a:hover { color: red } .b { border: 1px solid blue; box-shadow: 0 0 2px blue; outline: 1px solid blue }", .is_short = false },
+        .{ .sheet = ".a:hover { color: red } .b { border: none } .b { color: currentcolor }", .is_short = false },
+        .{ .sheet = ".a:hover { color: red } .b { box-shadow: none; outline: none }", .is_short = false },
+        .{ .sheet = ".a { color: red } .b { background: currentcolor }", .is_short = false },
+        .{ .sheet = ".a:hover { color: red } .b { background: currentcolor }", .is_short = true },
+        .{ .sheet = ".a:hover { color: red } .b { border: 1px solid }", .is_short = true },
+        .{ .sheet = ".a:hover { color: red } .b { border-width: 1px }", .is_short = true },
+        .{ .sheet = ".a:hover { color: red } .b { box-shadow: 0 0 2px }", .is_short = true },
+        .{ .sheet = ".a:hover { color: red } .b { outline: 1px solid }", .is_short = true },
+        .{ .sheet = ".a:hover { color: red } .b { --ink: currentcolor }", .is_short = true },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.sheet});
+        var window = try open(&handed, case.sheet);
+        defer window.deinit();
+        try testing.expectEqual(case.is_short, window.core.styles.?.rules.states_ink);
+    }
 }
 
 test "a text's color is the element's computed color, and color: currentcolor is the parent's" {

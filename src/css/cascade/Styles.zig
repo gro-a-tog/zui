@@ -406,15 +406,15 @@ const Sharing = struct {
         /// The element's parent, in the view.
         parent: u32 = 0,
         /// Its open entries, its custom properties, what it declared, and
-        /// its user action states and whether a view is inside it, which
-        /// count only when one of its entries requires a state.
+        /// its user action states and whether a look falls short of what is
+        /// inside it, which count only when one of its entries requires a state.
         entries: std.ArrayList(u32) = .empty,
         customs: Customs.Map = .empty,
         layout: Tape.Layout = undefined,
         paint: Tape.Paint = undefined,
         attached: style.Inherited = .{},
         now: Input.States = .empty,
-        has_view_inside: bool = false,
+        is_look_short: bool = false,
         /// What it declared as a style, what the cascade gave it, and the
         /// entries that apply in its states now.
         declared: Style = .{},
@@ -440,10 +440,10 @@ const Sharing = struct {
             shared.applicable.deinit(gpa);
         }
 
-        fn isFor(shared: *const Shared, comptime extended: bool, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, has_view_inside: bool) bool {
+        fn isFor(shared: *const Shared, comptime extended: bool, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, is_look_short: bool) bool {
             // Which copy of the restyle calls it, as `restyleView` says.
             _ = extended;
-            return shared.parent == parent and shared.customs == customs and shared.has_view_inside == has_view_inside and
+            return shared.parent == parent and shared.customs == customs and shared.is_look_short == is_look_short and
                 std.mem.eql(u32, shared.entries.items, entries) and std.meta.eql(shared.now, now) and
                 std.meta.eql(shared.attached, attached) and std.meta.eql(shared.layout, declared.layout) and
                 std.meta.eql(shared.paint, declared.paint);
@@ -2198,7 +2198,7 @@ fn shareOrCascade(
     styles.stats.elements += 1;
     const conditional = conditionalOf(&styles.rules.index, entries);
     const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
-    const has_view_inside = conditional.count() != 0 and hasViewInside(core, element);
+    const is_look_short = conditional.count() != 0 and styles.outreachesLook(core, element);
     // The first element of a view has its parent in another view, and a decor
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
@@ -2207,7 +2207,7 @@ fn shareOrCascade(
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
-    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, has_view_inside)) {
+    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, is_look_short)) {
         styles.stats.shared += 1;
         return slot;
     }
@@ -2233,7 +2233,7 @@ fn shareOrCascade(
         own.direction = styles.outer_direction;
         up.own = &own;
     }
-    const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
+    const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     if (picture) |shown| try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
@@ -2248,7 +2248,7 @@ fn shareOrCascade(
         slot.paint = declared.paint;
         slot.attached = attached;
         slot.now = now;
-        slot.has_view_inside = has_view_inside;
+        slot.is_look_short = is_look_short;
         slot.parent = parent;
         slot.hash = hash;
         slot.generation = sharing.generation;
@@ -2418,7 +2418,7 @@ fn styleOne(
     entries: []const u32,
     conditional: Input.States,
     now: Input.States,
-    has_view_inside: bool,
+    is_look_short: bool,
     declared: *const Style,
     up: *Parent,
     styled: *state_looks.Styled,
@@ -2435,7 +2435,7 @@ fn styleOne(
     for (entries) |entry| {
         if (index.entries[entry].requires.subsetOf(now)) try styles.applicable.append(gpa, entry);
     }
-    try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, has_view_inside, &styles.scratch, styled);
+    try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, is_look_short, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
     // rewrites, the `var()` of the element and of what is inside it, and so
     // does a containment, so the element follows that state and a change of it
@@ -2451,6 +2451,19 @@ fn styleOne(
     // changes the numbers and the markers that no look rewrites.
     if (styles.counters.is_active) styled.follows = styled.follows.unionWith(styles.counters.statesOf(&styles.rules, entries));
     return styles.applicable.items;
+}
+
+/// Whether something inside `element` takes its color from it and not from
+/// its looks: a view, or a box in a sheet whose boxes may draw in it.
+fn outreachesLook(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    if (!styles.rules.states_ink) return hasViewInside(core, element);
+    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    const kinds = nodes.items(.kind)[element.node..nodes.items(.end)[element.node]];
+    if (kinds[0] == .slot) return true;
+    return for (kinds[1..]) |kind| switch (kind) {
+        .box, .slot => break true,
+        .text, .icon => {},
+    } else false;
 }
 
 /// Whether a view is mounted inside `element`.
@@ -2916,7 +2929,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
             up.own = &asked;
         }
-        applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
+        applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
