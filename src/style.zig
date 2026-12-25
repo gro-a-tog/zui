@@ -1585,6 +1585,12 @@ pub const Offset = struct {
 pub const Keyframe = struct {
     /// From 0 to 1, as the selector `50%` places a keyframe at 0.5.
     offset: f32,
+    /// The range of its animation's timeline that `offset` is a share of, as
+    /// in the selector `entry 50%`, or null for the animation itself. One
+    /// that names a range comes after those that do not, and only an
+    /// animation that has a `timeline` may have one (scroll-animations-1,
+    /// appendix A).
+    range: ?timelines.RangeName = null,
     /// The easing from here to the next keyframe that sets a property, as
     /// `animation-timing-function` inside a keyframe, or null for the
     /// animation's own.

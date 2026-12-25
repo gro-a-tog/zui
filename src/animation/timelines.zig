@@ -22,6 +22,7 @@ const Ui = @import("../Ui.zig");
 const tree = @import("../css/tree.zig");
 const Core = @import("../Window.zig");
 const ranges = @import("timeline_ranges.zig");
+const placed_keyframes = @import("placed_keyframes.zig");
 const Point = geometry.Point;
 
 pub const Range = ranges.Range;
@@ -29,6 +30,7 @@ pub const RangeName = ranges.Name;
 pub const RangePoint = ranges.Point;
 pub const Length = ranges.Length;
 pub const Inset = ranges.Inset;
+pub const Placement = placed_keyframes.Placement;
 
 /// What an animation follows: CSS's `animation-timeline`, but for `auto`,
 /// which is the clock.
@@ -128,11 +130,14 @@ pub const Store = struct {
     pointer: ?Point = null,
     /// The scroll container that `place` last measured since the layout.
     measured: ?scroll.Container = null,
+    /// The keyframes that a layout put where the ranges they name are.
+    placed: placed_keyframes.Store = .empty,
 
     pub const empty: Store = .{};
 
     pub fn deinit(store: *Store, gpa: Allocator) void {
         store.named.deinit(gpa);
+        store.placed.deinit(gpa);
         store.* = undefined;
     }
 };
@@ -175,6 +180,8 @@ pub const Follower = struct {
     /// What the last layout found, or null for a timeline that measures
     /// nothing.
     measured: ?Measured = null,
+    /// The part of the timeline that the animation runs over there.
+    extent: ranges.Extent = undefined,
     /// How far the timeline is through the range of the animation, from 0 at
     /// its start to 1 at its end and past them outside it, or null while it is
     /// inactive.
@@ -191,42 +198,6 @@ const Measured = union(enum) {
     port: Port,
 };
 
-/// The part of a timeline that an animation runs over, in pixels along it.
-const Extent = struct {
-    start: f64,
-    end: f64,
-    /// Whether the timeline ends, or can come no further, where this does, so
-    /// that the animation is not over there (web-animations-2 §2.4.4).
-    holds_end: bool,
-
-    /// The part `range` of a timeline whose ranges are `spans`, and which
-    /// comes no further than `limit`.
-    fn of(range: *const Range, units: ranges.Units, spans: *const ranges.Spans, limit: f64) Extent {
-        const end = units.resolvePoint(range.end, spans);
-        return .{
-            .start = units.resolvePoint(range.start, spans),
-            .end = end,
-            .holds_end = @abs(end - limit) < epsilon or @abs(end - spans.whole.end) < epsilon,
-        };
-    }
-
-    /// Less than this apart, two places are one.
-    const epsilon = 1.0 / 64.0;
-
-    /// How far `at` is through the extent.
-    fn progressAt(extent: Extent, at: f64) f64 {
-        const from_start = at - extent.start;
-        const from_end = at - extent.end;
-        // The last nanosecond of `run_seconds`.
-        if (@abs(from_end) < epsilon and extent.holds_end) return 1 - 1e-15;
-        // One with no length is past, once it began.
-        if (extent.end - extent.start < epsilon) return if (from_start > -epsilon) 2 else -1;
-        if (@abs(from_start) < epsilon) return 0;
-        if (@abs(from_end) < epsilon) return 1;
-        return from_start / (extent.end - extent.start);
-    }
-};
-
 /// The box of an element, and the axis along it.
 const Box = struct {
     view: u32,
@@ -235,8 +206,6 @@ const Box = struct {
     /// Where the element was last found in its view's tape.
     node: u32,
     axis: Axis,
-    /// From the start side of the padding box.
-    extent: Extent,
 
     fn of(core: *const Core, element: tree.Element, axis: Axis) Box {
         return .{
@@ -245,7 +214,6 @@ const Box = struct {
             .key = keyOf(core, element),
             .node = element.node,
             .axis = axis,
-            .extent = undefined,
         };
     }
 
@@ -266,14 +234,14 @@ const Box = struct {
         return if (length > 0) .{ start, length } else null;
     }
 
-    /// How far `point` is through the extent, from the start side of the box
-    /// in the element's own direction.
-    fn progressAt(box: *Box, core: *const Core, point: Point) ?f64 {
+    /// How far `point` is from the start side of the padding box in the
+    /// element's own direction.
+    fn offsetOf(box: *Box, core: *const Core, point: Point) ?f64 {
         const start, const length = box.along(core) orelse return null;
         const is_horizontal = box.axis.isHorizontal();
         const from_edge = @as(f64, if (is_horizontal) point.x else point.y) - start;
         const is_reversed = is_horizontal and core.views.items(.tape)[box.view].isRightToLeft(box.node);
-        return box.extent.progressAt(if (is_reversed) length - from_edge else from_edge);
+        return if (is_reversed) length - from_edge else from_edge;
     }
 };
 
@@ -284,15 +252,13 @@ const Port = struct {
     /// Where it was last found.
     at: scroll.Container,
     is_horizontal: bool,
-    extent: Extent,
 
-    /// How far the container's offset is through the extent, or null for one
-    /// that is gone.
-    fn progress(port: *Port, core: *const Core) ?f64 {
+    /// How far the container is scrolled, or null for one that is gone.
+    fn offsetOf(port: *Port, core: *const Core) ?f64 {
         port.at = scroll.locate(core, port.view_key, port.key, port.at.view, port.at.clip) orelse return null;
         const clip = &core.views.items(.tape)[port.at.view].clips.items[port.at.clip];
         const offset = clip.clamp(clip.offset);
-        return port.extent.progressAt(if (port.is_horizontal) offset.x else offset.y);
+        return if (port.is_horizontal) offset.x else offset.y;
     }
 };
 
@@ -326,6 +292,10 @@ pub fn timingOf(declared: motion.css.Iterations, attachment: *const Attachment) 
     timing.duration = secondsToDuration(duration / total * run_seconds);
     timing.delay = secondsToDuration(delay / total * run_seconds);
     return timing;
+}
+
+fn secondsOf(duration: std.Io.Duration) f64 {
+    return @as(f64, @floatFromInt(duration.nanoseconds)) / std.time.ns_per_s;
 }
 
 fn secondsToDuration(seconds: f64) std.Io.Duration {
@@ -375,50 +345,73 @@ pub fn hold(timing: *motion.css.Iterations, paused: *?std.Io.Duration, fill: mot
         !std.meta.eql(motion.css.sample(was_timing, before), motion.css.sample(timing.*, elapsed));
 }
 
+/// Has the animation `key`, which `follow` gave its timeline, run through the
+/// keyframes it declares where the last layout put them. Returns whether they
+/// wait for the next one, and until then the animation gives no value.
+pub fn awaitsPlaces(store: *const Store, key: animation.Key, keyframed: *animation.Keyframed) bool {
+    if (!placed_keyframes.isRanged(keyframed.keyframes)) return false;
+    if (store.placed.keyframesOf(key, keyframed.keyframes)) |keyframes| {
+        keyframed.keyframes = keyframes;
+        return false;
+    }
+    const follower = &keyframed.timeline.?;
+    follower.progress = null;
+    _ = hold(&keyframed.timing, &keyframed.paused, follower.fill, null);
+    return true;
+}
+
 /// Reads the timeline of `keyframed` before a frame. The step that follows
 /// shows the animation where that moved it.
 pub fn sample(core: *Core, keyframed: *animation.Keyframed) void {
     if (read(core, keyframed)) keyframed.timeline.?.has_moved = true;
 }
 
-/// Finds what the timeline of `keyframed` measures, an animation of an
+/// Finds what the timeline of `keyframed` measures, the animation `key` of an
 /// element that a layout just placed, and reads the timeline. Returns whether
-/// it moved.
-pub fn place(core: *Core, keyframed: *animation.Keyframed) bool {
+/// it moved the animation or its keyframes.
+pub fn place(core: *Core, key: animation.Key, keyframed: *animation.Keyframed) Allocator.Error!bool {
     const follower = &keyframed.timeline.?;
     const target: tree.Element = .{ .view = keyframed.view, .node = keyframed.node };
-    follower.measured = switch (follower.attachment.timeline) {
+    const found = switch (follower.attachment.timeline) {
         .named => |name| named: {
             const source, const definition = find(core, target, name) orelse break :named null;
-            break :named measure(core, source, &definition.timeline, target, &follower.attachment.range);
+            break :named measure(core, source, &definition.timeline);
         },
-        else => measure(core, target, &follower.attachment.timeline, target, &follower.attachment.range),
+        else => measure(core, target, &follower.attachment.timeline),
     };
-    return read(core, keyframed);
+    follower.measured = null;
+    var is_placed = false;
+    if (found) |*pair| {
+        const measured, const spans = pair.*;
+        follower.measured = measured;
+        follower.extent = .of(&follower.attachment.range, .{ .core = core, .element = target }, &spans);
+        is_placed = try core.scene.animations.timelines.placed.place(core.gpa, key, keyframed, &spans, &follower.extent, secondsOf(keyframed.timing.delay) / run_seconds);
+    }
+    return read(core, keyframed) or is_placed;
 }
 
 fn read(core: *Core, keyframed: *animation.Keyframed) bool {
     const follower = &keyframed.timeline.?;
-    const progress: ?f64 = if (follower.measured) |*measured| switch (measured.*) {
+    const at: ?f64 = if (follower.measured) |*measured| switch (measured.*) {
         .box => |*box| across: {
             const store = &core.scene.animations.timelines;
             if (core.pointer.position) |point| {
                 store.pointer = point;
             } else if (follower.progress != null) return false;
-            break :across box.progressAt(core, store.pointer orelse break :across null);
+            break :across box.offsetOf(core, store.pointer orelse break :across null);
         },
-        .port => |*port| port.progress(core),
+        .port => |*port| port.offsetOf(core),
     } else null;
+    const progress = if (at) |along| follower.extent.progressAt(along) else null;
     if (follower.is_paused and follower.progress != null) return false;
     if (std.meta.eql(progress, follower.progress)) return false;
     follower.progress = progress;
     return hold(&keyframed.timing, &keyframed.paused, follower.fill, progress);
 }
 
-/// What `timeline` measures as seen from `source`, for an animation of
-/// `target` over its part `range`, or null while it is inactive.
-fn measure(core: *Core, source: tree.Element, timeline: *const Timeline, target: tree.Element, range: *const Range) ?Measured {
-    const units: ranges.Units = .{ .core = core, .element = target };
+/// What `timeline` measures as seen from `source`, and where its ranges are,
+/// or null while it is inactive.
+fn measure(core: *Core, source: tree.Element, timeline: *const Timeline) ?struct { Measured, ranges.Spans } {
     switch (timeline.*) {
         .none, .named => return null,
         .pointer => |pointer| {
@@ -428,34 +421,31 @@ fn measure(core: *Core, source: tree.Element, timeline: *const Timeline, target:
                 .root => rootOf(core),
             }, pointer.axis);
             _, const length = box.along(core) orelse return null;
-            box.extent = .of(range, units, &.{ .whole = .{ .start = 0, .end = length }, .named = .pointer }, length);
-            return .{ .box = box };
+            return .{ .{ .box = box }, .{ .whole = .{ .start = 0, .end = length }, .limit = length, .named = .pointer } };
         },
         .scroll => |scrolled| {
             const container = containerOf(core, source, scrolled.scroller, scrolled.axis) orelse return null;
             const limit = limitOf(core, container, scrolled.axis);
             if (limit <= 0) return null;
-            return .{ .port = portOf(core, container, scrolled.axis, .of(range, units, &.{ .whole = .{ .start = 0, .end = limit }, .named = .none }, limit)) };
+            return .{ .{ .port = portOf(core, container, scrolled.axis) }, .{ .whole = .{ .start = 0, .end = limit }, .limit = limit, .named = .scroll } };
         },
         .view => |*view| {
             if (!hasBox(core, source)) return null;
             const container = containerOf(core, source, .nearest, view.axis) orelse return null;
-            const limit = limitOf(core, container, view.axis);
-            const spans = subjectOf(core, source, container, view, limit).spans();
+            const spans = subjectOf(core, source, container, view).spans();
             if (spans.whole.end - spans.whole.start <= 0) return null;
-            return .{ .port = portOf(core, container, view.axis, .of(range, units, &spans, limit)) };
+            return .{ .{ .port = portOf(core, container, view.axis) }, spans };
         },
     }
 }
 
-fn portOf(core: *const Core, container: scroll.Container, axis: Axis, extent: Extent) Port {
+fn portOf(core: *const Core, container: scroll.Container, axis: Axis) Port {
     const views = core.views.slice();
     return .{
         .view_key = views.items(.key)[container.view],
         .key = views.items(.tape)[container.view].clips.items[container.clip].key,
         .at = container,
         .is_horizontal = axis.isHorizontal(),
-        .extent = extent,
     };
 }
 
@@ -511,9 +501,8 @@ fn limitOf(core: *Core, container: scroll.Container, axis: Axis) f64 {
     return if (axis.isHorizontal()) most.x else most.y;
 }
 
-/// `element` as the subject of `view` in `container`, whose largest offset is
-/// `limit`.
-fn subjectOf(core: *Core, element: tree.Element, container: scroll.Container, view: *const View, limit: f64) ranges.Subject {
+/// `element` as the subject of `view` in `container`.
+fn subjectOf(core: *Core, element: tree.Element, container: scroll.Container, view: *const View) ranges.Subject {
     const tapes = core.views.items(.tape);
     var rect = tapes[element.view].nodes.items(.rect)[element.node];
     var at = element;
@@ -524,6 +513,8 @@ fn subjectOf(core: *Core, element: tree.Element, container: scroll.Container, vi
         rect.x += nodes.items(.rect)[at.node].x + padding.left;
         rect.y += nodes.items(.rect)[at.node].y + padding.top;
     }
+    // This measures the clip.
+    const limit = limitOf(core, container, view.axis);
     const clip = &tapes[container.view].clips.items[container.clip];
     const is_horizontal = view.axis.isHorizontal();
     const start, const length, const port_length = if (is_horizontal)
@@ -679,9 +670,11 @@ fn sweep(core: *Core) void {
     }
 }
 
-/// Forgets every name, whose definitions go with their sheet.
+/// Forgets every name, whose definitions go with their sheet, and which
+/// keyframes of it the animations declared.
 pub fn forgetNamed(core: *Core) void {
     const named = &core.scene.animations.timelines.named;
+    core.scene.animations.timelines.placed.forgetDeclared();
     if (named.count() == 0) return;
     named.clearRetainingCapacity();
     inherit.markLayout(core, Core.root);

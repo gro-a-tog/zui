@@ -1132,7 +1132,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         entry.is_restored = false;
         const keyframed = &entry.value.keyframes;
         const timing: css.Iterations = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
-        const is_changed = is_new or keyframed.keyframes != item.keyframes or (keyframed.is_held and (keyframed.composition != item.composition or !std.meta.eql(keyframed.timing, timing))) or
+        const is_changed = is_new or (keyframed.keyframes != item.keyframes and !table.timelines.placed.isPlacing(found.key_ptr.*, keyframed.keyframes, item.keyframes)) or (keyframed.is_held and (keyframed.composition != item.composition or !std.meta.eql(keyframed.timing, timing))) or
             (keyframed.timeline != null and (keyframed.composition != item.composition or item.timeline == null));
         if (is_changed) try markShown(core, row, item.keyframes);
         // The paint that follows a body or a mark shows where it ended.
@@ -1145,7 +1145,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.base = fresh;
         keyframed.composition = item.composition;
         if (item.timeline) |attachment| {
-            try followTimeline(core, row, keyframed, item, timing, attachment);
+            try followTimeline(core, row, found.key_ptr.*, keyframed, item, timing, attachment);
             continue;
         }
         if (keyframed.timeline != null) {
@@ -1178,18 +1178,17 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     }
 }
 
-/// Has `keyframed`, an animation of the view at row `row` that declares
+/// Has `keyframed`, the animation `key` of the view at row `row` that declares
 /// `item`, follow the timeline of `attachment`, and marks the view for what
 /// that changes. Out of line, as few animations have a timeline.
-noinline fn followTimeline(core: *Core, row: u32, keyframed: *Keyframed, item: *const style.Animation, declared: css.Iterations, attachment: *const timelines.Attachment) Allocator.Error!void {
-    switch (timelines.follow(keyframed, declared, item.play_state, attachment)) {
-        .nothing => {},
-        .timing => try markShown(core, row, item.keyframes),
-        .timeline => {
-            core.scene.animations.measures += 1;
-            inherit.markLayout(core, row);
-        },
-    }
+noinline fn followTimeline(core: *Core, row: u32, key: Key, keyframed: *Keyframed, item: *const style.Animation, declared: css.Iterations, attachment: *const timelines.Attachment) Allocator.Error!void {
+    const store = &core.scene.animations.timelines;
+    const followed = timelines.follow(keyframed, declared, item.play_state, attachment);
+    // Where keyframes stand that name a range depends on the delay too.
+    if (timelines.awaitsPlaces(store, key, keyframed) or followed == .timeline or (followed == .timing and keyframed.keyframes != item.keyframes)) {
+        core.scene.animations.measures += 1;
+        inherit.markLayout(core, row);
+    } else if (followed == .timing) try markShown(core, row, item.keyframes);
 }
 
 /// Marks the view at row `row` for what an animation through `keyframes`
@@ -1642,7 +1641,7 @@ pub fn measure(core: *Core) Allocator.Error!bool {
         const entry = &table.entries.values()[at];
         if (entry.value == .keyframes and entry.value.keyframes.timeline != null) {
             table.measures = 1;
-            if (timelines.place(core, &entry.value.keyframes)) lays_out = try showPlaced(core, keys[at].element, &entry.value.keyframes) or lays_out;
+            if (try timelines.place(core, keys[at], &entry.value.keyframes)) lays_out = try showPlaced(core, keys[at].element, &entry.value.keyframes) or lays_out;
         }
         if (entry.value != .property or !entry.value.property.measures) {
             i += 1;
@@ -1667,6 +1666,7 @@ pub fn measure(core: *Core) Allocator.Error!bool {
         // One that came to rest gave its place to another.
         i += @intFromBool(entry.active != Entry.resting);
     }
+    if (table.timelines.placed.map.count() != 0) table.timelines.placed.sweep(core.gpa);
     if (started) count(table);
     return started or lays_out;
 }

@@ -41,14 +41,21 @@ fn clipOf(window: *TestWindow, id: Tape.Id) u32 {
 /// Scrolls the container named `id` to `offset` and draws the frame after it,
 /// which runs no body and lays nothing out.
 fn scrollTo(window: *TestWindow, id: Tape.Id, offset: geometry.Point) !void {
+    try testing.expectEqual(0, try layoutsAt(window, id, offset));
+}
+
+/// How often the frame lays out that shows the container named `id` scrolled
+/// to `offset`. It runs no body, and none follows it.
+fn layoutsAt(window: *TestWindow, id: Tape.Id, offset: geometry.Point) !u64 {
     _ = window.core.scrollTo(Core.root, clipOf(window, id), offset);
     try window.runFrameTimers();
-    if (window.needsFrame()) {
-        try window.frame();
-        try testing.expectEqual(0, window.core.stats.views_rendered);
-        try testing.expectEqual(0, window.core.stats.layouts);
-    }
-    try testing.expect(!window.hasFrameTimers());
+    if (!window.needsFrame()) return 0;
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    const layouts = window.core.stats.layouts;
+    try window.runFrameTimers();
+    try testing.expect(!window.needsFrame() and !window.hasFrameTimers());
+    return layouts;
 }
 
 /// How far through `fade` the element named `id` is, or null while its
@@ -123,8 +130,7 @@ test "animation-range says where along a scroll an animation starts and ends, as
         .{ "normal 500px", 0, 500 },
         .{ "normal", 0, 1000 },
         .{ "-20% 120%", -200, 1200 },
-        // A scroll timeline has no ranges with names, and the whole stands in
-        // their place.
+        // Each range of a scroll timeline is the whole.
         .{ "entry 20% exit 80%", 200, 800 },
         .{ "contain", 0, 1000 },
     }) |case| {
@@ -239,7 +245,7 @@ fn expectRangesIn(expected: [6][2]f64, window: *const TestWindow) !void {
     var names = std.mem.tokenizeSequence(u8, range_names, ", ");
     for (expected, 1..) |extent, i| {
         const entry = window.core.scene.animations.entries.getPtr(.{ .element = key, .property = .transform, .animation = @intCast(i) }).?;
-        const found = &entry.value.keyframes.timeline.?.measured.?.port.extent;
+        const found = &entry.value.keyframes.timeline.?.extent;
         errdefer std.debug.print("{s}: expected {d} to {d}, found {d} to {d}\n", .{ names.peek().?, extent[0], extent[1], found.start, found.end });
         try testing.expectApproxEqAbs(extent[0], found.start, 0.01);
         try testing.expectApproxEqAbs(extent[1], found.end, 0.01);
@@ -275,5 +281,127 @@ test "a subject that is positioned is where that puts it, and one that sticks st
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
         try expectRanges(case[2], &page, case[1]);
+    }
+}
+
+test "a keyframe stands at a point of a named range of the timeline, and follows the range when a layout moves it (appendix A)" {
+    // css/timeline-range-name-offset-in-keyframes.tentative.html
+    const page = comptime block("port", &.{ block("lead", &.{}), target, block("lead", &.{}) });
+    var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &page }, .{
+        .size = .{ .w = 400, .h = 400 },
+        .sheet =
+        \\@keyframes fade { entry 0%, exit 100% { opacity: 0 } entry 100%, exit 0% { opacity: 0.8 } }
+        \\.port { display: block; width: 100%; height: 100%; overflow-y: scroll } .lead { display: block; height: 600px }
+        \\.target { height: 200px; animation: linear 1s both fade; animation-timeline: --foo; view-timeline-name: --foo }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_][2]f32{ .{ 200, 0 }, .{ 300, 0.5 }, .{ 400, 1 }, .{ 500, 1 }, .{ 600, 1 }, .{ 700, 0.5 }, .{ 800, 0 }, .{ 400, 1 } }) |step| {
+        try scrollTo(&window, .named("port"), .{ .y = step[0] });
+        try testing.expectApproxEqAbs(0.8 * step[1], opacityOf(&window), 0.0005);
+    }
+    // The port is 100 shorter, so the subject comes in 100 later.
+    try window.resize(.{ .w = 400, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectApproxEqAbs(0.4, opacityOf(&window), 0.0005);
+    try scrollTo(&window, .named("port"), .{ .y = 700 });
+    try testing.expectApproxEqAbs(0.4, opacityOf(&window), 0.0005);
+}
+
+fn opacityOf(window: *const TestWindow) f32 {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    return if (tape.decorOf(examples.find(window, .named("target")))) |at| tape.decors.items[at].opacity else 1;
+}
+
+test "keyframes that stand outside the animation move it too, and only a property with none at or past an end takes its own value there" {
+    // css/view-timeline-keyframe-boundary-interpolation.html, with a width and
+    // a gap in the place of two sides of a margin, which zui moves as one.
+    const page = comptime block("port", &.{target});
+    var window = try open(&page,
+        \\@keyframes anim { cover 0% { opacity: 0; width: 0px } cover 100% { opacity: 1; gap: 0px } }
+        \\.port { width: 300px } .target { margin: 800px 10px; width: 20px; gap: 10px; animation: anim auto both linear; animation-timeline: --t1; animation-range: contain; view-timeline: --t1 block }
+    );
+    defer window.deinit();
+    for ([_][4]f32{ .{ 700, 1.0 / 3.0, 10, 10 }, .{ 750, 0.5, 15, 7.5 }, .{ 800, 2.0 / 3.0, 20, 5 } }) |step| {
+        try testing.expectEqual(1, try layoutsAt(&window, .named("port"), .{ .y = step[0] }));
+        try testing.expectApproxEqAbs(step[1], opacityOf(&window), 0.0005);
+        const node = examples.find(&window, .named("target"));
+        const nodes = window.core.views.items(.tape)[Core.root].nodes.slice();
+        try testing.expectApproxEqAbs(step[2], nodes.items(.rect)[node].w, 0.001);
+        try testing.expectApproxEqAbs(step[3], nodes.items(.layout)[node].gap, 0.001);
+    }
+}
+
+test "which keyframes an animation runs through: all on a scroll, those of a range its timeline has, and none that name one on the clock" {
+    // The subject is 100 long in a port of 200, so it covers 600 to 900, its
+    // contain range is 700 to 800, and 750 is half way through both.
+    const view = ".target { animation-timeline: view(inline) } ";
+    const cases = [_]struct { []const u8, []const u8, f32, f32 }{
+        .{ "cover 0% { opacity: 0 } cover 100% { opacity: 0.8 }", view, 675, 0.2 },
+        .{ "contain 0% { opacity: 0 } contain 100% { opacity: 0.8 }", view, 725, 0.2 },
+        // Those with a percentage come first at one offset, and a range that
+        // comes later in the rule wins past it.
+        .{ "0% { opacity: 0 } entry 100% { opacity: 0.4 } contain 0% { opacity: 0.8 } to { opacity: 0.8 }", view, 650, 0.2 },
+        .{ "0% { opacity: 0 } entry 100% { opacity: 0.4 } contain 0% { opacity: 0.8 } to { opacity: 0.8 }", view, 750, 0.8 },
+        // css/merge-timeline-offset-keyframes.html: the second `entry 100%`
+        // takes the place of the first, after `contain 0%`.
+        .{ "entry 0% { opacity: 0 } entry 100% { opacity: 1 } contain 0% { opacity: 0.8 } entry 100% { opacity: 0.5 }", view, 650, 0.4 },
+        .{ "entry 0% { opacity: 0 } entry 100% { opacity: 1 } contain 0% { opacity: 0.8 } entry 100% { opacity: 0.5 }", view, 750, 0.5 + (0.5 * 0.25) },
+        // A delay takes its share of the timeline before the first iteration.
+        .{ "cover 0% { opacity: 0 } cover 100% { opacity: 0.8 }", view ++ ".target { animation-duration: 1s; animation-delay: 1s }", 825, 0.6 },
+        .{ "entry 0% { opacity: 0.2 } exit 100% { opacity: 0.6 }", view ++ ".target { animation-range: contain }", 725, 0.2 + (0.4 * 125.0 / 300.0) },
+        // timeline-offset-keyframes-zero-length-attachment-range.html
+        .{ "from { opacity: 0.2 } cover 0% { opacity: 0.4 } to { opacity: 0.6 }", view ++ ".target { animation-range: contain 50% contain 50% }", 850, 0.6 },
+        // A timeline of a view has no `fill`.
+        .{ "0% { opacity: 0 } fill 0% { opacity: 0.6 } fill 100% { opacity: 0.6 } 100% { opacity: 0.8 }", view, 675, 0.2 },
+        // css/timeline-offset-keyframes-with-scroll-timeline.html
+        .{ "cover 100% { opacity: 0.8 } cover 0% { opacity: 0 } 50% { opacity: 0.4 }", ".target { animation-timeline: scroll(inline) } ", 400, 0.2 },
+        // css/timeline-offset-keyframes-with-document-timeline.html
+        .{ "from { opacity: 0.2 } cover 0% { opacity: 0.9 } cover 100% { opacity: 0.9 } to { opacity: 0.6 }", ".target { animation-duration: 1s; animation-delay: -0.5s; animation-play-state: paused } ", 0, 0.4 },
+        // css/named-range-keyframes-with-document-timeline.tentative.html:
+        // `enter` is the name of no range, and its keyframe is invalid.
+        .{ "from { opacity: 0 } enter 0% { opacity: 0.8 } to { opacity: 0.8 }", view, 750, 0.4 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s} {s}\n", .{ case[0], case[1] });
+        var buffer: [2048]u8 = undefined;
+        var window = try open(&across, try std.mem.print(&buffer, "@keyframes own {{ {s} }} .target {{ animation: own linear both }} {s}", .{ case[0], case[1] }));
+        defer window.deinit();
+        try scrollTo(&window, .named("port"), .{ .x = case[2] });
+        try testing.expectApproxEqAbs(case[3], opacityOf(&window), 0.0005);
+    }
+}
+
+test "custom properties, font sizes and lengths of a font in keyframes stand at the points of a range too" {
+    for ([_][]const u8{
+        "@keyframes own { entry 100% { --o: 0.2 } exit 0% { --o: 0.6 } } .target { opacity: var(--o) }",
+        "@keyframes own { exit 0% { font-size: 60px } entry 100% { font-size: 20px } } .target { opacity: calc(1em / 100px) }",
+        "@keyframes own { entry 100% { opacity: calc(2em / 100px) } exit 0% { opacity: calc(6em / 100px) } } .target { font-size: 10px }",
+        "@keyframes own { entry 100% { --s: 20px; } exit 0% { --s: 60px; } } @property --s { syntax: '<length>'; inherits: false; initial-value: 0px } .target { opacity: calc(var(--s) / 100px) }",
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var buffer: [2048]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &across }, .{
+            .size = .{ .w = 800, .h = 600 },
+            .sheet = try std.mem.print(&buffer,
+                \\@property --o {{ syntax: '<number>'; inherits: false; initial-value: 1 }}
+                \\.port {{ width: 25%; height: 200px; overflow: scroll }} .row {{ display: flex; flex-direction: row; width: 1800px; height: 100px }} .space {{ width: 800px; flex: none }}
+                \\.target {{ width: 100px; flex: none; animation: own linear both; animation-timeline: view(inline) }} {s}
+            , .{sheet}),
+        });
+        defer window.deinit();
+        try window.frame();
+        for ([_][2]f32{ .{ 700, 0.2 }, .{ 725, 0.3 }, .{ 750, 0.4 }, .{ 800, 0.6 } }) |step| {
+            _ = try layoutsAt(&window, .named("port"), .{ .x = step[0] });
+            try testing.expectApproxEqAbs(step[1], opacityOf(&window), 0.0005);
+        }
+        // A port of 300 has the subject inside it from 600 on.
+        try window.resize(.{ .w = 1200, .h = 600 }, 1);
+        try window.frame();
+        for ([_][2]f32{ .{ 600, 0.2 }, .{ 700, 0.4 }, .{ 750, 0.5 } }) |step| {
+            _ = try layoutsAt(&window, .named("port"), .{ .x = step[0] });
+            try testing.expectApproxEqAbs(step[1], opacityOf(&window), 0.0005);
+        }
     }
 }

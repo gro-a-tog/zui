@@ -44,6 +44,8 @@ sizes: std.array_hash_map.Auto(Tape.Key, Size) = .empty,
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
+/// Room for `placed`.
+placed_items: PlacedItems = .{},
 
 /// A transition of one custom property of one element.
 pub const Running = struct {
@@ -141,6 +143,9 @@ pub const Animated = struct {
         /// The fill the item declares.
         fill: motion.css.Fill,
         progress: ?f64,
+        /// The `Placement.count` of the ranges that its keyframes stood in at
+        /// the last restyle, or 0 for keyframes that name none.
+        placement: u32,
         /// Whether the timeline moved since the last step.
         has_moved: bool = false,
     };
@@ -255,6 +260,7 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.showed.deinit(gpa);
     motions.sizes.deinit(gpa);
     motions.shown.deinit(gpa);
+    motions.placed_items.deinit(gpa);
     motions.text.deinit(gpa);
     motions.* = undefined;
 }
@@ -314,6 +320,11 @@ pub fn readTimelines(motions: *CustomMotions, table: *const animation.Table) boo
     for (motions.animated.items) |*animated| {
         const timeline = if (animated.timeline) |*found| found else continue;
         const progress = table.progressOn(animated.element, timeline.index, animated.name);
+        if (placementCount(table, animated.element, timeline.index) != timeline.placement) {
+            // The restyle of the element reads its keyframes again.
+            timeline.has_moved = true;
+            animated.is_live = false;
+        }
         if (!std.meta.eql(progress, timeline.progress)) {
             timeline.progress = progress;
             if (animation.timelines.hold(&animated.timing, &animated.paused, timeline.fill, progress)) timeline.has_moved = true;
@@ -321,6 +332,86 @@ pub fn readTimelines(motions: *CustomMotions, table: *const animation.Table) boo
         has_moved = has_moved or timeline.has_moved;
     }
     return has_moved;
+}
+
+/// The `Placement.count` of the keyframes of animation `index` of `element`, or
+/// 0 when none of them names a range.
+fn placementCount(table: *const animation.Table, element: Tape.Key, index: u8) u32 {
+    const placement = table.timelines.placed.placementOf(.{ .element = element, .property = .transform, .animation = index }) orelse return 0;
+    return placement.count;
+}
+
+/// `animations`, those of the element at `place`, or where a keyframe names a
+/// range of its timeline, a copy whose keyframes stand where the last layout
+/// put that, without those of a range that the timeline does not have. Valid
+/// until the next call.
+pub fn placed(motions: *CustomMotions, gpa: Allocator, place: Place, animations: []const Motions.CustomAnimation) Allocator.Error![]const Motions.CustomAnimation {
+    const is_ranged = for (animations) |*item| {
+        if (isRanged(item.frames) or isRanged(item.sizes)) break true;
+    } else false;
+    if (!is_ranged) return animations;
+    const room = &motions.placed_items;
+    room.clear();
+    var frame_count: usize = 0;
+    var size_count: usize = 0;
+    for (animations) |*item| {
+        frame_count += item.frames.len;
+        size_count += item.sizes.len;
+    }
+    try room.items.ensureTotalCapacity(gpa, animations.len);
+    try room.frames.ensureTotalCapacity(gpa, frame_count);
+    try room.sizes.ensureTotalCapacity(gpa, size_count);
+    for (animations) |*item| {
+        const placement = place.table.timelines.placed.placementOf(.{ .element = place.element, .property = .transform, .animation = item.index });
+        const copy = room.items.addOneAssumeCapacity();
+        copy.* = item.*;
+        copy.frames = placeFrames(Motions.CustomFrame, &room.frames, item.frames, placement);
+        copy.sizes = placeFrames(Motions.SizeFrame, &room.sizes, item.sizes, placement);
+    }
+    return room.items.items;
+}
+
+/// Room for what `placed` returns.
+const PlacedItems = struct {
+    items: std.ArrayList(Motions.CustomAnimation) = .empty,
+    frames: std.ArrayList(Motions.CustomFrame) = .empty,
+    sizes: std.ArrayList(Motions.SizeFrame) = .empty,
+
+    fn clear(room: *PlacedItems) void {
+        room.items.clearRetainingCapacity();
+        room.frames.clearRetainingCapacity();
+        room.sizes.clearRetainingCapacity();
+    }
+
+    fn deinit(room: *PlacedItems, gpa: Allocator) void {
+        room.items.deinit(gpa);
+        room.frames.deinit(gpa);
+        room.sizes.deinit(gpa);
+    }
+};
+
+/// Whether one of `frames` names a range, which stands after those that do
+/// not.
+fn isRanged(frames: anytype) bool {
+    return frames.len != 0 and frames[frames.len - 1].range != null;
+}
+
+/// `frames`, each a `Frame`, where `placement` puts them, appended to `room`,
+/// which has room for them.
+fn placeFrames(comptime Frame: type, room: *std.ArrayList(Frame), frames: []const Frame, placement: ?*const animation.timelines.Placement) []const Frame {
+    if (!isRanged(frames)) return frames;
+    const first = room.items.len;
+    for (frames) |frame| {
+        var copy = frame;
+        if (frame.range != null) copy.offset = (placement orelse continue).offsetOf(frame.range, frame.offset) orelse continue;
+        room.appendAssumeCapacity(copy);
+    }
+    std.sort.insertion(Frame, room.items[first..], {}, struct {
+        fn isBefore(_: void, a: Frame, b: Frame) bool {
+            return a.offset < b.offset;
+        }
+    }.isBefore);
+    return room.items[first..];
 }
 
 /// The live value that shows the custom property `name` of `element`, or
@@ -469,7 +560,7 @@ pub fn sweepSizes(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
 /// Follows the custom properties of the element at `place` from what it
 /// showed to `target`, the map its declarations make over its parent's
 /// `outer`, at `now`: starts, changes and ends the transitions of `list`,
-/// steps the animations of `animations`, and returns the value each moving
+/// steps the animations of `declared_animations`, and returns the value each moving
 /// property shows, valid until the next call. The animations' values come
 /// first, so that a transition of the same property wins. `sheet_source` is
 /// the sheet's text.
@@ -480,11 +571,12 @@ pub fn follow(
     sheet_source: []const u8,
     place: Place,
     list: []const CustomTransition,
-    animations: []const Motions.CustomAnimation,
+    declared_animations: []const Motions.CustomAnimation,
     outer: Customs.Map,
     target: Customs.Map,
     now: Io.Timestamp,
 ) Allocator.Error![]const Shown {
+    const animations = try motions.placed(gpa, place, declared_animations);
     motions.shown.clearRetainingCapacity();
     try motions.animate(gpa, customs, sheet_source, place, animations, outer, target, now);
     var span = motions.spanOf(place.element);
@@ -769,7 +861,7 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, customs: *Customs
         animated.moves_customs = item.frames.len != 0;
         if (item.timeline) |attachment| {
             const progress = place.table.progressOn(place.element, item.index, animated.name);
-            animated.timeline = .{ .index = item.index, .fill = item.timing.fill, .progress = progress };
+            animated.timeline = .{ .index = item.index, .fill = item.timing.fill, .progress = progress, .placement = placementCount(place.table, place.element, item.index) };
             animated.timing = animation.timelines.timingOf(item.timing, attachment);
             _ = animation.timelines.hold(&animated.timing, &animated.paused, item.timing.fill, progress);
         } else {
@@ -871,8 +963,9 @@ fn animatedValue(
             tokens[0] = base;
             len = 1;
         }
-        // A later declaration at the same offset wins.
-        if (len != 0 and stops[len - 1].offset == frame.offset) {
+        // A later declaration at the same offset wins. At a point of a range
+        // the property jumps from the one to the other.
+        if (len != 0 and stops[len - 1].offset == frame.offset and frame.range == null) {
             stops[len - 1].easing = frame.easing orelse item.easing;
             tokens[len - 1] = value;
             continue;

@@ -99,21 +99,24 @@ pub const Span = struct { start: f64, end: f64 };
 pub const Spans = struct {
     /// The whole timeline.
     whole: Span,
+    /// How far along the timeline can come.
+    limit: f64,
     named: Named,
 
     const Named = union(enum) {
-        /// A scroll timeline has no named range.
-        none,
+        /// Each range of a scroll timeline is the whole, as
+        /// web-platform-tests has it.
+        scroll,
         /// Each range of a timeline of the pointer is the whole.
         pointer,
-        view: struct { contain: Span, entry_crossing: Span, exit_crossing: Span, scroll: Span },
+        view: struct { contain: Span, entry_crossing: Span, exit_crossing: Span },
     };
 
     /// The range `name`, or null where the timeline has none of that name.
     pub fn of(spans: *const Spans, name: ?Name) ?Span {
         const range = name orelse return spans.whole;
         switch (spans.named) {
-            .none => return null,
+            .scroll => return spans.whole,
             .pointer => return switch (range) {
                 .cover, .contain, .fill, .fit => spans.whole,
                 .entry, .exit, .entry_crossing, .exit_crossing, .scroll => null,
@@ -125,10 +128,45 @@ pub const Spans = struct {
                 .exit => .{ .start = named.contain.end, .end = spans.whole.end },
                 .entry_crossing => named.entry_crossing,
                 .exit_crossing => named.exit_crossing,
-                .scroll => named.scroll,
+                .scroll => .{ .start = 0, .end = spans.limit },
                 .fill, .fit => null,
             },
         }
+    }
+};
+
+/// The part of a timeline that an animation runs over, in pixels along it.
+pub const Extent = struct {
+    start: f64,
+    end: f64,
+    /// Whether the timeline ends, or can come no further, where this does, so
+    /// that the animation is not over there (web-animations-2 §2.4.4).
+    holds_end: bool,
+
+    /// The part `range` of a timeline whose ranges are `spans`.
+    pub fn of(range: *const Range, units: Units, spans: *const Spans) Extent {
+        const end = units.resolvePoint(range.end, spans);
+        return .{
+            .start = units.resolvePoint(range.start, spans),
+            .end = end,
+            .holds_end = @abs(end - spans.limit) < epsilon or @abs(end - spans.whole.end) < epsilon,
+        };
+    }
+
+    /// Less than this apart, two places are one.
+    pub const epsilon = 1.0 / 64.0;
+
+    /// How far `at` is through the extent.
+    pub fn progressAt(extent: Extent, at: f64) f64 {
+        const from_start = at - extent.start;
+        const from_end = at - extent.end;
+        // The last nanosecond of `run_seconds`.
+        if (@abs(from_end) < epsilon and extent.holds_end) return 1 - 1e-15;
+        // One with no length is past, once it began.
+        if (extent.end - extent.start < epsilon) return if (from_start > -epsilon) 2 else -1;
+        if (@abs(from_start) < epsilon) return 0;
+        if (@abs(from_end) < epsilon) return 1;
+        return from_start / (extent.end - extent.start);
     }
 };
 
@@ -159,14 +197,13 @@ pub const Subject = struct {
         const last_start = subject.offsetAt(start, seen.start, .latest);
         const first_end = subject.offsetAt(end, seen.end, .earliest);
         const cover: Span = .{ .start = subject.offsetAt(start, seen.end, .latest), .end = subject.offsetAt(end, seen.start, .earliest) };
-        return .{ .whole = cover, .named = .{ .view = .{
+        return .{ .whole = cover, .limit = subject.limit, .named = .{ .view = .{
             .contain = .{
                 .start = @min(subject.offsetAt(start, seen.start, .earliest), first_end),
                 .end = @max(last_start, subject.offsetAt(end, seen.end, .latest)),
             },
             .entry_crossing = .{ .start = cover.start, .end = first_end },
             .exit_crossing = .{ .start = last_start, .end = cover.end },
-            .scroll = .{ .start = 0, .end = subject.limit },
         } } };
     }
 

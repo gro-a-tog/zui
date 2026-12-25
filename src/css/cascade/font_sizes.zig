@@ -34,9 +34,10 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     const built = try styles.motions.resolve(gpa, &styles.rules, entries, &subject);
     // `CustomMotions.follow` stepped them in a sheet whose custom properties
     // move.
-    if (!styles.steps_customs or !styles.moves_customs) try motions.stepAnimations(gpa, &styles.customs, place, built.custom_animations, now);
+    const animations = try motions.placed(gpa, place, built.custom_animations);
+    if (!styles.steps_customs or !styles.moves_customs) try motions.stepAnimations(gpa, &styles.customs, place, animations, now);
     const end = up.font_size.?;
-    const animated = if (built.custom_animations.len == 0 or isImportant(&styles.rules, entries)) null else try animatedSize(styles, up, place.element, built.custom_animations, end, now);
+    const animated = if (animations.len == 0 or isImportant(&styles.rules, entries)) null else try animatedSize(styles, up, place.element, animations, end, now);
     const transition = styles.motions.sizeTransitionOf(built) orelse {
         motions.dropSize(place.element);
         return compute(styles, entries, declared, up, styled, animated orelse end, null);
@@ -196,8 +197,9 @@ fn animatedSize(styles: *Styles, up: *Styles.Parent, key: Tape.Key, animations: 
                 sizes[0] = size;
                 len = 1;
             }
-            // A later declaration at the same offset wins.
-            if (len != 0 and stops[len - 1].offset == frame.offset) len -= 1;
+            // A later declaration at the same offset wins. At a point of a
+            // range the size jumps from the one to the other.
+            if (len != 0 and stops[len - 1].offset == frame.offset and frame.range == null) len -= 1;
             if (len == stops.len - 1) break;
             stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse item.easing };
             sizes[len] = value;

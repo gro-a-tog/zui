@@ -655,11 +655,19 @@ fn lengthOf(arena: ?Allocator, reader: *values.Reader) Allocator.Error!?Length {
 }
 
 /// Reads the name of a tag of `T` if one is next.
-fn keywordOf(comptime T: type, reader: *values.Reader) ?T {
+pub fn keywordOf(comptime T: type, reader: *values.Reader) ?T {
     inline for (@typeInfo(T).@"enum".field_names) |name| {
         if (reader.isKeyword(comptime dashed(name))) return @field(T, name);
     }
     return null;
+}
+
+/// Whether the identifier `word` is a `<timeline-range-name>`.
+pub fn isRangeName(word: []const u8) bool {
+    inline for (@typeInfo(RangeName).@"enum".field_names) |name| {
+        if (tokenizer.eqlKeyword(word, comptime dashed(name))) return true;
+    }
+    return false;
 }
 
 /// Reads a `<dashed-ident>` if one is next.

@@ -27,6 +27,7 @@ const style = @import("../style.zig");
 const tree = @import("tree.zig");
 const Token = tokenizer.Token;
 const Attachment = animation.timelines.Attachment;
+const RangeName = animation.timelines.RangeName;
 const Motions = @This();
 
 /// The keyframes of the sheet's `@keyframes` rules that apply.
@@ -289,8 +290,10 @@ pub const Built = struct {
 /// A declaration of a custom property inside a keyframe. `!important` ones
 /// are ignored there (css-animations-1 §3).
 pub const CustomFrame = struct {
-    /// Where its keyframe stands, from 0 to 1.
+    /// Where its keyframe stands, from 0 to 1, and in which range, as
+    /// `style.Keyframe` has both.
     offset: f32,
+    range: ?RangeName = null,
     /// The easing of its keyframe, or null for the animation's own.
     easing: ?motion.Easing,
     name: []const u8,
@@ -300,8 +303,10 @@ pub const CustomFrame = struct {
 
 /// A declaration of `font-size` or `font` inside a keyframe.
 pub const SizeFrame = struct {
-    /// Where its keyframe stands, from 0 to 1.
+    /// Where its keyframe stands, from 0 to 1, and in which range, as
+    /// `style.Keyframe` has both.
     offset: f32,
+    range: ?RangeName = null,
     /// The easing of its keyframe, or null for the animation's own.
     easing: ?motion.Easing,
     /// What it computes to for each element, as `Rules.contextual_value`
@@ -693,7 +698,7 @@ pub fn readKeyframesOf(motions: *const Motions, gpa: Allocator, arena: *std.heap
     try builder.readKeyframes();
     const kept = builder.arena.allocator();
     const keyframes = try kept.create(style.Keyframes);
-    const frames = try kept.dupe(style.Keyframe, builder.frames.items);
+    const frames = try kept.dupe(style.Keyframe, attachedFrames(style.Keyframe, builder.frames.items, item.timeline != null));
     if (zoom != 1) for (frames) |*frame| try zooming.scaleKeyframe(kept, frame, zoom);
     keyframes.* = .{ .name = item.keyframes.name, .frames = frames };
     return heldKeyframes(kept, try timedKeyframes(kept, keyframes, item.duration), fixed);
@@ -1047,8 +1052,8 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             if (run.len() != 0 or size_run.len() != 0) try custom_animations.append(arena, .{
                 .place = @intCast(i),
                 .name = motions.keyframes[index].name,
-                .frames = try timedFrames(CustomFrame, arena, motions.custom_frames[run.start..run.end], duration),
-                .sizes = try timedFrames(SizeFrame, arena, motions.size_frames[size_run.start..size_run.end], duration),
+                .frames = try timedFrames(CustomFrame, arena, attachedFrames(CustomFrame, motions.custom_frames[run.start..run.end], timeline != null), duration),
+                .sizes = try timedFrames(SizeFrame, arena, attachedFrames(SizeFrame, motions.size_frames[size_run.start..size_run.end], timeline != null), duration),
                 .timing = .{
                     .duration = duration,
                     .delay = delays[i % delays.len].time,
@@ -1062,7 +1067,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .index = count,
             });
             item.* = .{
-                .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, &motions.keyframes[index], duration), key.fixed),
+                .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, try attachedKeyframes(arena, &motions.keyframes[index], timeline != null), duration), key.fixed),
                 .duration = duration,
                 .easing = timed(easings[i % easings.len].easing, duration),
                 .delay = delays[i % delays.len].time,
@@ -1168,7 +1173,7 @@ pub fn pseudoAnimations(motions: ?*const Motions, arena: Allocator, winners: Win
         const duration = durationOf(durations[i % durations.len]);
         const item = try arena.create(style.Animation);
         item.* = .{
-            .keyframes = try timedKeyframes(arena, keyframes, duration),
+            .keyframes = try timedKeyframes(arena, try attachedKeyframes(arena, keyframes, false), duration),
             .duration = duration,
             .easing = timed(easings[i % easings.len].easing, duration),
             .delay = delays[i % delays.len].time,
@@ -1252,6 +1257,26 @@ fn timed(easing: motion.Easing, duration: std.Io.Duration) motion.Easing {
     };
     spring.seconds = motion.time.toSeconds(duration);
     return .{ .spring = spring };
+}
+
+/// Those of `frames`, each a `Frame`, that an animation runs through: all of
+/// them where it `follows` a timeline, and otherwise those before the first
+/// that names a range.
+fn attachedFrames(comptime Frame: type, frames: []const Frame, follows: bool) []const Frame {
+    if (follows or frames.len == 0 or frames[frames.len - 1].range == null) return frames;
+    const count = for (frames, 0..) |*frame, i| {
+        if (frame.range != null) break i;
+    } else unreachable;
+    return frames[0..count];
+}
+
+/// `keyframes`, or a copy in `arena` with those that `attachedFrames` leaves.
+fn attachedKeyframes(arena: Allocator, keyframes: *const style.Keyframes, follows: bool) Allocator.Error!*const style.Keyframes {
+    const frames = attachedFrames(style.Keyframe, keyframes.frames, follows);
+    if (frames.len == keyframes.frames.len) return keyframes;
+    const copy = try arena.create(style.Keyframes);
+    copy.* = .{ .name = keyframes.name, .frames = frames };
+    return copy;
 }
 
 /// `keyframes`, or a copy in `arena` whose keyframes' springs run over
@@ -1750,31 +1775,40 @@ const Builder = struct {
                 var cursor: Cursor = .{ .sheet = sheet, .at = rule.prelude.start, .end = rule.prelude.end };
                 while (true) {
                     const part = cursor.next() orelse break;
-                    const offset: ?f32 = if (cursor.isIdent(part, "from"))
+                    const range = rangeNameOf(cursor, part);
+                    const offset: ?f32 = if (range != null)
+                        shareOf(cursor, cursor.next() orelse break)
+                    else if (cursor.isIdent(part, "from"))
                         0
                     else if (cursor.isIdent(part, "to"))
                         1
-                    else if (part.end == part.start + 1 and cursor.tag(part.start) == .percentage)
-                        @floatCast(tokenizer.numberValue(cursor.text(part.start)) / 100)
                     else
-                        null;
-                    if (offset) |placed| if (placed >= 0 and placed <= 1) {
+                        shareOf(cursor, part);
+                    if (offset) |placed| if (range != null or (placed >= 0 and placed <= 1)) {
                         var copy = frame;
                         copy.offset = placed;
+                        copy.range = range;
                         try b.frames.append(b.gpa, copy);
-                        try b.readCustomFrames(rule, placed, frame.easing);
-                        try b.readSizeFrames(rule, placed, frame.easing);
+                        try b.readCustomFrames(rule, &copy, custom_start);
+                        try b.readSizeFrames(rule, &copy, size_start);
                     };
                     if (!cursor.nextItem()) break;
                 }
             }
             // Keyframes of one offset merge, the later winning for each
-            // property it sets. The sort keeps the order of equal offsets.
-            std.sort.insertion(style.Keyframe, b.frames.items[start..], {}, offsetBefore);
+            // property it sets. The sort keeps the order of equal offsets, and
+            // of those that name a range, which it puts last, and which merge
+            // at the place of the later where they have one easing.
+            std.sort.insertion(style.Keyframe, b.frames.items[start..], {}, offsetBefore(style.Keyframe));
             var kept = start;
             for (start..b.frames.items.len) |i| {
                 const frame = b.frames.items[i];
-                if (kept > start and b.frames.items[kept - 1].offset == frame.offset) {
+                const earlier = if (frame.range != null) earlierOf(style.Keyframe, b.frames.items[start..kept], &frame) else null;
+                if (earlier) |k| {
+                    const group = b.frames.items[start + k .. kept];
+                    std.mem.rotate(style.Keyframe, group, 1);
+                    merge(&group[group.len - 1], frame);
+                } else if (frame.range == null and kept > start and b.frames.items[kept - 1].offset == frame.offset) {
                     merge(&b.frames.items[kept - 1], frame);
                 } else {
                     b.frames.items[kept] = frame;
@@ -1785,8 +1819,8 @@ const Builder = struct {
             forgetFunctions(b.frames.items[start..kept]);
             // A later declaration of one property at one offset wins, which
             // the sort keeps after the earlier.
-            std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
-            std.sort.insertion(SizeFrame, b.size_frames.items[size_start..], {}, sizeOffsetBefore);
+            std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, offsetBefore(CustomFrame));
+            std.sort.insertion(SizeFrame, b.size_frames.items[size_start..], {}, offsetBefore(SizeFrame));
             try b.custom_runs.append(b.gpa, .{ .start = custom_start, .end = @intCast(b.custom_frames.items.len) });
             try b.size_runs.append(b.gpa, .{ .start = size_start, .end = @intCast(b.size_frames.items.len) });
             try b.keyframe_rules.append(b.gpa, r);
@@ -1804,25 +1838,34 @@ const Builder = struct {
     }
 
     /// Notes each declaration of a custom property of the keyframe `rule`,
-    /// which stands at `offset` with `easing`, but those marked
-    /// `!important`.
-    fn readCustomFrames(b: *Builder, rule: Sheet.Rule, offset: f32, easing: ?motion.Easing) Allocator.Error!void {
+    /// which stands where `frame` does with its easing, but those marked
+    /// `!important`. Those of the same `@keyframes` begin at `start`.
+    fn readCustomFrames(b: *Builder, rule: Sheet.Rule, frame: *const style.Keyframe, start: usize) Allocator.Error!void {
         const sheet = b.sheet;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
             if (d.important) continue;
             const name = sheet.propertyName(d);
             if (!std.mem.startsWith(u8, name, "--")) continue;
-            try b.custom_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .name = name, .value = sheet.tokens[d.value.start..d.value.end] });
+            const found: CustomFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .name = name, .value = sheet.tokens[d.value.start..d.value.end] };
+            if (found.range != null) if (earlierOf(CustomFrame, b.custom_frames.items[start..], &found)) |k| {
+                _ = b.custom_frames.orderedRemove(start + k);
+            };
+            try b.custom_frames.append(b.gpa, found);
         }
     }
 
-    /// Notes each font size that the keyframe `rule`, which stands at
-    /// `offset` with `easing`, declares.
-    fn readSizeFrames(b: *Builder, rule: Sheet.Rule, offset: f32, easing: ?motion.Easing) Allocator.Error!void {
+    /// Notes each font size that the keyframe `rule`, which stands where
+    /// `frame` does with its easing, declares. Those of the same `@keyframes`
+    /// begin at `start`.
+    fn readSizeFrames(b: *Builder, rule: Sheet.Rule, frame: *const style.Keyframe, start: usize) Allocator.Error!void {
         for (b.contextual, 0..) |contextual, i| {
             if (contextual.property != .font_size) continue;
             if (contextual.declaration < rule.declarations.start or contextual.declaration >= rule.declarations.end) continue;
-            try b.size_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .value = Rules.contextual_value | @as(u32, @intCast(i)) });
+            const found: SizeFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .value = Rules.contextual_value | @as(u32, @intCast(i)) };
+            if (found.range != null) if (earlierOf(SizeFrame, b.size_frames.items[start..], &found)) |k| {
+                _ = b.size_frames.orderedRemove(start + k);
+            };
+            try b.size_frames.append(b.gpa, found);
         }
     }
 
@@ -2442,16 +2485,39 @@ fn nameOf(sheet: *const Sheet, rule: Sheet.Rule) []const u8 {
     };
 }
 
-fn offsetBefore(_: void, a: style.Keyframe, b: style.Keyframe) bool {
-    return a.offset < b.offset;
+/// The order that a sort gives keyframes, each a `Frame`: by their offset, and
+/// after them those that name a range, whose order it keeps.
+fn offsetBefore(comptime Frame: type) fn (void, Frame, Frame) bool {
+    return struct {
+        fn isBefore(_: void, a: Frame, b: Frame) bool {
+            if (a.range != null) return false;
+            return b.range != null or a.offset < b.offset;
+        }
+    }.isBefore;
 }
 
-fn sizeOffsetBefore(_: void, a: SizeFrame, b: SizeFrame) bool {
-    return a.offset < b.offset;
+/// The one of `frames`, each a `Frame`, that `later` takes the place of: at the
+/// same offset of the same range with the same easing, and of the same
+/// property where a frame is one of a property.
+fn earlierOf(comptime Frame: type, frames: []const Frame, later: *const Frame) ?usize {
+    return for (frames, 0..) |*frame, i| {
+        if (frame.range != later.range or frame.offset != later.offset or !std.meta.eql(frame.easing, later.easing)) continue;
+        if (@hasField(Frame, "name") and !values.eqlCustomName(@field(frame, "name"), @field(later, "name"))) continue;
+        break i;
+    } else null;
 }
 
-fn customOffsetBefore(_: void, a: CustomFrame, b: CustomFrame) bool {
-    return a.offset < b.offset;
+/// The range that the part `part` of a keyframe's selector names, or null.
+fn rangeNameOf(cursor: Cursor, part: Cursor.Part) ?RangeName {
+    var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start..part.end], .source = cursor.sheet.source };
+    return css_timelines.keywordOf(RangeName, &reader);
+}
+
+/// The part `part` of a keyframe's selector as a share of 1, or null for no
+/// percentage.
+fn shareOf(cursor: Cursor, part: Cursor.Part) ?f32 {
+    if (part.end != part.start + 1 or cursor.tag(part.start) != .percentage) return null;
+    return @floatCast(tokenizer.numberValue(cursor.text(part.start)) / 100);
 }
 
 /// Puts what `later` sets over `earlier`, which stands at the same offset.
