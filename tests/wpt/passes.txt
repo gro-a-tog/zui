@@ -1422,6 +1422,7 @@ css/CSS2/floats-clear/margin-collapse-121.xht
 css/CSS2/floats-clear/margin-collapse-122.xht
 css/CSS2/floats-clear/margin-collapse-123.xht
 css/CSS2/floats-clear/margin-collapse-125.xht
+css/CSS2/floats-clear/margin-collapse-134.xht
 css/CSS2/floats-clear/margin-collapse-135.xht
 css/CSS2/floats-clear/margin-collapse-142.xht
 css/CSS2/floats-clear/margin-collapse-157.xht
@@ -6400,8 +6401,10 @@ css/css-borders/border-image-outset-004.html
 css/css-borders/border-image-repeat-002.htm
 css/css-borders/border-image-repeat-004.htm
 css/css-borders/border-image-repeat-repeat-001.html
+css/css-borders/border-image-repeat-round-003.html
 css/css-borders/border-image-repeat-round-1.html
 css/css-borders/border-image-repeat-round-2.html
+css/css-borders/border-image-repeat-round-stretch-001.html
 css/css-borders/border-image-repeat-round.html
 css/css-borders/border-image-repeat-space-011.html
 css/css-borders/border-image-repeat-space-1.html
@@ -6416,6 +6419,7 @@ css/css-borders/border-image-repeat-space-6.html
 css/css-borders/border-image-repeat-space-7.html
 css/css-borders/border-image-repeat-space-8.html
 css/css-borders/border-image-repeat-space-9.html
+css/css-borders/border-image-repeat-stretch-round-001.html
 css/css-borders/border-image-round-and-stretch.html
 css/css-borders/border-image-shorthand-001.htm
 css/css-borders/border-image-shorthand-002.htm
