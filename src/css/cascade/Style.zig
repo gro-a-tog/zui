@@ -2953,7 +2953,12 @@ pub fn nextRecords(
             result.lengths = found;
             // A container of columns starts a formatting context, as `Tape` has it.
             if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
-            if (found.is_replaced) result.flexbox.?.contain.size = .replaced;
+            if (found.is_replaced) {
+                result.flexbox.?.contain.size = .replaced;
+                // A picture that is a block stands beside a float as a box of
+                // a formatting context of its own does (CSS 2.2 §9.5).
+                if (flexbox.context == .around) result.flexbox.?.context = .own;
+            }
         }
     }
 

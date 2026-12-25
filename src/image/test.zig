@@ -1217,3 +1217,35 @@ test "a share of a height that is not definite leaves a picture's height to its 
         try testing.expectEqual([2]f32{ 60, 30 }, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, text));
     };
 }
+
+test "a picture that is a block stands beside a float, and below one it does not fit beside (CSS 2.2 §9.5)" {
+    const Floated = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .display = .block, .width = .{ .fixed = 200 } });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .classes = &.{.named("f")} }));
+            if (props.source.*) |source| _ = ui.image(source, .{ .classes = &.{.named("c")} }, .{});
+        }
+    };
+    const gpa = testing.allocator;
+    const sheets = [_]struct { text: [:0]const u8, at: [2]f32 }{
+        .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block; width: 100px }", .at = .{ 50, 0 } },
+        .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block; width: 180px }", .at = .{ 0, 30 } },
+        .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block }", .at = .{ 50, 0 } },
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet.text});
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Floated, .{ .source = &source }, .{ .size = .{ .w = 300, .h = 300 } });
+        defer window.deinit();
+        try window.setSheet(sheet.text, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(sheet.at, [2]f32{ records[0].rect.x, records[0].rect.y });
+    }
+}
