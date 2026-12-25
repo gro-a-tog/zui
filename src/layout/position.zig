@@ -13,6 +13,7 @@ const Tape = @import("../Tape.zig");
 const Strut = @import("block.zig").Strut;
 const css_table = @import("table.zig");
 const inline_layout = @import("inline.zig");
+const clamp = @import("clamp.zig");
 const LineCache = @import("../text/LineCache.zig");
 const wrap = @import("../text/wrap.zig");
 const layout = @import("../layout.zig");
@@ -206,6 +207,24 @@ pub const Scratch = struct {
         if (hidden.len == 0) return false;
         const after = std.sort.upperBound(u32, hidden, n, orderU32);
         return after != 0 and n < ends[hidden[after - 1]];
+    }
+
+    /// Adds to `stacked`, which has room, what each proxy from `first` on that
+    /// comes before element `before` hands, unless it is hidden. Returns the
+    /// next proxy.
+    noinline fn stackProxies(scratch: *Scratch, ends: []const u32, first: usize, before: u32) usize {
+        for (scratch.proxies.items[first..], first..) |*proxy, p| {
+            if (proxy.node >= before) return p;
+            if (scratch.isHidden(ends, proxy.node)) continue;
+            scratch.stacked.appendAssumeCapacity(.{
+                .node = proxy.node,
+                .z = proxy.z,
+                .is_context = false,
+                .position = if (proxy.is_fixed) .fixed else .absolute,
+                .proxy = @intCast(p),
+            });
+        }
+        return scratch.proxies.items.len;
     }
 
     /// The record of element `n`, or null when it declared none. A pointer,
@@ -454,12 +473,12 @@ pub fn tableWrapperOf(tape: *const Tape, n: u32) Rect {
 }
 
 /// Whether the lines of element `n` of `tape` are of another formatting
-/// context than those around it.
+/// context than those around it, or give it no height.
 pub fn hasOwnLines(tape: *const Tape, n: u32) bool {
     if (tape.nodes.items(.kind)[n] != .box) return false;
     const record = rareLayoutOf(tape, n);
     if (record.display == .contents) return false;
-    if (record.context != .around or record.float != .none or tape.nodes.items(.layout)[n].scroll != .none) return true;
+    if (record.context != .around or record.float != .none or record.contain.size == .size or tape.nodes.items(.layout)[n].scroll != .none) return true;
     if (inline_layout.isOutOfFlow(tape, n)) return true;
     return switch (record.display) {
         .block, .@"inline" => isGrid(tape, n),
@@ -492,7 +511,7 @@ fn isGrid(tape: *const Tape, n: u32) bool {
 
 /// Whether element `n` lays out its children as blocks: a `block` or a
 /// `flow_root` with no grid template.
-fn isBlockContainer(tape: *const Tape, n: u32) bool {
+pub fn isBlockContainer(tape: *const Tape, n: u32) bool {
     return rareLayoutOf(tape, n).display.isBlockContainer() and !isGrid(tape, n);
 }
 
@@ -2133,7 +2152,7 @@ fn cellOf(clip: u32) ?u32 {
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
-    /// For `own`, `open`, `cut`, `cell`, `borders` and `top`, the element, as
+    /// For `own`, `open`, `floor`, `cut`, `cell`, `borders` and `top`, the element, as
     /// an index into `nodes`. For `copy`, the clip, as an index into the tape's
     /// `clips`. For `sticky`, the sticky element, as an index into
     /// `Scratch.stickies`. For `plane_open` and `plane_close`, the element's
@@ -2154,6 +2173,8 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
+        /// Open a run that cuts float `index` where `clamp.floorOf` says.
+        floor,
         /// Open a run cut by what `clip` leaves of the element, as `cutOf`
         /// says.
         cut,
@@ -2191,6 +2212,10 @@ pub const Step = struct {
 /// An element that paints away from its place in declaration order: one
 /// that is positioned or is a stacking context.
 pub const Stacked = struct {
+    /// The `sticky` of an element with no sticky offset that may paint inside
+    /// a float that a `line-clamp` cuts.
+    const maybe_cut = none - 1;
+
     node: u32,
     /// Its level: its `z-index`, or 0 for `auto`.
     z: i32,
@@ -2202,7 +2227,7 @@ pub const Stacked = struct {
     /// Its stacking context: the nearest stacking context around it, as an
     /// index into `nodes`, which is the root's 0 when none is.
     context: u32 = 0,
-    /// Its index in `Scratch.stickies`, or `none`.
+    /// Its index in `Scratch.stickies`, `none`, or `maybe_cut`.
     sticky: u32 = none,
     /// For what a mounted view hands, its index in `Scratch.proxies`, and
     /// `none` for an element of the tape's own.
@@ -2399,24 +2424,17 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     var d: usize = 0;
     var p: usize = 0;
     var t: usize = 0;
-    while (r < records.len or d < decors.len or p < proxies.len or t < transforms.len) {
-        const record_node: u32 = if (r < records.len) records[r].node else none;
-        const decor_node: u32 = if (d < decors.len) decors[d].node else none;
-        const transform_node: u32 = if (t < transforms.len) transforms[t].node else none;
+    var record_node = nodeAt(records, 0);
+    var decor_node = nodeAt(decors, 0);
+    var proxy_node = nodeAt(proxies, 0);
+    var transform_node = nodeAt(transforms, 0);
+    while (true) {
         const n = @min(@min(record_node, decor_node), transform_node);
-        if (p < proxies.len and proxies[p].node < n) {
-            const proxy = proxies[p];
-            p += 1;
-            if (scratch.isHidden(ends, proxy.node)) continue;
-            scratch.stacked.appendAssumeCapacity(.{
-                .node = proxy.node,
-                .z = proxy.z,
-                .is_context = false,
-                .position = if (proxy.is_fixed) .fixed else .absolute,
-                .proxy = @intCast(p - 1),
-            });
-            continue;
+        if (proxy_node < n) {
+            p = scratch.stackProxies(ends, p, n);
+            proxy_node = nodeAt(proxies, p);
         }
+        if (n == none) break;
         const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
         const is_faded = decor_node == n and faded: {
             if (decors[d].effect.clip_path != null) break :faded isFadedOrCut(scratch, &decors[d]);
@@ -2428,9 +2446,18 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // context, which keeps what its plane draws together.
         const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n) or
             willMakeContext(tape, n, if (record) |found| found.position else .static));
-        if (record_node == n) r += 1;
-        if (decor_node == n) d += 1;
-        if (transform_node == n) t += 1;
+        if (record_node == n) {
+            r += 1;
+            record_node = nodeAt(records, r);
+        }
+        if (decor_node == n) {
+            d += 1;
+            decor_node = nodeAt(decors, d);
+        }
+        if (transform_node == n) {
+            t += 1;
+            transform_node = nodeAt(transforms, t);
+        }
         if (n == 0 or scratch.isHidden(ends, n) or rareLayoutOf(tape, n).display == .contents) continue;
         const position: style.Position = if (record) |found| found.position else .static;
         const z_index: ?i32 = if (record) |found| found.z_index else null;
@@ -2451,6 +2478,8 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             .sticky = if (position == .sticky) scratch.stickyOf(n) orelse none else none,
         });
     }
+    const has_clamp = tape.layout_scratch.?.clamp != null;
+    if (has_clamp) markMaybeCut(scratch);
 
     // Each stacked element's stacking context, from a stack of the contexts
     // open at it.
@@ -2502,7 +2531,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -2541,6 +2570,19 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         try planner.step(.close, 0);
     }
     if (cutCells(tape).len != 0) nameCells(scratch);
+}
+
+/// The element of entry `i` of `entries`, or `none` past their end.
+fn nodeAt(entries: anytype, i: usize) u32 {
+    return if (i < entries.len) entries[i].node else none;
+}
+
+/// Marks each stacked element with no sticky offset as one that may paint
+/// inside a float that a `line-clamp` cuts.
+noinline fn markMaybeCut(scratch: *Scratch) void {
+    for (scratch.stacked.items) |*stacked| {
+        if (stacked.sticky == none) stacked.sticky = Stacked.maybe_cut;
+    }
 }
 
 /// Gives each cell of `tape` that cuts what it holds a clip for the planner,
@@ -2691,6 +2733,8 @@ const Planner = struct {
     has_clips: bool,
     /// Whether some element of the tape declares an `order`.
     has_order: bool,
+    /// Whether a block of the tape has a `line-clamp`.
+    has_clamp: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
     /// Where the stacked elements of the root's stacking context start in
@@ -2770,10 +2814,7 @@ const Planner = struct {
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
-        if (stacked.sticky != none) {
-            try planner.step(.sticky, stacked.sticky);
-            opened += 1;
-        }
+        if (stacked.sticky != none) opened += try planner.openRuns(stacked, around);
         if (stacked.is_context) {
             try planner.context(has_cuts, stacked.node, alpha);
         } else {
@@ -2788,6 +2829,35 @@ const Planner = struct {
             if (clips) try planner.step(.close, 0);
         }
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// Opens the runs of `stacked`, whose stacking context is `around`, for
+    /// its sticky offset and for the float around it that a `line-clamp`
+    /// cuts, and returns how many it opened.
+    noinline fn openRuns(planner: *Planner, stacked: Stacked, around: u32) Allocator.Error!u32 {
+        var opened: u32 = 0;
+        if (stacked.sticky != Stacked.maybe_cut) {
+            try planner.step(.sticky, stacked.sticky);
+            opened += 1;
+        }
+        if (planner.has_clamp) if (planner.floatAround(stacked.node, around)) |found| {
+            try planner.step(.floor, found);
+            opened += 1;
+        };
+        return opened;
+    }
+
+    /// The float that stacked element `n` is or that holds it inside stacking
+    /// context `around`, where a `line-clamp` cuts that float, or null.
+    fn floatAround(planner: *const Planner, n: u32, around: u32) ?u32 {
+        const tape = planner.tape;
+        const parents = tape.nodes.items(.parent);
+        var at = n;
+        while (at != around and at != 0) : (at = parents[at]) {
+            if (rareLayoutOf(tape, at).float != .none and clamp.floorOf(tape, at) != null) return at;
+            if (inline_layout.isOutOfFlow(tape, at)) return null;
+        }
+        return null;
     }
 
     /// Marks an index in `Scratch.pending` as an element that `clip` cuts,
@@ -2925,7 +2995,7 @@ const Planner = struct {
             // atomic inline or the root of a stacking context is one, has
             // no block around it whose step 4 set its floats aside.
             try planner.paragraphFloats(n);
-            var f = mark;
+            var f = if (planner.has_clamp) try planner.clampedFloats(mark, alpha) else mark;
             while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
             scratch.floats.shrinkRetainingCapacity(mark);
             return planner.inlineContent(n, alpha);
@@ -2934,7 +3004,7 @@ const Planner = struct {
         try planner.blockBackgrounds(n, alpha);
         // The floats this walk set aside, each of which may set aside more
         // and paint them before it returns.
-        var f = mark;
+        var f = if (planner.has_clamp) try planner.clampedFloats(mark, alpha) else mark;
         while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
         scratch.floats.shrinkRetainingCapacity(mark);
         try planner.blockForeground(n, alpha);
@@ -2956,6 +3026,22 @@ const Planner = struct {
         if (clips) try planner.step(.open, c);
         try planner.flowInLayers(c, alpha);
         if (clips) try planner.step(.close, 0);
+    }
+
+    /// Paints the floats set aside since `mark`, each of which may set aside
+    /// more, inside the runs that a `line-clamp` cuts them with. Returns
+    /// where the floats end.
+    noinline fn clampedFloats(planner: *Planner, mark: usize, alpha: f32) Allocator.Error!usize {
+        const scratch = planner.scratch;
+        var f = mark;
+        while (f < scratch.floats.items.len) : (f += 1) {
+            const c = scratch.floats.items[f];
+            const has_floor = clamp.floorOf(planner.tape, c) != null;
+            if (has_floor) try planner.step(.floor, c);
+            try planner.whole(c, alpha);
+            if (has_floor) try planner.step(.close, 0);
+        }
+        return f;
     }
 
     /// Paints each child of `n`, which lays them out as items, whole, in
