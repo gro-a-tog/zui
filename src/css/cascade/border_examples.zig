@@ -151,6 +151,19 @@ test "a side that names no color resets the one of a weaker border-color (css-ba
     try testing.expectEqual(null, decorOf(&window, .named("back")));
 }
 
+test "a side that is none, or whose color is the border's, takes no decor of its own" {
+    const names = [_][]const u8{ "left", "wide", "both" };
+    const root = comptime boxes(&names);
+    var window = try open(&root,
+        \\.left, .wide, .both { color: green; border: 1px solid }
+        \\.left { border-left: none }
+        \\.wide { border-top: 3px solid }
+        \\.both { border: solid 1px red; border-left: none; border-right: none }
+    );
+    defer window.deinit();
+    inline for (names) |name| try testing.expectEqual(null, decorOf(&window, .named(name)));
+}
+
 test "a border color that the body attaches is every side's, over a side the sheet colors" {
     const attached = comptime fields: {
         var fields: style.Box.Attached = .empty;
