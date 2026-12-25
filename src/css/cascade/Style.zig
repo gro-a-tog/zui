@@ -336,7 +336,7 @@ pub const Layers = struct {
     /// and hand down nothing.
     pub fn decoration(l: *const Layers) ?style.TextDecoration {
         var own: style.TextDecoration = .{};
-        inline for (comptime std.meta.fieldNames(style.TextDecoration)) |name| {
+        inline for (@typeInfo(style.TextDecoration).@"struct".field_names) |name| {
             @field(own, name) = @field(l, @field(decoration_fields, name));
         }
         return if (std.meta.eql(own, style.TextDecoration{})) null else own;
@@ -345,7 +345,7 @@ pub const Layers = struct {
     /// Whether `decoration` gives the same for both, without making either.
     pub fn isDecoratedAs(l: *const Layers, other: *const Layers) bool {
         if (l == other) return true;
-        inline for (comptime std.meta.fieldNames(style.TextDecoration)) |name| {
+        inline for (@typeInfo(style.TextDecoration).@"struct".field_names) |name| {
             const field = @field(decoration_fields, name);
             if (!std.meta.eql(@field(l, field), @field(other, field))) return false;
         }
