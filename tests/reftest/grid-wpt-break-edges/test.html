@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The start edge of an inline box that a line break follows with no text
+   between stays on the line that the break ends (css-break-3 §5.4): before a
+   forced break, before the space a line ends at, in a box that repeats its
+   edges, in another box, and in one that reads from right to left. */
+.page { display: grid; grid-template-columns: repeat(4, 84px); gap: 10px; padding: 12px; width: 400px; font-family: Inter; font-size: 15px }
+.cell { height: 68px; padding: 2px; line-height: 21px; background: #f1f5f9 }
+.right { text-align: right }
+.narrow { width: 44px; white-space: normal }
+.edge { padding: 0 12px 0 8px; border: solid #0f766e; border-width: 0 5px 0 3px; background: #bae6fd }
+.clone { box-decoration-break: clone; -webkit-box-decoration-break: clone }
+.turned { direction: rtl }
+.look { padding: 3px 0; background: #fde68a }
+</style>
+<div class="page">
+<p class="cell">x<span class="edge"><br>bb</span></p>
+<p class="cell">x <span class="edge"><br>bb</span></p>
+<p class="cell">x<span class="edge"><br><br>bb</span></p>
+<p class="cell right">x<span class="edge"><br>bb</span></p>
+<p class="cell"><span class="edge"><br>bb</span></p>
+<p class="cell">x<span class="edge clone"><br>bb</span></p>
+<p class="cell narrow">aa<span class="edge"> bb</span></p>
+<p class="cell narrow">aa <span class="edge"> bb</span></p>
+<p class="cell narrow">aa<span class="edge clone"> bb</span></p>
+<p class="cell">x<span class="look"><span class="edge"><br>bb</span></span>y</p>
+<p class="cell narrow"><span class="look"><span class="edge">aa</span> bb</span></p>
+<p class="cell">x<span class="edge turned"><br>&#x5d0;&#x5d1;</span></p>
+</div>

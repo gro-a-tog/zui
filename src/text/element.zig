@@ -1652,6 +1652,10 @@ fn buildParagraph(
         if (item_end > unit.text_start) {
             const levels = if (byte_levels.len == 0) byte_levels else byte_levels[unit.text_start..item_end];
             const bytes = shaped.text.items[unit.text_start..item_end];
+            if (bytes[0] == '\n') {
+                @branchHint(.unlikely);
+                if (unit.box != 0) try holdEdges(system, gpa, own_gpa, &builder, unit, run, scale);
+            }
             // In line, as `find` calls `line`: `shapeSpaced` calls `item`
             // too, and with a second caller LLVM kept it out of line here,
             // which cost a paragraph shaped again about 90 instructions an
@@ -1806,6 +1810,19 @@ noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped, edges: []co
         // Its own bounds are those of a box on the line.
         try shaped.fallbacks.append(gpa, breakOf(bytes, at, box.first, edge.box, .{ std.math.inf(f32), -std.math.inf(f32) }));
     }
+}
+
+/// Appends a placeholder for the forced break that `unit`, a text of `run`,
+/// starts with, where a start edge comes right before it: the glyph of a space
+/// with no advance. Out of line, as few boxes start at a break.
+noinline fn holdEdges(system: anytype, gpa: Allocator, own_gpa: Allocator, builder: *inline_layout.Builder, unit: inline_layout.Unit, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!void {
+    if (!try builder.endsAtEdge(own_gpa, unit.text_start, unit.box)) return;
+    const spaces = system.lines.at(try system.item(gpa, " ", run.font, run.size * scale, &.{}, 0, &.{})).glyphs;
+    if (spaces.len == 0) return;
+    var placeholder = spaces[0];
+    placeholder.advance = 0;
+    placeholder.cluster = 0;
+    try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
 }
 
 /// Whether an inline box that takes room along the line comes after the forced
