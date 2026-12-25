@@ -2465,6 +2465,7 @@ test "a name of keyframes may start with two dashes, as any custom-ident (css-an
     var motions = try motionsOf("@keyframes --x { from { opacity: 0.5 } } .a { animation: 1s --x }", &rules);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
+    try testing.expectEqual(1, motions.keyframes.len);
     const named = (try motions.resolve(testing.allocator, &rules, &.{0}, null)).animation.?;
     try testing.expectEqualStrings("--x", named.keyframes.name);
 }
