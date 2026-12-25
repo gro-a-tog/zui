@@ -967,6 +967,18 @@ const Columns = struct {
         return false;
     }
 
+    /// Whether the height of element `first`, which is definite, is of a grid
+    /// area.
+    fn isInArea(columns: Columns, scratch: *const Tape.LayoutScratch, first: usize) bool {
+        if (columns.grid.len == 0) return false;
+        var n = first;
+        while (n != 0) : (n = scratch.parents[n]) {
+            if (isGridContainer(columns, scratch.parents[n])) return columns.layout[n].height != .fixed;
+            if (columns.layout[n].height == .fixed) return false;
+        }
+        return false;
+    }
+
     /// Keeps the heights of the content boxes of the elements around `c` that
     /// layout has made definite, for `definiteHeight` to find in the next one.
     fn keepHeights(columns: Columns, scratch: *Tape.LayoutScratch, c: usize) Allocator.Error!void {
@@ -6237,6 +6249,12 @@ fn sizeFloats(
                 done.is_least_asked = false;
             }
             current = kept;
+            if (!std.math.isNan(kept.area_height)) {
+                // The rows are of the content before any share of them.
+                kept.area_height = std.math.nan(f32);
+                kept.part_limit = std.math.inf(f32);
+                kept.part_height = std.math.inf(f32);
+            }
             kept.atomic_extremes.clearRetainingCapacity();
             kept.is_float_met = true;
             met = 0;
@@ -6375,7 +6393,9 @@ noinline fn noteHeights(paragraphs: *inline_layout.Scratch) Allocator.Error!void
         const at = if (is_anonymous) scratch.parents[paragraphs.before.items[found.node]] else paragraphs.before.items[found.node];
         const padding = columns.layout[at].padding;
         const height = @max(columns.rect[at].h - padding.top - padding.bottom, 0);
-        paragraphs.kept.items[found.paragraph].known_height = if (columns.isDefinite(scratch, at)) height else null;
+        const kept = &paragraphs.kept.items[found.paragraph];
+        kept.known_height = if (columns.isDefinite(scratch, at)) height else null;
+        kept.area_height = if (kept.known_height != null and columns.isInArea(scratch, at)) kept.lines_height else std.math.nan(f32);
     }
 }
 
@@ -6947,7 +6967,10 @@ fn ParagraphLeaf(
             const kept = &leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]];
             const columns = leaf.scratch.columns;
             var held = try leafSize(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
-            if (leaf.has_parts and (width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
+            if (leaf.has_parts) {
+                if ((width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
+                if (std.math.isNan(kept.area_height)) kept.lines_height = held.h else held.h = kept.area_height;
+            }
             if (held.h == 0 and kept.shaped.is_phantom) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
             return if (columns) |cut| cut.paragraphSize(leaf.keys[at], width, held) else held;
         }

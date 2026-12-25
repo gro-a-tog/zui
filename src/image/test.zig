@@ -1210,6 +1210,41 @@ test "a box that shrinks to its content fits a picture as wide as a share of its
     };
 }
 
+test "a picture in a line follows the height of its grid area, and never makes the rows higher (css-grid-2 §12.1)" {
+    const Rows = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source, beside: *const f32 };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const grid = ui.open(.{ .classes = &.{.named("g")} });
+            defer ui.close(grid);
+            {
+                const line = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(line);
+                if (props.source.*) |source| _ = ui.image(source, .{ .display = .inline_block, .height = .{ .percent = 1 } }, .{});
+            }
+            ui.close(ui.open(.{ .height = .{ .fixed = props.beside.* } }));
+        }
+    };
+    const gpa = testing.allocator;
+    var source: ?image.Source = null;
+    var beside: f32 = 100;
+    var window: TestWindow = try .init(gpa, testing.io, Rows, .{ .source = &source, .beside = &beside }, .{ .size = .{ .w = 600, .h = 400 } });
+    defer window.deinit();
+    try window.setSheet(".g { display: grid; grid-template-columns: auto auto; justify-content: start }", null);
+    source = .{ .handle = try window.addImage(try makePicture(gpa, 20, 10, gray)) };
+    for ([_]f32{ 100, 100, 160, 80, 80 }) |height| {
+        beside = height;
+        window.invalidate();
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ records[0].rect.w, records[0].rect.h });
+        // The other column stands beside the picture.
+        try testing.expectEqual(2 * height, window.core.views.items(.tape)[0].nodes.items(.rect)[1].w);
+    }
+}
+
 test "a share of the height of a table cell is of what the cell declares, and not of its row" {
     const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
         .{ .text = ".o { display: table-cell; height: 50px } .c { display: block; height: 200% }", .size = .{ 200, 100 } },

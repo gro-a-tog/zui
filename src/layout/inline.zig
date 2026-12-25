@@ -3771,6 +3771,11 @@ pub const Kept = struct {
     /// That height where the layout around the paragraph makes it definite,
     /// for one with a picture that has a share of it, or null.
     known_height: ?f32 = null,
+    /// The height of the lines as layout measured them last, and the one it
+    /// measures instead of them, or NaN: that of the lines before a picture
+    /// took a share of the paragraph's grid area, whose rows are of it.
+    lines_height: f32 = 0,
+    area_height: f32 = std.math.nan(f32),
     /// What building and laying out the content of a paragraph with a
     /// first line or a first letter keeps, which nothing else reads.
     typographic: Typographic = .{},
